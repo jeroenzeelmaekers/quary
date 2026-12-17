@@ -1,0 +1,65 @@
+use std::time::{Duration, Instant};
+
+use crate::split::{Flavor, split};
+
+const TEN_MEGABYTES: usize = 10 * 1024 * 1024;
+
+fn script(block: &str) -> String {
+    block.repeat(TEN_MEGABYTES / block.len() + 1)
+}
+
+fn assert_splits_fast(flavor: Flavor, block: &str, statements_per_block: usize) {
+    let sql = script(block);
+    assert!(sql.len() >= TEN_MEGABYTES);
+    let started = Instant::now();
+    let statements = split(&sql, flavor);
+    let elapsed = started.elapsed();
+    println!(
+        "{flavor:?}: {} bytes, {} statements, {elapsed:?}",
+        sql.len(),
+        statements.len()
+    );
+    assert_eq!(statements.len(), (sql.len() / block.len()) * statements_per_block);
+    assert!(statements.iter().all(|statement| !statement.unterminated));
+    if !cfg!(debug_assertions) {
+        assert!(elapsed < Duration::from_millis(500), "{flavor:?} took {elapsed:?}");
+    }
+}
+
+const COMMON: &str = "-- load the day's orders\n\
+    INSERT INTO orders (id, customer, note, total) VALUES (1042, 'O''Brien; & sons', \"x\", 19.99);\n\
+    UPDATE orders SET total = total * 1.21 /* vat; */ WHERE id IN (SELECT id FROM staged WHERE ready = 1);\n\
+    SELECT o.id, c.name, CASE WHEN o.total > 100 THEN 'large' ELSE 'small' END AS size\n\
+    \x20 FROM orders o JOIN customers c ON c.id = o.customer WHERE c.name LIKE '%é%' ORDER BY 1;\n\n";
+
+#[test]
+fn ten_megabytes_of_generic_sql_split_in_well_under_a_second() {
+    assert_splits_fast(Flavor::Generic, COMMON, 3);
+}
+
+#[test]
+fn ten_megabytes_of_postgres_split_in_well_under_a_second() {
+    let block = format!(
+        "{COMMON}CREATE FUNCTION bump(n int) RETURNS int AS $body$ BEGIN RETURN n + 1; END; $body$ LANGUAGE plpgsql;\n\
+         SELECT E'tab\\t\\'quoted\\'', $1::text, '{{1,2}}'::int[] /* outer /* inner; */ */;\n"
+    );
+    assert_splits_fast(Flavor::Postgres, &block, 5);
+}
+
+#[test]
+fn ten_megabytes_of_mysql_split_in_well_under_a_second() {
+    let block = format!(
+        "{COMMON}DELIMITER $$\nCREATE PROCEDURE bump() BEGIN IF 1 THEN UPDATE `t` SET a = 'it\\'s'; END IF; END$$\nDELIMITER ;\n\
+         CREATE TRIGGER trg BEFORE INSERT ON t FOR EACH ROW BEGIN SET NEW.a = 1; END; # done;\n"
+    );
+    assert_splits_fast(Flavor::MySql, &block, 5);
+}
+
+#[test]
+fn ten_megabytes_of_sqlite_split_in_well_under_a_second() {
+    let block = format!(
+        "{COMMON}CREATE TRIGGER trg AFTER INSERT ON t BEGIN UPDATE [u] SET a = CASE WHEN new.a THEN 1 ELSE 0 END; DELETE FROM v; END;\n\
+         PRAGMA table_info(`t`);\n"
+    );
+    assert_splits_fast(Flavor::Sqlite, &block, 5);
+}

@@ -1,0 +1,91 @@
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Word {
+    Other,
+    Analyze,
+    Atomic,
+    Begin,
+    Case,
+    Check,
+    Checksum,
+    Create,
+    Delete,
+    Delimiter,
+    Desc,
+    Describe,
+    End,
+    Event,
+    Explain,
+    Fetch,
+    Function,
+    If,
+    Insert,
+    Into,
+    Loop,
+    Merge,
+    Optimize,
+    Pragma,
+    Procedure,
+    Repair,
+    Repeat,
+    Replace,
+    Returning,
+    Select,
+    Show,
+    Table,
+    Trigger,
+    Update,
+    Values,
+    While,
+    With,
+}
+
+const LONGEST: usize = 9;
+
+pub(super) fn classify(word: &[u8]) -> Word {
+    if word.len() < 2 || word.len() > LONGEST {
+        return Word::Other;
+    }
+    let mut upper = [0u8; LONGEST];
+    for (slot, byte) in upper.iter_mut().zip(word) {
+        *slot = byte.to_ascii_uppercase();
+    }
+    match &upper[..word.len()] {
+        b"ANALYZE" => Word::Analyze,
+        b"ATOMIC" => Word::Atomic,
+        b"BEGIN" => Word::Begin,
+        b"CASE" => Word::Case,
+        b"CHECK" => Word::Check,
+        b"CHECKSUM" => Word::Checksum,
+        b"CREATE" => Word::Create,
+        b"DELETE" => Word::Delete,
+        b"DELIMITER" => Word::Delimiter,
+        b"DESC" => Word::Desc,
+        b"DESCRIBE" => Word::Describe,
+        b"END" => Word::End,
+        b"EVENT" => Word::Event,
+        b"EXPLAIN" => Word::Explain,
+        b"FETCH" => Word::Fetch,
+        b"FUNCTION" => Word::Function,
+        b"IF" => Word::If,
+        b"INSERT" => Word::Insert,
+        b"INTO" => Word::Into,
+        b"LOOP" => Word::Loop,
+        b"MERGE" => Word::Merge,
+        b"OPTIMIZE" => Word::Optimize,
+        b"PRAGMA" => Word::Pragma,
+        b"PROCEDURE" => Word::Procedure,
+        b"REPAIR" => Word::Repair,
+        b"REPEAT" => Word::Repeat,
+        b"REPLACE" => Word::Replace,
+        b"RETURNING" => Word::Returning,
+        b"SELECT" => Word::Select,
+        b"SHOW" => Word::Show,
+        b"TABLE" => Word::Table,
+        b"TRIGGER" => Word::Trigger,
+        b"UPDATE" => Word::Update,
+        b"VALUES" => Word::Values,
+        b"WHILE" => Word::While,
+        b"WITH" => Word::With,
+        _ => Word::Other,
+    }
+}

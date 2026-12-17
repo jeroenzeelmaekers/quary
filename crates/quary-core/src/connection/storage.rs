@@ -74,22 +74,31 @@ impl FileStorage {
         self.path.with_file_name(name)
     }
 
+    fn destination(&self) -> PathBuf {
+        let is_link = fs::symlink_metadata(&self.path).is_ok_and(|meta| meta.file_type().is_symlink());
+        if !is_link {
+            return self.path.clone();
+        }
+        fs::canonicalize(&self.path)
+            .or_else(|_| {
+                fs::read_link(&self.path).map(|target| match self.path.parent() {
+                    Some(directory) => directory.join(target),
+                    None => target,
+                })
+            })
+            .unwrap_or_else(|_| self.path.clone())
+    }
+
     fn write_with(&self, fill: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
-        let directory = self.path.parent().filter(|dir| !dir.as_os_str().is_empty());
+        let destination = FileStorage::new(self.destination());
+        let directory = destination.path.parent().filter(|dir| !dir.as_os_str().is_empty());
         if let Some(directory) = directory {
             fs::create_dir_all(directory)?;
         }
-        let temp = self.sibling(&format!(
-            ".tmp-{}-{}",
-            std::process::id(),
-            TEMP_FILES.fetch_add(1, Ordering::Relaxed)
-        ));
-        let written = create_private(&temp).and_then(|mut file| {
-            fill(&mut file)?;
-            file.sync_all()?;
-            drop(file);
-            fs::rename(&temp, &self.path)
-        });
+        let (temp, mut file) = destination.create_temp()?;
+        let written = fill(&mut file)
+            .and_then(|()| file.sync_all())
+            .and_then(|()| fs::rename(&temp, &destination.path));
         if written.is_err() {
             let _ = fs::remove_file(&temp);
             return written;
@@ -98,6 +107,22 @@ impl FileStorage {
             let _ = File::open(directory).and_then(|dir| dir.sync_all());
         }
         Ok(())
+    }
+
+    fn temp_path(&self, number: u64) -> PathBuf {
+        self.sibling(&format!(".tmp-{}-{number}", std::process::id()))
+    }
+
+    fn create_temp(&self) -> io::Result<(PathBuf, File)> {
+        let mut attempts = 0;
+        loop {
+            let temp = self.temp_path(TEMP_FILES.fetch_add(1, Ordering::Relaxed));
+            match create_private(&temp) {
+                Ok(file) => return Ok((temp, file)),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists && attempts < 100 => attempts += 1,
+                Err(error) => return Err(error),
+            }
+        }
     }
 }
 
@@ -178,6 +203,14 @@ pub(crate) mod test_support {
         }
     }
 
+    impl TempDir {
+        pub(crate) fn forget_names(self) -> Vec<String> {
+            let names = self.names();
+            std::mem::forget(self);
+            names
+        }
+    }
+
     impl Drop for TempDir {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
@@ -253,6 +286,48 @@ mod tests {
         assert!(message.contains("connections.json"), "{message}");
         assert_eq!(dir.names(), ["connections.json"]);
         assert!(target.is_dir());
+    }
+
+    #[test]
+    fn stale_temp_files_from_a_crashed_process_do_not_stop_a_save() {
+        let dir = TempDir::new("stale");
+        let storage = FileStorage::new(dir.0.join("connections.json"));
+        let next = TEMP_FILES.load(Ordering::Relaxed);
+        let stale: Vec<PathBuf> = (next..next + 40).map(|number| storage.temp_path(number)).collect();
+        for path in &stale {
+            fs::write(path, b"left behind").unwrap();
+        }
+
+        assert_eq!(storage.write(b"saved"), Ok(()));
+
+        assert_eq!(storage.read(), Ok(Some(b"saved".to_vec())));
+        assert!(stale.iter().all(|path| fs::read(path).unwrap() == b"left behind"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_file_is_written_through_not_replaced() {
+        let dir = TempDir::new("symlink");
+        fs::create_dir_all(dir.0.join("dotfiles")).unwrap();
+        fs::create_dir_all(dir.0.join("config")).unwrap();
+        let real = dir.0.join("dotfiles/connections.json");
+        let link = dir.0.join("config/connections.json");
+        fs::write(&real, b"old").unwrap();
+        std::os::unix::fs::symlink("../dotfiles/connections.json", &link).unwrap();
+        let storage = FileStorage::new(&link);
+
+        assert_eq!(storage.write(b"new"), Ok(()));
+
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read(&real).unwrap(), b"new");
+        assert_eq!(storage.read(), Ok(Some(b"new".to_vec())));
+        assert_eq!(TempDir(dir.0.join("dotfiles")).forget_names(), ["connections.json"]);
+        assert_eq!(TempDir(dir.0.join("config")).forget_names(), ["connections.json"]);
+
+        fs::remove_file(&real).unwrap();
+        assert_eq!(storage.write(b"through a dangling link"), Ok(()));
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read(&real).unwrap(), b"through a dangling link");
     }
 
     #[test]

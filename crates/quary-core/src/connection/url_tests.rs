@@ -396,6 +396,7 @@ fn round_trip_configs() -> Vec<(ConnectionConfig, &'static str)> {
         "~/my data/a?b#c%d.sqlite",
         ":memory:",
         "//server/share/app.db",
+        "/:memory:",
         "/données/été.db",
     ] {
         let mut config = ConnectionConfig::new("file", DriverKind::Sqlite);
@@ -546,11 +547,11 @@ fn malformed_urls_say_what_is_wrong_and_where() {
         ),
         (
             "postgres://localhost:0/shop",
-            "invalid connection URL: port 0 is out of range; use 1 to 65535 (in the port, at byte 21)",
+            "invalid connection URL: the port is out of range; use 1 to 65535 (in the port, at byte 21)",
         ),
         (
             "postgres://localhost:65536/shop",
-            "invalid connection URL: port 65536 is out of range; use 1 to 65535 (in the port, at byte 21)",
+            "invalid connection URL: the port is out of range; use 1 to 65535 (in the port, at byte 21)",
         ),
         (
             "postgres://localhost:99999999999999999999/shop",
@@ -633,24 +634,8 @@ fn malformed_urls_say_what_is_wrong_and_where() {
             "invalid connection URL: an option has no name before '=' (in the options, at byte 30)",
         ),
         (
-            "postgres://localhost/shop?a=1&b=2&a=3",
-            "invalid connection URL: option 'a' is given twice (in the options, at byte 34)",
-        ),
-        (
-            "postgres://localhost/shop?sslmode=require&ssl-mode=disable",
-            "invalid connection URL: option 'ssl-mode' is given twice (in the options, at byte 42)",
-        ),
-        (
             "postgres://localhost/shop?a=%4",
             "invalid connection URL: '%' must be followed by two hexadecimal digits; write a literal '%' as %25 (in the options, at byte 28)",
-        ),
-        (
-            "postgres://alice@localhost/shop?user=bob",
-            "invalid connection URL: the user is given twice: before '@' and as an option (in the options, at byte 32)",
-        ),
-        (
-            "postgres://alice:one@localhost/shop?password=two",
-            "invalid connection URL: the password is given twice: before '@' and as an option (in the options, at byte 36)",
         ),
         (
             "postgres://localhost/shop?ssh_passphrase=hunter2",
@@ -674,25 +659,92 @@ fn malformed_urls_say_what_is_wrong_and_where() {
         ),
         (
             "postgres://alice:pa/ss@localhost/shop",
-            "invalid connection URL: the port is not a number; if the user or password contains '/', '?' or '#', percent-encode it (in the port, at byte 17)",
+            "invalid connection URL: '@' after the host must be written as %40; if the user or password contains '/' or '?', percent-encode those too (at byte 22)",
         ),
         (
             "postgres://alice:pa?ss@localhost/shop",
-            "invalid connection URL: the port is not a number; if the user or password contains '/', '?' or '#', percent-encode it (in the port, at byte 17)",
+            "invalid connection URL: '@' after the host must be written as %40; if the user or password contains '/' or '?', percent-encode those too (at byte 22)",
         ),
         (
             "postgres://alice:p:a/ss@localhost/shop",
-            "invalid connection URL: the host and port cannot be read; if the user or password contains '/', '?' or '#', percent-encode it (in the host, at byte 11)",
+            "invalid connection URL: '@' after the host must be written as %40; if the user or password contains '/' or '?', percent-encode those too (at byte 23)",
         ),
         (
             "postgres://alice:12/34@localhost/shop",
-            "invalid connection URL: '@' after the host; if the user or password contains '/', '?' or '#', percent-encode it, and write '@' in a database name as %40 (in the database, at byte 22)",
+            "invalid connection URL: '@' after the host must be written as %40; if the user or password contains '/' or '?', percent-encode those too (at byte 22)",
         ),
         (
             "postgres://alice:12?hunter2@localhost/shop",
-            "invalid connection URL: an option has no '='; write it as name=value (in the options, at byte 20)",
+            "invalid connection URL: '@' after the host must be written as %40; if the user or password contains '/' or '?', percent-encode those too (at byte 27)",
         ),
     ];
+    let mut cases = cases;
+    cases.extend([
+        (
+            "postgres://admin:99999/x@db.example.com/app",
+            "invalid connection URL: '@' after the host must be written as %40; if the user or password contains '/' or '?', percent-encode those too (at byte 24)",
+        ),
+        (
+            "postgres://admin:99999?x@db.example.com/app",
+            "invalid connection URL: '@' after the host must be written as %40; if the user or password contains '/' or '?', percent-encode those too (at byte 24)",
+        ),
+        (
+            "postgres://localhost/a@b",
+            "invalid connection URL: '@' after the host must be written as %40; if the user or password contains '/' or '?', percent-encode those too (at byte 22)",
+        ),
+        (
+            "postgres://localhost/shop?application_name=a@b",
+            "invalid connection URL: '@' after the host must be written as %40; if the user or password contains '/' or '?', percent-encode those too (at byte 44)",
+        ),
+        (
+            "postgresql://host1:123,host2:456/somedb?target_session_attrs=any&application_name=myapp",
+            "invalid connection URL: multiple hosts are not supported: found 2 hosts, give exactly one (in the host, at byte 22)",
+        ),
+        (
+            "postgres:///shop?host=a.example,b.example",
+            "invalid connection URL: multiple hosts are not supported: found 2 hosts, give exactly one (in the options, at byte 31)",
+        ),
+        (
+            "postgres:///shop?host=my%20host",
+            "invalid connection URL: the host contains a space (in the options, at byte 22)",
+        ),
+        (
+            "postgres:///shop?port=abc",
+            "invalid connection URL: the port is not a number (in the port, at byte 22)",
+        ),
+        (
+            "postgres:///shop?port=65536",
+            "invalid connection URL: the port is out of range; use 1 to 65535 (in the port, at byte 22)",
+        ),
+        (
+            "postgres://h/d?sslrootcert=system&sslmode=require",
+            "invalid connection URL: sslrootcert=system verifies the server against the system's certificates, so sslmode must be verify-full or left out (in the options, at byte 15)",
+        ),
+        (
+            "u:hunter2@localhost/app.db",
+            "invalid connection URL: there is no scheme; start with postgres://, postgresql://, mysql://, mariadb:// or sqlite:, or give the path of a SQLite file (in the scheme, at byte 0)",
+        ),
+        (
+            "hunter2@app.db",
+            "invalid connection URL: there is no scheme; start with postgres://, postgresql://, mysql://, mariadb:// or sqlite:, or give the path of a SQLite file (in the scheme, at byte 0)",
+        ),
+        (
+            "sqlite:app.db?key=hunter2",
+            "invalid connection URL: option 'key' holds a secret, which a connection cannot store; remove it from the URL (in the options, at byte 14)",
+        ),
+        (
+            "postgres://[fe80::1%]/shop",
+            "invalid connection URL: the text in square brackets is not an IPv6 address (in the host, at byte 12)",
+        ),
+        (
+            "postgres://[fe80::1%25]:x/shop",
+            "invalid connection URL: the port is not a number (in the port, at byte 24)",
+        ),
+        (
+            "postgres://[fe80::1%eth 0]/shop",
+            "invalid connection URL: the text in square brackets is not an IPv6 address (in the host, at byte 12)",
+        ),
+    ]);
     let wrong: Vec<String> = cases
         .iter()
         .filter(|(input, expected)| error(input) != *expected)
@@ -762,6 +814,404 @@ fn hostile_input_never_panics() {
     assert!(tried > 100_000);
 }
 
+type LibpqCase = (
+    &'static str,
+    &'static str,
+    u16,
+    Option<&'static str>,
+    Option<&'static str>,
+    Option<&'static str>,
+    &'static [(&'static str, &'static str)],
+);
+
+#[test]
+fn libpq_uri_examples_parse_as_libpq_reads_them() {
+    let cases: [LibpqCase; 14] = [
+        ("postgresql://", "localhost", 5432, None, None, None, &[]),
+        ("postgresql://localhost", "localhost", 5432, None, None, None, &[]),
+        ("postgresql://localhost:5433", "localhost", 5433, None, None, None, &[]),
+        (
+            "postgresql://localhost/mydb",
+            "localhost",
+            5432,
+            None,
+            None,
+            Some("mydb"),
+            &[],
+        ),
+        (
+            "postgresql://user@localhost",
+            "localhost",
+            5432,
+            Some("user"),
+            None,
+            None,
+            &[],
+        ),
+        (
+            "postgresql://user:secret@localhost",
+            "localhost",
+            5432,
+            Some("user"),
+            Some("secret"),
+            None,
+            &[],
+        ),
+        (
+            "postgresql://other@localhost/otherdb?connect_timeout=10&application_name=myapp",
+            "localhost",
+            5432,
+            Some("other"),
+            None,
+            Some("otherdb"),
+            &[("application_name", "myapp"), ("connect_timeout", "10")],
+        ),
+        (
+            "postgresql:///mydb?host=localhost&port=5433",
+            "localhost",
+            5433,
+            None,
+            None,
+            Some("mydb"),
+            &[],
+        ),
+        (
+            "postgresql://[2001:db8::1234]/database",
+            "2001:db8::1234",
+            5432,
+            None,
+            None,
+            Some("database"),
+            &[],
+        ),
+        (
+            "postgresql:///dbname?host=/var/lib/postgresql",
+            "/var/lib/postgresql",
+            5432,
+            None,
+            None,
+            Some("dbname"),
+            &[],
+        ),
+        (
+            "postgresql://%2Fvar%2Flib%2Fpostgresql/dbname",
+            "/var/lib/postgresql",
+            5432,
+            None,
+            None,
+            Some("dbname"),
+            &[],
+        ),
+        (
+            "postgresql://user@localhost:5433/mydb?options=-c%20synchronous_commit%3Doff",
+            "localhost",
+            5433,
+            Some("user"),
+            None,
+            Some("mydb"),
+            &[("options", "-c synchronous_commit=off")],
+        ),
+        (
+            "postgresql://?dbname=mydb&user=bob",
+            "localhost",
+            5432,
+            Some("bob"),
+            None,
+            Some("mydb"),
+            &[],
+        ),
+        (
+            "postgresql:///?host=::1&port=6543&dbname=my%20db&password=p%40ss",
+            "::1",
+            6543,
+            None,
+            Some("p@ss"),
+            Some("my db"),
+            &[],
+        ),
+    ];
+    for (input, host, port, user, password, database, kept) in cases {
+        let parsed = parse(input);
+        assert_eq!(parsed.config.driver, DriverKind::Postgres, "{input}");
+        assert_eq!(parsed.config.host, host, "{input}");
+        assert_eq!(parsed.config.port, Some(port), "{input}");
+        assert_eq!(parsed.config.user.as_deref(), user, "{input}");
+        assert_eq!(parsed.password.as_ref().map(Password::expose), password, "{input}");
+        assert_eq!(parsed.config.database.as_deref(), database, "{input}");
+        assert_eq!(parsed.config.options, options(kept), "{input}");
+        let again = parse(&format_connection_url(&parsed.config, parsed.password.as_ref()));
+        assert_eq!(target(&again.config), target(&parsed.config), "{input}");
+    }
+    assert_eq!(
+        parse("postgresql:///mydb?host=localhost&port=5433").config.name,
+        "mydb@localhost"
+    );
+}
+
+#[test]
+fn options_override_the_authority_and_the_last_one_wins() {
+    let parsed =
+        parse("postgres://alice:one@a.example:1111/first?host=b.example&port=2222&dbname=second&user=bob&password=two");
+    assert_eq!(parsed.config.host, "b.example");
+    assert_eq!(parsed.config.port, Some(2222));
+    assert_eq!(parsed.config.database.as_deref(), Some("second"));
+    assert_eq!(parsed.config.user.as_deref(), Some("bob"));
+    assert_eq!(parsed.password, Some(Password::new("two")));
+    assert!(parsed.config.options.is_empty());
+
+    let kept = parse("postgres://alice:one@a.example:1111/first?host=&port=&dbname=&user=&password=");
+    assert_eq!(kept.config.host, "a.example");
+    assert_eq!(kept.config.port, Some(1111));
+    assert_eq!(kept.config.database.as_deref(), Some("first"));
+    assert_eq!(kept.config.user.as_deref(), Some("alice"));
+    assert_eq!(kept.password, Some(Password::new("one")));
+    assert!(kept.config.options.is_empty());
+
+    let repeated =
+        parse("postgres://h/d?a=1&b=2&a=3&sslmode=require&ssl-mode=disable&port=1&port=2&password=x&password=y");
+    assert_eq!(repeated.config.options, options(&[("a", "3"), ("b", "2")]));
+    assert_eq!(repeated.config.tls.mode, TlsMode::Disable);
+    assert_eq!(repeated.config.port, Some(2));
+    assert_eq!(repeated.password, Some(Password::new("y")));
+}
+
+#[test]
+fn mysql_has_no_host_port_or_dbname_options_so_they_stay_options() {
+    for scheme in ["mysql", "mariadb"] {
+        let parsed = parse(&format!(
+            "{scheme}://root@db/app?host=other&port=1&dbname=x&socket=/tmp/mysql.sock&allowCleartextPasswords=true&user=bob&password=pw"
+        ));
+        assert_eq!(parsed.config.host, "db");
+        assert_eq!(parsed.config.port, Some(3306));
+        assert_eq!(parsed.config.database.as_deref(), Some("app"));
+        assert_eq!(parsed.config.user.as_deref(), Some("bob"));
+        assert_eq!(parsed.password, Some(Password::new("pw")));
+        assert_eq!(
+            parsed.config.options,
+            options(&[
+                ("allowCleartextPasswords", "true"),
+                ("dbname", "x"),
+                ("host", "other"),
+                ("port", "1"),
+                ("socket", "/tmp/mysql.sock")
+            ])
+        );
+    }
+}
+
+#[test]
+fn the_system_trust_store_is_not_a_certificate_path() {
+    for input in [
+        "postgres://h/d?sslrootcert=system",
+        "postgres://h/d?sslrootcert=system&sslmode=verify-full",
+        "postgres://h/d?sslmode=verify-full&sslrootcert=system",
+        "postgres://h/d?sslrootcert=/etc/ca.pem&sslrootcert=system",
+    ] {
+        let tls = parse(input).config.tls;
+        assert_eq!(tls.ca_cert, None, "{input}");
+        assert_eq!(tls.mode, TlsMode::VerifyFull, "{input}");
+    }
+    let replaced = parse("postgres://h/d?sslrootcert=system&sslrootcert=/etc/ca.pem")
+        .config
+        .tls;
+    assert_eq!(replaced.ca_cert, Some(PathBuf::from("/etc/ca.pem")));
+    assert_eq!(replaced.mode, TlsMode::Prefer);
+}
+
+#[test]
+fn sqlite_memory_urls_are_in_memory() {
+    for input in [
+        "sqlite::memory:",
+        "sqlite://:memory:",
+        "sqlite:///:memory:",
+        ":memory:",
+        "sqlite:///:memory:?cache=shared",
+    ] {
+        assert_eq!(parse(input).config.database.as_deref(), Some(":memory:"), "{input}");
+    }
+}
+
+#[test]
+fn ipv6_zone_ids_are_read_and_written() {
+    let cases = [
+        (
+            "postgres://[fe80::1%25eth0]/shop",
+            "fe80::1%eth0",
+            5432,
+            "postgres://[fe80::1%25eth0]/shop",
+        ),
+        (
+            "postgres://[fe80::1%eth0]:6543/shop",
+            "fe80::1%eth0",
+            6543,
+            "postgres://[fe80::1%25eth0]:6543/shop",
+        ),
+        (
+            "mysql://[FE80::1%2511]/shop",
+            "FE80::1%11",
+            3306,
+            "mysql://[FE80::1%2511]/shop",
+        ),
+        (
+            "postgres://[fe80::1%2525]/shop",
+            "fe80::1%25",
+            5432,
+            "postgres://[fe80::1%2525]/shop",
+        ),
+    ];
+    for (input, host, port, formatted) in cases {
+        let parsed = parse(input);
+        assert_eq!(parsed.config.host, host, "{input}");
+        assert_eq!(parsed.config.port, Some(port), "{input}");
+        assert_eq!(format_connection_url(&parsed.config, None), formatted, "{input}");
+        assert_eq!(parse(formatted).config.host, host, "{input}");
+    }
+}
+
+#[test]
+fn a_host_that_is_not_an_address_is_escaped_so_the_url_reads_back() {
+    for host in [
+        "a:b",
+        "not::an::address",
+        "/var/run/postgresql",
+        "db.example.com",
+        "a%b",
+        "x@y",
+    ] {
+        let mut config = ConnectionConfig::new("odd", DriverKind::Postgres);
+        config.host = host.into();
+        let url = format_connection_url(&config, None);
+        assert_eq!(parse(&url).config.host, host, "{url}");
+    }
+}
+
+#[test]
+fn only_real_paths_are_taken_as_sqlite_files_without_a_scheme() {
+    for input in [
+        "./user@host/app.db",
+        "/srv/user@host/app.db",
+        "~/a@b.sqlite",
+        "../x@y.db",
+    ] {
+        let parsed = parse(input);
+        assert_eq!(parsed.config.driver, DriverKind::Sqlite, "{input}");
+        assert_eq!(parsed.config.database.as_deref(), Some(input), "{input}");
+    }
+    for input in [
+        "u:hunter2@localhost/app.db",
+        "hunter2@app.db",
+        "u:hunter2@localhost:5432/app.sqlite3",
+    ] {
+        let message = error(input);
+        assert!(message.contains("there is no scheme"), "{input}: {message}");
+        assert!(!message.contains("hunter2"), "{input}: {message}");
+    }
+}
+
+fn shares_four_characters(text: &str, secret: &str) -> bool {
+    let characters: Vec<char> = secret.chars().collect();
+    characters
+        .windows(4)
+        .any(|window| text.contains(&window.iter().collect::<String>()))
+}
+
+#[test]
+fn no_part_of_a_password_leaks_however_the_url_is_mangled() {
+    let passwords = [
+        "99999/x",
+        "99999?x",
+        "12345",
+        "Zq9!Xk7W",
+        "Zq9/Xk7W",
+        "Zq9?Xk7W",
+        "Zq9@Xk7W",
+        "Zq9:Xk7W",
+        "Zq9#Xk7W",
+        "Zq9%Xk7W",
+        "Zq9%zzXk7W",
+        "Zq9,Xk7W",
+        "Zq9[Xk7W",
+        "Zq9]Xk7W",
+        "[Zq9Xk7W]",
+        "Zq9&Xk7W",
+        "Zq9=Xk7W",
+        "Zq9 Xk7W",
+        "Zq9://Xk7W",
+        "/Zq9Xk7W",
+        "Zq9Xk7W/",
+        "?Zq9Xk7W",
+        "Zq9Xk7W?",
+        "@Zq9Xk7W",
+        "Zq9Xk7W@",
+        ":Zq9Xk7W",
+        "Zq9Xk7W:",
+        "Zq9.db",
+        "Zq9/7654/Xk7W?Jv4G@Pm2T",
+        "70000/Zq9Xk7W",
+        "70000?Zq9Xk7W",
+        "Zq9Xk7W/70000",
+        "密码Zq9Xk7W",
+        "Zq9;Xk7W",
+        "Zq9\\Xk7W",
+    ];
+    let templates = [
+        "postgres://admin:{p}@db.example.com/app",
+        "postgres://admin:{p}@db.example.com:5432/app?sslmode=require",
+        "postgresql://admin:{p}@[::1]:5432/app",
+        "postgres://:{p}@db.example.com",
+        "postgres://admin:{p}@db.example.com/app?sslmode=nope",
+        "postgres://admin:{p}@db.example.com:port/app",
+        "postgres://admin:{p}@a.example,b.example/app",
+        "postgres://admin:{p}@[db.example.com/app",
+        "mysql://root:{p}@db.example.com/app",
+        "mariadb://root:{p}@db.example.com:3306/app?charset=utf8mb4",
+        "postgres://db.example.com/app?password={p}",
+        "postgres://db.example.com/app?sslkey=client.key&sslpassword={p}",
+        "mysql://db.example.com/app?password={p}",
+        "mongodb://admin:{p}@db.example.com/app",
+        "admin:{p}@db.example.com/app",
+        "admin:{p}@db.example.com/app.db",
+        "admin:{p}@db.example.com:5432/app.sqlite",
+        "postgres:admin:{p}@db.example.com/app",
+        "sqlite:app.db?key={p}",
+        "sqlite:app.db?password={p}",
+    ];
+    let mut parsed_count = 0;
+    let mut refused_count = 0;
+    for password in passwords {
+        for template in templates {
+            let input = template.replace("{p}", password);
+            match parse_connection_url(&input) {
+                Err(error) => {
+                    refused_count += 1;
+                    for shown in [error.to_string(), format!("{error:?}")] {
+                        assert!(!shares_four_characters(&shown, password), "{input}: {shown}");
+                    }
+                }
+                Ok(parsed) => {
+                    parsed_count += 1;
+                    let secrets = [&parsed.password, &parsed.client_key_passphrase];
+                    assert!(
+                        secrets
+                            .iter()
+                            .any(|secret| secret.as_ref().map(Password::expose) == Some(password)),
+                        "{input} lost its password"
+                    );
+                    for shown in [
+                        format!("{parsed:?}"),
+                        serde_json::to_string(&parsed.config).unwrap(),
+                        format_connection_url(&parsed.config, None),
+                    ] {
+                        assert!(!shares_four_characters(&shown, password), "{input}: {shown}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(parsed_count > 100, "{parsed_count}");
+    assert!(refused_count > 100, "{refused_count}");
+}
+
 #[test]
 fn a_password_never_leaks_through_errors_debug_or_formatting() {
     let secret = "hunter2-Zq9";
@@ -769,14 +1219,15 @@ fn a_password_never_leaks_through_errors_debug_or_formatting() {
         format!("postgres://alice:{secret}@localhost:port/shop"),
         format!("postgres://alice:{secret}@a,b/shop"),
         format!("postgres://alice:{secret}@localhost/shop?sslmode=nope"),
-        format!("postgres://alice:{secret}@localhost/shop?password=again"),
         format!("postgres://alice:{secret}%zz@localhost/shop"),
         format!("postgres://alice:{secret}/more@localhost/shop"),
+        "postgres://admin:99999/x@db.example.com/app".to_string(),
+        "postgres://admin:99999?x@db.example.com/app".to_string(),
+        "postgres://admin:hunter2@db.example.com:99999/app".to_string(),
         format!("postgres://alice:{secret}?more@localhost/shop"),
         format!("postgres://alice:1/{secret}@localhost/shop"),
         format!("postgres://alice:1?{secret}@localhost/shop"),
         format!("postgres://alice:1?{secret}"),
-        format!("postgres://localhost/shop?password={secret}&password={secret}"),
         format!("postgres://localhost/shop?sslmode={secret}"),
         format!("postgres://localhost/shop?sslpassword={secret}&a"),
         format!("mongodb://alice:{secret}@localhost/shop"),
@@ -787,6 +1238,7 @@ fn a_password_never_leaks_through_errors_debug_or_formatting() {
         let message = error(input);
         assert!(!message.contains(secret), "{input}: {message}");
         assert!(!message.contains("hunter"), "{input}: {message}");
+        assert!(!message.contains("9999"), "{input}: {message}");
     }
 
     let parsed = parse(&format!(

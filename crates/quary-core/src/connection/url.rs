@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::fmt;
 use std::net::Ipv6Addr;
 use std::path::{Path, PathBuf};
@@ -9,7 +8,8 @@ use crate::driver::DriverKind;
 
 const MAX_URL_BYTES: usize = 8192;
 const SCHEMES: &str = "postgres://, postgresql://, mysql://, mariadb:// or sqlite:";
-const ENCODE_HINT: &str = "if the user or password contains '/', '?' or '#', percent-encode it";
+const STRAY_AT: &str =
+    "'@' after the host must be written as %40; if the user or password contains '/' or '?', percent-encode those too";
 
 /// A secret taken from a URL. It has no serialised form and does not print itself.
 #[derive(Clone, PartialEq, Eq)]
@@ -192,7 +192,7 @@ pub fn parse_connection_url(input: &str) -> Result<ParsedUrl, UrlError> {
         };
         return network(driver, &text[split + 3..], base + split + 3);
     }
-    if has_database_file_extension(text) {
+    if has_database_file_extension(text) && !text.contains('@') {
         return Ok(sqlite(text.to_string()));
     }
     for scheme in ["postgresql", "postgres", "mysql", "mariadb"] {
@@ -241,7 +241,10 @@ fn sqlite_url(rest: &str, at: usize) -> Result<ParsedUrl, UrlError> {
             "the SQLite path is empty; write sqlite:///path/to/file.db or sqlite::memory:",
         );
     }
-    let mut parsed = sqlite(path);
+    let mut parsed = sqlite(match raw_path {
+        "/:memory:" => ":memory:".to_string(),
+        _ => path,
+    });
     if let Some((query, query_at)) = query {
         apply_options(&mut parsed, query, query_at)?;
     }
@@ -257,6 +260,9 @@ fn network(driver: DriverKind, rest: &str, at: usize) -> Result<ParsedUrl, UrlEr
         Some((authority, path)) => (authority, Some((path, at + authority.len() + 1))),
         None => (target, None),
     };
+    if let Some(stray) = rest[authority.len()..].find('@') {
+        return fail(UrlPart::Url, at + authority.len() + stray, STRAY_AT);
+    }
     let (userinfo, host_port, host_at) = match authority.rsplit_once('@') {
         Some((userinfo, host_port)) => (Some(userinfo), host_port, at + userinfo.len() + 1),
         None => (None, authority, at),
@@ -277,18 +283,10 @@ fn network(driver: DriverKind, rest: &str, at: usize) -> Result<ParsedUrl, UrlEr
             parsed.password = non_empty(decode_part(raw_password, UrlPart::Password, password_at)?).map(Password);
         }
     }
-    let credentials_may_be_split = userinfo.is_none() && rest[authority.len()..].contains('@');
-    let (host, port) = host_and_port(host_port, host_at, credentials_may_be_split)?;
+    let (host, port) = host_and_port(host_port, host_at)?;
     parsed.config.host = host;
     parsed.config.port = port.or(driver.default_port());
     if let Some((raw_database, database_at)) = path {
-        if let Some(stray) = raw_database.find('@').filter(|_| userinfo.is_none()) {
-            return fail(
-                UrlPart::Database,
-                database_at + stray,
-                format!("'@' after the host; {ENCODE_HINT}, and write '@' in a database name as %40"),
-            );
-        }
         parsed.config.database = non_empty(decode_part(raw_database, UrlPart::Database, database_at)?);
     }
     if let Some((query, query_at)) = query {
@@ -301,7 +299,7 @@ fn network(driver: DriverKind, rest: &str, at: usize) -> Result<ParsedUrl, UrlEr
     Ok(parsed)
 }
 
-fn host_and_port(text: &str, at: usize, credentials_may_be_split: bool) -> Result<(String, Option<u16>), UrlError> {
+fn host_and_port(text: &str, at: usize) -> Result<(String, Option<u16>), UrlError> {
     if let Some(comma) = text.find(',') {
         return fail(
             UrlPart::Host,
@@ -313,19 +311,19 @@ fn host_and_port(text: &str, at: usize, credentials_may_be_split: bool) -> Resul
         );
     }
     if let Some(bracketed) = text.strip_prefix('[') {
-        let Some((address, after)) = bracketed.split_once(']') else {
+        let Some((inner, after)) = bracketed.split_once(']') else {
             return fail(UrlPart::Host, at, "'[' is never closed; write an IPv6 address as [::1]");
         };
-        if address.parse::<Ipv6Addr>().is_err() {
+        let Some(address) = ipv6_literal(inner) else {
             return fail(
                 UrlPart::Host,
                 at + 1,
                 "the text in square brackets is not an IPv6 address",
             );
-        }
-        let after_at = at + address.len() + 2;
+        };
+        let after_at = at + inner.len() + 2;
         let port = match after.strip_prefix(':') {
-            Some(port) => parse_port(port, after_at + 1, credentials_may_be_split)?,
+            Some(port) => parse_port(port, after_at + 1)?,
             None if after.is_empty() => None,
             None => {
                 return fail(
@@ -335,21 +333,14 @@ fn host_and_port(text: &str, at: usize, credentials_may_be_split: bool) -> Resul
                 );
             }
         };
-        return Ok((address.to_string(), port));
+        return Ok((address, port));
     }
     let (raw_host, port) = match text.matches(':').count() {
         0 => (text, None),
         1 => {
             let (host, port) = text.split_once(':').unwrap_or((text, ""));
             let port_at = at + host.len() + 1;
-            (host, parse_port(port, port_at, credentials_may_be_split)?)
-        }
-        _ if credentials_may_be_split => {
-            return fail(
-                UrlPart::Host,
-                at,
-                format!("the host and port cannot be read; {ENCODE_HINT}"),
-            );
+            (host, parse_port(port, port_at)?)
         }
         _ => {
             return fail(
@@ -373,26 +364,50 @@ fn host_and_port(text: &str, at: usize, credentials_may_be_split: bool) -> Resul
     Ok((non_empty(host).unwrap_or_else(|| "localhost".to_string()), port))
 }
 
-fn parse_port(text: &str, at: usize, credentials_may_be_split: bool) -> Result<Option<u16>, UrlError> {
+fn parse_port(text: &str, at: usize) -> Result<Option<u16>, UrlError> {
     if text.is_empty() {
         return Ok(None);
     }
     if !text.bytes().all(|byte| byte.is_ascii_digit()) {
-        let message = match credentials_may_be_split {
-            true => format!("the port is not a number; {ENCODE_HINT}"),
-            false => "the port is not a number".to_string(),
-        };
-        return fail(UrlPart::Port, at, message);
+        return fail(UrlPart::Port, at, "the port is not a number");
     }
     match text.parse::<u16>() {
         Ok(port) if port > 0 => Ok(Some(port)),
-        _ if text.len() <= 9 => fail(
-            UrlPart::Port,
-            at,
-            format!("port {text} is out of range; use 1 to 65535"),
-        ),
         _ => fail(UrlPart::Port, at, "the port is out of range; use 1 to 65535"),
     }
+}
+
+fn ipv6_literal(text: &str) -> Option<String> {
+    let (address, zone) = match text.split_once('%') {
+        Some((address, zone)) => {
+            let zone = zone.strip_prefix("25").filter(|rest| !rest.is_empty()).unwrap_or(zone);
+            (address, Some(zone))
+        }
+        None => (text, None),
+    };
+    address.parse::<Ipv6Addr>().ok()?;
+    match zone {
+        Some(zone) if is_plain_word(zone) => Some(format!("{address}%{zone}")),
+        Some(_) => None,
+        None => Some(address.to_string()),
+    }
+}
+
+fn host_option(value: String, at: usize) -> Result<String, UrlError> {
+    if let Some(comma) = value.find(',') {
+        return fail(
+            UrlPart::Options,
+            at + comma,
+            format!(
+                "multiple hosts are not supported: found {} hosts, give exactly one",
+                value.split(',').count()
+            ),
+        );
+    }
+    if value.chars().any(char::is_whitespace) {
+        return fail(UrlPart::Options, at, "the host contains a space");
+    }
+    Ok(value)
 }
 
 fn canonical_option(key: &str) -> String {
@@ -422,7 +437,9 @@ fn parse_tls_mode(value: &str) -> Option<TlsMode> {
 
 fn apply_options(parsed: &mut ParsedUrl, query: &str, at: usize) -> Result<(), UrlError> {
     let is_server = parsed.config.driver != DriverKind::Sqlite;
-    let mut seen = BTreeSet::new();
+    let is_postgres = parsed.config.driver == DriverKind::Postgres;
+    let mut explicit_mode = None;
+    let mut system_trust = false;
     let mut pair_at = at;
     for pair in query.split('&') {
         let this_at = pair_at;
@@ -444,17 +461,10 @@ fn apply_options(parsed: &mut ParsedUrl, query: &str, at: usize) -> Result<(), U
         let value_at = this_at + raw_key.len() + 1;
         let value = decode_part(raw_value, UrlPart::Options, value_at)?;
         let canonical = canonical_option(&key);
-        if !seen.insert(canonical.clone()) {
-            return fail(
-                UrlPart::Options,
-                this_at,
-                format!("{} is given twice", option_label(&key)),
-            );
-        }
         let tls = &mut parsed.config.tls;
         match canonical.as_str() {
             "sslmode" if is_server => match parse_tls_mode(&value) {
-                Some(mode) => tls.mode = mode,
+                Some(mode) => explicit_mode = Some(mode),
                 None => {
                     return fail(
                         UrlPart::Options,
@@ -467,29 +477,19 @@ fn apply_options(parsed: &mut ParsedUrl, query: &str, at: usize) -> Result<(), U
                     );
                 }
             },
-            "sslrootcert" | "sslca" if is_server => tls.ca_cert = non_empty(value).map(PathBuf::from),
+            "sslrootcert" | "sslca" if is_server => {
+                system_trust = value == "system";
+                tls.ca_cert = non_empty(value).filter(|_| !system_trust).map(PathBuf::from);
+            }
             "sslcert" if is_server => tls.client_cert = non_empty(value).map(PathBuf::from),
             "sslkey" if is_server => tls.client_key = non_empty(value).map(PathBuf::from),
-            "user" if is_server => {
-                if parsed.config.user.is_some() {
-                    return fail(
-                        UrlPart::Options,
-                        this_at,
-                        "the user is given twice: before '@' and as an option",
-                    );
-                }
-                parsed.config.user = non_empty(value);
-            }
-            "password" if is_server => {
-                if parsed.password.is_some() {
-                    return fail(
-                        UrlPart::Options,
-                        this_at,
-                        "the password is given twice: before '@' and as an option",
-                    );
-                }
-                parsed.password = non_empty(value).map(Password);
-            }
+            "user" if is_server && !value.is_empty() => parsed.config.user = Some(value),
+            "password" if is_server && !value.is_empty() => parsed.password = Some(Password(value)),
+            "user" | "password" if is_server => {}
+            "host" if is_postgres && !value.is_empty() => parsed.config.host = host_option(value, value_at)?,
+            "port" if is_postgres && !value.is_empty() => parsed.config.port = parse_port(&value, value_at)?,
+            "dbname" if is_postgres && !value.is_empty() => parsed.config.database = Some(value),
+            "host" | "port" | "dbname" if is_postgres => {}
             "sslpassword" if is_server => {
                 parsed.client_key_passphrase = non_empty(value).map(Password);
             }
@@ -508,6 +508,20 @@ fn apply_options(parsed: &mut ParsedUrl, query: &str, at: usize) -> Result<(), U
                 parsed.config.options.insert(key, value);
             }
         }
+    }
+    let tls = &mut parsed.config.tls;
+    match (system_trust, explicit_mode) {
+        (true, None | Some(TlsMode::VerifyFull)) => tls.mode = TlsMode::VerifyFull,
+        (true, Some(_)) => {
+            return fail(
+                UrlPart::Options,
+                at,
+                "sslrootcert=system verifies the server against the system's certificates, so sslmode must be \
+                 verify-full or left out",
+            );
+        }
+        (false, Some(mode)) => tls.mode = mode,
+        (false, None) => {}
     }
     Ok(())
 }
@@ -550,7 +564,11 @@ pub fn format_connection_url(config: &ConnectionConfig, password: Option<&Passwo
         if path.starts_with('/') {
             url.push_str("//");
         }
-        url.push_str(&percent::encode(path, percent::FILE_PATH));
+        let keep = match path {
+            "/:memory:" => percent::PATH,
+            _ => percent::FILE_PATH,
+        };
+        url.push_str(&percent::encode(path, keep));
     } else {
         url.push_str("//");
         let user = config.user.as_deref().unwrap_or_default();
@@ -562,8 +580,8 @@ pub fn format_connection_url(config: &ConnectionConfig, password: Option<&Passwo
         if !user.is_empty() || password.is_some() {
             url.push('@');
         }
-        if config.host.contains(':') {
-            url.push_str(&format!("[{}]", config.host));
+        if ipv6_literal(&config.host).is_some() {
+            url.push_str(&format!("[{}]", config.host.replacen('%', "%25", 1)));
         } else {
             url.push_str(&percent::encode(&config.host, percent::USERINFO));
         }

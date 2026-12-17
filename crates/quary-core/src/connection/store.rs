@@ -34,7 +34,7 @@ impl Schema {
         let first = usize::try_from(from.saturating_sub(1)).unwrap_or(usize::MAX);
         for (migration, version) in self.migrations.iter().skip(first).zip(from..) {
             migration(document).map_err(|reason| {
-                corrupt(format!(
+                unrecognised(format!(
                     "migrating from version {version} to {} failed: {reason}",
                     version + 1
                 ))
@@ -47,10 +47,16 @@ impl Schema {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StoreError {
     Storage(StorageError),
-    /// The stored document cannot be understood. `kept_as` says where it was moved to.
+    /// The stored bytes are not a JSON object with a version. `kept_as` says where they were
+    /// moved to.
     Corrupt {
         reason: String,
         kept_as: Option<String>,
+    },
+    /// The stored document is well formed and of a supported version, but holds something this
+    /// build does not understand; it is left untouched.
+    Unrecognised {
+        reason: String,
     },
     /// The stored document was written by a newer build; it is left untouched.
     UnsupportedVersion {
@@ -64,10 +70,14 @@ pub enum StoreError {
     DuplicateGroup(GroupId),
     /// The demo kind is generated data, not a connection that can be saved.
     DemoConnection(ConnectionId),
-    SecretInOptions {
+    SecretField {
         connection: ConnectionId,
-        option: String,
+        field: String,
     },
+}
+
+fn unrecognised(reason: String) -> StoreError {
+    StoreError::Unrecognised { reason }
 }
 
 fn corrupt(reason: String) -> StoreError {
@@ -85,6 +95,11 @@ impl fmt::Display for StoreError {
                     None => Ok(()),
                 }
             }
+            Self::Unrecognised { reason } => write!(
+                f,
+                "the connections file holds something this build does not understand: {reason}; it was left \
+                 untouched"
+            ),
             Self::UnsupportedVersion { found, supported } => write!(
                 f,
                 "the connections file has version {found}, but this build reads up to version \
@@ -100,10 +115,9 @@ impl fmt::Display for StoreError {
             Self::DemoConnection(id) => {
                 write!(f, "connection {id} is a demo, which cannot be saved")
             }
-            Self::SecretInOptions { connection, option } => write!(
+            Self::SecretField { connection, field } => write!(
                 f,
-                "option '{option}' of connection {connection} holds a secret; secrets belong in \
-                 the keychain"
+                "'{field}' of connection {connection} holds a secret; secrets belong in the keychain"
             ),
         }
     }
@@ -168,36 +182,40 @@ impl ConnectionStore {
         schema.upgrade(&mut document, from)?;
         document.insert("version".to_string(), Value::from(supported));
         let document: Document =
-            serde_json::from_value(Value::Object(document)).map_err(|error| corrupt(error.to_string()))?;
-        let store = Self {
+            serde_json::from_value(Value::Object(document)).map_err(|error| unrecognised(error.to_string()))?;
+        let mut store = Self {
             groups: document.groups,
             connections: document.connections,
             unknown: document.unknown,
         };
         store.check_consistency()?;
+        store.ungroup_strays();
         Ok(store)
     }
 
     fn check_consistency(&self) -> Result<(), StoreError> {
         for (index, group) in self.groups.iter().enumerate() {
             if self.groups[..index].iter().any(|seen| seen.id == group.id) {
-                return Err(corrupt(format!("group id {} appears twice", group.id)));
+                return Err(unrecognised(format!("group id {} appears twice", group.id)));
             }
         }
         for (index, connection) in self.connections.iter().enumerate() {
             if self.connections[..index].iter().any(|seen| seen.id == connection.id) {
-                return Err(corrupt(format!("connection id {} appears twice", connection.id)));
-            }
-            if let Some(group) = &connection.group_id
-                && self.group(group).is_none()
-            {
-                return Err(corrupt(format!(
-                    "connection {} refers to group {group}, which does not exist",
-                    connection.id
-                )));
+                return Err(unrecognised(format!("connection id {} appears twice", connection.id)));
             }
         }
         Ok(())
+    }
+
+    fn ungroup_strays(&mut self) {
+        let groups = &self.groups;
+        for connection in &mut self.connections {
+            if let Some(id) = &connection.group_id
+                && !groups.iter().any(|group| &group.id == id)
+            {
+                connection.group_id = None;
+            }
+        }
     }
 
     pub fn to_bytes(&self) -> Result<Vec<u8>, StoreError> {
@@ -216,8 +234,9 @@ impl ConnectionStore {
         Ok(bytes)
     }
 
-    /// Reads the store. Nothing stored yet is an empty store; a document that cannot be
-    /// understood is set aside, not overwritten, and reported.
+    /// Reads the store. Nothing stored yet is an empty store. Bytes that are not a versioned JSON
+    /// object are set aside and reported; a document this build cannot fully understand is
+    /// reported and left where it is. Neither is ever overwritten.
     pub fn load(storage: &dyn Storage) -> Result<Self, StoreError> {
         Self::load_with(storage, &Schema::CURRENT)
     }
@@ -287,10 +306,10 @@ impl ConnectionStore {
         if config.driver == DriverKind::Demo {
             return Err(StoreError::DemoConnection(config.id.clone()));
         }
-        match config.secret_option() {
-            Some(option) => Err(StoreError::SecretInOptions {
+        match config.secret_field() {
+            Some(field) => Err(StoreError::SecretField {
                 connection: config.id.clone(),
-                option: option.to_string(),
+                field: field.to_string(),
             }),
             None => Ok(()),
         }
@@ -319,6 +338,9 @@ impl ConnectionStore {
         let position = self.position(id)?;
         let mut copy = self.connections[position].clone();
         copy.id = ConnectionId::generate();
+        while self.connection(&copy.id).is_some() {
+            copy.id = ConnectionId::generate();
+        }
         copy.name = format!("{} copy", copy.name);
         copy.created_at = now;
         copy.last_used_at = None;

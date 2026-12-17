@@ -106,14 +106,31 @@ pub enum Environment {
     Production,
 }
 
-/// How much a connection guards against changing data.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+/// How much a connection guards against changing data, from least to most.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SafeMode {
     #[default]
     Off,
+    /// Committing staged edits asks first.
+    ConfirmCommits,
+    /// Committing staged edits asks first, and so does any writing statement in a query tab.
+    /// The default for a production connection.
     ConfirmWrites,
+    /// Sessions open read-only and write actions are disabled.
     ReadOnly,
+}
+
+impl SafeMode {
+    pub const ALL: [SafeMode; 4] = [Self::Off, Self::ConfirmCommits, Self::ConfirmWrites, Self::ReadOnly];
+
+    /// The level a new connection in `environment` starts with.
+    pub fn default_for(environment: Environment) -> Self {
+        match environment {
+            Environment::Production => Self::ConfirmWrites,
+            Environment::Local | Environment::Development | Environment::Staging => Self::Off,
+        }
+    }
 }
 
 /// Everything needed to reach a database except its secrets, which live in the keychain
@@ -182,10 +199,15 @@ impl ConnectionConfig {
         self.port.or(self.driver.default_port())
     }
 
-    /// The first option whose name says it carries a secret, which a config must not hold.
-    pub fn secret_option(&self) -> Option<&str> {
+    /// The first option or unknown field whose name says it carries a secret, which a config
+    /// must not hold.
+    pub fn secret_field(&self) -> Option<&str> {
+        let ssh_unknown = self.ssh.iter().flat_map(|ssh| ssh.unknown.keys());
         self.options
             .keys()
+            .chain(self.unknown.keys())
+            .chain(self.tls.unknown.keys())
+            .chain(ssh_unknown)
             .map(String::as_str)
             .find(|key| is_secret_option(key))
     }
@@ -200,16 +222,34 @@ pub struct ConnectionGroup {
     pub unknown: UnknownFields,
 }
 
-/// Whether an option name, ignoring case, `-` and `_`, is one that carries a secret.
+const SECRET_OPTIONS: [&str; 17] = [
+    "accesstoken",
+    "apikey",
+    "clientsecret",
+    "hexkey",
+    "key",
+    "keypassphrase",
+    "pass",
+    "passphrase",
+    "passwd",
+    "password",
+    "pwd",
+    "secret",
+    "sshpassphrase",
+    "sshpassword",
+    "sslpassword",
+    "textkey",
+    "token",
+];
+
+/// Whether an option name is, ignoring case, `-` and `_`, exactly one that carries a secret.
 pub fn is_secret_option(key: &str) -> bool {
     let normalised: String = key
         .chars()
         .filter(|c| !matches!(c, '-' | '_'))
         .map(|c| c.to_ascii_lowercase())
         .collect();
-    ["password", "passphrase", "passwd", "pwd", "secret"]
-        .iter()
-        .any(|marker| normalised.contains(marker))
+    SECRET_OPTIONS.contains(&normalised.as_str())
 }
 
 #[cfg(test)]
@@ -252,12 +292,8 @@ mod tests {
             r#"["local","development","staging","production"]"#
         );
         assert_eq!(
-            json(serde_json::to_string(&[
-                SafeMode::Off,
-                SafeMode::ConfirmWrites,
-                SafeMode::ReadOnly
-            ])),
-            r#"["off","confirm-writes","read-only"]"#
+            json(serde_json::to_string(&SafeMode::ALL)),
+            r#"["off","confirm-commits","confirm-writes","read-only"]"#
         );
         for mode in TlsMode::ALL {
             assert_eq!(json(serde_json::to_string(&mode)), format!("\"{}\"", mode.as_str()));
@@ -290,7 +326,7 @@ mod tests {
     }
 
     #[test]
-    fn secret_option_names_are_recognised() {
+    fn secret_option_names_are_matched_whole() {
         let cases = [
             ("password", true),
             ("Password", true),
@@ -299,6 +335,15 @@ mod tests {
             ("ssh_passphrase", true),
             ("PWD", true),
             ("client_secret", true),
+            ("key", true),
+            ("hexkey", true),
+            ("token", true),
+            ("allowCleartextPasswords", false),
+            ("passfile", false),
+            ("sslkey", false),
+            ("ssl-key", false),
+            ("keepalives", false),
+            ("get-server-public-key", false),
             ("sslmode", false),
             ("application_name", false),
             ("connect_timeout", false),
@@ -306,9 +351,47 @@ mod tests {
         for (key, secret) in cases {
             assert_eq!(is_secret_option(key), secret, "{key}");
         }
-        let mut config = ConnectionConfig::new("x", DriverKind::Postgres);
-        assert_eq!(config.secret_option(), None);
-        config.options.insert("Password".into(), "p".into());
-        assert_eq!(config.secret_option(), Some("Password"));
+    }
+
+    #[test]
+    fn secret_names_are_found_in_options_and_unknown_fields() {
+        let clean = ConnectionConfig::new("x", DriverKind::Postgres);
+        assert_eq!(clean.secret_field(), None);
+
+        let mut in_options = clean.clone();
+        in_options.options.insert("Password".into(), "p".into());
+        assert_eq!(in_options.secret_field(), Some("Password"));
+
+        let mut in_unknown = clean.clone();
+        in_unknown.unknown.insert("password".into(), "p".into());
+        assert_eq!(in_unknown.secret_field(), Some("password"));
+
+        let mut in_tls = clean.clone();
+        in_tls.tls.unknown.insert("key_passphrase".into(), "p".into());
+        assert_eq!(in_tls.secret_field(), Some("key_passphrase"));
+
+        let mut in_ssh = clean.clone();
+        in_ssh.ssh = Some(SshSettings::default());
+        in_ssh
+            .ssh
+            .as_mut()
+            .unwrap()
+            .unknown
+            .insert("passphrase".into(), "p".into());
+        assert_eq!(in_ssh.secret_field(), Some("passphrase"));
+    }
+
+    #[test]
+    fn production_defaults_to_confirming_writes() {
+        let cases = [
+            (Environment::Local, SafeMode::Off),
+            (Environment::Development, SafeMode::Off),
+            (Environment::Staging, SafeMode::Off),
+            (Environment::Production, SafeMode::ConfirmWrites),
+        ];
+        for (environment, expected) in cases {
+            assert_eq!(SafeMode::default_for(environment), expected);
+        }
+        assert!(SafeMode::ALL.is_sorted());
     }
 }

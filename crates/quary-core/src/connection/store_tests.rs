@@ -196,9 +196,9 @@ fn create_appends_and_rejects_duplicates_unknown_groups_and_secrets() {
     let error = store.create(leaky.clone()).unwrap_err();
     assert_eq!(
         error,
-        StoreError::SecretInOptions {
+        StoreError::SecretField {
             connection: leaky.id.clone(),
-            option: "Password".into()
+            field: "Password".into(),
         }
     );
     assert!(!error.to_string().contains("hunter2"));
@@ -223,7 +223,7 @@ fn a_demo_connection_can_never_be_saved() {
     let on_disk = r#"{"version": 1, "connections": [{"id": "22222222-2222-4222-8222-222222222222", "name": "n", "driver": "demo", "created_at": 1}]}"#;
     assert!(matches!(
         ConnectionStore::from_bytes(on_disk.as_bytes()),
-        Err(StoreError::Corrupt { .. })
+        Err(StoreError::Unrecognised { .. })
     ));
 }
 
@@ -249,7 +249,7 @@ fn update_replaces_in_place_and_validates() {
 
     let mut leaky = edited.clone();
     leaky.options.insert("sslpassword".into(), "hunter2".into());
-    assert!(matches!(store.update(leaky), Err(StoreError::SecretInOptions { .. })));
+    assert!(matches!(store.update(leaky), Err(StoreError::SecretField { .. })));
     assert_eq!(store.connection(&first), Some(&edited));
 }
 
@@ -554,7 +554,7 @@ fn a_version_1_file_migrates_to_version_2_on_load_and_is_saved_as_version_2() {
     let storage = MemoryStorage::holding(DUMMY_V1_FILE.as_bytes());
     assert!(matches!(
         ConnectionStore::from_bytes(DUMMY_V1_FILE.as_bytes()),
-        Err(StoreError::Corrupt { .. })
+        Err(StoreError::Unrecognised { .. })
     ));
 
     let store = ConnectionStore::load_with(&storage, &DUMMY_V2).unwrap();
@@ -598,16 +598,17 @@ fn migrations_run_in_order_from_the_file_version() {
 }
 
 #[test]
-fn a_failing_migration_reports_the_step_and_keeps_the_file() {
+fn a_failing_migration_reports_the_step_and_leaves_the_file() {
     let broken = r#"{"version": 1, "connections": [{"id": "x"}]}"#;
     let storage = MemoryStorage::holding(broken.as_bytes());
     let error = ConnectionStore::load_with(&storage, &DUMMY_V2).unwrap_err();
     assert_eq!(
         error.to_string(),
-        "the connections file is not valid: migrating from version 1 to 2 failed: connection 0 \
-         has no \"title\"; it was kept as aside-1"
+        "the connections file holds something this build does not understand: migrating from version 1 to 2 \
+         failed: connection 0 has no \"title\"; it was left untouched"
     );
-    assert_eq!(*storage.aside.borrow(), [broken.as_bytes().to_vec()]);
+    assert_eq!(storage.text(), broken);
+    assert!(storage.aside.borrow().is_empty());
 }
 
 #[test]
@@ -635,7 +636,7 @@ fn a_file_from_a_newer_build_is_refused_and_left_untouched() {
 }
 
 #[test]
-fn corrupt_documents_are_set_aside_with_a_reason_and_never_overwritten() {
+fn bytes_that_are_not_a_versioned_json_object_are_set_aside_and_never_overwritten() {
     let cases = [
         ("", "EOF while parsing a value at line 1 column 0"),
         (
@@ -644,6 +645,7 @@ fn corrupt_documents_are_set_aside_with_a_reason_and_never_overwritten() {
         ),
         ("not json", "expected ident at line 1 column 2"),
         ("[]", "the top level is not a JSON object"),
+        ("\"version 1\"", "the top level is not a JSON object"),
         ("{}", "there is no \"version\" field"),
         (
             "{\"version\": \"1\"}",
@@ -653,28 +655,8 @@ fn corrupt_documents_are_set_aside_with_a_reason_and_never_overwritten() {
         ("{\"version\": -3}", "\"version\" is -3, not a positive whole number"),
         ("{\"version\": 1.5}", "\"version\" is 1.5, not a positive whole number"),
         (
-            "{\"version\": 1, \"connections\": {}}",
-            "invalid type: map, expected a sequence",
-        ),
-        (
-            "{\"version\": 1, \"connections\": [{\"id\": \"nope\", \"name\": \"n\", \"driver\": \"sqlite\", \"created_at\": 1}]}",
-            "'nope' is not a UUID",
-        ),
-        (
-            "{\"version\": 1, \"connections\": [{\"id\": \"22222222-2222-4222-8222-222222222222\", \"name\": \"n\", \"driver\": \"oracle\", \"created_at\": 1}]}",
-            "unknown variant `oracle`, expected one of `postgres`, `mysql`, `mariadb`, `sqlite`",
-        ),
-        (
-            "{\"version\": 1, \"connections\": [{\"id\": \"22222222-2222-4222-8222-222222222222\", \"name\": \"n\", \"driver\": \"sqlite\", \"created_at\": 1}, {\"id\": \"22222222-2222-4222-8222-222222222222\", \"name\": \"m\", \"driver\": \"sqlite\", \"created_at\": 2}]}",
-            "connection id 22222222-2222-4222-8222-222222222222 appears twice",
-        ),
-        (
-            "{\"version\": 1, \"groups\": [{\"id\": \"11111111-1111-4111-8111-111111111111\", \"name\": \"a\"}, {\"id\": \"11111111-1111-4111-8111-111111111111\", \"name\": \"b\"}]}",
-            "group id 11111111-1111-4111-8111-111111111111 appears twice",
-        ),
-        (
-            "{\"version\": 1, \"connections\": [{\"id\": \"22222222-2222-4222-8222-222222222222\", \"name\": \"n\", \"driver\": \"sqlite\", \"group_id\": \"11111111-1111-4111-8111-111111111111\", \"created_at\": 1}]}",
-            "connection 22222222-2222-4222-8222-222222222222 refers to group 11111111-1111-4111-8111-111111111111, which does not exist",
+            "{\"version\": null}",
+            "\"version\" is null, not a positive whole number",
         ),
     ];
     for (contents, reason) in cases {
@@ -691,6 +673,180 @@ fn corrupt_documents_are_set_aside_with_a_reason_and_never_overwritten() {
         assert_eq!(*storage.writes.borrow(), 0, "{contents}");
         assert_eq!(ConnectionStore::load(&storage), Ok(ConnectionStore::new()));
     }
+}
+
+fn one_connection(fields: &str) -> String {
+    format!(
+        r#"{{"version": 1, "connections": [{{"id": "22222222-2222-4222-8222-222222222222", "name": "n", "created_at": 1, {fields}}}]}}"#
+    )
+}
+
+#[test]
+fn a_well_formed_file_this_build_does_not_understand_is_refused_and_left_in_place() {
+    let twice = r#"{"id": "22222222-2222-4222-8222-222222222222", "name": "n", "driver": "sqlite", "created_at": 1}"#;
+    let group = r#"{"id": "11111111-1111-4111-8111-111111111111", "name": "g"}"#;
+    let cases = [
+        (
+            one_connection(r#""driver": "duckdb""#),
+            "unknown variant `duckdb`, expected one of `postgres`, `mysql`, `mariadb`, `sqlite`",
+        ),
+        (
+            one_connection(r#""driver": "sqlite", "environment": "qa""#),
+            "unknown variant `qa`",
+        ),
+        (
+            one_connection(r#""driver": "sqlite", "safe_mode": "paranoid""#),
+            "unknown variant `paranoid`",
+        ),
+        (
+            one_connection(r#""driver": "postgres", "tls": {"mode": "pinned"}"#),
+            "unknown variant `pinned`",
+        ),
+        (
+            one_connection(r#""driver": "postgres", "port": 70000"#),
+            "invalid value: integer `70000`",
+        ),
+        (
+            r#"{"version": 1, "connections": [{"id": "nope", "name": "n", "driver": "sqlite", "created_at": 1}]}"#
+                .to_string(),
+            "'nope' is not a UUID",
+        ),
+        (
+            r#"{"version": 1, "connections": {}}"#.to_string(),
+            "invalid type: map, expected a sequence",
+        ),
+        (
+            format!(r#"{{"version": 1, "connections": [{twice}, {twice}]}}"#),
+            "connection id 22222222-2222-4222-8222-222222222222 appears twice",
+        ),
+        (
+            format!(r#"{{"version": 1, "groups": [{group}, {group}]}}"#),
+            "group id 11111111-1111-4111-8111-111111111111 appears twice",
+        ),
+    ];
+    for (contents, reason) in &cases {
+        let storage = MemoryStorage::holding(contents.as_bytes());
+        match ConnectionStore::load(&storage) {
+            Err(StoreError::Unrecognised { reason: found }) => {
+                assert!(found.starts_with(reason), "{contents}: {found}")
+            }
+            other => panic!("{contents}: {other:?}"),
+        }
+        assert_eq!(&storage.text(), contents);
+        assert!(storage.aside.borrow().is_empty(), "{contents}");
+        assert_eq!(*storage.writes.borrow(), 0, "{contents}");
+    }
+
+    let dir = TempDir::new("unrecognised");
+    let storage = FileStorage::new(dir.0.join("connections.json"));
+    std::fs::write(storage.path(), &cases[0].0).unwrap();
+    let error = ConnectionStore::load(&storage).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "the connections file holds something this build does not understand: unknown variant `duckdb`, expected \
+         one of `postgres`, `mysql`, `mariadb`, `sqlite`; it was left untouched"
+    );
+    assert_eq!(std::fs::read_to_string(storage.path()).unwrap(), cases[0].0);
+    assert_eq!(dir.names(), ["connections.json"]);
+}
+
+#[test]
+fn every_safe_mode_level_loads() {
+    for (word, level) in [
+        ("off", SafeMode::Off),
+        ("confirm-commits", SafeMode::ConfirmCommits),
+        ("confirm-writes", SafeMode::ConfirmWrites),
+        ("read-only", SafeMode::ReadOnly),
+    ] {
+        let contents = one_connection(&format!(r#""driver": "sqlite", "safe_mode": "{word}""#));
+        let store = ConnectionStore::from_bytes(contents.as_bytes()).unwrap();
+        assert_eq!(store.connections()[0].safe_mode, level);
+        assert!(
+            String::from_utf8(store.to_bytes().unwrap())
+                .unwrap()
+                .contains(&format!("\"safe_mode\": \"{word}\""))
+        );
+    }
+}
+
+#[test]
+fn a_connection_in_a_missing_group_loads_as_ungrouped() {
+    let contents = r#"{"version": 1,
+            "groups": [{"id": "11111111-1111-4111-8111-111111111111", "name": "Work"}],
+            "connections": [
+              {"id": "22222222-2222-4222-8222-222222222222", "name": "stray", "driver": "sqlite", "created_at": 1,
+                "group_id": "99999999-9999-4999-8999-999999999999", "extra": true},
+              {"id": "33333333-3333-4333-8333-333333333333", "name": "kept", "driver": "sqlite", "created_at": 2,
+                "group_id": "11111111-1111-4111-8111-111111111111"}
+            ]}"#;
+    let storage = MemoryStorage::holding(contents.as_bytes());
+
+    let store = ConnectionStore::load(&storage).unwrap();
+
+    let work = store.groups()[0].id.clone();
+    assert_eq!(names(&store, None), ["stray"]);
+    assert_eq!(names(&store, Some(&work)), ["kept"]);
+    assert_eq!(store.connections()[0].unknown["extra"], json!(true));
+    assert_eq!(storage.text(), contents);
+    assert!(storage.aside.borrow().is_empty());
+}
+
+#[test]
+fn duplicating_many_times_never_repeats_an_id() {
+    let mut store = ConnectionStore::new();
+    let id = add(&mut store, "seed", None);
+    for _ in 0..500 {
+        store.duplicate(&id, Timestamp::from_unix_millis(1)).unwrap();
+    }
+    let mut ids: Vec<_> = store.connections().iter().map(|config| config.id.clone()).collect();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), 501);
+}
+
+#[test]
+fn secret_names_are_refused_in_unknown_fields_and_sqlite_options() {
+    let mut store = ConnectionStore::new();
+    let id = add(&mut store, "real", None);
+    let base = store.connection(&id).unwrap().clone();
+
+    let mut unknown = base.clone();
+    unknown.unknown.insert("password".into(), json!("hunter2"));
+    let mut tls = base.clone();
+    tls.tls.unknown.insert("key_passphrase".into(), json!("hunter2"));
+    let mut ssh = base.clone();
+    ssh.ssh = Some(SshSettings::default());
+    ssh.ssh
+        .as_mut()
+        .unwrap()
+        .unknown
+        .insert("passphrase".into(), json!("hunter2"));
+    let mut cipher = ConnectionConfig::new("cipher", DriverKind::Sqlite);
+    cipher.database = Some("app.db".into());
+    cipher.options.insert("key".into(), "hunter2".into());
+
+    for (config, field) in [(unknown, "password"), (tls, "key_passphrase"), (ssh, "passphrase")] {
+        let error = store.update(config).unwrap_err();
+        assert_eq!(
+            error,
+            StoreError::SecretField {
+                connection: id.clone(),
+                field: field.into()
+            }
+        );
+        assert!(!error.to_string().contains("hunter2"));
+    }
+    assert!(matches!(store.create(cipher), Err(StoreError::SecretField { .. })));
+    assert_eq!(store.connections(), [base]);
+    assert!(
+        !String::from_utf8(store.to_bytes().unwrap())
+            .unwrap()
+            .contains("hunter2")
+    );
+
+    let mut harmless = store.connection(&id).unwrap().clone();
+    harmless.options.insert("allowCleartextPasswords".into(), "true".into());
+    assert_eq!(store.update(harmless), Ok(()));
 }
 
 #[test]
@@ -758,7 +914,7 @@ fn a_password_given_to_the_parser_never_reaches_the_serialised_store() {
     for url in &urls {
         let parsed = parse_connection_url(url).unwrap();
         assert_eq!(parsed.password.as_ref().map(|p| p.expose()), Some(secret));
-        assert_eq!(parsed.config.secret_option(), None);
+        assert_eq!(parsed.config.secret_field(), None);
         let id = parsed.config.id.clone();
         store.create(parsed.config).unwrap();
         store.duplicate(&id, Timestamp::now()).unwrap();

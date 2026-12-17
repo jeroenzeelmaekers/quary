@@ -61,6 +61,8 @@ pub enum Status {
     Empty,
     Loading,
     Done(Duration),
+    /// The row cap stopped reading the result set: the grid holds only its first rows.
+    Capped(Duration),
     /// A statement that returns no rows: how many it changed.
     Changed(u64, Duration),
     Cancelled,
@@ -71,6 +73,7 @@ impl From<Finish> for Status {
     fn from(finish: Finish) -> Status {
         match finish {
             Finish::Done(took) => Status::Done(took),
+            Finish::Capped(took) => Status::Capped(took),
             Finish::Changed(rows, took) => Status::Changed(rows, took),
             Finish::Cancelled => Status::Cancelled,
         }
@@ -263,6 +266,7 @@ mod tests {
         assert_eq!(Status::from(Finish::Done(took)), Status::Done(took));
         assert_eq!(Status::from(Finish::Changed(7, took)), Status::Changed(7, took));
         assert_eq!(Status::from(Finish::Cancelled), Status::Cancelled);
+        assert_eq!(Status::from(Finish::Capped(took)), Status::Capped(took));
     }
 
     #[test]

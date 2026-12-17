@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 use quary_core::grid::{self, Status};
-use rune::{Align, El, Tx, col, row, text};
+use rune::{Align, Color, El, KeyEvent, LineFill, Tx, col, row, text};
 use rune_kit::{Cell, CodeEditor, Table, TableColumn, TableState};
 
 use crate::commands;
@@ -11,6 +11,7 @@ use crate::state::AppState;
 use crate::ui::{Theme, rule};
 use crate::workspace::{Conn, TabAt, Workspace};
 
+use super::commands::is_query_command;
 use super::{QueryTab, sort_dir};
 
 const ROW_NUMBER: &str = "#";
@@ -71,6 +72,7 @@ fn results(s: &AppState, w: &Workspace, q: &QueryTab, at: TabAt, t: &Theme) -> E
             .padding(t.space.xxl)
             .child(body);
     }
+    let null = t.types.null;
     let digits = q.grid.len().max(1).ilog10() as f32 + 1.0;
     let mut table = Table::new(
         move |s: &AppState| table(s, at),
@@ -118,7 +120,7 @@ fn results(s: &AppState, w: &Workspace, q: &QueryTab, at: TabAt, t: &Theme) -> E
                 return Cell::text("");
             };
             match q.grid.value(i, c) {
-                None => Cell::text("NULL").muted(),
+                None => Cell::text("NULL").color(null),
                 Some(v) if q.grid.columns[c].is_numeric() => Cell::text(v).mono(),
                 Some(v) => Cell::text(grid::display(v)),
             }
@@ -131,6 +133,45 @@ fn results(s: &AppState, w: &Workspace, q: &QueryTab, at: TabAt, t: &Theme) -> E
         .build(s, &t.kit)
         .grow(1.0)
         .min_h(0.0)
+}
+
+/// Says that the grid holds only the first rows of a result set the row cap cut short.
+fn capped(q: &QueryTab, t: &Theme) -> El {
+    let rows = grid::thousands(q.grid.len() as u64);
+    let info = t.kit.c.info;
+    row()
+        .key("capped")
+        .w_full()
+        .px(t.space.lg)
+        .py(t.space.xs)
+        .fill(info.bg)
+        .child(
+            text(format!(
+                "Showing the first {rows} rows: the row cap stopped reading the rest of the result."
+            ))
+            .font(t.ty.secondary)
+            .color(info.fg)
+            .truncate(),
+        )
+}
+
+/// The running statement's mark in the editor: the accent, faint behind the text and solid at
+/// the edge.
+fn running_mark(q: &QueryTab, t: &Theme) -> Option<LineFill> {
+    let ran = q.running_range()?;
+    Some(
+        LineFill::new(ran.start, ran.end)
+            .bg(Color { a: 0.12, ..t.accent })
+            .left_bar(2.0, t.accent),
+    )
+}
+
+/// The query commands' keys, taken before the editor reads them as typing.
+fn editor_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    match s.keymap.command_for(|chord| chord.matches_tx(ev, tx)) {
+        Some(id) if is_query_command(id) => commands::press(s, id, tx),
+        _ => false,
+    }
 }
 
 fn status_bar(w: &Workspace, q: &QueryTab, t: &Theme) -> El {
@@ -169,25 +210,27 @@ fn status_bar(w: &Workspace, q: &QueryTab, t: &Theme) -> El {
 
 /// The pane of the query tab `q`, which `at` finds again from a handler.
 pub fn view(s: &AppState, w: &Workspace, q: &QueryTab, at: TabAt, t: &Theme) -> El {
-    let editor = CodeEditor::new(&q.sql)
+    let mut editor = CodeEditor::new(&q.sql)
         .language("sql")
+        .label("SQL")
         .placeholder("SELECT …")
         .on_edit_opt(move |s: &mut AppState| s.query_mut(at).map(|q| &mut q.sql))
-        .on_submit(|s: &mut AppState, tx: &mut Tx| {
-            commands::press(s, super::RUN, tx);
-        })
-        .build(&t.kit)
-        .key("sql")
-        .w_full()
-        .h(t.size.editor);
-    col()
+        .on_key(editor_key);
+    if let Some(mark) = running_mark(q, t) {
+        editor = editor.line_fill(mark);
+    }
+    let editor = editor.build(&t.kit).key("sql").w_full().h(t.size.editor);
+    let mut pane = col()
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .child_exit_motion(rune::Anim::INSTANT)
         .child(editor)
-        .child(rule(t))
-        .child(results(s, w, q, at, t))
+        .child(rule(t));
+    if q.is_capped() {
+        pane = pane.child(capped(q, t)).child(rule(t));
+    }
+    pane.child(results(s, w, q, at, t))
         .child(rule(t))
         .child(status_bar(w, q, t))
 }

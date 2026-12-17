@@ -7,6 +7,7 @@
 
 mod rows;
 mod rules;
+mod run;
 mod scan;
 mod splitter;
 mod word;
@@ -15,6 +16,8 @@ mod word;
 mod tests;
 
 use std::ops::Range;
+
+pub use run::{RunScope, run_range};
 
 /// The lexical family a script is written in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -40,6 +43,9 @@ pub struct Statement {
     pub keyword: Range<usize>,
     /// Whether running the statement produces a result set, judged from its text alone.
     pub returns_rows: bool,
+    /// Whether the statement inserts, updates, deletes or merges rows, judged from its text
+    /// alone: by its verb, or by a data-modifying query in its `WITH` clause.
+    pub modifies_data: bool,
     /// The script ended inside a string, quoted identifier, block comment, dollar quote or routine
     /// body that this statement opened.
     pub unterminated: bool,

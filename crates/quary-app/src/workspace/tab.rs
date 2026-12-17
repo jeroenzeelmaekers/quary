@@ -1,6 +1,5 @@
 //! One tab of a workspace: what every kind of tab has, around the state of its own kind.
 
-use quary_core::grid::Status;
 use rune::Icon;
 use rune_kit::glyphs;
 
@@ -68,7 +67,7 @@ impl Tab {
     /// Has a run in flight.
     pub fn is_running(&self) -> bool {
         match &self.kind {
-            TabKind::Query(query) => query.grid.status == Status::Loading,
+            TabKind::Query(query) => query.is_running(),
         }
     }
 
@@ -91,6 +90,7 @@ impl Tab {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use quary_core::split::{Flavor, RunScope};
     use rune::TextEdit;
 
     #[test]
@@ -113,7 +113,7 @@ mod tests {
         assert!(tab.asks_before_closing());
         if let Some(q) = tab.as_query_mut() {
             q.mark_saved();
-            q.grid.begin(Vec::new());
+            q.start(TabId(0), RunScope::All, Flavor::Postgres);
         }
         assert!(!tab.is_dirty() && tab.is_running());
         assert!(tab.asks_before_closing());

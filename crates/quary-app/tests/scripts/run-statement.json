@@ -1,0 +1,7 @@
+[
+  {"t": 0.10, "type": "key", "name": "t", "cmd": true},
+  {"t": 0.40, "focus_key": "sql"},
+  {"t": 0.50, "type": "type", "text": "SELECT 1;\nSELECT * FROM \"public\".\"products\";\nSELECT 3;", "every": 0.005},
+  {"t": 1.40, "type": "key", "name": "Up"},
+  {"t": 1.60, "type": "key", "name": "Enter", "cmd": true}
+]

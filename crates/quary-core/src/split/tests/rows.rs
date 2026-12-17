@@ -200,3 +200,31 @@ fn rows_are_judged_per_statement_of_a_script() {
         .collect();
     assert_eq!(verdicts, [false, true, true, false]);
 }
+
+#[test]
+fn data_modifying_verbs_and_with_queries_are_marked_as_changing_data() {
+    let cases: &Verdicts = &[
+        ("select 1", false),
+        ("with t as (select 1) select * from t", false),
+        ("with t as (select replace(a, 'b', 'c') from u) select * from t", false),
+        ("explain select 1", false),
+        ("insert into t values (1)", true),
+        ("insert into t values (1) returning id", true),
+        ("update t set a = 1", true),
+        ("delete from t", true),
+        ("with moved as (delete from t returning *) select * from moved", true),
+        (
+            "with added as (insert into t values (1) returning *) select * from added",
+            true,
+        ),
+        ("with t as (select 1) update u set a = 1", true),
+        ("with t as (select * from u for update) select * from t", true),
+    ];
+    for flavor in FLAVORS {
+        for (sql, expected) in cases {
+            assert_eq!(only(sql, flavor).modifies_data, *expected, "{flavor:?}: {sql:?}");
+        }
+    }
+    assert!(only("replace into t values (1)", Flavor::MySql).modifies_data);
+    assert!(!only("replace into t values (1)", Flavor::Postgres).modifies_data);
+}

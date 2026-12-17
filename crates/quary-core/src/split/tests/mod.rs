@@ -5,6 +5,7 @@ mod mysql;
 mod postgres;
 mod property;
 mod rows;
+mod run;
 mod speed;
 mod sqlite;
 

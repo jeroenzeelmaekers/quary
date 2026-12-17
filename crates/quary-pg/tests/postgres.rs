@@ -117,6 +117,8 @@ fn a_query_streams_in_batches_and_reports_each_column_type() {
     let options = RunOptions {
         first_batch: 10,
         batch: 100,
+        row_cap: None,
+        read_only: false,
     };
     let outcome = run_with(
         &mut *session,
@@ -200,6 +202,116 @@ fn statements_without_rows_report_what_they_changed() {
 
 #[test]
 #[ignore = "needs a Postgres server"]
+fn a_with_query_that_changes_data_runs_without_a_cursor() {
+    let Some(mut session) = session() else { return };
+    run(&mut *session, "CREATE TEMP TABLE quary_it_cte (id int)");
+    let added = run(
+        &mut *session,
+        "WITH added AS (INSERT INTO quary_it_cte VALUES (1), (2) RETURNING id) SELECT id FROM added",
+    );
+    assert_eq!(added.rows.len(), 2);
+    assert!(matches!(added.finishes[..], [Finish::Done(_)]));
+    assert_eq!(
+        single(&mut *session, "SELECT count(*) FROM quary_it_cte").as_deref(),
+        Some("2")
+    );
+}
+
+/// Runs `test` against a table and a sequence of its own, permanent because Postgres lets a
+/// read-only transaction lock and draw from temporary ones, and drops them after.
+fn with_permanent_objects(session: &mut dyn Session, name: &str, test: impl FnOnce(&mut dyn Session, &str, &str)) {
+    let (table, sequence) = (format!("quary_it_{name}_t"), format!("quary_it_{name}_s"));
+    run(
+        session,
+        &format!("DROP TABLE IF EXISTS {table}; DROP SEQUENCE IF EXISTS {sequence}"),
+    );
+    run(
+        session,
+        &format!("CREATE TABLE {table} (id int); CREATE SEQUENCE {sequence}"),
+    );
+    run(session, &format!("INSERT INTO {table} VALUES (1), (2), (3)"));
+    test(session, &table, &sequence);
+    run(session, &format!("DROP TABLE {table}; DROP SEQUENCE {sequence}"));
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_query_that_locks_rows_runs_and_commits() {
+    let Some(mut session) = session() else { return };
+    with_permanent_objects(&mut *session, "lock", |session, table, _| {
+        for sql in [
+            format!("SELECT id FROM {table} ORDER BY id FOR UPDATE"),
+            format!("SELECT id FROM {table} FOR SHARE"),
+        ] {
+            let locked = run(session, &sql);
+            assert_eq!(locked.rows.len(), 3, "{sql}");
+            assert!(matches!(locked.finishes[..], [Finish::Done(_)]), "{sql}");
+        }
+    });
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_query_calling_nextval_advances_the_sequence_for_good() {
+    let Some(mut session) = session() else { return };
+    with_permanent_objects(&mut *session, "nextval", |session, _, sequence| {
+        let drawn = run(
+            session,
+            &format!("SELECT nextval('{sequence}') FROM generate_series(1, 3)"),
+        );
+        assert_eq!(drawn.rows.len(), 3);
+        assert!(matches!(drawn.finishes[..], [Finish::Done(_)]));
+        assert_eq!(
+            single(session, &format!("SELECT nextval('{sequence}')")).as_deref(),
+            Some("4")
+        );
+    });
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_repeated_run_is_read_only_and_cannot_change_data() {
+    let Some(mut session) = session() else { return };
+    with_permanent_objects(&mut *session, "repeat", |session, _, sequence| {
+        let options = RunOptions {
+            read_only: true,
+            ..RunOptions::default()
+        };
+        let refused = run_with(session, &format!("SELECT nextval('{sequence}')"), &options);
+        assert!(refused.is_err_and(|err| err.message.contains("read-only")));
+        assert_eq!(
+            single(session, &format!("SELECT nextval('{sequence}')")).as_deref(),
+            Some("1")
+        );
+    });
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn the_row_cap_stops_reading_a_result_set_and_says_so() {
+    let Some(mut session) = session() else { return };
+    let options = RunOptions {
+        first_batch: 10,
+        batch: 100,
+        row_cap: Some(250),
+        read_only: false,
+    };
+    for sql in [
+        "SELECT generate_series(1, 1000)",
+        "SELECT 1; SELECT generate_series(1, 1000)",
+    ] {
+        let capped = run_with(&mut *session, sql, &options).expect("the query runs");
+        assert_eq!(capped.rows.len(), 250, "{sql}");
+        assert!(matches!(capped.finishes[..], [Finish::Capped(_)]), "{sql}");
+    }
+    let exact = run_with(&mut *session, "SELECT generate_series(1, 250)", &options).expect("the query runs");
+    assert_eq!(exact.rows.len(), 250);
+    assert!(matches!(exact.finishes[..], [Finish::Done(_)]));
+    assert_eq!(run(&mut *session, "SELECT generate_series(1, 30)").rows.len(), 30);
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
 fn a_failure_carries_the_servers_message_code_and_position() {
     let Some(mut session) = session() else { return };
     let missing = run_with(
@@ -253,6 +365,8 @@ fn cancelling_stops_a_streaming_query_at_the_next_fetch() {
     let options = RunOptions {
         first_batch: 10,
         batch: 10,
+        row_cap: None,
+        read_only: false,
     };
     let mut rows = 0;
     let mut finishes = Vec::new();

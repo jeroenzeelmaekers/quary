@@ -212,6 +212,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
+    use quary_core::split::{Flavor, RunScope};
     use rune::TextEdit;
 
     use super::*;
@@ -341,7 +342,7 @@ mod tests {
         w.open_table(products);
         assert_eq!(w.sessions.tab_count(), 1);
         if let Some(q) = w.active_query_mut() {
-            q.grid.begin(Vec::new());
+            q.start(id, RunScope::All, Flavor::Postgres);
         }
         assert_eq!(w.close_active(), Closing::Asked);
         assert_eq!(w.sessions.tab_count(), 1);

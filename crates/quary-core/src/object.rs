@@ -19,7 +19,21 @@ impl ObjectRef {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ObjectKind {
     Table,
+    /// A table whose rows live in its partitions.
+    PartitionedTable,
+    /// A table whose rows live on another server.
+    ForeignTable,
     View,
+    MaterializedView,
+    Function,
+    Procedure,
+    Sequence,
+    Enum,
+    /// A standalone composite type.
+    Composite,
+    /// A type that adds constraints to another.
+    Domain,
+    Extension,
 }
 
 #[derive(Clone, Debug, PartialEq)]

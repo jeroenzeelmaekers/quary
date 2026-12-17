@@ -179,4 +179,26 @@ INSERT INTO big_table (id, label, amount, created_at)
 SELECT n, 'row ' || n, (n % 1000) / 10.0, timestamptz '2026-01-01 00:00:00+00' + n * interval '1 second'
 FROM generate_series(1, 100000) AS n;
 
+CREATE TABLE regions (
+    id integer NOT NULL,
+    zone text NOT NULL,
+    PRIMARY KEY (id, zone)
+) PARTITION BY LIST (zone);
+
+CREATE TABLE regions_north PARTITION OF regions FOR VALUES IN ('north');
+CREATE TABLE regions_south PARTITION OF regions FOR VALUES IN ('south');
+
+CREATE TABLE region_visits (
+    visited_on date NOT NULL,
+    region_id integer NOT NULL,
+    zone text NOT NULL,
+    FOREIGN KEY (region_id, zone) REFERENCES regions (id, zone)
+) PARTITION BY RANGE (visited_on);
+
+CREATE TABLE region_visits_2026 PARTITION OF region_visits
+    FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');
+
+INSERT INTO regions VALUES (1, 'north'), (2, 'south');
+INSERT INTO region_visits VALUES ('2026-03-01', 1, 'north'), ('2026-04-01', 2, 'south');
+
 ANALYZE;

@@ -12,9 +12,11 @@ use quary_core::driver::{Cancel, ConnectionTarget, Event, Finish, RunOptions, Se
 use quary_core::error::DbError;
 use quary_core::grid::{Column, Row};
 use quary_core::object::{DbObject, ObjectKind, ObjectRef};
+use quary_core::schema::{SchemaInfo, SchemaObject, TableStructure};
 use quary_core::sql::returns_rows;
 use quary_core::type_class::TypeClass;
 
+use crate::introspect;
 use crate::types::type_class;
 use crate::{target, tls};
 
@@ -207,6 +209,22 @@ impl Session for PgSession {
             .collect())
     }
 
+    fn schemas(&mut self) -> Result<Vec<SchemaInfo>, DbError> {
+        introspect::schemas(self.client()?)
+    }
+
+    fn schema_objects(&mut self, schema: Option<&str>) -> Result<Vec<SchemaObject>, DbError> {
+        introspect::schema_objects(self.client()?, schema.unwrap_or("public"))
+    }
+
+    fn table_structure(&mut self, table: &ObjectRef) -> Result<TableStructure, DbError> {
+        introspect::table_structure(self.client()?, table)
+    }
+
+    fn definition(&mut self, object: &SchemaObject) -> Result<String, DbError> {
+        introspect::definition(self.client()?, object)
+    }
+
     /// The canceller sends the server a cancel request, which stops the statement it is running,
     /// and stops a streaming query before its next fetch.
     fn run(&mut self, sql: &str, options: &RunOptions, sink: &mut dyn FnMut(Event)) -> Result<(), DbError> {
@@ -298,7 +316,7 @@ impl Cancel for PgCancel {
     }
 }
 
-fn describe(err: postgres::Error) -> DbError {
+pub(crate) fn describe(err: postgres::Error) -> DbError {
     let Some(db) = err.as_db_error() else {
         return DbError {
             sqlstate: err.code().map(|c| c.code().to_owned()),

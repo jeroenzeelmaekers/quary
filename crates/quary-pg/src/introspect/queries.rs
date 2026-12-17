@@ -59,6 +59,14 @@ LEFT JOIN pg_description d
   ON d.objoid = c.oid AND d.classoid = 'pg_class'::regclass AND d.objsubid = 0
 WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind IN ('r', 'p', 'f', 'v', 'm')";
 
+pub const FOREIGN_PARTS: &str = "\
+WITH RECURSIVE part(oid) AS (
+  SELECT inhrelid FROM pg_inherits WHERE inhparent = $1
+  UNION
+  SELECT i.inhrelid FROM pg_inherits i JOIN part ON i.inhparent = part.oid
+)
+SELECT EXISTS (SELECT 1 FROM part JOIN pg_class c ON c.oid = part.oid WHERE c.relkind = 'f')";
+
 pub const COLUMNS: &str = "\
 SELECT a.attname::text, format_type(a.atttypid, a.atttypmod), a.attnotnull,
   pg_get_expr(ad.adbin, ad.adrelid, true), a.attidentity::text, a.attgenerated::text,
@@ -66,6 +74,26 @@ SELECT a.attname::text, format_type(a.atttypid, a.atttypmod), a.attnotnull,
   ARRAY(
     SELECT e.enumlabel::text FROM pg_enum e
     WHERE e.enumtypid = b.oid ORDER BY e.enumsortorder
+  ),
+  (
+    SELECT EXISTS (
+      SELECT 1 FROM pg_opclass o JOIN pg_am m ON m.oid = o.opcmethod
+      WHERE m.amname = 'btree' AND o.opcdefault AND (
+        o.opcintype = e.oid
+        OR o.opcintype = CASE e.typtype
+          WHEN 'e' THEN 'anyenum'::regtype::oid
+          WHEN 'r' THEN 'anyrange'::regtype::oid
+          WHEN 'm' THEN 'anymultirange'::regtype::oid
+        END
+        OR EXISTS (
+          SELECT 1 FROM pg_cast c
+          WHERE c.castsource = e.oid AND c.casttarget = o.opcintype
+            AND c.castmethod = 'b' AND c.castcontext = 'i'
+        )
+      )
+    )
+    FROM pg_type e
+    WHERE e.oid = CASE WHEN b.typcategory = 'A' AND b.typelem <> 0 THEN b.typelem ELSE b.oid END
   )
 FROM pg_attribute a
 JOIN pg_type t ON t.oid = a.atttypid

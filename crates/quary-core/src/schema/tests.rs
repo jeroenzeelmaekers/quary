@@ -7,6 +7,7 @@ fn column(name: &str, nullable: bool) -> ColumnInfo {
         name: name.to_owned(),
         type_name: "integer".to_owned(),
         type_class: TypeClass::Number,
+        orderable: true,
         nullable,
         default: None,
         identity: None,

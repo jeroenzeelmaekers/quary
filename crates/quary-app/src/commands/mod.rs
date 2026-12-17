@@ -7,7 +7,7 @@ mod menu;
 use rune::{KeyEvent, Tx};
 
 use crate::state::AppState;
-use crate::{connection_form, query_tab, sidebar, welcome, windows, workspace};
+use crate::{connection_form, query_tab, sidebar, table_tab, welcome, windows, workspace};
 
 pub use keymap::Keymap;
 pub use menu::MenuSync;
@@ -35,6 +35,7 @@ const REGISTRY: &[&[Command]] = &[
     connection_form::COMMANDS,
     sidebar::COMMANDS,
     query_tab::COMMANDS,
+    table_tab::COMMANDS,
 ];
 
 pub fn all() -> impl Iterator<Item = &'static Command> {
@@ -81,7 +82,13 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Some(false) => true,
         None => false,
     };
-    match s.keymap.command_for(|chord| chord.matches_tx(ev, tx)) {
+    let bound: Vec<&'static str> = s.keymap.commands_for(|chord| chord.matches_tx(ev, tx)).collect();
+    let chosen = bound
+        .iter()
+        .copied()
+        .find(|id| is_enabled(s, id))
+        .or(bound.first().copied());
+    match chosen {
         Some(id) if menu_open && acts_on_editor(id) => true,
         Some(id) => press(s, id, tx),
         None => false,

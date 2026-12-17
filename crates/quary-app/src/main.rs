@@ -8,6 +8,7 @@ mod session;
 mod sidebar;
 mod source;
 mod state;
+mod table_tab;
 mod ui;
 mod view;
 mod welcome;
@@ -74,13 +75,45 @@ fn demo(s: &mut AppState) {
     open_in_main(s, Source::demo());
     let Some(w) = main_workspace(s) else { return };
     w.connect();
-    let lines = w
-        .tables
-        .iter()
-        .position(|t| t.object.name == "order_lines")
-        .unwrap_or(0);
-    w.open_table(lines);
+    let lines = w.tables.iter().find(|t| t.object.name == "order_lines").cloned();
+    if let Some(lines) = lines {
+        w.open_object_in_new_tab(lines.kind, &lines.object);
+    }
     freeze_run_time(w);
+}
+
+/// A table without a primary key, on its second page.
+fn table(s: &mut AppState) {
+    demo(s);
+    if let Some(w) = main_workspace(s) {
+        table_tab::scenes::paged(w);
+        freeze_run_time(w);
+    }
+}
+
+/// The next page of the order lines loading, the page before faded under it.
+fn table_loading(s: &mut AppState) {
+    demo(s);
+    if let Some(w) = main_workspace(s) {
+        table_tab::scenes::loading(w);
+    }
+}
+
+/// The next page of the order lines failed on the server.
+fn table_failed(s: &mut AppState) {
+    demo(s);
+    if let Some(w) = main_workspace(s) {
+        table_tab::scenes::failed(w, "canceling statement due to statement timeout");
+    }
+}
+
+/// A table that holds no rows.
+fn table_empty(s: &mut AppState) {
+    demo(s);
+    if let Some(w) = main_workspace(s) {
+        table_tab::scenes::empty(w);
+        freeze_run_time(w);
+    }
 }
 
 /// The sidebar with both demo schemas open.
@@ -213,6 +246,11 @@ fn capped(s: &mut AppState) {
 }
 
 fn freeze_run_time(w: &mut Workspace) {
+    if let Some(table) = w.active_table_mut()
+        && table.took.is_some()
+    {
+        table.took = Some(SCENE_RUN_TIME);
+    }
     let Some(q) = w.active_query_mut() else { return };
     if let Some(grid) = q.grid_mut()
         && let Status::Done(took) | Status::Capped(took) = &mut grid.status
@@ -249,8 +287,8 @@ fn unreachable(s: &mut AppState) {
 fn failed(s: &mut AppState) {
     demo(s);
     let Some(w) = main_workspace(s) else { return };
-    let Some(id) = w.active_tab else { return };
     let error = DbError::new("relation \"order_line\" does not exist");
+    let id = w.open_query_tab();
     let Some(q) = w.active_query_mut() else { return };
     q.sql = TextEdit::new("SELECT * FROM order_line");
     q.mark_saved();
@@ -269,6 +307,10 @@ fn main() {
         on_key: Some(commands::on_key),
         scenes: &[
             ("demo", demo),
+            ("table", table),
+            ("table-loading", table_loading),
+            ("table-failed", table_failed),
+            ("table-empty", table_empty),
             ("tabs", tabs),
             ("tab-overflow", tab_overflow),
             ("close-tab", close_tab),

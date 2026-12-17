@@ -1,0 +1,133 @@
+//! How the workspace opens a table or view in a table tab, and hands the jobs a table tab asks
+//! for to that tab's own session.
+
+use quary_core::object::{ObjectKind, ObjectRef};
+use quary_core::prefs::Settings;
+
+use crate::session::TabJob;
+use crate::table_tab::TableTab;
+
+use super::{Tab, TabId, TabKind, Workspace};
+
+impl Workspace {
+    pub fn active_table(&self) -> Option<&TableTab> {
+        self.active()?.as_table()
+    }
+
+    pub fn active_table_mut(&mut self) -> Option<&mut TableTab> {
+        self.active_mut()?.as_table_mut()
+    }
+
+    /// Shows the rows of `object` in the preview tab: a table tab already showing it is chosen,
+    /// else the preview tab or an untouched, empty query tab shows it in place, else a new tab.
+    pub fn open_object(&mut self, kind: ObjectKind, object: &ObjectRef) {
+        self.sidebar.select_object(kind, object);
+        if let Some(id) = self.tab_showing(object) {
+            self.active_tab = Some(id);
+            return;
+        }
+        let place = self
+            .preview_tab()
+            .or_else(|| self.active_tab.filter(|&id| self.is_blank(id)));
+        self.show_table(kind, object, true, place);
+    }
+
+    /// Shows the rows of `object` in a new tab that no other open replaces.
+    pub fn open_object_in_new_tab(&mut self, kind: ObjectKind, object: &ObjectRef) {
+        self.sidebar.select_object(kind, object);
+        let place = self.active_tab.filter(|&id| self.is_blank(id));
+        self.show_table(kind, object, false, place);
+    }
+
+    /// Makes the preview tab `id` one that the next table opened leaves alone.
+    pub fn keep_tab(&mut self, id: TabId) {
+        if let Some(table) = self.tab_mut(id).and_then(Tab::as_table_mut) {
+            table.preview = false;
+        }
+    }
+
+    /// Shows `object` in a new table tab at `place`, or after the others. A blank query tab
+    /// lends the table its id; a preview tab's id goes with it, so nothing it still sends reaches
+    /// the table.
+    fn show_table(&mut self, kind: ObjectKind, object: &ObjectRef, preview: bool, place: Option<TabId>) {
+        let id = match place {
+            Some(blank) if self.is_blank(blank) => blank,
+            _ => self.next_id(),
+        };
+        let mut table = TableTab::new(
+            kind,
+            object.clone(),
+            self.source.driver.dialect(),
+            u64::from(Settings::TABLE_PAGE_SIZE),
+        );
+        table.preview = preview;
+        let tab = Tab {
+            id,
+            title: object.name.clone(),
+            kind: TabKind::Table(Box::new(table)),
+        };
+        match place.and_then(|old| self.index_of(old).map(|index| (old, index))) {
+            Some((old, index)) => {
+                self.sessions.close_tab(old);
+                self.tabs[index] = tab;
+            }
+            None => self.tabs.push(tab),
+        }
+        self.active_tab = Some(id);
+        self.table_do(id, TableTab::open);
+    }
+
+    fn tab_showing(&self, object: &ObjectRef) -> Option<TabId> {
+        self.tabs
+            .iter()
+            .find(|tab| tab.as_table().is_some_and(|t| t.object == *object))
+            .map(|tab| tab.id)
+    }
+
+    fn preview_tab(&self) -> Option<TabId> {
+        self.tabs
+            .iter()
+            .find(|tab| tab.as_table().is_some_and(|t| t.preview))
+            .map(|tab| tab.id)
+    }
+
+    /// Asks the table tab `id` to do something and sends what that needs to its session.
+    pub fn table_do(&mut self, id: TabId, act: impl FnOnce(&mut TableTab, TabId) -> Vec<TabJob>) {
+        let Some(table) = self.tab_mut(id).and_then(Tab::as_table_mut) else {
+            return;
+        };
+        let jobs = act(table, id);
+        self.submit(id, jobs);
+        self.drain();
+    }
+
+    /// [`Workspace::table_do`] on the active tab.
+    pub fn active_table_do(&mut self, act: impl FnOnce(&mut TableTab, TabId) -> Vec<TabJob>) {
+        if let Some(id) = self.active_tab {
+            self.table_do(id, act);
+        }
+    }
+
+    /// Hands `jobs` to the session of the tab `id`, in order.
+    pub(super) fn submit(&mut self, id: TabId, jobs: Vec<TabJob>) {
+        for job in jobs {
+            if let Err(err) = self.sessions.submit(job)
+                && let Some(table) = self.tab_mut(id).and_then(Tab::as_table_mut)
+            {
+                table.worker_failed(err);
+                return;
+            }
+        }
+    }
+
+    /// Opens a query tab holding the SQL of the active table tab's page.
+    pub fn open_table_sql(&mut self) {
+        let Some(sql) = self.active_table().and_then(TableTab::sql) else {
+            return;
+        };
+        self.open_query_tab();
+        if let Some(query) = self.active_query_mut() {
+            query.sql = rune::TextEdit::new(sql);
+        }
+    }
+}

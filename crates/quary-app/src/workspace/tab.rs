@@ -4,6 +4,8 @@ use rune::Icon;
 use rune_kit::glyphs;
 
 use crate::query_tab::{self, QueryTab};
+use crate::table_tab::TableTab;
+use crate::ui::icons;
 
 use super::WorkspaceId;
 
@@ -26,7 +28,8 @@ pub struct Tab {
 
 /// What a tab shows, with the state only that kind of tab has.
 pub enum TabKind {
-    Query(QueryTab),
+    Query(Box<QueryTab>),
+    Table(Box<TableTab>),
 }
 
 impl Tab {
@@ -34,19 +37,35 @@ impl Tab {
         Tab {
             id,
             title: query_tab::TITLE.to_owned(),
-            kind: TabKind::Query(QueryTab::default()),
+            kind: TabKind::Query(Box::default()),
         }
     }
 
     pub fn as_query(&self) -> Option<&QueryTab> {
         match &self.kind {
             TabKind::Query(query) => Some(query),
+            TabKind::Table(_) => None,
         }
     }
 
     pub fn as_query_mut(&mut self) -> Option<&mut QueryTab> {
         match &mut self.kind {
             TabKind::Query(query) => Some(query),
+            TabKind::Table(_) => None,
+        }
+    }
+
+    pub fn as_table(&self) -> Option<&TableTab> {
+        match &self.kind {
+            TabKind::Table(table) => Some(table),
+            TabKind::Query(_) => None,
+        }
+    }
+
+    pub fn as_table_mut(&mut self) -> Option<&mut TableTab> {
+        match &mut self.kind {
+            TabKind::Table(table) => Some(table),
+            TabKind::Query(_) => None,
         }
     }
 
@@ -54,6 +73,7 @@ impl Tab {
     pub fn icon(&self) -> &'static Icon {
         match &self.kind {
             TabKind::Query(_) => &glyphs::FILE_CODE,
+            TabKind::Table(table) => icons::Icon::of_kind(table.kind).svg(),
         }
     }
 
@@ -61,6 +81,7 @@ impl Tab {
     pub fn is_dirty(&self) -> bool {
         match &self.kind {
             TabKind::Query(query) => query.is_dirty(),
+            TabKind::Table(_) => false,
         }
     }
 
@@ -68,12 +89,22 @@ impl Tab {
     pub fn is_running(&self) -> bool {
         match &self.kind {
             TabKind::Query(query) => query.is_running(),
+            TabKind::Table(table) => table.is_loading(),
         }
     }
 
-    /// Closing it asks first: it holds unsaved changes or a run in flight.
+    /// Whether the next table opened replaces it.
+    pub fn is_preview(&self) -> bool {
+        self.as_table().is_some_and(|table| table.preview)
+    }
+
+    /// Closing it asks first: it holds unsaved changes or a query in flight. A table tab only
+    /// reads, so it closes at once.
     pub fn asks_before_closing(&self) -> bool {
-        self.is_dirty() || self.is_running()
+        match &self.kind {
+            TabKind::Query(query) => query.is_dirty() || query.is_running(),
+            TabKind::Table(_) => false,
+        }
     }
 
     /// The key the tab strip names it by, and that scopes the elements of its pane.

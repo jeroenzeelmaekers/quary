@@ -109,6 +109,20 @@ fn the_public_schema_lists_every_fixture_object() {
 
 #[test]
 #[ignore = "needs a Postgres server"]
+fn only_columns_the_server_cannot_sort_are_left_out_of_a_stable_order() {
+    let Some(mut session) = session() else { return };
+    let table = structure(&mut *session, &public("every_type"));
+    let unsortable: Vec<&str> = table
+        .columns
+        .iter()
+        .filter(|c| !c.orderable)
+        .map(|c| c.name.as_str())
+        .collect();
+    assert_eq!(unsortable, ["xml_col", "point_col"]);
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
 fn every_column_has_its_type_class_and_shape() {
     let Some(mut session) = session() else { return };
     let table = structure(&mut *session, &public("every_type"));

@@ -1,7 +1,12 @@
 //! A workspace's tabs as a list: opening, closing with or without asking, reopening, choosing
 //! and reordering them.
 
+use quary_core::object::{ObjectKind, ObjectRef};
+
+use quary_core::prefs::Settings;
+
 use crate::query_tab::{self, QueryTab};
+use crate::table_tab::TableTab;
 
 use super::{Tab, TabId, TabKind, Workspace};
 
@@ -17,6 +22,7 @@ pub(super) struct Closed {
 
 enum ClosedKind {
     Query { sql: String, saved: String },
+    Table { kind: ObjectKind, object: ObjectRef },
 }
 
 /// What asking to close a tab did.
@@ -41,7 +47,7 @@ impl Workspace {
         id
     }
 
-    fn next_id(&mut self) -> TabId {
+    pub(super) fn next_id(&mut self) -> TabId {
         let id = TabId(self.next_tab);
         self.next_tab += 1;
         id
@@ -59,7 +65,7 @@ impl Workspace {
             .unwrap_or_default()
     }
 
-    fn index_of(&self, id: TabId) -> Option<usize> {
+    pub(super) fn index_of(&self, id: TabId) -> Option<usize> {
         self.tabs.iter().position(|t| t.id == id)
     }
 
@@ -176,6 +182,10 @@ impl Workspace {
                 sql: query.sql.text.clone(),
                 saved: query.saved().to_owned(),
             },
+            TabKind::Table(table) => ClosedKind::Table {
+                kind: table.kind,
+                object: table.object.clone(),
+            },
         };
         if self.closed.len() == REMEMBERED {
             self.closed.remove(0);
@@ -191,13 +201,22 @@ impl Workspace {
         !self.closed.is_empty()
     }
 
-    /// Opens the tab closed last again where it stood, with the SQL it held but not its
-    /// results, and shows it.
+    /// Opens the tab closed last again where it stood and shows it: a query tab with the SQL it
+    /// held but not its results, a table tab, kept, from its first page.
     pub fn reopen_closed(&mut self) -> Option<TabId> {
         let closed = self.closed.pop()?;
         let id = self.next_id();
-        let kind = match closed.kind {
-            ClosedKind::Query { sql, saved } => TabKind::Query(QueryTab::restored(sql, saved)),
+        let (kind, table) = match closed.kind {
+            ClosedKind::Query { sql, saved } => (TabKind::Query(Box::new(QueryTab::restored(sql, saved))), false),
+            ClosedKind::Table { kind, object } => {
+                let table = TableTab::new(
+                    kind,
+                    object,
+                    self.source.driver.dialect(),
+                    u64::from(Settings::TABLE_PAGE_SIZE),
+                );
+                (TabKind::Table(Box::new(table)), true)
+            }
         };
         let tab = Tab {
             id,
@@ -206,6 +225,9 @@ impl Workspace {
         };
         self.tabs.insert(closed.index.min(self.tabs.len()), tab);
         self.active_tab = Some(id);
+        if table {
+            self.table_do(id, TableTab::open);
+        }
         Some(id)
     }
 }
@@ -334,14 +356,11 @@ mod tests {
     fn a_running_tab_asks_before_it_closes_and_its_session_goes_once_confirmed() {
         let mut w = demo();
         let id = w.active_tab.expect("a workspace opens with a tab");
-        let products = w
-            .tables
-            .iter()
-            .position(|t| t.object.name == "products")
-            .expect("the demo has products");
-        w.open_table(products);
+        edit(&mut w, id, "SELECT 1");
+        w.run(id, RunScope::All);
         assert_eq!(w.sessions.tab_count(), 1);
         if let Some(q) = w.active_query_mut() {
+            q.mark_saved();
             q.start(id, RunScope::All, Flavor::Postgres);
         }
         assert_eq!(w.close_active(), Closing::Asked);
@@ -372,14 +391,33 @@ mod tests {
     #[test]
     fn a_saved_tab_reopens_saved() {
         let mut w = demo();
+        let id = w.active_tab.expect("a workspace opens with a tab");
+        edit(&mut w, id, "SELECT * FROM \"public\".\"customers\"");
+        w.run(id, RunScope::All);
+        if let Some(q) = w.active_query_mut() {
+            q.mark_saved();
+        }
+        w.close_tab(id);
+        let reopened = w.reopen_closed().expect("a tab was closed");
+        let tab = w.tab(reopened).expect("it reopened");
+        assert_eq!(tab.title, "Query");
+        assert!(!tab.is_dirty());
+        let q = tab.as_query().expect("it reopened as a query tab");
+        assert_eq!(q.sql.text, "SELECT * FROM \"public\".\"customers\"");
+        assert!(q.grid().is_none());
+    }
+
+    #[test]
+    fn a_table_tab_reopens_kept_from_its_first_page() {
+        let mut w = demo();
         w.open_table(0);
         let id = w.active_tab.expect("a workspace opens with a tab");
         w.close_tab(id);
         let reopened = w.reopen_closed().expect("a tab was closed");
         let tab = w.tab(reopened).expect("it reopened");
         assert_eq!(tab.title, "customers");
-        assert!(!tab.is_dirty());
-        assert!(tab.as_query().is_some_and(|q| q.grid().is_none()));
+        assert!(!tab.is_dirty() && !tab.is_preview());
+        assert!(tab.as_table().is_some_and(|t| t.grid.len() == 1_000));
     }
 
     #[test]

@@ -101,8 +101,9 @@ The test also asserts on the element trees through `tests/support/tree.rs`, whic
 the accessibility tree by key, role or text. Behaviour that takes key presses or clicks is replayed
 from Rune input scripts in `crates/quary-app/tests/scripts/` (`--script <file> --at 3 --tree …`),
 and the test asserts on the tree it ends with: `tab-keys.json` opens, switches, closes and reopens
-tabs from the keyboard, and `run-statement.json` types a three-statement script, moves the caret
-into the second statement and runs it with ⌘↩.
+tabs from the keyboard, `run-statement.json` types a three-statement script, moves the caret
+into the second statement and runs it with ⌘↩, and `table-paging.json` opens a table from the
+sidebar and pages forward and back with ⌘], the next-page button and ⌘[.
 
 ## Fixture servers
 

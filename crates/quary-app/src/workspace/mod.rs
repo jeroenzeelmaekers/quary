@@ -4,6 +4,7 @@ mod catalog;
 mod commands;
 mod strip;
 mod tab;
+mod table;
 mod tabs;
 mod view;
 
@@ -145,9 +146,18 @@ impl Workspace {
                 self.described(answer)
             }
             Report::Health { .. } | Report::Opened { .. } | Report::Described { .. } => {}
-            Report::Run { tab, job, update } => {
-                if let Some(query) = self.tab_mut(tab).and_then(Tab::as_query_mut) {
-                    query.apply(job, update);
+            Report::Run { tab, job, update } => match self.tab_mut(tab).map(|t| &mut t.kind) {
+                Some(TabKind::Query(query)) => query.apply(job, update),
+                Some(TabKind::Table(table)) => {
+                    let jobs = table.apply(tab, job, update);
+                    self.submit(tab, jobs);
+                }
+                None => {}
+            },
+            Report::Structure { tab, job, result } => {
+                if let Some(table) = self.tab_mut(tab).and_then(Tab::as_table_mut) {
+                    let jobs = table.described(tab, job, result);
+                    self.submit(tab, jobs);
                 }
             }
         }
@@ -190,6 +200,7 @@ impl Workspace {
     }
 
     /// Opens the table at `index` of the object list, as the sidebar opens an object.
+    #[cfg(test)]
     pub fn open_table(&mut self, index: usize) {
         if let Some(table) = self.tables.get(index) {
             let (kind, object) = (table.kind, table.object.clone());
@@ -284,15 +295,19 @@ mod tests {
     #[test]
     fn closing_a_tab_lets_its_session_go_and_shows_its_neighbour() {
         let mut w = demo();
-        let first = w.active_tab.expect("a workspace opens with a tab");
         open(&mut w, "products");
+        let table = w.active_tab.expect("the table opened in a tab");
         let second = w.open_query_tab();
+        if let Some(q) = w.active_query_mut() {
+            q.sql = TextEdit::new("SELECT 1");
+        }
         w.run(second, RunScope::All);
+        assert_eq!(w.sessions.tab_count(), 2);
+        w.close_tab(table);
         assert_eq!(w.sessions.tab_count(), 1);
-        w.close_tab(first);
-        assert_eq!(w.sessions.tab_count(), 0);
         assert_eq!(w.active_tab, Some(second));
         w.close_tab(second);
+        assert_eq!(w.sessions.tab_count(), 0);
         assert_eq!(w.active_tab, None);
         assert!(w.tabs.is_empty());
     }
@@ -335,15 +350,15 @@ mod tests {
     }
 
     #[test]
-    fn opening_a_demo_table_fills_the_grid_and_the_editor() {
+    fn opening_a_demo_table_shows_its_first_page_in_a_table_tab() {
         let mut w = demo();
         assert_eq!(w.conn, Conn::Ready("demo".into()));
         open(&mut w, "order_lines");
-        let q = query(&w);
-        assert_eq!(q.sql.text, "SELECT * FROM \"public\".\"order_lines\"");
-        assert_eq!(grid(q).len(), 100_000);
-        assert!(matches!(grid(q).status, Status::Done(_)));
-        assert!(q.status_line().starts_with("100,000 rows · 14 columns"));
+        assert!(w.active_query().is_none());
+        let table = w.active_table().expect("the table opened in a table tab");
+        assert_eq!(table.grid.len(), 1_000);
+        assert_eq!(table.grid.columns.len(), 14);
+        assert!(matches!(table.grid.status, Status::Done(_)));
     }
 
     #[test]
@@ -363,27 +378,28 @@ mod tests {
     fn a_demo_table_shows_as_many_rows_as_it_holds() {
         let mut w = demo();
         open(&mut w, "products");
-        let q = query(&w);
-        assert_eq!(grid(q).len(), 480);
-        assert!(grid(q).columns[0].is_numeric());
-        assert!(!grid(q).columns[2].is_numeric());
+        let grid = &w.active_table().expect("the table opened in a table tab").grid;
+        assert_eq!(grid.len(), 480);
+        assert!(grid.columns[0].is_numeric());
+        assert!(!grid.columns[2].is_numeric());
     }
 
     #[test]
     fn stopping_and_running_reach_only_the_active_tab() {
         let mut w = demo();
         open(&mut w, "products");
-        let first = w.active_tab.expect("a workspace opens with a tab");
+        let table = w.active_tab.expect("the table opened in a tab");
         let second = w.open_query_tab();
         w.cancel_active();
         w.run_active(RunScope::All);
-        let loaded = |id| {
-            w.tab(id)
+        let rows = w.tab(table).and_then(Tab::as_table).map(|t| t.grid.len());
+        assert_eq!(rows, Some(480));
+        assert_eq!(
+            w.tab(second)
                 .and_then(Tab::as_query)
-                .map(|q| q.grid().map_or(0, |g| g.len()))
-        };
-        assert_eq!(loaded(first), Some(480));
-        assert_eq!(loaded(second), Some(0));
+                .map(|q| q.grid().map_or(0, |g| g.len())),
+            Some(0)
+        );
     }
 
     /// Needs a server: `QUARY_TEST_POSTGRES_URL=postgres://… cargo test -- --ignored`.

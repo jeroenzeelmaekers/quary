@@ -1,7 +1,7 @@
 //! How one database spells SQL. Every identifier and literal that goes into generated SQL is
 //! written by a [`Dialect`], never by hand.
 
-use crate::object::ObjectRef;
+use crate::object::{ObjectKind, ObjectRef};
 use crate::split::Flavor;
 use crate::type_class::TypeClass;
 
@@ -33,6 +33,13 @@ pub trait Dialect: Send + Sync {
     /// The predicate that `text` matches the `LIKE` pattern `pattern` whatever the case of
     /// either, as far as the database can. Both are finished SQL; an `ESCAPE` clause may follow.
     fn like_ignoring_case(&self, text: &str, pattern: &str) -> String;
+
+    /// The columns that tell apart any two rows of a relation of `kind` within one snapshot,
+    /// written as `ORDER BY` keys, when the database has them: Postgres's `tableoid, ctid`. A row
+    /// that is updated gets a new one, so it can still move between two reads.
+    fn row_locator(&self, _kind: ObjectKind) -> Option<&'static str> {
+        None
+    }
 
     fn qualified(&self, object: &ObjectRef) -> String {
         match &object.schema {

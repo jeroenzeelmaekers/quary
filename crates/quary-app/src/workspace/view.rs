@@ -9,17 +9,18 @@ use crate::commands;
 use crate::query_tab::QueryTab;
 use crate::state::AppState;
 use crate::ui::{self, Theme};
-use crate::{query_tab, sidebar};
+use crate::{query_tab, sidebar, table_tab};
 
 use super::{Tab, TabAt, TabKind, Workspace, strip};
 
-fn tab_pane(s: &AppState, w: &Workspace, tab: &Tab, cx: &mut Cx<AppState>, t: &Theme) -> El {
+fn tab_pane(s: &AppState, w: &Workspace, tab: &Tab, cx: &mut Cx<AppState>, t: &Theme, layer: &mut Vec<El>) -> El {
     let at = TabAt {
         workspace: w.id,
         tab: tab.id,
     };
     match &tab.kind {
         TabKind::Query(query) => query_tab::view(s, w, query, at, cx, t),
+        TabKind::Table(table) => table_tab::view(s, w, table, at, t, layer),
     }
 }
 
@@ -45,8 +46,9 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
     let k = &t.kit;
     let id = w.id;
     let tab = w.active();
+    let mut layer = Vec::new();
     let pane = match tab {
-        Some(tab) => tab_pane(s, w, tab, cx, &t).key(Tab::key(tab.id)),
+        Some(tab) => tab_pane(s, w, tab, cx, &t, &mut layer).key(Tab::key(tab.id)),
         None => col().key("empty").w_full().grow(1.0).min_h(0.0),
     };
     let main = col()
@@ -60,13 +62,14 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
         .child(pane);
     let title = tab.map_or("", |t| t.title.as_str());
     let loading = w.active_query().is_some_and(QueryTab::is_running);
-    let (command, key) = if loading {
+    let (command, key) = if w.active_table().is_some() {
+        (table_tab::REFRESH, "refresh")
+    } else if loading {
         (query_tab::STOP, "stop")
     } else {
         (query_tab::RUN, "run")
     };
     let action = command_button(s, command, k).key(key);
-    let mut layer = Vec::new();
     strip::confirm(w, &t, &mut layer);
     let sidebar = sidebar::view(s, w, &t, &mut layer);
     let window = SplitView::new(main)

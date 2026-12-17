@@ -10,7 +10,7 @@ use quary_core::driver::{
 use quary_core::error::DbError;
 use quary_core::grid::{Column, Row};
 use quary_core::object::{DbObject, ObjectKind, ObjectRef};
-use quary_core::schema::{SchemaInfo, SchemaObject};
+use quary_core::schema::{ColumnInfo, Key, SchemaInfo, SchemaObject, TableStructure};
 use quary_core::type_class::TypeClass;
 
 const DATABASE: &str = "demo";
@@ -28,6 +28,10 @@ const OTHERS: [(&str, &str, ObjectKind, Option<&str>); 6] = [
     ("public", "order_status", ObjectKind::Enum, None),
     ("audit", "record_event", ObjectKind::Procedure, Some("text")),
 ];
+
+/// The one demo table without a primary key. Its `metadata` stands for a column the server
+/// cannot sort, so no order gives each of its rows one place.
+const KEYLESS: &str = "events";
 
 const TABLES: [(&str, &str, u64); 5] = [
     ("public", "customers", 2_500),
@@ -110,17 +114,59 @@ impl Session for DemoSession {
         Ok(objects)
     }
 
-    /// Every statement returns order lines: as many as the table it names holds, up to the cap.
+    /// Every demo table has the order lines' columns; only `events` has no primary key.
+    fn table_structure(&mut self, table: &ObjectRef) -> Result<TableStructure, DbError> {
+        let found = tables()
+            .into_iter()
+            .find(|t| t.object == *table)
+            .ok_or_else(|| DbError::new(format!("relation \"{}\" does not exist", table.name)))?;
+        let columns = COLUMNS
+            .iter()
+            .map(|&(name, ty, class)| ColumnInfo {
+                name: name.to_owned(),
+                type_name: ty.to_owned(),
+                type_class: class,
+                orderable: table.name != KEYLESS || class != TypeClass::Json,
+                nullable: name != "id",
+                default: None,
+                identity: None,
+                generated: None,
+                comment: None,
+                enum_values: Vec::new(),
+            })
+            .collect();
+        let primary_key = (table.name != KEYLESS).then(|| Key {
+            name: format!("{}_pkey", table.name),
+            columns: vec!["id".to_owned()],
+        });
+        Ok(TableStructure {
+            columns,
+            primary_key,
+            estimated_rows: found.estimated_rows,
+            ..TableStructure::default()
+        })
+    }
+
+    /// Every statement returns order lines: as many as the table it names holds, up to the cap,
+    /// from its `OFFSET` and no more than its `LIMIT`. `SELECT COUNT(*)` returns how many that is.
     fn run(&mut self, sql: &str, options: &RunOptions, sink: &mut dyn FnMut(Event)) -> Result<(), DbError> {
         let started = Instant::now();
-        let count = tables()
+        let held = tables()
             .iter()
             .find(|t| sql.contains(&AnsiDialect.qualified(&t.object)))
             .and_then(|t| t.estimated_rows)
             .unwrap_or(DEFAULT_ROWS);
+        if sql.starts_with("SELECT COUNT(*)") {
+            sink(Event::Begin(vec![Column::new(0, "count", "int8", TypeClass::Number)]));
+            sink(Event::Rows(vec![Box::from([Some(held.to_string().into_boxed_str())])]));
+            sink(Event::Finished(Finish::Done(started.elapsed())));
+            return Ok(());
+        }
+        let offset = clause(sql, "OFFSET").unwrap_or(0).min(held);
+        let count = clause(sql, "LIMIT").map_or(held - offset, |limit| limit.min(held - offset));
         let cap = options.row_cap.map_or(u64::MAX, |cap| cap as u64);
         sink(Event::Begin(columns()));
-        sink(Event::Rows(rows(count.min(cap))));
+        sink(Event::Rows(rows(offset, count.min(cap))));
         let took = started.elapsed();
         sink(Event::Finished(if count > cap {
             Finish::Capped(took)
@@ -133,6 +179,13 @@ impl Session for DemoSession {
     fn canceller(&self) -> Box<dyn Cancel> {
         Box::new(NothingToCancel)
     }
+}
+
+/// The number after `word` in `sql`, as `LIMIT 1000` writes it.
+fn clause(sql: &str, word: &str) -> Option<u64> {
+    let mut words = sql.split_whitespace();
+    words.find(|w| *w == word)?;
+    words.next()?.parse().ok()
 }
 
 /// A demo run finishes before anyone could stop it.
@@ -210,8 +263,8 @@ fn columns() -> Vec<Column> {
         .collect()
 }
 
-/// The same `count` rows on every run.
-fn rows(count: u64) -> Vec<Row> {
+/// The same `count` rows after the first `offset` on every run.
+fn rows(offset: u64, count: u64) -> Vec<Row> {
     let mut x: u64 = 0x2545_f491_4f6c_dd1d;
     let mut next = move || {
         x ^= x << 13;
@@ -220,7 +273,7 @@ fn rows(count: u64) -> Vec<Row> {
         x
     };
     let pick = |list: &[&'static str], r: u64| list[(r % list.len() as u64) as usize];
-    (1..=count)
+    let mut all: Vec<Row> = (1..=offset + count)
         .map(|id| {
             let r = next();
             let shipped = r >> 5 & 7 != 0;
@@ -255,7 +308,8 @@ fn rows(count: u64) -> Vec<Row> {
                 )),
             ])
         })
-        .collect()
+        .collect();
+    all.split_off(offset.min(all.len() as u64) as usize)
 }
 
 #[cfg(test)]
@@ -358,6 +412,38 @@ mod tests {
     }
 
     #[test]
+    fn a_page_is_the_rows_after_its_offset_up_to_its_limit() {
+        let sql = "SELECT * FROM \"public\".\"products\"\nORDER BY \"id\" ASC\nLIMIT 100 OFFSET 450";
+        let events = run(sql);
+        assert_eq!(row_count(&events), 30);
+        let first = events.iter().find_map(|e| match e {
+            Event::Rows(rows) => rows.first().cloned(),
+            _ => None,
+        });
+        assert_eq!(first.and_then(|r| r[0].clone()).as_deref(), Some("451"));
+        assert_eq!(rows(2, 1)[0], rows(0, 3)[2]);
+        let count = run("SELECT COUNT(*)\nFROM \"public\".\"orders\"");
+        assert!(matches!(&count[1], Event::Rows(rows) if rows[0][0].as_deref() == Some("25000")));
+    }
+
+    #[test]
+    fn every_demo_table_but_events_has_a_primary_key() {
+        let mut session = DemoDriver
+            .connect(&ConnectionTarget::default())
+            .expect("the demo always connects");
+        let orders = session
+            .table_structure(&ObjectRef::new(Some("public"), "orders"))
+            .expect("the demo describes its tables");
+        assert_eq!(orders.row_key(), Some(&["id".to_owned()][..]));
+        assert_eq!(orders.estimated_rows, Some(25_000));
+        let events = session
+            .table_structure(&ObjectRef::new(Some("audit"), "events"))
+            .expect("the demo describes its tables");
+        assert_eq!(events.row_key(), None);
+        assert!(session.table_structure(&ObjectRef::new(None, "nothing")).is_err());
+    }
+
+    #[test]
     fn demo_columns_carry_their_type_class() {
         let columns = columns();
         let class = |name: &str| columns.iter().find(|c| c.name == name).map(|c| c.class);
@@ -365,6 +451,6 @@ mod tests {
         assert_eq!(class("sku"), Some(TypeClass::Text));
         assert_eq!(class("shipped_at"), Some(TypeClass::DateTime));
         assert_eq!(class("metadata"), Some(TypeClass::Json));
-        assert!(rows(3).iter().all(|row| row.len() == columns.len()));
+        assert!(rows(0, 3).iter().all(|row| row.len() == columns.len()));
     }
 }

@@ -9,12 +9,13 @@
   <a href="#development">Development</a>
 </p>
 
-Quary lists a database's tables and views, opens any of them in a single click, and runs the SQL
-you write in its editor. Results show up in a grid that stays responsive with hundreds of
-thousands of rows.
+Quary lists a database's tables and views, pages through any of them a thousand rows at a time,
+and runs the SQL you write in its editor. Results show up in a grid that stays responsive with
+hundreds of thousands of rows.
 
 The interface is drawn on the GPU with Metal. Each connection opens in a window of its own, with
-a sidebar of tables, a SQL editor with syntax highlighting, the result grid and a status line.
+a sidebar of tables, table tabs that page through a table, and query tabs with a SQL editor,
+the result grid and a status line.
 
 ## Features
 
@@ -25,10 +26,25 @@ a sidebar of tables, a SQL editor with syntax highlighting, the result grid and 
   it arrives; a database with one schema lists its groups at the top. `public` opens with its
   tables. The filter field above the tree keeps the objects whose names hold its letters in
   order (`ordln` finds `order_lines`), with the groups above them open, reading every schema
-  as it looks. Double-clicking a table or view, or pressing <kbd>↩</kbd> on it, runs
-  `SELECT * FROM` it in a new tab, so no edited SQL is replaced; an untouched empty tab is used
-  in place. A row's context menu has Open in New Tab, Copy Name, Copy Qualified Name, Copy SELECT
-  Statement, Refresh (that schema) and Refresh All.
+  as it looks. Double-clicking a table or view, or pressing <kbd>↩</kbd> on it, shows it in the
+  preview tab, which the next table opened replaces; ⌘-double-clicking or choosing Open in New
+  Tab opens a tab that stays. A table already open in a tab is shown there, and an untouched empty
+  query tab is used in place. A row's context menu has Open in New Tab, Copy Name, Copy Qualified
+  Name, Copy SELECT Statement, Refresh (that schema) and Refresh All.
+- **Table tabs**: a table or view shows one page of 1,000 rows, read on the tab's own session
+  with `LIMIT` and `OFFSET` and ordered by its primary key, else by a unique key over `NOT NULL`
+  columns. Without either it is ordered by every column the server can sort (arrays too, when
+  their elements sort), then, for a table or materialized view, by the row's place
+  (`tableoid, ctid`), so every row is on exactly one page; a row updated between two pages can
+  still move. A view with a column nothing sorts, or a table with a foreign partition, has no
+  such order, and the bottom bar says *Row order isn't stable — pages may repeat or skip rows*. The bottom bar shows the rows on
+  screen against the planner's estimate (`rows 1–1,000 of ~1.2M`), Count for the exact number
+  (asked for at once when the estimate is under 50,000 rows), counted on a second session so
+  paging never waits for it, with Stop while it runs, the column count and how long the page
+  took, the page size (100 to 10,000 rows), Refresh, and the previous and next page. The page
+  shown stays, faded, until the next one has arrived; an error shows in its place with Retry.
+  Copy Page SQL and Open SQL in Query Tab in the Table menu hand on the page's `SELECT`. Paging
+  or resizing a preview tab keeps it, as do double-clicking it and Keep Tab Open.
 - **Editor**: SQL with syntax highlighting and line numbers. ⌘↩ runs the selection, or the
   statement under the caret when nothing is selected; the statement splitter finds it, so
   semicolons in strings, comments and dollar quotes don't end it. ⇧⌘↩ runs the whole script, and
@@ -67,11 +83,11 @@ a sidebar of tables, a SQL editor with syntax highlighting, the result grid and 
   and see `NULL` shown apart from empty text. Values are shown as the text the server sends.
 - **Status line**: row and column counts, how long the query took, and the server's error
   message when a query fails.
-- **Tabs**: each window holds query tabs, each with its own SQL, results and connection, so a
-  query keeps streaming into a tab that is not in front. A dot marks a tab whose SQL changed since
-  it was opened, and a spinner one whose query is running; closing either asks first, and closing
-  a tab stops its query. Drag a tab to reorder it, and reopen the last ones closed. Closing the
-  last tab closes the window.
+- **Tabs**: each window holds query and table tabs, each with its own connection, and each query
+  tab with its own SQL and results, so a query keeps streaming into a tab that is not in front. A
+  dot marks a tab whose SQL changed since it was opened, and a spinner one whose query or page is
+  loading; closing a query tab with either asks first, and closing a tab stops what it runs. Drag
+  a tab to reorder it, and reopen the last ones closed. Closing the last tab closes the window.
 - **Saved connections**: the welcome window lists them by group, each with its database, host and
   environment tag. Type to filter, move with the arrow keys, press <kbd>↩</kbd> or double-click to
   connect, and right-click to connect, duplicate, copy its URL or delete it. Drag a connection to
@@ -151,9 +167,12 @@ Example: `postgres://app@db.example.com/app?sslmode=verify-full&sslrootcert=/etc
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>↩</kbd> | Run every statement in the editor |
 | <kbd>⌘</kbd> <kbd>.</kbd> | Stop the query that is running |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>E</kbd> | Put the caret where the last run failed |
+| <kbd>⌘</kbd> <kbd>[</kbd> · <kbd>⌘</kbd> <kbd>]</kbd> | In a table tab: show the previous or the next page |
+| <kbd>⌘</kbd> <kbd>R</kbd> (table tab in front) | Load the table tab's page again |
 | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>S</kbd> · <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>B</kbd> | Show or hide the sidebar |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>F</kbd> | Filter the sidebar's objects |
-| <kbd>↑</kbd> <kbd>↓</kbd> · <kbd>←</kbd> <kbd>→</kbd> · <kbd>↩</kbd> | In the sidebar: move, close or open a schema or group, open a table or view |
+| <kbd>↑</kbd> <kbd>↓</kbd> · <kbd>←</kbd> <kbd>→</kbd> · <kbd>↩</kbd> | In the sidebar: move, close or open a schema or group, open a table or view in the preview tab |
+| <kbd>⌘</kbd>-double-click (sidebar) | Open a table or view in a tab that stays |
 | <kbd>⌘</kbd> <kbd>R</kbd> (sidebar, its filter or a row's menu focused) | Read the schema under the cursor again |
 | <kbd>⌘</kbd> <kbd>T</kbd> | Open a new query tab |
 | <kbd>⌘</kbd> <kbd>W</kbd> | Close the tab, and the window with its last tab |
@@ -170,13 +189,15 @@ Example: `postgres://app@db.example.com/app?sslmode=verify-full&sslrootcert=/etc
 | <kbd>⌘</kbd> <kbd>⌫</kbd> | Delete the selected connection, after asking (welcome window, search empty) |
 
 The same actions are in the menu bar: Welcome Window, New Connection, New Tab, Reopen Closed Tab,
-Close Tab and Open in New Tab under File, Copy Name, Copy Qualified Name and Copy SELECT Statement
-under Edit, Run, Run All, Run Selection, Stop, Continue on Error, Jump to Error and Pin Result under
-Query, Toggle Sidebar, Find in Sidebar, Refresh and Refresh All under View, and Cycle Through
-Windows, Show Next Tab, Show Previous Tab and Show Tab 1 to Show Last Tab under Window, and Find,
-Connect, Edit, Duplicate, Copy URL and Delete under Connection, with the form's Save, Save and
-Connect, Test, Stop Testing and Discard while it is open. Each acts on the window in front; the
-sidebar's act on the row its cursor is on. In the form <kbd>↩</kbd> saves and <kbd>⎋</kbd> closes it.
+Close Tab, Open in New Tab and Keep Tab Open under File, Copy Name, Copy Qualified Name and Copy
+SELECT Statement under Edit, Run, Run All, Run Selection, Stop, Continue on Error, Jump to Error and
+Pin Result under Query, Previous Page, Next Page, Refresh Rows, Count Rows, Stop Counting, Copy
+Page SQL and Open SQL in Query Tab under Table, Toggle Sidebar, Find in Sidebar, Refresh and Refresh
+All under View, and Cycle Through Windows, Show Next Tab, Show Previous Tab and Show Tab 1 to Show
+Last Tab under Window, and Find, Connect, Edit, Duplicate, Copy URL and Delete under Connection, with
+the form's Save, Save and Connect, Test, Stop Testing and Discard while it is open. Each acts on the
+window in front; the sidebar's act on the row its cursor is on. In the form <kbd>↩</kbd> saves and
+<kbd>⎋</kbd> closes it.
 
 ## Development
 
@@ -222,6 +243,7 @@ the build profiles that every crate shares.
 | File | What it holds |
 | --- | --- |
 | `crates/quary-core/src/grid.rs` | The result set: columns, rows, sorting and column widths |
+| `crates/quary-core/src/query/` | The `TableQuery` behind a table tab, and in `page.rs` the order that keeps its pages stable and what it knows of the row count |
 | `crates/quary-core/src/sql.rs` | SQL text helpers: quoting identifiers, telling queries from other statements |
 | `crates/quary-core/src/session.rs` | What keeps sessions open: their health, reconnect waits, the stop handle of a run |
 | `crates/quary-pg/src/lib.rs` | Postgres access on worker threads: listing tables, streaming results |
@@ -237,6 +259,7 @@ the build profiles that every crate shares.
 | `crates/quary-app/src/workspace/` | One open connection: connecting, its tables, its tabs and their commands, the tab strip, and the toolbar around the active tab |
 | `crates/quary-app/src/sidebar/` | The object tree: its outline of the catalog, filter, context menu and commands |
 | `crates/quary-core/src/script.rs` | Running a script one statement at a time, and mapping a server's error position into it |
+| `crates/quary-app/src/table_tab/` | The tab that pages through a table: its loading state machine, paging, counting, bottom bar, commands and scenes |
 | `crates/quary-app/src/query_tab/` | The tab with the editor, result tabs, messages and status line: what each run command sends, the run's state machine, error marks, pinning, cancelling, sorting and its scenes |
 | `crates/quary-app/src/ui/` | What every view draws with: the design tokens, icons, shared view helpers, the component gallery and the fonts scenes render with |
 | `crates/quary-app/snapshots/` | The reference PNG of every headless scene, in light and dark |

@@ -1,0 +1,209 @@
+//! TLS against real servers. Ignored by default; each test skips itself when its fixture is
+//! absent. `scripts/tls-fixture && docker compose --profile tls up -d --wait` starts the TLS
+//! server; the plain `postgres` fixture is the server without TLS.
+
+use std::time::{Duration, Instant};
+
+use quary_core::connection::{Password, parse_connection_url};
+use quary_core::driver::{ConnectionTarget, Driver, Event, Finish, RunOptions, Session};
+use quary_core::error::DbError;
+use quary_pg::PgDriver;
+use quary_testkit::tls::{TlsFixture, pg_tls, with_options};
+use quary_testkit::{Server, scalar};
+
+fn ca(server: &TlsFixture) -> String {
+    format!("sslrootcert={}", server.file("ca.pem"))
+}
+
+fn at(server: &TlsFixture, host: &str, options: &str) -> String {
+    with_options(&server.url.replacen("@localhost", &format!("@{host}"), 1), options)
+}
+
+fn connect(url: &str) -> Result<Box<dyn Session>, DbError> {
+    PgDriver.connect(&ConnectionTarget::new(url))
+}
+
+fn connected(url: &str) -> Box<dyn Session> {
+    connect(url).unwrap_or_else(|err| panic!("{url}: {err}"))
+}
+
+fn refused(url: &str) -> String {
+    match connect(url) {
+        Ok(_) => panic!("{url} connected"),
+        Err(err) => err.message,
+    }
+}
+
+fn encrypted(session: &mut dyn Session) -> bool {
+    scalar(session, "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()").as_deref() == Some("t")
+}
+
+#[test]
+#[ignore = "needs a Postgres server with TLS"]
+fn every_mode_connects_to_a_tls_server_and_only_disable_is_unencrypted() {
+    let Some(server) = pg_tls() else { return };
+    let ca = ca(&server);
+    let cases = [
+        ("sslmode=disable".to_string(), false),
+        ("sslmode=prefer".to_string(), true),
+        ("sslmode=require".to_string(), true),
+        (format!("sslmode=require&{ca}"), true),
+        (format!("sslmode=verify-ca&{ca}"), true),
+        (format!("sslmode=verify-full&{ca}"), true),
+    ];
+    for (options, tls) in cases {
+        let mut session = connected(&server.with(&options));
+        assert_eq!(encrypted(&mut *session), tls, "{options}");
+    }
+    let mut default = connected(&server.url);
+    assert!(encrypted(&mut *default), "prefer is the default");
+}
+
+#[test]
+#[ignore = "needs a Postgres server with TLS"]
+fn a_key_value_target_takes_the_same_tls_options() {
+    let Some(server) = pg_tls() else { return };
+    let parsed = parse_connection_url(&server.url).unwrap_or_else(|err| panic!("{}", err.message));
+    let config = parsed.config;
+    let mut pairs = vec![
+        format!("host={}", config.host),
+        format!("port={}", config.effective_port().unwrap_or(5432)),
+        format!("user={}", config.user.unwrap_or_default()),
+        format!("dbname={}", config.database.unwrap_or_default()),
+        format!(
+            "password='{}'",
+            parsed.password.as_ref().map(Password::expose).unwrap_or_default()
+        ),
+        "sslmode=verify-full".to_string(),
+        format!("sslrootcert='{}'", server.file("ca.pem")),
+    ];
+    pairs.extend(config.options.iter().map(|(key, value)| format!("{key}={value}")));
+    let target = pairs.join(" ");
+    let mut session = connected(&target);
+    assert!(encrypted(&mut *session));
+}
+
+#[test]
+#[ignore = "needs a Postgres server with TLS"]
+fn a_certificate_from_an_unknown_ca_is_refused_by_the_verifying_modes() {
+    let Some(server) = pg_tls() else { return };
+    let system = refused(&server.with("sslmode=verify-full"));
+    assert!(system.contains("not signed by a certificate authority"), "{system}");
+    assert!(system.contains("system's trusted certificates"), "{system}");
+
+    let other = format!("sslrootcert={}", server.file("client.pem"));
+    for mode in ["require", "verify-ca", "verify-full"] {
+        let message = refused(&server.with(&format!("sslmode={mode}&{other}")));
+        assert!(
+            message.contains("not signed by a certificate authority"),
+            "{mode}: {message}"
+        );
+        assert!(message.contains("client.pem"), "{mode}: {message}");
+        assert!(!message.contains("quary:quary"), "{message}");
+    }
+}
+
+#[test]
+#[ignore = "needs a Postgres server with TLS"]
+fn a_host_the_certificate_does_not_name_fails_only_verify_full() {
+    let Some(server) = pg_tls() else { return };
+    let ca = ca(&server);
+    let message = refused(&at(&server, "127.0.0.1", &format!("sslmode=verify-full&{ca}")));
+    assert!(message.contains("not valid for the host name 127.0.0.1"), "{message}");
+    assert!(message.contains("verify-ca"), "{message}");
+    for options in [format!("sslmode=verify-ca&{ca}"), "sslmode=require".to_string()] {
+        let mut session = connected(&at(&server, "127.0.0.1", &options));
+        assert!(encrypted(&mut *session), "{options}");
+    }
+}
+
+#[test]
+#[ignore = "needs a Postgres server with TLS"]
+fn a_client_certificate_logs_in_a_role_that_needs_one() {
+    let Some(server) = pg_tls() else { return };
+    let base = server.url.replacen("quary:quary@", "quary_cert@", 1);
+    let identity = format!(
+        "sslmode=verify-full&{}&sslcert={}&sslkey={}",
+        ca(&server),
+        server.file("client.pem"),
+        server.file("client.key")
+    );
+    let mut session = connected(&with_options(&base, &identity));
+    assert_eq!(
+        scalar(&mut *session, "SELECT current_user").as_deref(),
+        Some("quary_cert")
+    );
+
+    let without = refused(&with_options(&base, &format!("sslmode=verify-full&{}", ca(&server))));
+    assert!(without.contains("certificate"), "{without}");
+}
+
+#[test]
+#[ignore = "needs a Postgres server with TLS"]
+fn a_missing_file_fails_before_connecting_and_names_the_option() {
+    let Some(server) = pg_tls() else { return };
+    let missing = server.file("missing.pem");
+    for options in [
+        format!("sslmode=verify-full&sslrootcert={missing}"),
+        format!("sslmode=require&sslcert={missing}&sslkey={}", server.file("client.key")),
+        format!("sslmode=require&sslcert={}&sslkey={missing}", server.file("client.pem")),
+    ] {
+        let message = refused(&server.with(&options));
+        assert!(
+            message.contains("missing.pem") && message.contains("does not exist"),
+            "{message}"
+        );
+        assert!(message.contains("(ssl"), "{message}");
+        assert!(!message.contains("quary:quary"), "{message}");
+    }
+}
+
+#[test]
+#[ignore = "needs a Postgres server with TLS"]
+fn a_cancel_reaches_a_server_over_tls() {
+    let Some(server) = pg_tls() else { return };
+    let mut session = connected(&server.with(&format!("sslmode=verify-full&{}", ca(&server))));
+    let canceller = session.canceller();
+    let started = Instant::now();
+    let stopper = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        canceller.cancel();
+    });
+    let mut finishes = Vec::new();
+    session
+        .run("SELECT pg_sleep(30)", &RunOptions::default(), &mut |event| {
+            if let Event::Finished(finish) = event {
+                finishes.push(finish);
+            }
+        })
+        .unwrap_or_else(|err| panic!("{err}"));
+    let _ = stopper.join();
+    assert!(matches!(finishes[..], [Finish::Cancelled]), "{finishes:?}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(encrypted(&mut *session), "the next run reconnects over TLS");
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_server_without_tls_is_used_plain_by_prefer_and_refused_by_the_rest() {
+    let (url, named) = Server::Postgres.target();
+    if connect(&url).is_err() && !named {
+        eprintln!("skipped: no Postgres fixture server");
+        return;
+    }
+    let mut probe = connected(&with_options(&url, "sslmode=disable"));
+    if scalar(&mut *probe, "SHOW ssl").as_deref() != Some("off") {
+        eprintln!("skipped: the server in {} has TLS on", Server::Postgres.env_var());
+        return;
+    }
+    for mode in ["disable", "prefer"] {
+        let mut session = connected(&with_options(&url, &format!("sslmode={mode}")));
+        assert!(!encrypted(&mut *session), "{mode}");
+    }
+    for mode in ["require", "verify-ca", "verify-full"] {
+        let message = refused(&with_options(&url, &format!("sslmode={mode}")));
+        assert!(message.contains("does not accept TLS"), "{mode}: {message}");
+        assert!(message.contains(&format!("sslmode={mode}")), "{message}");
+        assert!(message.contains("sslmode=prefer"), "{message}");
+    }
+}

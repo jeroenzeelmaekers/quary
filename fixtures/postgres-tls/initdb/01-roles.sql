@@ -1,0 +1,2 @@
+CREATE ROLE quary_cert LOGIN;
+GRANT CONNECT ON DATABASE quary TO quary_cert;

@@ -4,7 +4,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use postgres::error::{ErrorPosition, SqlState};
-use postgres::{CancelToken, Client, Config, NoTls, SimpleQueryMessage, SimpleQueryRow};
+use postgres::{CancelToken, Client, Config, SimpleQueryMessage, SimpleQueryRow};
+use quary_core::connection::TlsSettings;
+use tokio_postgres_rustls::MakeRustlsConnect;
 
 use quary_core::driver::{Cancel, ConnectionTarget, Event, Finish, RunOptions, ServerInfo, Session};
 use quary_core::error::DbError;
@@ -14,6 +16,7 @@ use quary_core::sql::returns_rows;
 use quary_core::type_class::TypeClass;
 
 use crate::types::type_class;
+use crate::{target, tls};
 
 const SERVER_INFO: &str = "SELECT current_database(), current_setting('server_version')";
 
@@ -31,6 +34,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct PgSession {
     config: Config,
+    tls: TlsSettings,
+    connector: MakeRustlsConnect,
     /// `None` once a run was cancelled: a cancel request reaches the server some time after it is
     /// sent, so the connection it was sent for is never used again, and the next call opens one.
     client: Option<Client>,
@@ -39,15 +44,30 @@ pub struct PgSession {
 
 impl PgSession {
     pub(crate) fn connect(target: &ConnectionTarget) -> Result<PgSession, DbError> {
-        let mut config: Config = target.as_str().parse().map_err(describe)?;
+        let target::Target {
+            mut config,
+            tls,
+            key_passphrase,
+        } = target::parse(target.as_str())?;
         if config.get_connect_timeout().is_none() {
             config.connect_timeout(CONNECT_TIMEOUT);
         }
-        let client = config.connect(NoTls).map_err(describe)?;
-        Ok(PgSession {
+        let connector = tls::connector(&tls, key_passphrase)?;
+        let mut session = PgSession {
             config,
-            client: Some(client),
+            tls,
+            connector,
+            client: None,
             runs: Arc::default(),
+        };
+        session.client()?;
+        Ok(session)
+    }
+
+    fn open(&self) -> Result<Client, DbError> {
+        self.config.connect(self.connector.clone()).map_err(|err| {
+            let host = self.config.get_hosts().first().map(host_name).unwrap_or_default();
+            tls::explain(&err, &self.tls, &host).unwrap_or_else(|| describe(err))
         })
     }
 
@@ -55,7 +75,7 @@ impl PgSession {
     fn client(&mut self) -> Result<&mut Client, DbError> {
         let client = match self.client.take() {
             Some(client) => client,
-            None => self.config.connect(NoTls).map_err(describe)?,
+            None => self.open()?,
         };
         Ok(self.client.insert(client))
     }
@@ -192,7 +212,7 @@ impl Session for PgSession {
     fn run(&mut self, sql: &str, options: &RunOptions, sink: &mut dyn FnMut(Event)) -> Result<(), DbError> {
         let sql = sql.trim().trim_end_matches(';').trim_end();
         let token = self.client()?.cancel_token();
-        self.runs.start(token);
+        self.runs.start(token, self.connector.clone());
         let finish = if returns_rows(sql) {
             self.stream(sql, options, sink)
         } else {
@@ -232,16 +252,17 @@ struct Runs {
 #[derive(Default)]
 struct RunState {
     run: u64,
-    /// The token of the run in flight; `None` while idle.
-    running: Option<CancelToken>,
+    /// The token of the run in flight and the connector its cancel request goes through; `None`
+    /// while idle.
+    running: Option<(CancelToken, MakeRustlsConnect)>,
     cancelled: bool,
 }
 
 impl Runs {
-    fn start(&self, token: CancelToken) {
+    fn start(&self, token: CancelToken, connector: MakeRustlsConnect) {
         let mut state = self.state();
         state.run += 1;
-        state.running = Some(token);
+        state.running = Some((token, connector));
         state.cancelled = false;
     }
 
@@ -263,17 +284,17 @@ struct PgCancel(Arc<Runs>);
 
 impl Cancel for PgCancel {
     fn cancel(&self) {
-        let token = {
+        let (token, connector) = {
             let mut state = self.0.state();
-            let Some(token) = state.running.clone().filter(|_| !state.cancelled) else {
+            let Some(running) = state.running.clone().filter(|_| !state.cancelled) else {
                 return;
             };
             state.cancelled = true;
-            token
+            running
         };
         let _ = std::thread::Builder::new()
             .name("quary.pg.cancel".into())
-            .spawn(move || token.cancel_query(NoTls));
+            .spawn(move || token.cancel_query(connector));
     }
 }
 
@@ -293,6 +314,13 @@ fn describe(err: postgres::Error) -> DbError {
             ErrorPosition::Internal { position, .. } => *position,
         }),
         sqlstate: Some(db.code().code().to_owned()),
+    }
+}
+
+fn host_name(host: &postgres::config::Host) -> String {
+    match host {
+        postgres::config::Host::Tcp(name) => name.clone(),
+        postgres::config::Host::Unix(path) => path.display().to_string(),
     }
 }
 

@@ -9,6 +9,9 @@ publish.workspace = true
 [dependencies]
 quary-core.workspace = true
 postgres.workspace = true
+rustls = "0.23"
+rustls-platform-verifier = "0.7"
+tokio-postgres-rustls = { version = "0.14", features = ["aws-lc-rs"] }
 
 [dev-dependencies]
 quary-testkit.workspace = true

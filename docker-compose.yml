@@ -37,6 +37,38 @@ services:
       timeout: 5s
       retries: 90
 
+  postgres-tls:
+    image: postgres:17-alpine
+    profiles: [tls]
+    environment:
+      POSTGRES_USER: quary
+      POSTGRES_PASSWORD: quary
+      POSTGRES_DB: quary
+    ports:
+      - "127.0.0.1:55434:5432"
+    volumes:
+      - ./target/tls-fixture:/certs:ro
+      - ./fixtures/postgres-tls/pg_hba.conf:/fixture/pg_hba.conf:ro
+      - ./fixtures/postgres-tls/initdb:/docker-entrypoint-initdb.d:ro
+    tmpfs:
+      - /var/lib/postgresql/data
+    entrypoint:
+      - sh
+      - -c
+      - |
+        mkdir -p /etc/postgresql/tls
+        cp /certs/ca.pem /certs/server.pem /certs/server.key /fixture/pg_hba.conf /etc/postgresql/tls/
+        chown -R postgres /etc/postgresql/tls
+        chmod 600 /etc/postgresql/tls/server.key
+        exec docker-entrypoint.sh postgres -c ssl=on \
+          -c ssl_cert_file=/etc/postgresql/tls/server.pem -c ssl_key_file=/etc/postgresql/tls/server.key \
+          -c ssl_ca_file=/etc/postgresql/tls/ca.pem -c hba_file=/etc/postgresql/tls/pg_hba.conf
+    healthcheck:
+      test: ["CMD", "pg_isready", "--host=127.0.0.1", "--username=quary", "--dbname=quary"]
+      interval: 2s
+      timeout: 5s
+      retries: 90
+
   mysql:
     image: mysql:8.4
     environment:

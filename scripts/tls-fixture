@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+dir=target/tls-fixture
+rm -rf "$dir"; mkdir -p "$dir"; cd "$dir"
+
+key() { openssl genrsa -out "$1" 2048 2>/dev/null; }
+sign() {
+  local name="$1" cn="$2" usage="$3" san="$4"
+  key "$name.key"
+  openssl req -new -key "$name.key" -subj "/CN=$cn" -out "$name.csr"
+  printf 'basicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=%s\n%s\n' \
+    "$usage" "$san" > "$name.ext"
+  openssl x509 -req -in "$name.csr" -CA ca.pem -CAkey ca.key -CAcreateserial -days 7 -sha256 \
+    -extfile "$name.ext" -out "$name.pem" 2>/dev/null
+}
+
+key ca.key
+printf 'basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n' > ca.ext
+openssl req -new -key ca.key -subj "/CN=Quary throwaway test CA" -out ca.csr
+openssl x509 -req -in ca.csr -signkey ca.key -days 7 -sha256 -extfile ca.ext -out ca.pem 2>/dev/null
+sign server localhost serverAuth "subjectAltName=DNS:localhost"
+sign client quary_cert clientAuth ""
+rm -f ./*.csr ./*.ext ./*.srl ca.key
+chmod 644 ./*.pem ./*.key

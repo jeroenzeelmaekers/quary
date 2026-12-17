@@ -7,7 +7,7 @@ issue builds on. An issue may refine a decision; it should not silently contradi
 
 ## Where we are
 
-One crate, about 1,200 lines. It connects to Postgres without TLS from a URL on the command line,
+One crate, about 1,200 lines. It connects to Postgres from a URL on the command line, over TLS by default,
 lists tables and views, streams `SELECT` results through a server-side cursor into a virtualized
 grid, sorts in memory, and runs other statements as written. Each tab keeps its connection open,
 with a real cancel and reconnects. There are no saved connections, tabs, editing, structure views, or other databases.

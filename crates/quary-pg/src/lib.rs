@@ -2,6 +2,8 @@
 
 mod dialect;
 mod session;
+mod target;
+mod tls;
 mod types;
 
 use quary_core::dialect::Dialect;
@@ -23,8 +25,9 @@ impl Driver for PgDriver {
         &PgDialect
     }
 
-    /// The target is a connection URL or a `key=value` connection string. There is no TLS yet:
-    /// fine for a local or tunnelled server, not for a remote one.
+    /// The target is a connection URL or a `key=value` connection string. TLS follows libpq's
+    /// `sslmode`, `sslrootcert`, `sslcert` and `sslkey`, through rustls; without a CA file the
+    /// server is checked against the macOS trust store.
     fn connect(&self, target: &ConnectionTarget) -> Result<Box<dyn Session>, DbError> {
         Ok(Box::new(PgSession::connect(target)?))
     }

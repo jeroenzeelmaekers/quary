@@ -16,10 +16,6 @@ thousands of rows.
 The interface is drawn on the GPU with Metal. The window has a sidebar of tables, a SQL editor
 with syntax highlighting, the result grid and a status line.
 
-> [!NOTE]
-> This is an early version. It connects to Postgres only, and without TLS, so use it with a
-> local server or one reached through an SSH tunnel.
-
 ## Features
 
 - **Tables and views**: the sidebar lists every table, partitioned table, view and materialized
@@ -41,7 +37,7 @@ with syntax highlighting, the result grid and a status line.
 - **Status line**: row and column counts, how long the query took, and the server's error
   message when a query fails.
 
-Not built yet: TLS, saved connections, other databases, editing cells and query history.
+Not built yet: saved connections, other databases, editing cells and query history.
 
 ## Run
 
@@ -67,6 +63,22 @@ Quary picks the first of these that is set:
 
 The URL is a standard
 [libpq connection URI](https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING-URIS).
+
+### TLS
+
+Connections use TLS through rustls, set with libpq's options in the URL:
+
+| Option | Does |
+| --- | --- |
+| `sslmode=disable` | Never uses TLS |
+| `sslmode=prefer` | The default. Uses TLS without checking the certificate; connects unencrypted only when the server answers that it has no TLS |
+| `sslmode=require` | Requires TLS without checking the certificate, or checks it as `verify-ca` does when `sslrootcert` is set |
+| `sslmode=verify-ca` | Requires TLS and a certificate signed by a trusted CA, for any host name |
+| `sslmode=verify-full` | Also requires the certificate to name the host connected to |
+| `sslrootcert=<file>` | The PEM file of the CA to trust instead of the macOS trust store; `system` means the trust store and `verify-full` |
+| `sslcert=<file>`, `sslkey=<file>` | A client certificate and its unencrypted PEM key, for servers that ask for one |
+
+Example: `postgres://app@db.example.com/app?sslmode=verify-full&sslrootcert=/etc/ssl/db-ca.pem`.
 
 ## Shortcuts
 
@@ -100,9 +112,10 @@ fixture servers, each loaded with its schema from `fixtures/`; then ask for the 
 run `scripts/check integration`, which does both against each Postgres major:
 
 ```sh
-docker compose up -d --wait
+scripts/tls-fixture                         # a throwaway CA and certificates in target/tls-fixture
+docker compose --profile tls up -d --wait
 cargo test --workspace -- --ignored
-docker compose down
+docker compose --profile tls down
 ```
 
 An ignored test skips itself with a message when its fixture server is absent. To use another
@@ -124,6 +137,7 @@ the build profiles that every crate shares.
 | `crates/quary-core/src/sql.rs` | SQL text helpers: quoting identifiers, telling queries from other statements |
 | `crates/quary-core/src/session.rs` | What keeps sessions open: their health, reconnect waits, the stop handle of a run |
 | `crates/quary-pg/src/lib.rs` | Postgres access on worker threads: listing tables, streaming results |
+| `crates/quary-pg/src/tls.rs` | TLS through rustls: the certificate checks each `sslmode` asks for, and handshake errors |
 | `crates/quary-app/src/main.rs` | Startup, the command line and the headless scenes |
 | `crates/quary-app/src/state.rs` | The root of the state tree: the open workspaces, and how a handler finds one again |
 | `crates/quary-app/src/view.rs` | The window: the workspace it shows |

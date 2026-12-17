@@ -1,0 +1,113 @@
+//! The `postgres-tls` fixture: a Postgres that speaks TLS with a certificate for `localhost` from
+//! a throwaway CA that `scripts/tls-fixture` makes, and the role `quary_cert`, which logs in only
+//! with the client certificate that CA signed.
+
+use std::path::{Path, PathBuf};
+
+use quary_core::driver::{ConnectionTarget, Driver};
+use quary_pg::PgDriver;
+
+pub const URL_VAR: &str = "QUARY_TEST_POSTGRES_TLS_URL";
+pub const CERTS_VAR: &str = "QUARY_TEST_POSTGRES_TLS_CERTS";
+
+/// The compose service's URL. The host is the name on the certificate; `hostaddr` keeps the
+/// connection on IPv4 loopback, where the port is published.
+pub const DEFAULT_URL: &str = "postgres://quary:quary@localhost:55434/quary?hostaddr=127.0.0.1";
+
+pub struct TlsFixture {
+    pub url: String,
+    /// Holds `ca.pem`, `server.pem` and the client's `client.pem` and `client.key`.
+    pub certs: PathBuf,
+}
+
+impl TlsFixture {
+    pub fn file(&self, name: &str) -> String {
+        self.certs.join(name).display().to_string()
+    }
+
+    /// `url` with `options` added to its query.
+    pub fn with(&self, options: &str) -> String {
+        with_options(&self.url, options)
+    }
+}
+
+pub fn with_options(url: &str, options: &str) -> String {
+    let separator = if url.contains('?') { '&' } else { '?' };
+    format!("{url}{separator}{options}")
+}
+
+fn default_certs() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tls-fixture")
+}
+
+fn resolve(url: Option<String>, certs: Option<String>) -> (TlsFixture, bool) {
+    let given = |value: Option<String>| value.filter(|v| !v.trim().is_empty());
+    let (url, certs) = (given(url), given(certs));
+    let named = url.is_some() || certs.is_some();
+    let fixture = TlsFixture {
+        url: url.unwrap_or_else(|| DEFAULT_URL.to_owned()),
+        certs: certs.map_or_else(default_certs, PathBuf::from),
+    };
+    (fixture, named)
+}
+
+/// The TLS fixture once a verified connection to it works, or `None` after printing why the
+/// test skips.
+///
+/// # Panics
+/// When the environment named the fixture and it cannot be reached.
+pub fn pg_tls() -> Option<TlsFixture> {
+    let (fixture, named) = resolve(std::env::var(URL_VAR).ok(), std::env::var(CERTS_VAR).ok());
+    let probe = fixture.with(&format!("sslmode=verify-full&sslrootcert={}", fixture.file("ca.pem")));
+    let Err(err) = PgDriver.connect(&ConnectionTarget::new(probe)) else {
+        return Some(fixture);
+    };
+    if named {
+        panic!("the TLS fixture named by {URL_VAR} and {CERTS_VAR} refused the connection: {err}");
+    }
+    eprintln!(
+        "skipped: no TLS fixture server ({err}); start one with `scripts/tls-fixture && docker compose \
+         --profile tls up -d --wait` or name one in {URL_VAR} and {CERTS_VAR}"
+    );
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn either_variable_names_the_fixture_and_the_other_falls_back() {
+        let (fixture, named) = resolve(None, Some(" ".to_owned()));
+        assert!(!named);
+        assert_eq!(fixture.url, DEFAULT_URL);
+        assert!(fixture.certs.ends_with("target/tls-fixture"));
+
+        let (fixture, named) = resolve(None, Some("certs".to_owned()));
+        assert!(named);
+        assert_eq!(fixture.url, DEFAULT_URL);
+        assert_eq!(
+            fixture.file("ca.pem"),
+            Path::new("certs").join("ca.pem").display().to_string()
+        );
+
+        let (fixture, named) = resolve(Some("postgres://elsewhere/db".to_owned()), None);
+        assert!(named);
+        assert_eq!(
+            fixture.with("sslmode=require"),
+            "postgres://elsewhere/db?sslmode=require"
+        );
+    }
+
+    #[test]
+    fn options_join_an_existing_query() {
+        assert_eq!(with_options("postgres://h/d?a=1", "b=2"), "postgres://h/d?a=1&b=2");
+    }
+
+    #[test]
+    fn the_default_url_matches_the_compose_file() {
+        let compose = include_str!("../../../docker-compose.yml");
+        assert!(compose.contains("\"127.0.0.1:55434:5432\""));
+        assert!(compose.contains("postgres-tls:"));
+    }
+}

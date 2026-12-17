@@ -5,6 +5,7 @@ mod id;
 mod percent;
 mod storage;
 mod store;
+mod tls;
 mod url;
 
 pub use crate::driver::DriverKind;
@@ -15,4 +16,5 @@ pub use config::{
 pub use id::{ConnectionId, GroupId, InvalidId, Timestamp};
 pub use storage::{FileStorage, Storage, StorageError};
 pub use store::{ConnectionStore, Migration, Schema, StoreError};
+pub use tls::CertificateCheck;
 pub use url::{ParsedUrl, Password, UrlError, UrlPart, format_connection_url, parse_connection_url};

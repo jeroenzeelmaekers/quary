@@ -6,6 +6,8 @@
 //! helper returns `None` and the test skips itself with a message; a server named in the
 //! environment that refuses is a failure, so CI cannot pass by skipping.
 
+pub mod tls;
+
 use quary_core::driver::{ConnectionTarget, Driver, Event, RunOptions, Session};
 use quary_core::grid::Row;
 use quary_pg::PgDriver;

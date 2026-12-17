@@ -1,0 +1,100 @@
+# Design tokens
+
+Every view styles itself from a `Theme` (`crates/quary-app/src/ui/theme.rs`), built once a frame with
+`Theme::of(cx)` and passed down as `&Theme`. Features never build a `Kit` or write a colour, size or font
+literal of their own.
+
+`Theme` wraps Rune's `Kit::neutral` for the window's appearance and adds what a database client needs:
+
+| Field | What it holds |
+| --- | --- |
+| `kit` | Rune's palette (`kit.c`), type scale (`kit.ty`), radii, elevation and motion; kit components build from it |
+| `accent`, `accent_text` | The macOS accent colour (`Cx::accent`), and the same hue held to AA as text on the page |
+| `faint_text` | The kit's `text_faint` held to AA, for secondary text that carries information |
+| `change` | Staged edits: `modified`, `inserted`, `deleted`, each a `Tint` (`fill`, `text`) |
+| `environment` | Connection environments: `local`, `development`, `staging`, `production`, each a `Tint` |
+| `types` | Cell text colour per `TypeClass` (`types.of(class)`), and `null` |
+| `space`, `size`, `radius`, `ty` | The spacing, size, radius and type scales below |
+| `row_height(density)` | Grid row height for the user's `Density` setting |
+
+Light and dark follow the system: `Theme::of` reads `Cx::system_dark` and `Cx::accent`, and the view runs again
+when either changes.
+
+## Contrast
+
+Every text colour the theme defines is checked against every surface it sits on in
+`ui/theme_tests.rs`: WCAG AA, 4.5:1, in light and dark, for the default accent and each macOS accent.
+The hues start from the macOS system colours (HIG `systemRed`, `systemGreen`, …); fills are the hue at
+14 % (light) or 24 % (dark) over `bg_base`, and text colours are moved along their hue with
+`rune_kit::legible_on_all` until they read on the fill and on the page. Translucent colours are composited
+in sRGB, as the window blends.
+
+## Colours
+
+Values for the default (blue) accent, in sRGB.
+
+| Token | Light | Dark |
+| --- | --- | --- |
+| `accent` | `#007aff` | `#0a84ff` |
+| `accent_text` | `#0069de` | `#0a84ff` |
+| `faint_text` | `#6c6e72` | `#878a8e` |
+| `change.modified` fill / text | `#fff8db` / `#866a00` | `#534a1b` / `#ffd60a` |
+| `change.inserted` fill / text | `#e3f7e8` / `#1d7e36` | `#21482d` / `#30d158` |
+| `change.deleted` fill / text | `#ffe4e2` / `#c82c23` | `#532726` / `#ff6e5f` |
+| `environment.local` fill / text | `#efeff0` / `#6c6c70` | `#3a3b3e` / `#a4a4a9` |
+| `environment.development` fill / text | `#e3f7e8` / `#1d7e36` | `#21482d` / `#30d158` |
+| `environment.staging` fill / text | `#fff0db` / `#a25d00` | `#533c1b` / `#ff9f0a` |
+| `environment.production` fill / text | `#ffe4e2` / `#c82c23` | `#532726` / `#ff6e5f` |
+| `types` number, text, other | `#1a1c1f` | `#eff0f2` |
+| `types` bool | `#8f42b6` | `#ce82f7` |
+| `types` date and time | `#1b6f7e` | `#40cbe0` |
+| `types` json, array | `#965600` | `#ff9f0a` |
+| `types` uuid | `#5655d3` | `#919bf4` |
+| `types` enum | `#c4203f` | `#ff7684` |
+| `types` binary | `#656569` | `#a1a1a6` |
+| `types.null` | `#606369` | `#a2a5aa` |
+
+Cell colours are held to AA on a plain row, a striped row and a selected row.
+
+## Spacing
+
+`theme.space`, in points.
+
+| `xxs` | `xs` | `sm` | `md` | `lg` | `xl` | `xxl` |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2 | 4 | 6 | 8 | 12 | 16 | 24 |
+
+## Sizes
+
+`theme.size`, in points.
+
+| Token | Value | Used for |
+| --- | --- | --- |
+| `hairline` | 1 | Rules between stacked parts of a pane |
+| `status_bar` | 26 | The query tab's status line |
+| `sidebar`, `sidebar_min`, `sidebar_max` | 240, 160, 480 | The sidebar's width and its range |
+| `sidebar_row` | 28 | A table row in the sidebar |
+| `editor` | 132 | The SQL editor's height |
+| `message` | 520 | The widest a centred message runs |
+| `column_min` | 48 | The narrowest a result column resizes to |
+| `mono_digit` | 7.5 | One digit of the monospaced cell face |
+| `grid_compact`, `grid_regular` | 22, 26 | Grid rows at each `Density` (`theme.row_height`) |
+
+## Radius
+
+`theme.radius` is the kit's: `xs` 2, `sm` 4, `md` 6, `lg` 8, `xl` 10.
+
+## Type
+
+`theme.ty` names the kit's type steps by role, in the system font (mono: `ui-monospace`).
+
+| Role | Kit step | Size / line |
+| --- | --- | --- |
+| `title` | `body_medium` | 14 / 21, medium |
+| `body` | `ui` | 13 / 20 |
+| `secondary` | `text_small` | 13 / 19.5 |
+| `caption` | `caption()` | 11 / 16 |
+| `mono` | `mono` | 12 / 18 |
+
+Rendered swatches come with the component gallery; until then, `cargo run -- --scene <name> --theme light|dark`
+renders the screens that use these tokens.

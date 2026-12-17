@@ -2,11 +2,11 @@
 
 use quary_core::object::{ObjectKind, ObjectRef};
 use rune::El;
-use rune_kit::Kit;
 use rune_kit::shell::{self, PaneState, SidebarRow, SidebarSection};
 
 use crate::state::AppState;
-use crate::ui::icons;
+use crate::ui::theme::SIZE;
+use crate::ui::{Theme, icons};
 use crate::workspace::{Workspace, WorkspaceId};
 
 pub struct Sidebar {
@@ -18,7 +18,7 @@ pub struct Sidebar {
 impl Default for Sidebar {
     fn default() -> Sidebar {
         Sidebar {
-            pane: PaneState::new(240.0).range(160.0, 480.0),
+            pane: PaneState::new(SIZE.sidebar).range(SIZE.sidebar_min, SIZE.sidebar_max),
             selected: None,
         }
     }
@@ -35,7 +35,7 @@ pub fn pane_mut(s: &mut AppState, id: WorkspaceId) -> &mut PaneState {
     }
 }
 
-pub fn view(w: &Workspace, k: &Kit) -> El {
+pub fn view(w: &Workspace, theme: &Theme) -> El {
     let id = w.id;
     let mut sb = shell::Sidebar::new().label("Tables");
     let mut at = 0;
@@ -54,7 +54,7 @@ pub fn view(w: &Workspace, k: &Kit) -> El {
                 } else {
                     &icons::TABLE
                 })
-                .height(28.0)
+                .height(theme.size.sidebar_row)
                 .selected(w.sidebar.selected.as_ref() == Some(&t.object))
                 .on_select(move |s: &mut AppState, _| {
                     if let Some(workspace) = s.workspace_mut(id) {
@@ -64,12 +64,12 @@ pub fn view(w: &Workspace, k: &Kit) -> El {
             if let Some(n) = t.estimated_rows {
                 r = r.detail(compact(n));
             }
-            r.build(k).key(format!("table/{schema}.{}", t.object.name))
+            r.build(&theme.kit).key(format!("table/{schema}.{}", t.object.name))
         });
         sb = sb.section(SidebarSection::new(schema.to_owned()).count(end - at).rows(rows));
         at = end;
     }
-    sb.build(k)
+    sb.build(&theme.kit)
 }
 
 /// A row estimate short enough for a sidebar row: `2.5k`, `1.2M`.

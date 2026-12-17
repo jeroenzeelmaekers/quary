@@ -1,10 +1,13 @@
-//! What every feature's view draws with: the icons and the shared view helpers.
+//! What every feature's view draws with: the design tokens, the icons and the shared view helpers.
 
 pub mod icons;
+pub mod theme;
 
-use rune::{Color, El, el};
+use rune::{El, el};
+
+pub use theme::Theme;
 
 /// A hairline between two stacked parts of a pane.
-pub fn rule(color: Color) -> El {
-    el().w_full().h(1.0).fill(color)
+pub fn rule(t: &Theme) -> El {
+    el().w_full().h(t.size.hairline).fill(t.kit.c.border_weak)
 }

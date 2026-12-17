@@ -4,15 +4,14 @@ use std::borrow::Cow;
 
 use quary_core::grid::{self, Status};
 use rune::{Align, El, Tx, col, row, text};
-use rune_kit::{Cell, CodeEditor, Kit, Table, TableColumn, TableState};
+use rune_kit::{Cell, CodeEditor, Table, TableColumn, TableState};
 
 use crate::state::AppState;
-use crate::ui::rule;
+use crate::ui::{Theme, rule};
 use crate::workspace::{Conn, TabAt, Workspace};
 
 use super::{QueryTab, sort_dir};
 
-const EDITOR_H: f32 = 132.0;
 const ROW_NUMBER: &str = "#";
 
 fn table(s: &AppState, at: TabAt) -> &TableState {
@@ -31,7 +30,7 @@ fn table_mut(s: &mut AppState, at: TabAt) -> &mut TableState {
         .map_or(&mut detached.table, |q| &mut q.table)
 }
 
-fn results(s: &AppState, w: &Workspace, q: &QueryTab, at: TabAt, k: &Kit) -> El {
+fn results(s: &AppState, w: &Workspace, q: &QueryTab, at: TabAt, t: &Theme) -> El {
     if q.grid.columns.is_empty() {
         let message = match (&w.conn, &q.grid.status) {
             (Conn::Connecting, _) => "Connecting…",
@@ -47,18 +46,17 @@ fn results(s: &AppState, w: &Workspace, q: &QueryTab, at: TabAt, k: &Kit) -> El 
             (_, Status::Changed(..)) => Some(q.status_line()),
             _ => None,
         };
-        let mut body = col().items_center().gap(6.0).max_w(520.0).child(
-            text(message)
-                .key("message")
-                .font(k.ty.body_medium)
-                .color(k.c.text_muted),
-        );
+        let mut body = col()
+            .items_center()
+            .gap(t.space.sm)
+            .max_w(t.size.message)
+            .child(text(message).key("message").font(t.ty.title).color(t.kit.c.text_muted));
         if let Some(detail) = detail {
             body = body.child(
                 text(detail)
                     .key("detail")
-                    .font(k.ty.text_small)
-                    .color(k.c.text_faint)
+                    .font(t.ty.secondary)
+                    .color(t.faint_text)
                     .wrap()
                     .selectable(true),
             );
@@ -69,7 +67,7 @@ fn results(s: &AppState, w: &Workspace, q: &QueryTab, at: TabAt, k: &Kit) -> El 
             .grow(1.0)
             .min_h(0.0)
             .center()
-            .padding(24.0)
+            .padding(t.space.xxl)
             .child(body);
     }
     let digits = q.grid.len().max(1).ilog10() as f32 + 1.0;
@@ -92,14 +90,14 @@ fn results(s: &AppState, w: &Workspace, q: &QueryTab, at: TabAt, k: &Kit) -> El 
     .column(
         TableColumn::new(ROW_NUMBER, ROW_NUMBER)
             .label("Row")
-            .width(digits * 7.5 + 24.0)
+            .width(digits * t.size.mono_digit + t.space.xxl)
             .align(Align::End)
             .resizable(false),
     );
     for c in &q.grid.columns {
         let column = TableColumn::new(c.id.clone(), c.name.clone())
             .width(c.width)
-            .min(48.0)
+            .min(t.size.column_min)
             .sortable();
         table = table.column(if c.is_numeric() {
             column.align(Align::End)
@@ -129,12 +127,12 @@ fn results(s: &AppState, w: &Workspace, q: &QueryTab, at: TabAt, k: &Kit) -> El 
                 q.sort(column, sort_dir(dir));
             }
         })
-        .build(s, k)
+        .build(s, &t.kit)
         .grow(1.0)
         .min_h(0.0)
 }
 
-fn status_bar(w: &Workspace, q: &QueryTab, k: &Kit) -> El {
+fn status_bar(w: &Workspace, q: &QueryTab, t: &Theme) -> El {
     let failed = matches!(q.grid.status, Status::Failed(_));
     let connection = match &w.conn {
         Conn::Connecting => "Connecting…".to_owned(),
@@ -144,28 +142,32 @@ fn status_bar(w: &Workspace, q: &QueryTab, k: &Kit) -> El {
     row()
         .key("status")
         .w_full()
-        .h(26.0)
-        .px(12.0)
-        .gap(12.0)
+        .h(t.size.status_bar)
+        .px(t.space.lg)
+        .gap(t.space.lg)
         .center_y()
         .justify_between()
         .child(
             text(q.status_line())
                 .key("message")
-                .font(k.ty.text_small)
-                .color(if failed { k.c.danger.icon } else { k.c.text_muted })
+                .font(t.ty.secondary)
+                .color(if failed {
+                    t.kit.c.danger.icon
+                } else {
+                    t.kit.c.text_muted
+                })
                 .truncate(),
         )
         .child(
             text(connection)
                 .key("connection")
-                .font(k.ty.text_small)
-                .color(k.c.text_faint),
+                .font(t.ty.secondary)
+                .color(t.faint_text),
         )
 }
 
 /// The pane of the query tab `q`, which `at` finds again from a handler.
-pub fn view(s: &AppState, w: &Workspace, q: &QueryTab, at: TabAt, k: &Kit) -> El {
+pub fn view(s: &AppState, w: &Workspace, q: &QueryTab, at: TabAt, t: &Theme) -> El {
     let editor = CodeEditor::new(&q.sql)
         .language("sql")
         .placeholder("SELECT …")
@@ -175,20 +177,20 @@ pub fn view(s: &AppState, w: &Workspace, q: &QueryTab, at: TabAt, k: &Kit) -> El
                 workspace.run(at.tab);
             }
         })
-        .build(k)
+        .build(&t.kit)
         .key("sql")
         .w_full()
-        .h(EDITOR_H);
+        .h(t.size.editor);
     col()
         .key("main")
         .w_full()
         .h_full()
         .min_h(0.0)
         .child(editor)
-        .child(rule(k.c.border_weak))
-        .child(results(s, w, q, at, k))
-        .child(rule(k.c.border_weak))
-        .child(status_bar(w, q, k))
+        .child(rule(t))
+        .child(results(s, w, q, at, t))
+        .child(rule(t))
+        .child(status_bar(w, q, t))
 }
 
 #[cfg(test)]

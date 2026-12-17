@@ -438,3 +438,32 @@ fn a_terminated_backend_closes_the_session() {
     assert!(run_with(&mut *victim, "SELECT 1", &RunOptions::default()).is_err());
     assert!(victim.is_closed());
 }
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_cancel_for_one_run_never_reaches_the_runs_after_it() {
+    let Some(mut session) = session() else { return };
+    let rounds = 240;
+    let mut cancelled = 0;
+    let mut failures = Vec::new();
+    for round in 0..rounds {
+        let canceller = session.canceller();
+        let delay = Duration::from_micros(15_000 + (round * 37 % 10_000));
+        let stopper = std::thread::spawn(move || {
+            std::thread::sleep(delay);
+            canceller.cancel();
+        });
+        let sleeping = run_with(&mut *session, "SELECT pg_sleep(0.02)", &RunOptions::default());
+        if sleeping.is_ok_and(|o| o.finishes == [Finish::Cancelled]) {
+            cancelled += 1;
+        }
+        stopper.join().expect("the stopping thread does not panic");
+        for sql in ["SELECT pg_sleep(0.1)", "SELECT pg_sleep(0.01); SELECT 1"] {
+            if let Err(err) = run_with(&mut *session, sql, &RunOptions::default()) {
+                failures.push(format!("round {round}, {sql}: {:?} {}", err.sqlstate, err.message));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+    assert!(cancelled > 0, "no round was cancelled, so nothing was tested");
+}

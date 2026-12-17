@@ -2,8 +2,9 @@
 //! waits before each reconnect, which work may be repeated on a new connection, and the stop
 //! handle of one run.
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
+use std::time::Instant;
 
 use crate::driver::Cancel;
 use crate::error::DbError;
@@ -16,7 +17,8 @@ pub enum Health {
     Connected,
     /// The connection dropped and a new one is being opened.
     Reconnecting,
-    /// Every reconnect failed, with the last failure. The next job tries again.
+    /// Every reconnect failed, or the run waiting for one was stopped, with the last failure.
+    /// The next job tries again.
     Lost(DbError),
 }
 
@@ -43,7 +45,10 @@ pub fn repeatable(sql: &str) -> bool {
 /// canceller is armed when the run starts and disarmed when it returns, so a late stop never
 /// reaches the run after it.
 #[derive(Default)]
-pub struct Stop(Mutex<StopState>);
+pub struct Stop {
+    state: Mutex<StopState>,
+    requested: Condvar,
+}
 
 #[derive(Default)]
 struct StopState {
@@ -58,6 +63,25 @@ impl Stop {
         if let Some(canceller) = &state.canceller {
             canceller.cancel();
         }
+        self.requested.notify_all();
+    }
+
+    /// Waits up to `timeout` for the stop to be asked for, and tells whether it was.
+    pub fn wait(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut state = self.state();
+        while !state.requested {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            state = self
+                .requested
+                .wait_timeout(state, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        true
     }
 
     pub fn is_requested(&self) -> bool {
@@ -80,7 +104,7 @@ impl Stop {
     }
 
     fn state(&self) -> MutexGuard<'_, StopState> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -128,6 +152,22 @@ mod tests {
         stop.disarm();
         stop.request();
         assert_eq!(cancels.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn a_wait_ends_early_when_the_stop_is_asked_for() {
+        let stop = Arc::new(Stop::default());
+        assert!(!stop.wait(Duration::from_millis(10)));
+        let requester = stop.clone();
+        let started = Instant::now();
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            requester.request();
+        });
+        assert!(stop.wait(Duration::from_secs(10)));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        thread.join().expect("the requesting thread does not panic");
+        assert!(stop.wait(Duration::ZERO));
     }
 
     #[test]

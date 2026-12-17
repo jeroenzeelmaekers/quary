@@ -14,6 +14,7 @@ use super::*;
 struct Flaky {
     connects: AtomicUsize,
     drop_next: Arc<AtomicBool>,
+    refuse: AtomicBool,
 }
 
 struct FlakySession {
@@ -32,6 +33,9 @@ impl Driver for Flaky {
     }
 
     fn connect(&self, _target: &ConnectionTarget) -> Result<Box<dyn Session>, DbError> {
+        if self.refuse.load(Ordering::Relaxed) {
+            return Err(DbError::new("connection refused"));
+        }
         Ok(Box::new(FlakySession {
             connection: self.connects.fetch_add(1, Ordering::Relaxed) + 1,
             drop_next: self.drop_next.clone(),
@@ -131,7 +135,7 @@ fn healths(reports: &[Report]) -> Vec<Health> {
     reports
         .iter()
         .filter_map(|r| match r {
-            Report::Health(health) => Some(health.clone()),
+            Report::Health { health, .. } => Some(health.clone()),
             _ => None,
         })
         .collect()
@@ -158,7 +162,11 @@ fn metadata_and_every_tab_have_sessions_of_their_own() {
     sessions.run(job(2, 0, "SELECT 1")).expect("runs in place");
     sessions.run(job(1, 1, "SELECT 1")).expect("runs in place");
     let reports = sessions.drain();
-    assert!(reports.iter().any(|r| matches!(r, Report::Opened(Ok(_)))));
+    assert!(
+        reports
+            .iter()
+            .any(|r| matches!(r, Report::Opened { result: Ok(_), .. }))
+    );
     assert_eq!(driver.connects.load(Ordering::Relaxed), 3);
     assert_eq!(sessions.tab_count(), 2);
 }
@@ -212,7 +220,7 @@ fn the_demo_opens_and_runs_in_place_even_with_a_window() {
     assert!(
         reports
             .iter()
-            .any(|r| matches!(r, Report::Opened(Ok((info, objects))) if info.database == "demo" && objects.len() == 5))
+            .any(|r| matches!(r, Report::Opened { result: Ok((info, objects)), .. } if info.database == "demo" && objects.len() == 5))
     );
     assert!(matches!(
         reports.last(),
@@ -268,6 +276,34 @@ fn workers_take_a_tabs_runs_in_order_on_one_session() {
         .collect();
     assert_eq!(ended, [0, 1, 2, 3, 4]);
     assert_eq!(driver.connects.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn a_stop_ends_the_wait_for_a_reconnect() {
+    let driver = Arc::new(Flaky::default());
+    let (mut sessions, rx) = with_workers(source(&driver));
+    sessions.run(job(1, 0, "SELECT 1")).expect("a worker starts");
+    until_ended(&rx, 0, Duration::from_secs(5));
+    driver.drop_next.store(true, Ordering::Relaxed);
+    driver.refuse.store(true, Ordering::Relaxed);
+    let waiting = job(1, 1, "SELECT 1");
+    let stop = waiting.stop.clone();
+    sessions.run(waiting).expect("a worker starts");
+    std::thread::sleep(Duration::from_millis(400));
+    let stopped = Instant::now();
+    stop.request();
+    let lost = rx
+        .iter()
+        .find_map(|r| match r {
+            Report::Health {
+                health: Health::Lost(err),
+                ..
+            } => Some(err),
+            _ => None,
+        })
+        .expect("the session reports itself lost");
+    assert!(stopped.elapsed() < Duration::from_millis(500));
+    assert_eq!(lost, DbError::new("connection refused"));
 }
 
 #[test]

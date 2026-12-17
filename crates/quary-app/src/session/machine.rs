@@ -25,7 +25,8 @@ pub enum State {
         repeat: bool,
         cause: DbError,
     },
-    /// Every reconnect failed. The next job starts over.
+    /// Every reconnect failed, or the job that waited for one was stopped. The next job starts
+    /// over.
     Lost(DbError),
 }
 
@@ -42,6 +43,10 @@ pub enum Event {
     },
     /// The wait before a reconnect is over.
     Due {
+        attempt: Attempt,
+    },
+    /// The job was stopped while it waited to reconnect.
+    Stopped {
         attempt: Attempt,
     },
     /// The job returned, with the connection still open.
@@ -96,6 +101,11 @@ pub fn step(seq: &mut Seq, state: &mut State, event: Event) -> Effects<Effect> {
         (State::Running, Event::Dropped { err, repeatable }) => reconnect(seq, state, 1, repeatable, err),
         (State::Reconnecting { attempt, .. }, Event::Due { attempt: a }) if *attempt == a => {
             Effects::one(Effect::Connect { attempt: a })
+        }
+        (State::Reconnecting { attempt, cause, .. }, Event::Stopped { attempt: a }) if *attempt == a => {
+            let cause = cause.clone();
+            *state = State::Lost(cause.clone());
+            Effects::one(Effect::Report(Health::Lost(cause)))
         }
         (
             State::Reconnecting {
@@ -329,6 +339,19 @@ mod tests {
             [Effect::Report(Health::Lost(refused())), Effect::Fail(refused())]
         );
         assert_eq!(m.state, State::Lost(refused()));
+    }
+
+    #[test]
+    fn a_stop_while_waiting_to_reconnect_gives_up_until_the_next_job() {
+        let mut m = Machine::dropped(true);
+        let attempt = m.attempt();
+        assert_eq!(
+            m.step(Event::Stopped { attempt }),
+            [Effect::Report(Health::Lost(closed()))]
+        );
+        assert_eq!(m.state, State::Lost(closed()));
+        assert_eq!(m.step(Event::Due { attempt }), []);
+        assert_eq!(m.step(Event::Job)[0], Effect::Report(Health::Connecting));
     }
 
     #[test]

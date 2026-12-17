@@ -29,8 +29,8 @@ with syntax highlighting, the result grid and a status line.
   server-side cursor in a read-only transaction. The first 500 rows come back right away so the
   grid fills quickly, and the rest follow in batches of 10,000.
 - **Stop**: sends the server a cancel request, which stops the statement it is running (a query or
-  a script), and keeps the rows that have already loaded. Running a new query replaces the one in
-  flight.
+  a script), and keeps the rows that have already loaded. The tab's next run opens a new connection,
+  so a late cancel can never reach it. Running a new query replaces the one in flight.
 - **Sessions**: each tab keeps its own connection open between runs, beside one for the sidebar.
   When a connection drops, Quary opens a new one after 0.25 s, 1 s and 4 s, runs the query again if
   it was a single query, and shows the connection as lost once every try has failed.

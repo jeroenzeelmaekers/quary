@@ -30,6 +30,7 @@ pub struct RunJob {
 }
 
 pub struct Runner {
+    generation: u64,
     source: Source,
     deliver: Deliver,
     seq: Seq,
@@ -38,8 +39,9 @@ pub struct Runner {
 }
 
 impl Runner {
-    pub fn new(source: Source, deliver: Deliver) -> Runner {
+    pub fn new(source: Source, deliver: Deliver, generation: u64) -> Runner {
         Runner {
+            generation,
             source,
             deliver,
             seq: Seq::default(),
@@ -61,7 +63,10 @@ impl Runner {
     fn carry_out(&mut self, effect: Effect, job: &Job) -> Option<Event> {
         match effect {
             Effect::Report(health) => {
-                (self.deliver)(Report::Health(health));
+                (self.deliver)(Report::Health {
+                    generation: self.generation,
+                    health,
+                });
                 None
             }
             Effect::Connect { attempt } => {
@@ -74,10 +79,14 @@ impl Runner {
                     Err(err) => Event::OpenFailed { attempt, err },
                 })
             }
-            Effect::Wait { attempt, delay } => {
-                std::thread::sleep(delay);
-                Some(Event::Due { attempt })
-            }
+            Effect::Wait { attempt, delay } => Some(match job {
+                Job::Run(run) if run.stop.wait(delay) => Event::Stopped { attempt },
+                Job::Run(_) => Event::Due { attempt },
+                Job::Open => {
+                    std::thread::sleep(delay);
+                    Event::Due { attempt }
+                }
+            }),
             Effect::Run => Some(self.run(job)),
             Effect::Fail(err) => {
                 self.fail(job, err);
@@ -93,14 +102,17 @@ impl Runner {
                 repeatable: true,
             };
         };
-        let deliver = &self.deliver;
+        let (deliver, generation) = (&self.deliver, self.generation);
         match job {
             Job::Open => {
                 let opened = session.server_info().and_then(|info| Ok((info, session.objects()?)));
                 match opened {
                     Err(err) if session.is_closed() => Event::Dropped { err, repeatable: true },
                     opened => {
-                        deliver(Report::Opened(opened));
+                        deliver(Report::Opened {
+                            generation,
+                            result: opened,
+                        });
                         Event::Returned
                     }
                 }
@@ -137,7 +149,10 @@ impl Runner {
 
     fn fail(&self, job: &Job, err: DbError) {
         (self.deliver)(match job {
-            Job::Open => Report::Opened(Err(err)),
+            Job::Open => Report::Opened {
+                generation: self.generation,
+                result: Err(err),
+            },
             Job::Run(run) => Report::Run {
                 tab: run.tab,
                 job: run.job,

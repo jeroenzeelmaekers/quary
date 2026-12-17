@@ -118,8 +118,9 @@ impl Workspace {
     /// Takes what a session sent back.
     pub fn receive(&mut self, report: Report) {
         match report {
-            Report::Health(health) => self.health(health),
-            Report::Opened(result) => self.connected(result),
+            Report::Health { generation, health } if generation == self.sessions.generation() => self.health(health),
+            Report::Opened { generation, result } if generation == self.sessions.generation() => self.connected(result),
+            Report::Health { .. } | Report::Opened { .. } => {}
             Report::Run { tab, job, update } => {
                 if let Some(query) = self.tab_mut(tab).and_then(Tab::as_query_mut) {
                     query.apply(job, update);
@@ -283,16 +284,40 @@ mod tests {
         assert!(w.tabs.is_empty());
     }
 
+    fn health(w: &Workspace, health: Health) -> Report {
+        Report::Health {
+            generation: w.sessions.generation(),
+            health,
+        }
+    }
+
+    #[test]
+    fn sessions_that_were_replaced_change_nothing() {
+        let mut w = demo();
+        let stale = w.sessions.generation();
+        w.connect();
+        assert_ne!(w.sessions.generation(), stale);
+        w.receive(Report::Health {
+            generation: stale,
+            health: Health::Lost(DbError::new("connection refused")),
+        });
+        w.receive(Report::Opened {
+            generation: stale,
+            result: Err(DbError::new("connection refused")),
+        });
+        assert_eq!(w.conn, Conn::Ready("demo".into()));
+    }
+
     #[test]
     fn the_sessions_health_shows_as_the_connection() {
         let mut w = demo();
-        w.receive(Report::Health(Health::Reconnecting));
+        w.receive(health(&w, Health::Reconnecting));
         assert_eq!(w.conn, Conn::Connecting);
-        w.receive(Report::Health(Health::Connected));
+        w.receive(health(&w, Health::Connected));
         assert_eq!(w.conn, Conn::Ready("demo".into()));
-        w.receive(Report::Health(Health::Lost(DbError::new("connection refused"))));
+        w.receive(health(&w, Health::Lost(DbError::new("connection refused"))));
         assert_eq!(w.conn, Conn::Failed("connection refused".into()));
-        w.receive(Report::Health(Health::Connecting));
+        w.receive(health(&w, Health::Connecting));
         assert_eq!(w.conn, Conn::Connecting);
     }
 

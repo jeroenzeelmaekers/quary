@@ -7,6 +7,7 @@ mod runner;
 
 use std::collections::HashMap;
 use std::ops::ControlFlow;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -24,12 +25,23 @@ pub use runner::{Job, RunJob};
 
 use runner::Runner;
 
-/// What a session sends back to its workspace.
+/// What a session sends back to its workspace. Health and the opening carry the
+/// [`Sessions::generation`] they came from, so sessions that were replaced change nothing.
 #[derive(Debug)]
 pub enum Report {
-    Health(Health),
-    Opened(Result<(ServerInfo, Vec<DbObject>), DbError>),
-    Run { tab: TabId, job: u64, update: RunUpdate },
+    Health {
+        generation: u64,
+        health: Health,
+    },
+    Opened {
+        generation: u64,
+        result: Result<(ServerInfo, Vec<DbObject>), DbError>,
+    },
+    Run {
+        tab: TabId,
+        job: u64,
+        update: RunUpdate,
+    },
 }
 
 #[derive(Debug)]
@@ -42,7 +54,11 @@ pub enum RunUpdate {
 /// Where a session's reports go.
 pub type Deliver = Arc<dyn Fn(Report) + Send + Sync>;
 
+/// Counts every set of sessions ever made, so a generation is never given twice.
+static GENERATIONS: AtomicU64 = AtomicU64::new(0);
+
 pub struct Sessions {
+    generation: u64,
     source: Source,
     mode: Mode,
     metadata: Option<Lane>,
@@ -100,11 +116,16 @@ impl Sessions {
 
     fn with_mode(source: Source, mode: Mode) -> Sessions {
         Sessions {
+            generation: GENERATIONS.fetch_add(1, Ordering::Relaxed),
             source,
             mode,
             metadata: None,
             tabs: HashMap::new(),
         }
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// Reads the server's description and its objects on the metadata session.
@@ -159,7 +180,7 @@ impl Sessions {
         let kind = match &self.mode {
             Mode::Workers(deliver) => {
                 let (jobs, queue) = mpsc::channel();
-                let mut runner = Runner::new(self.source.clone(), deliver.clone());
+                let mut runner = Runner::new(self.source.clone(), deliver.clone(), self.generation);
                 rune::task::serve(name, queue, move |job: Job| {
                     runner.handle(&job);
                     ControlFlow::Continue(())
@@ -171,7 +192,7 @@ impl Sessions {
                 let deliver: Deliver = Arc::new(move |report| {
                     reports.lock().unwrap_or_else(PoisonError::into_inner).push(report);
                 });
-                LaneKind::InPlace(Box::new(Runner::new(self.source.clone(), deliver)))
+                LaneKind::InPlace(Box::new(Runner::new(self.source.clone(), deliver, self.generation)))
             }
         };
         Ok(Lane { kind, current: None })

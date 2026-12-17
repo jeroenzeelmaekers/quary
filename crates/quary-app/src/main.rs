@@ -1,13 +1,18 @@
 mod demo;
+mod query_tab;
+mod sidebar;
 mod source;
 mod state;
+mod ui;
 mod view;
+mod workspace;
 
 use quary_core::grid::Status;
 use rune::{App, AppSpec, Chrome};
 
 use source::Source;
-use state::{Conn, State};
+use state::AppState;
+use workspace::Conn;
 
 const DEFAULT_URL: &str = "postgres://postgres:postgres@localhost:5432/postgres";
 
@@ -28,34 +33,43 @@ fn source() -> Source {
     )
 }
 
-fn demo(s: &mut State) {
-    s.source = Source::demo();
-    s.connect();
-    let lines = s
+fn demo(s: &mut AppState) {
+    let Some(w) = s.front_mut() else { return };
+    w.source = Source::demo();
+    w.connect();
+    let lines = w
         .tables
         .iter()
         .position(|t| t.object.name == "order_lines")
         .unwrap_or(0);
-    s.open_table(lines);
+    w.open_table(lines);
+}
+
+fn unreachable(s: &mut AppState) {
+    if let Some(w) = s.front_mut() {
+        w.conn = Conn::Failed("connection refused (os error 61)".into());
+    }
+}
+
+fn failed(s: &mut AppState) {
+    demo(s);
+    if let Some(q) = s.front_mut().and_then(|w| w.active_query_mut()) {
+        q.grid.begin(Vec::new());
+        q.grid.status = Status::Failed("relation \"order_line\" does not exist".into());
+    }
 }
 
 fn main() {
     rune::prewarm_gpu();
-    let spec = AppSpec::<State> {
+    let spec = AppSpec::<AppState> {
         families: ("System Font", "ui-monospace"),
         min_size: Some((720.0, 420.0)),
         on_key: Some(view::on_key),
         scenes: &[
             ("demo", demo),
             ("connecting", |_| {}),
-            ("unreachable", |s| {
-                s.conn = Conn::Failed("connection refused (os error 61)".into())
-            }),
-            ("failed", |s| {
-                demo(s);
-                s.grid.begin(Vec::new());
-                s.grid.status = Status::Failed("relation \"order_line\" does not exist".into());
-            }),
+            ("unreachable", unreachable),
+            ("failed", failed),
         ],
         ..AppSpec::new(
             "Quary",
@@ -72,12 +86,18 @@ fn main() {
     let app = App::new(spec).srgb_blend(true).chrome(chrome).standard_menus();
     let (handle, ready) = (app.handle(), app.handle());
     let source = source();
-    app.init(move || State::new(source, Some(handle)))
-        .on_ready(move |_| {
-            ready.update(|s, tx| {
-                tx.instant();
-                s.connect();
-            })
+    app.init(move || {
+        let mut state = AppState::new(Some(handle));
+        state.open(source);
+        state
+    })
+    .on_ready(move |_| {
+        ready.update(|s, tx| {
+            tx.instant();
+            if let Some(w) = s.front_mut() {
+                w.connect();
+            }
         })
-        .run();
+    })
+    .run();
 }

@@ -1,6 +1,7 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Word {
     Other,
+    Aggregate,
     Analyze,
     Atomic,
     Begin,
@@ -8,6 +9,7 @@ pub(super) enum Word {
     Check,
     Checksum,
     Create,
+    Definer,
     Delete,
     Delimiter,
     Desc,
@@ -23,6 +25,7 @@ pub(super) enum Word {
     Loop,
     Merge,
     Optimize,
+    Or,
     Pragma,
     Procedure,
     Repair,
@@ -32,6 +35,8 @@ pub(super) enum Word {
     Select,
     Show,
     Table,
+    Temp,
+    Temporary,
     Trigger,
     Update,
     Values,
@@ -50,6 +55,7 @@ pub(super) fn classify(word: &[u8]) -> Word {
         *slot = byte.to_ascii_uppercase();
     }
     match &upper[..word.len()] {
+        b"AGGREGATE" => Word::Aggregate,
         b"ANALYZE" => Word::Analyze,
         b"ATOMIC" => Word::Atomic,
         b"BEGIN" => Word::Begin,
@@ -57,6 +63,7 @@ pub(super) fn classify(word: &[u8]) -> Word {
         b"CHECK" => Word::Check,
         b"CHECKSUM" => Word::Checksum,
         b"CREATE" => Word::Create,
+        b"DEFINER" => Word::Definer,
         b"DELETE" => Word::Delete,
         b"DELIMITER" => Word::Delimiter,
         b"DESC" => Word::Desc,
@@ -72,6 +79,7 @@ pub(super) fn classify(word: &[u8]) -> Word {
         b"LOOP" => Word::Loop,
         b"MERGE" => Word::Merge,
         b"OPTIMIZE" => Word::Optimize,
+        b"OR" => Word::Or,
         b"PRAGMA" => Word::Pragma,
         b"PROCEDURE" => Word::Procedure,
         b"REPAIR" => Word::Repair,
@@ -81,6 +89,8 @@ pub(super) fn classify(word: &[u8]) -> Word {
         b"SELECT" => Word::Select,
         b"SHOW" => Word::Show,
         b"TABLE" => Word::Table,
+        b"TEMP" => Word::Temp,
+        b"TEMPORARY" => Word::Temporary,
         b"TRIGGER" => Word::Trigger,
         b"UPDATE" => Word::Update,
         b"VALUES" => Word::Values,

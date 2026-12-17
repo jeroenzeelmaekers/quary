@@ -136,6 +136,21 @@ const CASES: &Splits = &[
         &["create procedure p() select 1", "select 2"],
     ),
     (
+        "create or replace definer = root@localhost procedure p() begin select 1; end; create definer=current_user() trigger t before insert on x for each row begin set new.a = 1; end; select 1",
+        &[
+            "create or replace definer = root@localhost procedure p() begin select 1; end",
+            "create definer=current_user() trigger t before insert on x for each row begin set new.a = 1; end",
+            "select 1",
+        ],
+    ),
+    (
+        "create definer = event@function aggregate function event() returns int begin return 1; end; select 1",
+        &[
+            "create definer = event@function aggregate function event() returns int begin return 1; end",
+            "select 1",
+        ],
+    ),
+    (
         "BEGIN; UPDATE t SET a = 1; COMMIT;",
         &["BEGIN", "UPDATE t SET a = 1", "COMMIT"],
     ),
@@ -176,9 +191,21 @@ fn mysql_flags_what_the_script_leaves_open() {
 }
 
 #[test]
-fn an_open_routine_body_keeps_the_rest_without_being_flagged() {
-    let sql = "create procedure p() begin select 1; select 2;";
-    let statement = only(sql, Flavor::MySql);
-    assert_eq!(statement.text(sql), sql);
-    assert!(!statement.unterminated);
+fn a_delimiter_longer_than_the_mysql_client_accepts_is_ordinary_sql() {
+    let sql = "delimiter 123456789012345\nselect 1; select 2 123456789012345 select 3";
+    assert_eq!(super::texts(sql, Flavor::MySql), ["select 1; select 2", "select 3"]);
+    let sql = "delimiter 1234567890123456\nselect 1; select 2";
+    assert_eq!(
+        super::texts(sql, Flavor::MySql),
+        ["delimiter 1234567890123456\nselect 1", "select 2"]
+    );
+}
+
+#[test]
+fn a_delimiter_closes_a_routine_body_without_flagging_it() {
+    let sql =
+        "delimiter //\ncreate procedure p() begin select 1; end//\ncreate procedure q() begin select 1; //\nselect 2//";
+    let statements = crate::split::split(sql, Flavor::MySql);
+    assert_eq!(statements.len(), 3);
+    assert!(statements.iter().all(|statement| !statement.unterminated));
 }

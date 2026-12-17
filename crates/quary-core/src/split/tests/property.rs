@@ -30,7 +30,6 @@ pub(super) fn assert_well_formed(sql: &str, flavor: Flavor) -> Vec<Statement> {
         }
         if statement.unterminated {
             assert_eq!(index, statements.len() - 1, "{context}");
-            assert_eq!(range.end, sql.len(), "{context}");
         }
         previous_end = range.end;
     }

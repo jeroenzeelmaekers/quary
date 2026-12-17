@@ -10,6 +10,8 @@ struct Draft {
     keyword: (usize, usize),
     awaiting_keyword: bool,
     parens: u32,
+    in_create_modifiers: bool,
+    follows_value_sign: bool,
     has_body: bool,
     blocks: u32,
     previous: Word,
@@ -25,6 +27,8 @@ impl Draft {
             keyword: (0, 0),
             awaiting_keyword: true,
             parens: 0,
+            in_create_modifiers: false,
+            follows_value_sign: false,
             has_body: false,
             blocks: 0,
             previous: Word::Other,
@@ -65,6 +69,12 @@ impl Draft {
         self.extend(start, end);
         self.awaiting_keyword = false;
         self.previous = Word::Other;
+        self.follows_value_sign = false;
+    }
+
+    fn value_sign(&mut self, at: usize, rules: &Rules) {
+        self.symbol(at, at + 1, rules);
+        self.follows_value_sign = true;
     }
 
     fn quoted(&mut self, start: usize, scan: Scan, rules: &Rules) {
@@ -85,13 +95,16 @@ impl Draft {
             self.awaiting_keyword = false;
             self.keyword = (start, end);
             self.shape.first = word;
+            self.in_create_modifiers = word == Word::Create;
         } else if self.parens == 0 {
             self.top_level_word(word, rules);
         }
+        self.follows_value_sign = false;
         if self.has_body {
+            let top_level = self.parens == 0;
             let opens = match word {
-                Word::Begin => !rules.begin_needs_atomic,
-                Word::Atomic => rules.begin_needs_atomic && self.previous == Word::Begin,
+                Word::Begin => top_level && !rules.begin_needs_atomic,
+                Word::Atomic => top_level && rules.begin_needs_atomic && self.previous == Word::Begin,
                 Word::Case => self.blocks > 0 && !closes_case,
                 _ => false,
             };
@@ -106,8 +119,13 @@ impl Draft {
             Word::Into => self.shape.into = true,
             _ => {}
         }
-        if self.shape.first == Word::Create && rules.has_body(word) {
-            self.has_body = true;
+        if self.in_create_modifiers && !self.follows_value_sign {
+            let modifier = matches!(
+                word,
+                Word::Or | Word::Replace | Word::Temp | Word::Temporary | Word::Definer | Word::Aggregate
+            );
+            self.in_create_modifiers = modifier;
+            self.has_body = !modifier && rules.has_body(word);
         }
         let is_verb = matches!(
             word,
@@ -127,6 +145,16 @@ impl Draft {
 
     fn finish(&mut self, flavor: Flavor, statements: &mut Vec<Statement>) {
         let draft = std::mem::replace(self, Draft::new());
+        Draft::push(draft, flavor, statements);
+    }
+
+    fn finish_at_end_of_script(mut self, flavor: Flavor, rules: &Rules, statements: &mut Vec<Statement>) {
+        self.close_block_after_end(Word::Other, rules);
+        self.unterminated |= self.blocks > 0;
+        Draft::push(self, flavor, statements);
+    }
+
+    fn push(draft: Draft, flavor: Flavor, statements: &mut Vec<Statement>) {
         if let Some(start) = draft.start {
             statements.push(Statement {
                 range: start..draft.end,
@@ -137,6 +165,8 @@ impl Draft {
         }
     }
 }
+
+const LONGEST_DELIMITER: usize = 15;
 
 fn delimiter_argument(bytes: &[u8], start: usize) -> (usize, usize) {
     let mut from = start;
@@ -229,8 +259,12 @@ pub(super) fn split(sql: &str, flavor: Flavor) -> Vec<Statement> {
                 at += 1;
             }
             b'=' => {
-                draft.symbol(at, at + 1, &rules);
+                draft.value_sign(at, &rules);
                 draft.shape.assigns = true;
+                at += 1;
+            }
+            b'@' => {
+                draft.value_sign(at, &rules);
                 at += 1;
             }
             _ if scan::starts_word(byte) => {
@@ -240,12 +274,13 @@ pub(super) fn split(sql: &str, flavor: Flavor) -> Vec<Statement> {
                 if rules.escape_prefix && follower == Some(b'\'') && matches!(&bytes[at..end], b"e" | b"E") {
                     let string = scan::quoted(bytes, end, b'\'', true);
                     at = advance(&mut draft, at, string, &rules);
-                } else if rules.delimiter_directive
+                } else if let Some((from, to)) = (rules.delimiter_directive
                     && word == Word::Delimiter
                     && draft.is_empty()
-                    && matches!(follower, Some(b' ' | b'\t'))
+                    && matches!(follower, Some(b' ' | b'\t')))
+                .then(|| delimiter_argument(bytes, end))
+                .filter(|(from, to)| to - from <= LONGEST_DELIMITER)
                 {
-                    let (from, to) = delimiter_argument(bytes, end);
                     match &bytes[from..to] {
                         b"" => {}
                         b";" => custom_delimiter = None,
@@ -268,7 +303,7 @@ pub(super) fn split(sql: &str, flavor: Flavor) -> Vec<Statement> {
             }
         }
     }
-    draft.finish(flavor, &mut statements);
+    draft.finish_at_end_of_script(flavor, &rules, &mut statements);
     statements
 }
 

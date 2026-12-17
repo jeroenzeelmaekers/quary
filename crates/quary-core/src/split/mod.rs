@@ -40,8 +40,8 @@ pub struct Statement {
     pub keyword: Range<usize>,
     /// Whether running the statement produces a result set, judged from its text alone.
     pub returns_rows: bool,
-    /// The script ended inside a string, quoted identifier, block comment or dollar quote that
-    /// this statement opened.
+    /// The script ended inside a string, quoted identifier, block comment, dollar quote or routine
+    /// body that this statement opened.
     pub unterminated: bool,
 }
 
@@ -55,7 +55,8 @@ impl Statement {
     }
 }
 
-/// The statements of `sql` in order, skipping empty ones and MySQL `DELIMITER` lines.
+/// The statements of `sql` in order, skipping empty ones and MySQL `DELIMITER` lines. A delimiter
+/// is at most 15 bytes, as in the mysql client; a longer one leaves the line ordinary SQL.
 pub fn split(sql: &str, flavor: Flavor) -> Vec<Statement> {
     splitter::split(sql, flavor)
 }

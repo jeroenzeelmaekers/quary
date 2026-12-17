@@ -91,6 +91,49 @@ const EVERY_FLAVOR: &Splits = &[
         &["create view v as select case when a then 1 end from t", "select 1"],
     ),
     (
+        "create table event (id int, begin datetime); select 1; select 2",
+        &["create table event (id int, begin datetime)", "select 1", "select 2"],
+    ),
+    (
+        "create table function (begin int, end int); select 1",
+        &["create table function (begin int, end int)", "select 1"],
+    ),
+    (
+        "create table trigger (event int, procedure int); begin; select 1",
+        &["create table trigger (event int, procedure int)", "begin", "select 1"],
+    ),
+    (
+        "create table procedure as select begin, end from event; select 1",
+        &["create table procedure as select begin, end from event", "select 1"],
+    ),
+    (
+        "create temporary table begin (trigger int); select 1",
+        &["create temporary table begin (trigger int)", "select 1"],
+    ),
+    (
+        "create table end (function int); select 1",
+        &["create table end (function int)", "select 1"],
+    ),
+    (
+        "create index begin on event (begin, end); select 1",
+        &["create index begin on event (begin, end)", "select 1"],
+    ),
+    (
+        "create view event as select begin from trigger; select 1",
+        &["create view event as select begin from trigger", "select 1"],
+    ),
+    (
+        "create or replace view function as select begin, end from procedure; select 1",
+        &[
+            "create or replace view function as select begin, end from procedure",
+            "select 1",
+        ],
+    ),
+    (
+        "alter table event add column begin int; select 1",
+        &["alter table event add column begin int", "select 1"],
+    ),
+    (
         "select case when a then 1 else 2 end; select 2",
         &["select case when a then 1 else 2 end", "select 2"],
     ),

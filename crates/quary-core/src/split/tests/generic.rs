@@ -58,3 +58,48 @@ fn generic_flags_what_the_script_leaves_open() {
 fn generic_is_the_default_flavor() {
     assert_eq!(Flavor::default(), Flavor::Generic);
 }
+
+#[test]
+fn a_routine_body_never_closed_is_flagged_in_every_flavor() {
+    let cases = [
+        (Flavor::Generic, "create procedure p() begin select 1; select 2;"),
+        (Flavor::MySql, "create procedure p() begin select 1; select 2;"),
+        (
+            Flavor::MySql,
+            "create procedure p() begin if a then select 1; end if; select 2; -- end\n",
+        ),
+        (
+            Flavor::MySql,
+            "create trigger t before insert on x for each row begin set new.a = case when 1 then 2 end; select 2;",
+        ),
+        (
+            Flavor::Sqlite,
+            "create trigger t after insert on x begin select 1; select 2;\n",
+        ),
+        (
+            Flavor::Postgres,
+            "create function f() returns int begin atomic select 1; select 2;",
+        ),
+    ];
+    for (flavor, sql) in cases {
+        let statement = only(sql, flavor);
+        assert!(sql.starts_with(statement.text(sql)), "{flavor:?}: {sql:?}");
+        assert!(statement.text(sql).ends_with("select 2;"), "{flavor:?}: {sql:?}");
+        assert!(statement.unterminated, "{flavor:?}: {sql:?}");
+    }
+    let closed = [
+        (Flavor::Generic, "create procedure p() begin select 1; end"),
+        (Flavor::MySql, "create procedure p() begin select 1; end"),
+        (
+            Flavor::Sqlite,
+            "create trigger t after insert on x begin select 1; end -- done",
+        ),
+        (
+            Flavor::Postgres,
+            "create function f() returns int begin atomic select 1; end",
+        ),
+    ];
+    for (flavor, sql) in closed {
+        assert!(!only(sql, flavor).unterminated, "{flavor:?}: {sql:?}");
+    }
+}

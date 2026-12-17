@@ -63,3 +63,32 @@ fn ten_megabytes_of_sqlite_split_in_well_under_a_second() {
     );
     assert_splits_fast(Flavor::Sqlite, &block, 5);
 }
+
+fn assert_one_delimiter_line_splits_fast(delimiter: &str, filler: &str, expected: usize) {
+    let sql = format!("DELIMITER {delimiter}\n{}", script(filler));
+    let started = Instant::now();
+    let statements = split(&sql, Flavor::MySql);
+    let elapsed = started.elapsed();
+    println!(
+        "delimiter of {} bytes: {} bytes, {} statements, {elapsed:?}",
+        delimiter.len(),
+        sql.len(),
+        statements.len()
+    );
+    assert_eq!(statements.len(), expected);
+    if !cfg!(debug_assertions) {
+        assert!(elapsed < Duration::from_millis(500), "took {elapsed:?}");
+    }
+}
+
+#[test]
+fn a_huge_delimiter_line_does_not_slow_ten_megabytes_down() {
+    assert_one_delimiter_line_splits_fast(&"a".repeat(64 * 1024), "a", 1);
+    assert_one_delimiter_line_splits_fast(&"a".repeat(64 * 1024), "aaaaaaaa ", 1);
+}
+
+#[test]
+fn the_longest_delimiter_nearly_matching_everywhere_stays_fast() {
+    assert_one_delimiter_line_splits_fast("aaaaaaaaaaaaaab", "a", 1);
+    assert_one_delimiter_line_splits_fast("aaaaaaaaaaaaaab", "aaaaaaaaaaaaaa ", 1);
+}

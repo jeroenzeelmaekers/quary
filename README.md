@@ -145,7 +145,9 @@ the build profiles that every crate shares.
 | `crates/quary-app/src/workspace/` | One open connection: connecting, its tables, its tabs, and the toolbar around the active tab |
 | `crates/quary-app/src/sidebar/` | The list of tables grouped by schema |
 | `crates/quary-app/src/query_tab/` | The tab with the editor, grid and status line: running, cancelling and sorting |
-| `crates/quary-app/src/ui/` | What every view draws with: the icons and shared view helpers |
+| `crates/quary-app/src/ui/` | What every view draws with: the design tokens, icons, shared view helpers, the component gallery and the fonts scenes render with |
+| `crates/quary-app/snapshots/` | The reference PNG of every headless scene, in light and dark |
+| `crates/quary-app/tests/snapshots.rs` | Renders every scene and compares it with its reference |
 | `crates/quary-app/src/source.rs` | Where a workspace's data comes from: a driver and its target |
 | `crates/quary-app/src/session/` | A workspace's open sessions: a worker and a state machine each, cancel and reconnect |
 | `crates/quary-app/src/demo.rs` | The generated data behind `--demo` |

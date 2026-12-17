@@ -42,7 +42,14 @@ cargo run -- --scene demo --tree target/scenes/demo.json
 - `--snap OUT.png` and `--tree OUT.json` take `--scene NAME`, `--theme dark|light`, `--size WxH` (points), `--scale N`
   (default 2), `--at SECONDS` and `--settle` (finish layout callbacks before the capture).
 - The tree JSON holds `elements` (each with its key, path, role, rect and style) and the `accessibility` tree.
-- A new component or screen ships with its own scene. The remaining flags (`--script`, `--video`, `--window`) are in
+- Scenes render with Inter and IBM Plex Mono from `crates/quary-app/assets/fonts/`, not the system's fonts, and
+  freeze anything time-based (the `demo` scene's run time), so a render is the same on every Mac.
+- The `gallery` scene shows every design token and component. `scripts/check snapshots` renders every scene in light
+  and dark and compares it with `crates/quary-app/snapshots/<scene>-<theme>.png`; a failure writes the render and a
+  diff image (changes in red) under `target/snapshots/`. Look at the diff; when the change is intended, run
+  `UPDATE_SNAPSHOTS=1 scripts/check snapshots`, look at the new references and commit them with the change.
+- Assert on the element tree with the helpers in `crates/quary-app/tests/support/tree.rs` (find by key, role or text).
+- A new component or screen ships with its own scene, added to the gallery or to `SCENES` in the snapshot test. The remaining flags (`--script`, `--video`, `--window`) are in
   the "Agent tooling" section of Rune's `crates/rune/README.md`, under `~/.cargo/git/checkouts/rune-*/` at the `rev`
   pinned in `Cargo.toml`; read Rune's and `rune-kit`'s READMEs there before guessing an API.
 

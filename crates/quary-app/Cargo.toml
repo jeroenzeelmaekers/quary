@@ -17,5 +17,13 @@ rune.workspace = true
 rune-kit.workspace = true
 security-framework = { version = "3.7", default-features = false }
 
+[dev-dependencies]
+png = "0.18"
+serde_json = "1"
+
+[[test]]
+name = "snapshots"
+test = false
+
 [lints]
 workspace = true

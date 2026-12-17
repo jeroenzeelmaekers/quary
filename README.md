@@ -99,4 +99,4 @@ cargo fmt --all                   # follows rustfmt.toml
 
 ## License
 
-MIT.
+MIT. See [LICENSE](LICENSE).

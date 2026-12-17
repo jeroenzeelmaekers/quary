@@ -1,0 +1,33 @@
+[package]
+name = "quary"
+version = "0.1.0"
+edition = "2024"
+description = "A native database client built with Rust and Rune"
+license = "MIT"
+publish = false
+
+[dependencies]
+# Rune's defaults also build video and audio playback, a spell checker, PDF and image decoders
+# and a bundled font, none of which a database client draws with.
+rune = { git = "https://github.com/anomalyco/rune", rev = "e585972d7211cd58ad181eb60e5f99ffbe04283a", default-features = false, features = ["accessibility", "metal-backend", "png", "svg"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "e585972d7211cd58ad181eb60e5f99ffbe04283a", default-features = false, features = ["syntax", "code-editor"] }
+postgres = "0.19"
+
+# Cargo does not inherit a git dependency's patches: these mirror Rune's root Cargo.toml at the same rev.
+[patch.crates-io]
+wgpu = { git = "https://github.com/anomalyco/rune", rev = "e585972d7211cd58ad181eb60e5f99ffbe04283a" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "e585972d7211cd58ad181eb60e5f99ffbe04283a" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "e585972d7211cd58ad181eb60e5f99ffbe04283a" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "e585972d7211cd58ad181eb60e5f99ffbe04283a" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "e585972d7211cd58ad181eb60e5f99ffbe04283a" }
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

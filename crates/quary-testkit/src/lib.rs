@@ -1,0 +1,241 @@
+//! Sessions against the fixture servers in `docker-compose.yml`, for tests only.
+//!
+//! Start the servers with `docker compose up -d --wait`; each one loads its schema from
+//! `fixtures/<dialect>/` on start. A helper connects to the server its environment variable names,
+//! or to the compose server when the variable is unset. When that default server is absent the
+//! helper returns `None` and the test skips itself with a message; a server named in the
+//! environment that refuses is a failure, so CI cannot pass by skipping.
+
+use quary_core::driver::{ConnectionTarget, Driver, Event, RunOptions, Session};
+use quary_core::grid::Row;
+use quary_pg::PgDriver;
+
+/// Rows in the fixture's `big_table`.
+pub const BIG_TABLE_ROWS: usize = 100_000;
+
+/// A fixture server from `docker-compose.yml`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Server {
+    /// The newest supported Postgres major.
+    Postgres,
+    /// The oldest supported Postgres major.
+    PostgresOldest,
+    MySql,
+    MariaDb,
+}
+
+impl Server {
+    pub const ALL: [Server; 4] = [Server::Postgres, Server::PostgresOldest, Server::MySql, Server::MariaDb];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Server::Postgres => "Postgres",
+            Server::PostgresOldest => "Postgres (oldest supported)",
+            Server::MySql => "MySQL",
+            Server::MariaDb => "MariaDB",
+        }
+    }
+
+    /// The variable that points the tests at another server.
+    pub fn env_var(self) -> &'static str {
+        match self {
+            Server::Postgres => "QUARY_TEST_POSTGRES_URL",
+            Server::PostgresOldest => "QUARY_TEST_POSTGRES_OLDEST_URL",
+            Server::MySql => "QUARY_TEST_MYSQL_URL",
+            Server::MariaDb => "QUARY_TEST_MARIADB_URL",
+        }
+    }
+
+    /// The compose service's URL, on a fixed loopback port that a local install doesn't use.
+    pub fn default_url(self) -> &'static str {
+        match self {
+            Server::Postgres => "postgres://quary:quary@127.0.0.1:55432/quary",
+            Server::PostgresOldest => "postgres://quary:quary@127.0.0.1:55433/quary",
+            Server::MySql => "mysql://quary:quary@127.0.0.1:53306/quary",
+            Server::MariaDb => "mariadb://quary:quary@127.0.0.1:53307/quary",
+        }
+    }
+
+    /// The server's URL and whether the environment named it.
+    pub fn target(self) -> (String, bool) {
+        resolve(self, std::env::var(self.env_var()).ok())
+    }
+}
+
+fn resolve(server: Server, named: Option<String>) -> (String, bool) {
+    match named {
+        Some(url) if !url.trim().is_empty() => (url, true),
+        _ => (server.default_url().to_owned(), false),
+    }
+}
+
+/// What a test does when its server refuses the connection.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refusal {
+    Skip(String),
+    Fail(String),
+}
+
+pub fn refusal(server: Server, named: bool, error: &str) -> Refusal {
+    if named {
+        return Refusal::Fail(format!(
+            "the {} server named by {} refused the connection: {error}",
+            server.name(),
+            server.env_var()
+        ));
+    }
+    Refusal::Skip(format!(
+        "skipped: no {} fixture server ({error}); start one with `docker compose up -d --wait` \
+         or name one in {}",
+        server.name(),
+        server.env_var()
+    ))
+}
+
+/// A session on `server` through `driver`, or `None` after printing why the test skips.
+///
+/// # Panics
+/// When the server was named in the environment and refuses the connection.
+pub fn connect(server: Server, driver: &dyn Driver) -> Option<Box<dyn Session>> {
+    let (url, named) = server.target();
+    match driver.connect(&ConnectionTarget::new(url)) {
+        Ok(session) => Some(session),
+        Err(err) => match refusal(server, named, &err.to_string()) {
+            Refusal::Skip(message) => {
+                eprintln!("{message}");
+                None
+            }
+            Refusal::Fail(message) => panic!("{message}"),
+        },
+    }
+}
+
+/// A session on the Postgres fixture, or `None` when the server is absent.
+pub fn pg() -> Option<Box<dyn Session>> {
+    connect(Server::Postgres, &PgDriver)
+}
+
+/// A session on the oldest supported Postgres fixture, or `None` when the server is absent.
+pub fn pg_oldest() -> Option<Box<dyn Session>> {
+    connect(Server::PostgresOldest, &PgDriver)
+}
+
+/// Every row of the last result set `sql` returns.
+///
+/// # Panics
+/// When the statement fails.
+pub fn rows(session: &mut dyn Session, sql: &str) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let outcome = session.run(sql, &RunOptions::default(), &mut |event| match event {
+        Event::Begin(_) => rows.clear(),
+        Event::Rows(batch) => rows.extend(batch),
+        Event::Notice(_) | Event::Finished(_) => {}
+    });
+    if let Err(err) = outcome {
+        panic!("{sql} failed: {err}");
+    }
+    rows
+}
+
+/// The first column of the first row `sql` returns, `None` when it is `NULL`.
+///
+/// # Panics
+/// When the statement fails or returns no row.
+pub fn scalar(session: &mut dyn Session, sql: &str) -> Option<String> {
+    let rows = rows(session, sql);
+    let Some(first) = rows.first() else {
+        panic!("{sql} returned no row");
+    };
+    first.first().and_then(|value| value.as_deref()).map(str::to_owned)
+}
+
+const FEATURE_NOT_SUPPORTED: &str = "0A000";
+
+/// The values of Postgres's `standard_conforming_strings` this server accepts: `on`, and `off`
+/// on servers before Postgres 19, which dropped it. Leaves the setting `on`.
+///
+/// # Panics
+/// When the server refuses the setting for another reason.
+pub fn pg_string_settings(session: &mut dyn Session) -> Vec<&'static str> {
+    let off = session.run(
+        "SET standard_conforming_strings = off",
+        &RunOptions::default(),
+        &mut |_| {},
+    );
+    rows(session, "SET standard_conforming_strings = on");
+    match off {
+        Ok(()) => vec!["on", "off"],
+        Err(err) if err.sqlstate.as_deref() == Some(FEATURE_NOT_SUPPORTED) => vec!["on"],
+        Err(err) => panic!("SET standard_conforming_strings = off failed: {err}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_environment_overrides_the_compose_server() {
+        let named = resolve(Server::Postgres, Some("postgres://elsewhere/db".to_owned()));
+        assert_eq!(named, ("postgres://elsewhere/db".to_owned(), true));
+    }
+
+    #[test]
+    fn an_unset_or_blank_variable_falls_back_to_the_compose_server() {
+        for value in [None, Some(String::new()), Some("  ".to_owned())] {
+            let (url, named) = resolve(Server::MariaDb, value);
+            assert_eq!(url, Server::MariaDb.default_url());
+            assert!(!named);
+        }
+    }
+
+    #[test]
+    fn an_absent_default_server_skips_and_says_how_to_start_it() {
+        let Refusal::Skip(message) = refusal(Server::Postgres, false, "connection refused") else {
+            panic!("an absent default server skips");
+        };
+        assert!(message.starts_with("skipped: no Postgres fixture server"), "{message}");
+        assert!(message.contains("docker compose up -d --wait"), "{message}");
+        assert!(message.contains("QUARY_TEST_POSTGRES_URL"), "{message}");
+        assert!(message.contains("connection refused"), "{message}");
+    }
+
+    #[test]
+    fn a_named_server_that_refuses_fails_without_printing_its_url() {
+        let Refusal::Fail(message) = refusal(Server::MySql, true, "password authentication failed") else {
+            panic!("a named server that refuses fails");
+        };
+        assert!(message.contains("QUARY_TEST_MYSQL_URL"), "{message}");
+        assert!(!message.contains("quary:quary"), "{message}");
+    }
+
+    #[test]
+    fn every_server_has_its_own_loopback_port_and_variable() {
+        let ports: Vec<&str> = Server::ALL
+            .iter()
+            .filter_map(|s| s.default_url().rsplit_once(':').map(|(_, rest)| rest))
+            .collect();
+        for (i, port) in ports.iter().enumerate() {
+            assert!(!ports[i + 1..].contains(port), "{port}");
+        }
+        for server in Server::ALL {
+            assert!(server.default_url().contains("@127.0.0.1:5"), "{server:?}");
+            assert!(server.env_var().starts_with("QUARY_TEST_"), "{server:?}");
+        }
+    }
+
+    #[test]
+    fn the_default_urls_match_the_compose_file() {
+        let compose = include_str!("../../../docker-compose.yml");
+        for server in Server::ALL {
+            let Some((_, port)) = server.default_url().split_once("@127.0.0.1:") else {
+                panic!("{server:?} is not on loopback");
+            };
+            let port = &port[..5];
+            assert!(
+                compose.contains(&format!("\"127.0.0.1:{port}:")),
+                "{server:?} on {port}"
+            );
+        }
+    }
+}

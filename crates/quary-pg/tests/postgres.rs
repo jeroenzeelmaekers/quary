@@ -13,15 +13,7 @@ use quary_core::type_class::TypeClass;
 use quary_pg::PgDriver;
 
 fn session() -> Option<Box<dyn Session>> {
-    let Ok(url) = std::env::var("QUARY_TEST_POSTGRES_URL") else {
-        eprintln!("QUARY_TEST_POSTGRES_URL is not set: skipped");
-        return None;
-    };
-    let driver: Box<dyn Driver> = Box::new(PgDriver);
-    match driver.connect(&ConnectionTarget::new(url)) {
-        Ok(session) => Some(session),
-        Err(err) => panic!("the test server refused the connection: {err}"),
-    }
+    quary_testkit::pg()
 }
 
 fn dialect() -> &'static dyn Dialect {
@@ -358,7 +350,7 @@ fn literals_read_back_as_the_value_they_were_written_from() {
         "unicode ✓ 日本語",
         "percent % under_score",
     ];
-    for conforming in ["on", "off"] {
+    for conforming in quary_testkit::pg_string_settings(&mut *session) {
         run(
             &mut *session,
             &format!("SET standard_conforming_strings = {conforming}"),

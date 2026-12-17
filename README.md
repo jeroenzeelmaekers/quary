@@ -92,13 +92,18 @@ cargo clippy --workspace --all-targets
 cargo fmt --all                   # follows rustfmt.toml
 ```
 
-The driver tests that need a server are ignored by default. Point them at a Postgres you can
-write to and ask for them:
+The driver tests that need a server are ignored by default. `docker-compose.yml` starts the
+fixture servers, each loaded with its schema from `fixtures/`; then ask for the ignored tests, or
+run `scripts/check integration`, which does both against each Postgres major:
 
 ```sh
-QUARY_TEST_POSTGRES_URL=postgres://postgres:postgres@localhost:5432/postgres \
-  cargo test --workspace -- --ignored
+docker compose up -d --wait
+cargo test --workspace -- --ignored
+docker compose down
 ```
+
+An ignored test skips itself with a message when its fixture server is absent. To use another
+server, name it in `QUARY_TEST_POSTGRES_URL`; a named server that refuses fails the test.
 
 The code is a Cargo workspace. The root `Cargo.toml` holds the dependency versions, the lints and
 the build profiles that every crate shares.
@@ -108,6 +113,7 @@ the build profiles that every crate shares.
 | `crates/quary-core` | The domain, with no interface and no database driver |
 | `crates/quary-pg` | The Postgres driver |
 | `crates/quary-app` | The `quary` binary: the interface and its state |
+| `crates/quary-testkit` | Test-only helpers that open sessions on the fixture servers |
 
 | File | What it holds |
 | --- | --- |

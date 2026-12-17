@@ -33,6 +33,7 @@ in a workflow, so it runs the same locally and in CI.
 | `clippy` | `cargo clippy --workspace --all-targets` with warnings as errors |
 | `test` | `cargo test --workspace` |
 | `audit` | `cargo audit`; outside the Nix shell it is skipped when `cargo-audit` isn't installed (`cargo install cargo-audit`) |
+| `integration` | Not run by default. `docker compose up -d --wait`, then `cargo test --workspace -- --ignored` once against each Postgres fixture; off macOS it leaves out `quary-app`, which needs the Keychain |
 
 `.github/workflows/ci.yml` runs the same steps on every pull request and push to `main`, as
 parallel jobs:
@@ -43,7 +44,7 @@ parallel jobs:
 | `audit` | Linux | `audit` |
 | `clippy` | macOS, Apple silicon | `clippy` |
 | `test` | macOS, Apple silicon | `test` |
-| `driver integration tests` | Linux | switched off until the fixtures land |
+| `driver integration tests` | Linux | `integration` |
 
 A first job, `changed paths`, runs `scripts/changed-code` on what the change touches. The other
 jobs are skipped only when it answers that every path is documentation: `docs/`, `LICENSE`, the
@@ -60,6 +61,33 @@ optimization and no debug info, so a cold build is quicker. The cargo cache is k
 `.github/workflows/audit.yml` runs the `audit` step every Monday, so an advisory published
 against a dependency shows up without waiting for a pull request.
 
-The `driver integration tests` job is the slot for tests against real database servers. To switch
-it on, add an `integration` step to `scripts/check`, start the servers in the job and drop the
-`false &&` from its `if`.
+## Fixture servers
+
+The tests that need a database server are `#[ignore]`d, so `cargo test` needs none.
+`docker-compose.yml` runs one server per supported database on loopback ports a local install
+doesn't use, each with user, password and database `quary`:
+
+| Service | Image | Port | Variable |
+| --- | --- | --- | --- |
+| `postgres` | newest supported Postgres | 55432 | `QUARY_TEST_POSTGRES_URL` |
+| `postgres-oldest` | oldest supported Postgres | 55433 | `QUARY_TEST_POSTGRES_OLDEST_URL` |
+| `mysql` | MySQL LTS | 53306 | `QUARY_TEST_MYSQL_URL` |
+| `mariadb` | MariaDB LTS | 53307 | `QUARY_TEST_MARIADB_URL` |
+
+Each loads `fixtures/<dialect>/` on start and keeps its data in memory, so a restart starts from
+the fixture again. A fixture that fails to load stops its server, and `docker compose up --wait`
+fails. Every schema has a table of each common column type (with a row of extremes and a row of
+`NULL`s), `event_log` without a primary key, `customers`, `orders` and `order_lines` with foreign
+keys and a composite key, the `customer_orders` view, the `order_totals` materialized view, the
+`order_total` function, the `orders_touch_updated_at` trigger, tables with quoted and unicode
+names, and `big_table`, whose 100,000 rows the server generates. MySQL and MariaDB have no
+materialized views, so theirs is the table `order_totals_materialized`, filled by the
+`refresh_order_totals` procedure.
+
+Tests get a session from `quary-testkit`: `quary_testkit::pg()` connects to the server in
+`QUARY_TEST_POSTGRES_URL`, or to the compose server when it is unset. When the compose server is
+absent it prints how to start it and returns `None`, and the test returns early; a server named in
+the variable that refuses fails the test, so CI can't pass by skipping. `scripts/check integration`
+starts the servers and runs the ignored tests once against each Postgres major; the CI job
+`driver integration tests` runs that step on Linux, where `quary-app` doesn't build (it uses the
+macOS Keychain), so its one server test runs only locally on a Mac. Stop the servers with `docker compose down`.

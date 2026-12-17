@@ -1,0 +1,314 @@
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use super::id::{ConnectionId, GroupId, Timestamp};
+use crate::driver::DriverKind;
+
+/// JSON fields this version does not know, kept so that saving does not drop them.
+pub type UnknownFields = BTreeMap<String, serde_json::Value>;
+
+impl DriverKind {
+    /// The kinds a saved connection can have.
+    pub const SAVEABLE: [DriverKind; 4] = [Self::Postgres, Self::MySql, Self::MariaDb, Self::Sqlite];
+
+    /// The port a server of this kind listens on by default; none where there is no server.
+    pub fn default_port(self) -> Option<u16> {
+        match self {
+            Self::Postgres => Some(5432),
+            Self::MySql | Self::MariaDb => Some(3306),
+            Self::Sqlite | Self::Demo => None,
+        }
+    }
+
+    /// The URL scheme written when formatting a connection URL.
+    pub fn scheme(self) -> &'static str {
+        match self {
+            Self::Postgres => "postgres",
+            Self::MySql => "mysql",
+            Self::MariaDb => "mariadb",
+            Self::Sqlite => "sqlite",
+            Self::Demo => "demo",
+        }
+    }
+}
+
+/// How strictly a connection insists on TLS, after libpq's `sslmode`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TlsMode {
+    Disable,
+    #[default]
+    Prefer,
+    Require,
+    VerifyCa,
+    VerifyFull,
+}
+
+impl TlsMode {
+    pub const ALL: [TlsMode; 5] = [
+        Self::Disable,
+        Self::Prefer,
+        Self::Require,
+        Self::VerifyCa,
+        Self::VerifyFull,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Disable => "disable",
+            Self::Prefer => "prefer",
+            Self::Require => "require",
+            Self::VerifyCa => "verify-ca",
+            Self::VerifyFull => "verify-full",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct TlsSettings {
+    #[serde(default)]
+    pub mode: TlsMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_cert: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_cert: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_key: Option<PathBuf>,
+    #[serde(flatten)]
+    pub unknown: UnknownFields,
+}
+
+/// The SSH tunnel a connection goes through. Authentication is left to the system `ssh`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct SshSettings {
+    pub host: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_file: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jump_host: Option<String>,
+    #[serde(flatten)]
+    pub unknown: UnknownFields,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Environment {
+    #[default]
+    Local,
+    Development,
+    Staging,
+    Production,
+}
+
+/// How much a connection guards against changing data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SafeMode {
+    #[default]
+    Off,
+    ConfirmWrites,
+    ReadOnly,
+}
+
+/// Everything needed to reach a database except its secrets, which live in the keychain
+/// under the connection's id.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConnectionConfig {
+    pub id: ConnectionId,
+    pub name: String,
+    pub driver: DriverKind,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub host: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    /// The database name, or for SQLite the path of the database file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub options: BTreeMap<String, String>,
+    #[serde(default)]
+    pub tls: TlsSettings,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh: Option<SshSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<GroupId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colour: Option<String>,
+    #[serde(default)]
+    pub environment: Environment,
+    #[serde(default)]
+    pub safe_mode: SafeMode,
+    pub created_at: Timestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_used_at: Option<Timestamp>,
+    #[serde(flatten)]
+    pub unknown: UnknownFields,
+}
+
+impl ConnectionConfig {
+    /// A config with a fresh id, created now, and every other field at its default.
+    pub fn new(name: impl Into<String>, driver: DriverKind) -> Self {
+        Self {
+            id: ConnectionId::generate(),
+            name: name.into(),
+            driver,
+            host: String::new(),
+            port: driver.default_port(),
+            user: None,
+            database: None,
+            options: BTreeMap::new(),
+            tls: TlsSettings::default(),
+            ssh: None,
+            group_id: None,
+            colour: None,
+            environment: Environment::default(),
+            safe_mode: SafeMode::default(),
+            created_at: Timestamp::now(),
+            last_used_at: None,
+            unknown: UnknownFields::new(),
+        }
+    }
+
+    /// The port to connect to: the configured one, else the driver's default.
+    pub fn effective_port(&self) -> Option<u16> {
+        self.port.or(self.driver.default_port())
+    }
+
+    /// The first option whose name says it carries a secret, which a config must not hold.
+    pub fn secret_option(&self) -> Option<&str> {
+        self.options
+            .keys()
+            .map(String::as_str)
+            .find(|key| is_secret_option(key))
+    }
+}
+
+/// A group of saved connections, shown in the order the store lists them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConnectionGroup {
+    pub id: GroupId,
+    pub name: String,
+    #[serde(flatten)]
+    pub unknown: UnknownFields,
+}
+
+/// Whether an option name, ignoring case, `-` and `_`, is one that carries a secret.
+pub fn is_secret_option(key: &str) -> bool {
+    let normalised: String = key
+        .chars()
+        .filter(|c| !matches!(c, '-' | '_'))
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    ["password", "passphrase", "passwd", "pwd", "secret"]
+        .iter()
+        .any(|marker| normalised.contains(marker))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_ports_and_schemes_per_driver() {
+        let cases = [
+            (DriverKind::Postgres, Some(5432), "postgres"),
+            (DriverKind::MySql, Some(3306), "mysql"),
+            (DriverKind::MariaDb, Some(3306), "mariadb"),
+            (DriverKind::Sqlite, None, "sqlite"),
+        ];
+        for (driver, port, scheme) in cases {
+            assert_eq!(driver.default_port(), port);
+            assert_eq!(driver.scheme(), scheme);
+            assert_eq!(ConnectionConfig::new("x", driver).effective_port(), port);
+        }
+    }
+
+    #[test]
+    fn enums_serialise_as_the_documented_words() {
+        let json = |value: serde_json::Result<String>| value.unwrap_or_default();
+        assert_eq!(
+            json(serde_json::to_string(&TlsMode::ALL)),
+            r#"["disable","prefer","require","verify-ca","verify-full"]"#
+        );
+        assert_eq!(
+            json(serde_json::to_string(&DriverKind::SAVEABLE)),
+            r#"["postgres","mysql","mariadb","sqlite"]"#
+        );
+        assert_eq!(
+            json(serde_json::to_string(&[
+                Environment::Local,
+                Environment::Development,
+                Environment::Staging,
+                Environment::Production
+            ])),
+            r#"["local","development","staging","production"]"#
+        );
+        assert_eq!(
+            json(serde_json::to_string(&[
+                SafeMode::Off,
+                SafeMode::ConfirmWrites,
+                SafeMode::ReadOnly
+            ])),
+            r#"["off","confirm-writes","read-only"]"#
+        );
+        for mode in TlsMode::ALL {
+            assert_eq!(json(serde_json::to_string(&mode)), format!("\"{}\"", mode.as_str()));
+        }
+    }
+
+    #[test]
+    fn the_demo_kind_has_no_serialised_form() {
+        assert!(serde_json::to_string(&DriverKind::Demo).is_err());
+        assert!(serde_json::from_str::<DriverKind>("\"demo\"").is_err());
+        assert!(serde_json::from_str::<DriverKind>("\"Demo\"").is_err());
+        assert!(serde_json::to_string(&ConnectionConfig::new("x", DriverKind::Demo)).is_err());
+        assert!(!DriverKind::SAVEABLE.contains(&DriverKind::Demo));
+    }
+
+    #[test]
+    fn a_minimal_json_object_fills_in_defaults() {
+        let parsed: Result<ConnectionConfig, _> = serde_json::from_str(
+            r#"{"id":"7f3c1a52-9b1e-4c7a-8d2f-0a1b2c3d4e5f","name":"n","driver":"sqlite","created_at":5}"#,
+        );
+        let config = parsed.unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(config.host, "");
+        assert_eq!(config.port, None);
+        assert_eq!(config.tls, TlsSettings::default());
+        assert_eq!(config.tls.mode, TlsMode::Prefer);
+        assert_eq!(config.environment, Environment::Local);
+        assert_eq!(config.safe_mode, SafeMode::Off);
+        assert_eq!(config.ssh, None);
+        assert!(config.unknown.is_empty());
+    }
+
+    #[test]
+    fn secret_option_names_are_recognised() {
+        let cases = [
+            ("password", true),
+            ("Password", true),
+            ("sslpassword", true),
+            ("ssl-password", true),
+            ("ssh_passphrase", true),
+            ("PWD", true),
+            ("client_secret", true),
+            ("sslmode", false),
+            ("application_name", false),
+            ("connect_timeout", false),
+        ];
+        for (key, secret) in cases {
+            assert_eq!(is_secret_option(key), secret, "{key}");
+        }
+        let mut config = ConnectionConfig::new("x", DriverKind::Postgres);
+        assert_eq!(config.secret_option(), None);
+        config.options.insert("Password".into(), "p".into());
+        assert_eq!(config.secret_option(), Some("Password"));
+    }
+}

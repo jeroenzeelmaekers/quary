@@ -5,17 +5,22 @@
 use std::fmt;
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+
 use crate::dialect::Dialect;
 use crate::error::DbError;
 use crate::grid::{Column, Row};
 use crate::object::DbObject;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum DriverKind {
     Postgres,
     MySql,
+    MariaDb,
     Sqlite,
-    /// Generated data, no server.
+    /// Generated data, no server. It has no serialised form, so it is never saved.
+    #[serde(skip)]
     Demo,
 }
 

@@ -29,9 +29,11 @@ for s in "${steps[@]}"; do
     integration)
       step integration
       docker compose up -d --wait
+      packages=(--workspace)
+      [ "$(uname -s)" = Darwin ] || packages+=(--exclude quary-app)
       for url in "$postgres_newest_url" "$postgres_oldest_url"; do
         QUARY_TEST_POSTGRES_URL="$url" QUARY_TEST_POSTGRES_OLDEST_URL="$postgres_oldest_url" \
-          cargo test --workspace --locked --profile "$profile" -- --ignored
+          cargo test "${packages[@]}" --locked --profile "$profile" -- --ignored
       done
       ;;
     *) echo "unknown step: $s (${all_steps[*]} integration)" >&2; exit 2 ;;

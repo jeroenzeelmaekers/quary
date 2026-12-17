@@ -33,7 +33,7 @@ in a workflow, so it runs the same locally and in CI.
 | `clippy` | `cargo clippy --workspace --all-targets` with warnings as errors |
 | `test` | `cargo test --workspace` |
 | `audit` | `cargo audit`; outside the Nix shell it is skipped when `cargo-audit` isn't installed (`cargo install cargo-audit`) |
-| `integration` | Not run by default. `docker compose up -d --wait`, then `cargo test --workspace -- --ignored` once against each Postgres fixture |
+| `integration` | Not run by default. `docker compose up -d --wait`, then `cargo test --workspace -- --ignored` once against each Postgres fixture; off macOS it leaves out `quary-app`, which needs the Keychain |
 
 `.github/workflows/ci.yml` runs the same steps on every pull request and push to `main`, as
 parallel jobs:
@@ -89,4 +89,5 @@ Tests get a session from `quary-testkit`: `quary_testkit::pg()` connects to the 
 absent it prints how to start it and returns `None`, and the test returns early; a server named in
 the variable that refuses fails the test, so CI can't pass by skipping. `scripts/check integration`
 starts the servers and runs the ignored tests once against each Postgres major; the CI job
-`driver integration tests` runs that step on Linux. Stop the servers with `docker compose down`.
+`driver integration tests` runs that step on Linux, where `quary-app` doesn't build (it uses the
+macOS Keychain), so its one server test runs only locally on a Mac. Stop the servers with `docker compose down`.

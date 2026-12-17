@@ -15,7 +15,7 @@ every_path_is_docs() {
   [ "$seen" -eq 1 ]
 }
 
-if [ -n "$base" ] && git diff --no-renames --name-only -z "$base" HEAD | every_path_is_docs; then
+if [ -n "$base" ] && git diff --no-renames --name-only -z --end-of-options "$base" HEAD | every_path_is_docs; then
   echo false
 else
   echo true

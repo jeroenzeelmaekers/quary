@@ -1,56 +1,97 @@
 #!/usr/bin/env bash
 set -euo pipefail
-classify="$(cd "$(dirname "$0")" && pwd)/changed-code"
-work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+classify="$(dirname "$self")/changed-code"
+
+local_vars=$(git rev-parse --local-env-vars 2>/dev/null || true)
+for var in $local_vars GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX GIT_CEILING_DIRECTORIES; do
+  unset "$var"
+done
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid
 export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
 
+work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+repo="$work/repo"
+in_repo() { git --git-dir="$1/.git" --work-tree="$1" -C "$1" "${@:2}"; }
+g() { in_repo "$repo" "$@"; }
+
+if [ "${1:-}" != --cases ]; then
+  bystander="$work/bystander"
+  git init -q "$bystander"
+  echo kept > "$bystander/kept.txt"
+  in_repo "$bystander" add -A
+  in_repo "$bystander" commit -q --message "test: bystander"
+  echo staged > "$bystander/staged.txt"
+  in_repo "$bystander" add -A
+  state() {
+    in_repo "$bystander" rev-parse HEAD
+    in_repo "$bystander" rev-list --all --count
+    in_repo "$bystander" ls-files --stage
+    in_repo "$bystander" status --porcelain
+  }
+  before=$(state)
+  status=0
+  GIT_DIR="$bystander/.git" GIT_WORK_TREE="$bystander" GIT_INDEX_FILE="$bystander/.git/index" \
+    "$self" --cases || status=$?
+  if [ "$(state)" != "$before" ]; then
+    echo "FAIL the self-test changed the repository named by GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE"
+    exit 1
+  fi
+  echo "the repository named by GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE is unchanged"
+  exit "$status"
+fi
+
 failures=0 cases=0
+fail() { failures=$((failures + 1)); echo "FAIL $*"; }
 expect() {
   local want="$1" name="$2" base="${3-HEAD^1}" got
   cases=$((cases + 1))
-  got=$(cd "$work/repo" && "$classify" "$base" 2>/dev/null)
-  if [ "$got" != "$want" ]; then
-    failures=$((failures + 1))
-    echo "FAIL $name: code=$got, expected $want"
-  fi
+  got=$(cd "$repo" && "$classify" "$base" 2>/dev/null)
+  [ "$got" = "$want" ] || fail "$name: code=$got, expected $want"
 }
 
-snapshot() { git add -A; git commit -q --allow-empty --message "test: $1"; }
+snapshot() { g add -A; g commit -q --allow-empty --message "test: $1"; }
 fresh() {
-  rm -rf "$work/repo"; mkdir -p "$work/repo"; cd "$work/repo"
-  git init -q
-  mkdir -p src docs crates/quary-core/src .github/ISSUE_TEMPLATE
-  seq 200 > src/main.rs; seq 300 > build.rs; seq 400 > Cargo.toml
-  echo plan > docs/PLAN.md; echo readme > README.md; echo mit > LICENSE
-  echo bug > .github/ISSUE_TEMPLATE/bug.yml; echo notes > crates/quary-core/src/notes.md
+  rm -rf "$repo"
+  git init -q "$repo"
+  mkdir -p "$repo/src" "$repo/docs" "$repo/crates/quary-core/src" "$repo/.github/ISSUE_TEMPLATE"
+  seq 200 > "$repo/src/main.rs"; seq 300 > "$repo/build.rs"; seq 400 > "$repo/Cargo.toml"
+  echo plan > "$repo/docs/PLAN.md"; echo readme > "$repo/README.md"; echo mit > "$repo/LICENSE"
+  echo bug > "$repo/.github/ISSUE_TEMPLATE/bug.yml"; echo notes > "$repo/crates/quary-core/src/notes.md"
   snapshot base
 }
 change() { snapshot change; }
+write() { printf '%s\n' "$2" > "$repo/$1"; }
+append() { printf '%s\n' more >> "$repo/$1"; }
 
-fresh; echo more >> README.md; echo more >> docs/PLAN.md; echo more >> LICENSE; echo more >> .github/ISSUE_TEMPLATE/bug.yml; change
+fresh; append README.md; append docs/PLAN.md; append LICENSE; append .github/ISSUE_TEMPLATE/bug.yml; change
 expect false "markdown, docs, licence and issue templates"
-fresh; echo new > docs/diagram.svg; change; expect false "a new file under docs"
-fresh; git rm -q docs/PLAN.md; change; expect false "a deleted doc"
-fresh; git mv README.md docs/README.md; change; expect false "a doc renamed to another doc path"
+fresh; write docs/diagram.svg new; change; expect false "a new file under docs"
+fresh; g rm -q docs/PLAN.md; change; expect false "a deleted doc"
+fresh; g mv README.md docs/README.md; change; expect false "a doc renamed to another doc path"
 
-fresh; echo more >> src/main.rs; change; expect true "an edited source file"
-fresh; echo more >> README.md; echo more >> Cargo.toml; change; expect true "docs and code together"
-fresh; git mv src/main.rs docs/main.rs; change; expect true "source renamed into docs"
-fresh; git mv Cargo.toml Cargo.md; change; expect true "manifest renamed to markdown"
-fresh; git rm -q LICENSE; git mv build.rs LICENSE; change; expect true "build script renamed over the licence"
-fresh; git mv src/main.rs docs/main.rs; echo edited >> docs/main.rs; change; expect true "source moved into docs and edited"
-fresh; git rm -q src/main.rs; change; expect true "a deleted source file"
+fresh; append src/main.rs; change; expect true "an edited source file"
+fresh; append README.md; append Cargo.toml; change; expect true "docs and code together"
+fresh; g mv src/main.rs docs/main.rs; change; expect true "source renamed into docs"
+fresh; g mv Cargo.toml Cargo.md; change; expect true "manifest renamed to markdown"
+fresh; g rm -q LICENSE; g mv build.rs LICENSE; change; expect true "build script renamed over the licence"
+fresh; g mv src/main.rs docs/main.rs; append docs/main.rs; change; expect true "source moved into docs and edited"
+fresh; g rm -q src/main.rs; change; expect true "a deleted source file"
 fresh; change; expect true "an empty diff"
-fresh; echo more >> crates/quary-core/src/notes.md; change; expect true "markdown under crates"
-fresh; echo x > "$(printf 'docs/a\nsrc.md')"; echo y > "$(printf 'odd\nname.rs')"; change; expect true "a code file name with a newline"
-fresh; echo x > 'with space.rs'; echo y > './-dash.toml'; echo z > 'docs.rs'; change; expect true "odd code file names"
-fresh; echo x > 'LICENSE.rs'; change; expect true "a name that starts like the licence"
-fresh; echo x > 'notes.md.rs'; change; expect true "a name with markdown in the middle"
-fresh; echo more >> README.md; change
+fresh; append crates/quary-core/src/notes.md; change; expect true "markdown under crates"
+fresh; write "$(printf 'docs/a\nsrc.md')" x; write "$(printf 'odd\nname.rs')" y; change
+expect true "a code file name with a newline"
+fresh; write 'with space.rs' x; write '-dash.toml' y; write 'docs.rs' z; change; expect true "odd code file names"
+fresh; write 'LICENSE.rs' x; change; expect true "a name that starts like the licence"
+fresh; write 'notes.md.rs' x; change; expect true "a name with markdown in the middle"
+fresh; append README.md; change
 expect true "a base that does not resolve" 0000000000000000000000000000000000000000
 expect true "no base" ""
+expect true "a base that looks like an option" "--output=$work/written-by-option"
+cases=$((cases + 1))
+[ ! -e "$work/written-by-option" ] || fail "a base that looks like an option was read as one"
 
 echo "$cases cases, $failures failed"
 [ "$failures" -eq 0 ]

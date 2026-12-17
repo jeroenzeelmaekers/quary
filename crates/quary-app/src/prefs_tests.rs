@@ -1,0 +1,679 @@
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc;
+
+use quary_core::object::ObjectRef;
+use quary_core::prefs::{Appearance, Density, MemoryStorage, StorageError};
+
+use super::*;
+
+const LOCAL: &str = "6f1c2d3e-0000-4000-8000-000000000001";
+
+struct Manual {
+    clock: Mutex<Instant>,
+    spawned: Mutex<Vec<Job>>,
+    timers: Mutex<Vec<(Instant, Job)>>,
+    threads: bool,
+    timer_threads: bool,
+}
+
+impl Manual {
+    fn new() -> Arc<Manual> {
+        Manual::with(true, true)
+    }
+
+    fn with(threads: bool, timer_threads: bool) -> Arc<Manual> {
+        Arc::new(Manual {
+            clock: Mutex::new(Instant::now()),
+            spawned: Mutex::new(Vec::new()),
+            timers: Mutex::new(Vec::new()),
+            threads,
+            timer_threads,
+        })
+    }
+
+    fn run_spawned(&self) {
+        let jobs: Vec<Job> = lock(&self.spawned).drain(..).collect();
+        for job in jobs {
+            job();
+        }
+    }
+
+    fn advance(&self, millis: u64) {
+        let now = {
+            let mut clock = lock(&self.clock);
+            *clock += Duration::from_millis(millis);
+            *clock
+        };
+        loop {
+            let due = {
+                let mut timers = lock(&self.timers);
+                let at = timers.iter().position(|(when, _)| *when <= now);
+                at.map(|at| timers.remove(at).1)
+            };
+            match due {
+                Some(job) => job(),
+                None => break,
+            }
+        }
+    }
+
+    fn timers(&self) -> usize {
+        lock(&self.timers).len()
+    }
+}
+
+impl Runtime for Arc<Manual> {
+    fn now(&self) -> Instant {
+        *lock(&self.clock)
+    }
+
+    fn spawn(&self, work: Job) -> bool {
+        if self.threads {
+            lock(&self.spawned).push(work);
+        }
+        self.threads
+    }
+
+    fn spawn_after(&self, delay: Duration, work: Job) -> bool {
+        if self.timer_threads {
+            let when = self.now() + delay;
+            lock(&self.timers).push((when, work));
+        }
+        self.timer_threads
+    }
+}
+
+struct Rig {
+    runtime: Arc<Manual>,
+    settings: Arc<MemoryStorage>,
+    ui_state: Arc<MemoryStorage>,
+    loaded: Arc<AtomicUsize>,
+    prefs: Prefs,
+}
+
+impl Rig {
+    fn new() -> Rig {
+        Rig::over(Manual::new(), MemoryStorage::new(), MemoryStorage::new())
+    }
+
+    fn holding(settings: &str, ui_state: &str) -> Rig {
+        Rig::over(
+            Manual::new(),
+            MemoryStorage::holding(settings.as_bytes()),
+            MemoryStorage::holding(ui_state.as_bytes()),
+        )
+    }
+
+    fn over(runtime: Arc<Manual>, settings: MemoryStorage, ui_state: MemoryStorage) -> Rig {
+        let (settings, ui_state) = (Arc::new(settings), Arc::new(ui_state));
+        let loaded = Arc::new(AtomicUsize::new(0));
+        let counted = loaded.clone();
+        let prefs = Prefs::start(
+            Some(Files::new(Box::new(settings.clone()), Box::new(ui_state.clone()))),
+            Box::new(runtime.clone()),
+            Box::new(move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+            }),
+        );
+        Rig {
+            runtime,
+            settings,
+            ui_state,
+            loaded,
+            prefs,
+        }
+    }
+
+    fn ready() -> Rig {
+        let rig = Rig::new();
+        rig.runtime.run_spawned();
+        rig
+    }
+
+    fn stored_settings(&self) -> Settings {
+        let bytes = self.settings.read().unwrap().unwrap();
+        documents::decode::<Settings>(&bytes).unwrap().value
+    }
+
+    fn stored_ui_state(&self) -> UiState {
+        let bytes = self.ui_state.read().unwrap().unwrap();
+        documents::decode::<UiState>(&bytes).unwrap().value
+    }
+
+    fn writes(&self) -> (usize, usize) {
+        (self.settings.writes(), self.ui_state.writes())
+    }
+}
+
+fn orders() -> ObjectRef {
+    ObjectRef::new(Some("public"), "orders")
+}
+
+#[test]
+fn the_defaults_are_served_until_the_files_are_read() {
+    let rig = Rig::holding(r#"{"version": 1, "table_page_size": 250, "appearance": "dark"}"#, "{}");
+
+    assert!(!rig.prefs.is_loaded());
+    assert_eq!(*rig.prefs.get(), Settings::default());
+    assert_eq!(rig.loaded.load(Ordering::SeqCst), 0);
+
+    rig.runtime.run_spawned();
+
+    assert!(rig.prefs.is_loaded());
+    assert_eq!(rig.prefs.get().table_page_size, 250);
+    assert_eq!(rig.prefs.get().appearance, Appearance::Dark);
+    assert_eq!(rig.loaded.load(Ordering::SeqCst), 1);
+    assert!(rig.prefs.problems().is_empty());
+    assert_eq!(rig.writes(), (0, 0));
+    assert_eq!(rig.runtime.timers(), 0);
+}
+
+#[test]
+fn a_change_is_visible_at_once_and_written_after_the_quiet_period() {
+    let rig = Rig::ready();
+
+    rig.prefs.update(|settings| settings.grid_density = Density::Compact);
+
+    assert_eq!(rig.prefs.get().grid_density, Density::Compact);
+    assert_eq!(rig.writes(), (0, 0));
+    rig.runtime.advance(499);
+    assert_eq!(rig.writes(), (0, 0));
+    rig.runtime.advance(1);
+    assert_eq!(rig.writes(), (1, 0));
+    assert_eq!(rig.stored_settings().grid_density, Density::Compact);
+    assert_eq!(rig.runtime.timers(), 0);
+}
+
+#[test]
+fn a_burst_of_changes_is_written_once() {
+    let rig = Rig::ready();
+
+    for size in [12.0, 13.0, 14.0, 15.0] {
+        rig.prefs.update(|settings| settings.editor_font_size = size);
+        rig.runtime.advance(200);
+    }
+
+    assert_eq!(rig.writes(), (0, 0));
+    rig.runtime.advance(299);
+    assert_eq!(rig.writes(), (0, 0));
+    rig.runtime.advance(1);
+    assert_eq!(rig.writes(), (1, 0));
+    assert_eq!(rig.stored_settings().editor_font_size, 15.0);
+    rig.runtime.advance(60_000);
+    assert_eq!(rig.writes(), (1, 0));
+}
+
+#[test]
+fn changes_that_never_pause_are_still_written_after_the_longest_wait() {
+    let rig = Rig::ready();
+
+    for step in 0..49u32 {
+        rig.prefs.update(|settings| settings.table_page_size = 100 + step);
+        rig.runtime.advance(100);
+    }
+    assert_eq!(rig.writes(), (0, 0));
+
+    rig.prefs.update(|settings| settings.table_page_size = 999);
+    rig.runtime.advance(100);
+
+    assert_eq!(rig.writes(), (1, 0));
+    assert_eq!(rig.stored_settings().table_page_size, 999);
+}
+
+#[test]
+fn a_change_that_changes_nothing_is_not_written() {
+    let rig = Rig::ready();
+
+    rig.prefs
+        .update(|settings| settings.table_page_size = Settings::TABLE_PAGE_SIZE);
+    rig.prefs
+        .update_connection(LOCAL, |connection| connection.unpin(&orders()));
+    rig.prefs.forget_connection(LOCAL);
+
+    assert_eq!(rig.runtime.timers(), 0);
+    rig.runtime.advance(60_000);
+    assert_eq!(rig.writes(), (0, 0));
+}
+
+#[test]
+fn a_change_is_clamped_before_it_is_served_or_stored() {
+    let rig = Rig::ready();
+
+    rig.prefs.update(|settings| {
+        settings.table_page_size = 0;
+        settings.editor_font_size = 500.0;
+    });
+
+    assert_eq!(rig.prefs.get().table_page_size, 10);
+    assert_eq!(rig.prefs.get().editor_font_size, 32.0);
+    rig.runtime.advance(500);
+    assert_eq!(rig.stored_settings().table_page_size, 10);
+}
+
+#[test]
+fn connection_state_is_kept_per_connection_in_its_own_file() {
+    let rig = Rig::ready();
+    assert_eq!(rig.prefs.connection(LOCAL), ConnectionState::default());
+
+    rig.prefs.update_connection(LOCAL, |connection| {
+        connection
+            .table_mut(&orders())
+            .column_widths
+            .insert("id".to_owned(), 96.4);
+        connection.pin(&orders());
+        connection.opened(&orders());
+    });
+
+    let local = rig.prefs.connection(LOCAL);
+    assert_eq!(
+        local.table(&orders()).and_then(|table| table.column_widths.get("id")),
+        Some(&96.0)
+    );
+    assert!(local.is_pinned(&orders()));
+    assert_eq!(rig.prefs.connection("another"), ConnectionState::default());
+
+    rig.runtime.advance(500);
+    assert_eq!(rig.writes(), (0, 1));
+    assert_eq!(rig.stored_ui_state().connection(LOCAL), Some(&local));
+
+    rig.prefs.forget_connection(LOCAL);
+    assert_eq!(rig.prefs.connection(LOCAL), ConnectionState::default());
+    rig.runtime.advance(500);
+    assert_eq!(rig.writes(), (0, 2));
+    assert_eq!(rig.stored_ui_state().connection(LOCAL), None);
+}
+
+#[test]
+fn each_file_is_written_when_its_own_changes_are_due() {
+    let rig = Rig::ready();
+
+    rig.prefs.update(|settings| settings.appearance = Appearance::Light);
+    rig.runtime.advance(300);
+    rig.prefs
+        .update_connection(LOCAL, |connection| connection.pin(&orders()));
+
+    rig.runtime.advance(200);
+    assert_eq!(rig.writes(), (1, 0));
+    rig.runtime.advance(299);
+    assert_eq!(rig.writes(), (1, 0));
+    rig.runtime.advance(1);
+    assert_eq!(rig.writes(), (1, 1));
+    assert_eq!(rig.runtime.timers(), 0);
+}
+
+#[test]
+fn flush_writes_what_is_unsaved_now_and_nothing_twice() {
+    let rig = Rig::ready();
+    rig.prefs.flush();
+    assert_eq!(rig.writes(), (0, 0));
+
+    rig.prefs.update(|settings| settings.query_row_cap = 5_000);
+    rig.prefs
+        .update_connection(LOCAL, |connection| connection.pin(&orders()));
+    rig.prefs.flush();
+
+    assert_eq!(rig.writes(), (1, 1));
+    assert_eq!(rig.stored_settings().query_row_cap, 5_000);
+    assert!(rig.stored_ui_state().connection(LOCAL).is_some());
+
+    rig.runtime.advance(60_000);
+    rig.prefs.flush();
+    assert_eq!(rig.writes(), (1, 1));
+}
+
+#[test]
+fn flush_then_writes_on_a_worker_and_reports_when_it_is_done() {
+    let rig = Rig::ready();
+    let done = Arc::new(AtomicUsize::new(0));
+    rig.prefs.update(|settings| settings.query_row_cap = 5_000);
+
+    let counted = done.clone();
+    rig.prefs.flush_then(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+    });
+
+    assert_eq!(rig.writes(), (0, 0));
+    assert_eq!(done.load(Ordering::SeqCst), 0);
+    rig.runtime.run_spawned();
+    assert_eq!(rig.writes(), (1, 0));
+    assert_eq!(done.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn flush_then_writes_inline_when_no_worker_is_available() {
+    let rig = Rig::over(Manual::with(false, true), MemoryStorage::new(), MemoryStorage::new());
+    let done = Arc::new(AtomicUsize::new(0));
+    rig.prefs.update(|settings| settings.query_row_cap = 5_000);
+
+    let counted = done.clone();
+    rig.prefs.flush_then(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+    });
+
+    assert_eq!(rig.writes(), (1, 0));
+    assert_eq!(done.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn changes_made_before_the_files_are_read_are_kept_on_top_of_them() {
+    let rig = Rig::holding(
+        r#"{"version": 1, "table_page_size": 250, "appearance": "dark", "added_later": true}"#,
+        r#"{"version": 1, "connections": {"6f1c2d3e-0000-4000-8000-000000000001": {
+            "tables": {"public": {"orders": {"column_widths": {"id": 60, "note": 200}}}}
+        }}}"#,
+    );
+
+    rig.prefs.update(|settings| settings.appearance = Appearance::Light);
+    rig.prefs.update_connection(LOCAL, |connection| {
+        connection
+            .table_mut(&orders())
+            .column_widths
+            .insert("id".to_owned(), 96.0);
+    });
+    assert_eq!(rig.prefs.get().appearance, Appearance::Light);
+    assert_eq!(rig.runtime.timers(), 0);
+    rig.runtime.advance(60_000);
+    assert_eq!(rig.writes(), (0, 0));
+
+    rig.runtime.run_spawned();
+
+    assert_eq!(rig.prefs.get().appearance, Appearance::Light);
+    assert_eq!(rig.prefs.get().table_page_size, 250);
+    let widths = rig
+        .prefs
+        .connection(LOCAL)
+        .table(&orders())
+        .unwrap()
+        .column_widths
+        .clone();
+    assert_eq!(widths.get("id"), Some(&96.0));
+    assert_eq!(widths.get("note"), Some(&200.0));
+
+    rig.runtime.advance(0);
+    assert_eq!(rig.writes(), (1, 1));
+    let stored = String::from_utf8(rig.settings.read().unwrap().unwrap()).unwrap();
+    assert!(stored.contains("\"added_later\": true"), "{stored}");
+    assert_eq!(rig.stored_settings().table_page_size, 250);
+}
+
+#[test]
+fn flush_before_the_files_are_read_reads_them_first() {
+    let rig = Rig::holding(r#"{"version": 1, "table_page_size": 250}"#, "{}");
+    rig.prefs.update(|settings| settings.appearance = Appearance::Dark);
+
+    rig.prefs.flush();
+
+    assert!(rig.prefs.is_loaded());
+    assert_eq!(rig.loaded.load(Ordering::SeqCst), 1);
+    assert_eq!(rig.writes(), (1, 0));
+    assert_eq!(rig.stored_settings().table_page_size, 250);
+    assert_eq!(rig.stored_settings().appearance, Appearance::Dark);
+
+    rig.runtime.run_spawned();
+    assert_eq!(rig.loaded.load(Ordering::SeqCst), 1);
+    assert_eq!(rig.prefs.get().table_page_size, 250);
+}
+
+#[test]
+fn a_file_that_is_not_json_is_set_aside_reported_and_replaced_on_the_next_save() {
+    let rig = Rig::holding("{ not json", r#"{"version": 1}"#);
+    rig.runtime.run_spawned();
+
+    assert_eq!(*rig.prefs.get(), Settings::default());
+    assert_eq!(rig.settings.aside(), [b"{ not json".to_vec()]);
+    assert_eq!(rig.settings.read(), Ok(None));
+    let problems = rig.prefs.problems();
+    assert_eq!(problems.len(), 1);
+    assert!(
+        problems[0].starts_with("settings.json was not valid JSON"),
+        "{problems:?}"
+    );
+
+    rig.prefs.update(|settings| settings.appearance = Appearance::Dark);
+    rig.runtime.advance(500);
+    assert_eq!(rig.stored_settings().appearance, Appearance::Dark);
+    assert_eq!(rig.settings.aside().len(), 1);
+}
+
+struct Locked;
+
+impl Storage for Locked {
+    fn read(&self) -> Result<Option<Vec<u8>>, StorageError> {
+        Err(StorageError::new("read", "settings.json", "permission denied"))
+    }
+
+    fn write(&self, _: &[u8]) -> Result<(), StorageError> {
+        panic!("a file that could not be read must not be written over");
+    }
+
+    fn set_aside(&self) -> Result<String, StorageError> {
+        Err(StorageError::new("set aside", "settings.json", "permission denied"))
+    }
+}
+
+struct Full;
+
+impl Storage for Full {
+    fn read(&self) -> Result<Option<Vec<u8>>, StorageError> {
+        Ok(None)
+    }
+
+    fn write(&self, _: &[u8]) -> Result<(), StorageError> {
+        Err(StorageError::new("write", "settings.json", "no space left on device"))
+    }
+
+    fn set_aside(&self) -> Result<String, StorageError> {
+        Ok(String::new())
+    }
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_never_written_over() {
+    let runtime = Manual::new();
+    let ui_state = Arc::new(MemoryStorage::new());
+    let prefs = Prefs::start(
+        Some(Files::new(Box::new(Locked), Box::new(ui_state.clone()))),
+        Box::new(runtime.clone()),
+        Box::new(|| {}),
+    );
+    runtime.run_spawned();
+
+    prefs.update(|settings| settings.appearance = Appearance::Dark);
+    prefs.update_connection(LOCAL, |connection| connection.pin(&orders()));
+    runtime.advance(500);
+    prefs.flush();
+
+    assert_eq!(prefs.get().appearance, Appearance::Dark);
+    assert_eq!(ui_state.writes(), 1);
+    assert_eq!(runtime.timers(), 0);
+    let problems = prefs.problems();
+    assert_eq!(problems.len(), 1);
+    assert!(problems[0].contains("permission denied"), "{problems:?}");
+}
+
+#[test]
+fn a_failed_write_is_reported_and_not_retried_on_a_timer() {
+    let runtime = Manual::new();
+    let prefs = Prefs::start(
+        Some(Files::new(Box::new(Full), Box::new(MemoryStorage::new()))),
+        Box::new(runtime.clone()),
+        Box::new(|| {}),
+    );
+    runtime.run_spawned();
+
+    prefs.update(|settings| settings.appearance = Appearance::Dark);
+    runtime.advance(500);
+
+    assert_eq!(
+        prefs.problems(),
+        ["could not write settings.json: no space left on device"]
+    );
+    assert_eq!(runtime.timers(), 0);
+    assert_eq!(prefs.get().appearance, Appearance::Dark);
+}
+
+#[test]
+fn the_files_are_read_inline_when_no_worker_is_available() {
+    let rig = Rig::over(
+        Manual::with(false, true),
+        MemoryStorage::holding(br#"{"table_page_size": 250}"#),
+        MemoryStorage::new(),
+    );
+    assert!(rig.prefs.is_loaded());
+    assert_eq!(rig.prefs.get().table_page_size, 250);
+    assert_eq!(rig.loaded.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn changes_survive_a_timer_that_could_not_be_scheduled() {
+    let rig = Rig::over(Manual::with(true, false), MemoryStorage::new(), MemoryStorage::new());
+    rig.runtime.run_spawned();
+
+    rig.prefs.update(|settings| settings.appearance = Appearance::Dark);
+    rig.runtime.advance(60_000);
+    assert_eq!(rig.writes(), (0, 0));
+
+    rig.prefs.flush();
+    assert_eq!(rig.stored_settings().appearance, Appearance::Dark);
+}
+
+#[test]
+fn a_memory_store_is_loaded_from_the_start_and_keeps_changes() {
+    let prefs = Prefs::memory();
+    assert!(prefs.is_loaded());
+    assert_eq!(*prefs.get(), Settings::default());
+
+    prefs.update(|settings| settings.appearance = Appearance::Dark);
+    prefs.update_connection(LOCAL, |connection| connection.pin(&orders()));
+    prefs.flush();
+
+    assert_eq!(prefs.get().appearance, Appearance::Dark);
+    assert!(prefs.connection(LOCAL).is_pinned(&orders()));
+    assert!(prefs.problems().is_empty());
+}
+
+#[test]
+fn clones_share_one_store() {
+    let rig = Rig::ready();
+    let other = rig.prefs.clone();
+    other.update(|settings| settings.appearance = Appearance::Dark);
+    assert_eq!(rig.prefs.get().appearance, Appearance::Dark);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_folder_is_quary_in_application_support() {
+    let home = |name: &str| (name == "HOME").then(|| OsString::from("/Users/someone"));
+    assert_eq!(
+        folder_from(home),
+        Some(PathBuf::from("/Users/someone/Library/Application Support/Quary"))
+    );
+    assert_eq!(folder_from(|_| None), None);
+}
+
+#[test]
+fn an_isolated_run_keeps_its_files_under_its_own_root() {
+    let rooted = |name: &str| match name {
+        "RUNE_DIRS_ROOT" => Some(OsString::from("/isolated")),
+        "HOME" => Some(OsString::from("/Users/someone")),
+        _ => None,
+    };
+    assert_eq!(folder_from(rooted), Some(PathBuf::from("/isolated/config/Quary")));
+}
+
+static FOLDERS: AtomicU64 = AtomicU64::new(0);
+
+struct TempFolder(PathBuf);
+
+impl TempFolder {
+    fn new() -> TempFolder {
+        let path = std::env::temp_dir().join(format!(
+            "quary-app-prefs-{}-{}",
+            std::process::id(),
+            FOLDERS.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        TempFolder(path)
+    }
+
+    fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(&self.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+impl Drop for TempFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn open_in(folder: &TempFolder) -> Prefs {
+    let (loaded, wait) = mpsc::channel();
+    let prefs = Prefs::start(
+        Some(Files::in_folder(&folder.0)),
+        Box::new(Workers),
+        Box::new(move || {
+            let _ = loaded.send(());
+        }),
+    );
+    wait.recv_timeout(Duration::from_secs(30)).unwrap();
+    prefs
+}
+
+#[test]
+fn real_files_and_worker_threads_carry_changes_from_one_run_to_the_next() {
+    let folder = TempFolder::new();
+
+    let first = open_in(&folder);
+    assert!(first.is_loaded());
+    assert_eq!(*first.get(), Settings::default());
+    assert!(!folder.0.exists());
+
+    first.update(|settings| {
+        settings.table_page_size = 250;
+        settings.keymap.insert("query.run".to_owned(), "cmd+r".to_owned());
+    });
+    first.update_connection(LOCAL, |connection| connection.pin(&orders()));
+    let (done, wait) = mpsc::channel();
+    first.flush_then(move || {
+        let _ = done.send(());
+    });
+    wait.recv_timeout(Duration::from_secs(30)).unwrap();
+
+    assert_eq!(folder.names(), ["settings.json", "ui-state.json"]);
+    let text = std::fs::read_to_string(folder.0.join("settings.json")).unwrap();
+    assert!(text.contains("\"version\": 1"), "{text}");
+    assert!(text.ends_with("}\n"), "{text}");
+
+    let second = open_in(&folder);
+    assert_eq!(second.get().table_page_size, 250);
+    assert_eq!(second.get().keymap.get("query.run").map(String::as_str), Some("cmd+r"));
+    assert!(second.connection(LOCAL).is_pinned(&orders()));
+    assert!(second.problems().is_empty());
+}
+
+#[test]
+fn a_real_file_that_is_not_json_is_renamed_and_the_app_starts_from_defaults() {
+    let folder = TempFolder::new();
+    std::fs::create_dir_all(&folder.0).unwrap();
+    std::fs::write(folder.0.join("settings.json"), "<<<<<<< not json").unwrap();
+    std::fs::write(folder.0.join("ui-state.json"), r#"{"version": 1, "connections": {}}"#).unwrap();
+
+    let prefs = open_in(&folder);
+
+    assert_eq!(*prefs.get(), Settings::default());
+    let names = folder.names();
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(names[0].starts_with("settings.json.corrupt-"), "{names:?}");
+    assert_eq!(names[1], "ui-state.json");
+    assert_eq!(
+        std::fs::read_to_string(folder.0.join(&names[0])).unwrap(),
+        "<<<<<<< not json"
+    );
+    assert_eq!(prefs.problems().len(), 1);
+}

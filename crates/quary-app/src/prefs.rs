@@ -1,0 +1,393 @@
+//! The app's preferences store: the settings and the per-connection interface state from
+//! `quary_core::prefs`, kept in `~/Library/Application Support/Quary/` as `settings.json` and
+//! `ui-state.json`.
+//!
+//! [`Prefs::open`] returns at once with the defaults and reads both files on a worker thread.
+//! Changes are applied in memory immediately and written by a worker thread once they have been
+//! quiet for [`QUIET`], or [`LONGEST`] after the first unsaved change. [`Prefs::flush_then`]
+//! writes what is still unsaved when the app quits.
+
+#![allow(dead_code)]
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use quary_core::prefs::{
+    self as documents, ConnectionState, Debounce, Document, FileStorage, Origin, Settings, Storage, UiState,
+};
+
+const FOLDER: &str = "Quary";
+const SETTINGS_FILE: &str = "settings.json";
+const UI_STATE_FILE: &str = "ui-state.json";
+
+/// How long changes have to stay quiet before they are written.
+pub const QUIET: Duration = Duration::from_millis(500);
+/// The longest a change waits to be written while more changes keep coming.
+pub const LONGEST: Duration = Duration::from_secs(5);
+
+type Job = Box<dyn FnOnce() + Send>;
+type Store = Box<dyn Storage + Send + Sync>;
+
+/// The clock and the worker threads the store runs on.
+pub trait Runtime: Send + Sync {
+    fn now(&self) -> Instant;
+
+    /// Runs `work` off the calling thread. `false` when no thread could take it.
+    fn spawn(&self, work: Job) -> bool;
+
+    /// Runs `work` off the calling thread after `delay`. `false` when it could not be scheduled.
+    fn spawn_after(&self, delay: Duration, work: Job) -> bool;
+}
+
+struct Workers;
+
+impl Runtime for Workers {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn spawn(&self, work: Job) -> bool {
+        rune::task::spawn("quary.prefs", work).is_ok()
+    }
+
+    fn spawn_after(&self, delay: Duration, work: Job) -> bool {
+        rune::task::spawn_after("quary.prefs.save", delay, work).is_ok()
+    }
+}
+
+/// Where the two documents are kept.
+pub struct Files {
+    settings: Store,
+    ui_state: Store,
+}
+
+impl Files {
+    pub fn new(settings: Store, ui_state: Store) -> Files {
+        Files { settings, ui_state }
+    }
+
+    /// `settings.json` and `ui-state.json` in `folder`, which is created on the first write.
+    pub fn in_folder(folder: &Path) -> Files {
+        Files::new(
+            Box::new(FileStorage::new(folder.join(SETTINGS_FILE))),
+            Box::new(FileStorage::new(folder.join(UI_STATE_FILE))),
+        )
+    }
+}
+
+/// `~/Library/Application Support/Quary`, or `<RUNE_DIRS_ROOT>/config/Quary` when that variable
+/// moves an isolated run away from the real folder. `None` without a home folder.
+pub fn folder() -> Option<PathBuf> {
+    folder_from(|name| std::env::var_os(name))
+}
+
+fn folder_from(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    rune::dirs::AppDirs::from_env(FOLDER, var).map(|dirs| dirs.config().to_path_buf())
+}
+
+struct Kept<T> {
+    value: T,
+    unsaved: Debounce,
+    origin: Origin,
+    save_error: Option<String>,
+}
+
+impl<T: Default> Kept<T> {
+    fn new() -> Kept<T> {
+        Kept {
+            value: T::default(),
+            unsaved: Debounce::new(QUIET, LONGEST),
+            origin: Origin::Fresh,
+            save_error: None,
+        }
+    }
+}
+
+impl<T> Kept<T> {
+    fn take_unsaved(&mut self, now: Instant, all: bool) -> bool {
+        if !self.unsaved.is_pending() || !(all || self.unsaved.is_due(now)) {
+            return false;
+        }
+        self.unsaved.clear();
+        self.origin.may_save()
+    }
+
+    fn problems(&self, file: &str) -> Vec<String> {
+        let loading = match &self.origin {
+            Origin::SetAside { to } => Some(format!(
+                "{file} was not valid JSON, so it was moved to {to} and the defaults are in use"
+            )),
+            Origin::Unreadable { why } => Some(format!(
+                "{file} was left as it is and changes to it are not saved: {why}"
+            )),
+            Origin::Fresh | Origin::Stored | Origin::Migrated { .. } => None,
+        };
+        loading.into_iter().chain(self.save_error.clone()).collect()
+    }
+}
+
+struct State {
+    settings: Kept<Arc<Settings>>,
+    ui_state: Kept<UiState>,
+    loaded: bool,
+    timer_armed: bool,
+    on_loaded: Option<Job>,
+}
+
+struct Shared {
+    state: Mutex<State>,
+    disk: Mutex<()>,
+    files: Option<Files>,
+    runtime: Box<dyn Runtime>,
+}
+
+/// A handle to the one preferences store. Clones share it, and it can be used from any thread.
+#[derive(Clone)]
+pub struct Prefs {
+    shared: Arc<Shared>,
+}
+
+impl Prefs {
+    /// The store in Application Support. Returns at once with the defaults; `on_loaded` runs on
+    /// a worker thread when the files have been read, which is the moment to redraw.
+    pub fn open(on_loaded: impl FnOnce() + Send + 'static) -> Prefs {
+        let files = folder().map(|folder| Files::in_folder(&folder));
+        Prefs::start(files, Box::new(Workers), Box::new(on_loaded))
+    }
+
+    /// A store that starts from the defaults and never touches the disk, for headless scenes.
+    pub fn memory() -> Prefs {
+        Prefs::start(None, Box::new(Workers), Box::new(|| {}))
+    }
+
+    /// A store over `files`, running on `runtime`. Without files it is loaded from the start.
+    pub fn start(files: Option<Files>, runtime: Box<dyn Runtime>, on_loaded: Job) -> Prefs {
+        let stored = files.is_some();
+        let prefs = Prefs {
+            shared: Arc::new(Shared {
+                state: Mutex::new(State {
+                    settings: Kept::new(),
+                    ui_state: Kept::new(),
+                    loaded: !stored,
+                    timer_armed: false,
+                    on_loaded: stored.then_some(on_loaded),
+                }),
+                disk: Mutex::new(()),
+                files,
+                runtime,
+            }),
+        };
+        if stored {
+            let loader = prefs.clone();
+            if !prefs.shared.runtime.spawn(Box::new(move || loader.load())) {
+                prefs.load();
+            }
+        }
+        prefs
+    }
+
+    /// Whether the files have been read. Until then every value is its default.
+    pub fn is_loaded(&self) -> bool {
+        self.state().loaded
+    }
+
+    /// The current settings.
+    pub fn get(&self) -> Arc<Settings> {
+        self.state().settings.value.clone()
+    }
+
+    /// Changes the settings. The result is clamped, visible to [`get`](Self::get) at once and
+    /// saved later. `change` must not call back into the store.
+    pub fn update(&self, change: impl FnOnce(&mut Settings)) {
+        let now = self.shared.runtime.now();
+        {
+            let mut state = self.state();
+            let mut next = Settings::clone(&state.settings.value);
+            change(&mut next);
+            next.normalize();
+            if next == *state.settings.value {
+                return;
+            }
+            state.settings.value = Arc::new(next);
+            state.settings.unsaved.touch(now);
+        }
+        self.arm();
+    }
+
+    /// What is remembered about a connection, empty when nothing is.
+    pub fn connection(&self, id: &str) -> ConnectionState {
+        self.state().ui_state.value.connection(id).cloned().unwrap_or_default()
+    }
+
+    /// Changes what is remembered about a connection. Saved later. `change` must not call back
+    /// into the store.
+    pub fn update_connection(&self, id: &str, change: impl FnOnce(&mut ConnectionState)) {
+        let now = self.shared.runtime.now();
+        {
+            let mut state = self.state();
+            let before = state.ui_state.value.connection(id).cloned().unwrap_or_default();
+            let mut next = before.clone();
+            change(&mut next);
+            next.normalize();
+            if next == before {
+                return;
+            }
+            state.ui_state.value.set_connection(id, next);
+            state.ui_state.unsaved.touch(now);
+        }
+        self.arm();
+    }
+
+    /// Forgets a connection, when it is deleted.
+    pub fn forget_connection(&self, id: &str) {
+        let now = self.shared.runtime.now();
+        {
+            let mut state = self.state();
+            if !state.ui_state.value.forget_connection(id) {
+                return;
+            }
+            state.ui_state.unsaved.touch(now);
+        }
+        self.arm();
+    }
+
+    /// Writes every unsaved change now, on the calling thread, reading the files first when
+    /// that has not happened yet. Call it from a worker thread: see [`flush_then`](Self::flush_then).
+    pub fn flush(&self) {
+        self.write(true);
+    }
+
+    /// Writes every unsaved change on a worker thread and then runs `done`, for the quit hook.
+    pub fn flush_then(&self, done: impl FnOnce() + Send + 'static) {
+        let done = Arc::new(Mutex::new(Some(Box::new(done) as Job)));
+        let finish = {
+            let prefs = self.clone();
+            let done = done.clone();
+            move || {
+                prefs.flush();
+                let done = lock(&done).take();
+                if let Some(done) = done {
+                    done();
+                }
+            }
+        };
+        if !self.shared.runtime.spawn(Box::new(finish.clone())) {
+            finish();
+        }
+    }
+
+    /// What went wrong reading or writing the files, in words for the user. Empty when nothing did.
+    pub fn problems(&self) -> Vec<String> {
+        let state = self.state();
+        let mut problems = state.settings.problems(SETTINGS_FILE);
+        problems.extend(state.ui_state.problems(UI_STATE_FILE));
+        problems
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        lock(&self.shared.state)
+    }
+
+    fn load(&self) {
+        let on_loaded = {
+            let _disk = lock(&self.shared.disk);
+            self.load_holding_disk()
+        };
+        if let Some(on_loaded) = on_loaded {
+            on_loaded();
+        }
+        self.arm();
+    }
+
+    fn load_holding_disk(&self) -> Option<Job> {
+        let files = self.shared.files.as_ref()?;
+        if self.state().loaded {
+            return None;
+        }
+        let settings = documents::load::<Settings>(files.settings.as_ref());
+        let ui_state = documents::load::<UiState>(files.ui_state.as_ref());
+        let mut state = self.state();
+        state.settings.value = Arc::new(rebased(&state.settings.value, &settings.value));
+        state.settings.origin = settings.origin;
+        state.ui_state.value = rebased(&state.ui_state.value, &ui_state.value);
+        state.ui_state.origin = ui_state.origin;
+        state.loaded = true;
+        state.on_loaded.take()
+    }
+
+    fn write(&self, all: bool) {
+        let Some(files) = &self.shared.files else {
+            return;
+        };
+        let on_loaded = {
+            let _disk = lock(&self.shared.disk);
+            let on_loaded = self.load_holding_disk();
+            let now = self.shared.runtime.now();
+            let (settings, ui_state) = {
+                let mut state = self.state();
+                let settings = state.settings.take_unsaved(now, all);
+                let ui_state = state.ui_state.take_unsaved(now, all);
+                (
+                    settings.then(|| documents::encode(&*state.settings.value)),
+                    ui_state.then(|| documents::encode(&state.ui_state.value)),
+                )
+            };
+            let settings = settings.map(|bytes| files.settings.write(&bytes));
+            let ui_state = ui_state.map(|bytes| files.ui_state.write(&bytes));
+            let mut state = self.state();
+            if let Some(written) = settings {
+                state.settings.save_error = written.err().map(|error| error.to_string());
+            }
+            if let Some(written) = ui_state {
+                state.ui_state.save_error = written.err().map(|error| error.to_string());
+            }
+            on_loaded
+        };
+        if let Some(on_loaded) = on_loaded {
+            on_loaded();
+        }
+    }
+
+    fn arm(&self) {
+        if self.shared.files.is_none() {
+            return;
+        }
+        let now = self.shared.runtime.now();
+        let delay = {
+            let mut state = self.state();
+            if !state.loaded || state.timer_armed {
+                return;
+            }
+            let deadlines = [state.settings.unsaved.deadline(), state.ui_state.unsaved.deadline()];
+            let Some(deadline) = deadlines.into_iter().flatten().min() else {
+                return;
+            };
+            state.timer_armed = true;
+            deadline.saturating_duration_since(now)
+        };
+        let prefs = self.clone();
+        if !self.shared.runtime.spawn_after(delay, Box::new(move || prefs.tick())) {
+            self.state().timer_armed = false;
+        }
+    }
+
+    fn tick(&self) {
+        self.state().timer_armed = false;
+        self.write(false);
+        self.arm();
+    }
+}
+
+fn rebased<T: Document>(edited: &T, loaded: &T) -> T {
+    documents::rebase(&T::default(), edited, loaded)
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+#[path = "prefs_tests.rs"]
+mod tests;

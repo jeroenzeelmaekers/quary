@@ -121,6 +121,8 @@ pub struct Size {
     pub mono_digit: f32,
     pub grid_compact: f32,
     pub grid_regular: f32,
+    /// An icon's square, as `ui::icons` draws it.
+    pub icon: f32,
 }
 
 pub const SIZE: Size = Size {
@@ -136,6 +138,7 @@ pub const SIZE: Size = Size {
     mono_digit: 7.5,
     grid_compact: 22.0,
     grid_regular: 26.0,
+    icon: 16.0,
 };
 
 /// The text roles Quary draws with, each a step of the kit's type scale.

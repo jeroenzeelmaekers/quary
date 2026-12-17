@@ -7,7 +7,8 @@ use rune_kit::{Button, ButtonVariant, ControlSize};
 
 use crate::source::Source;
 use crate::state::AppState;
-use crate::ui::{Theme, icons};
+use crate::ui::Theme;
+use crate::ui::icons::Icon;
 use crate::windows;
 
 use super::Saved;
@@ -29,7 +30,7 @@ fn address(config: &ConnectionConfig) -> String {
 
 fn row(config: &ConnectionConfig, t: &Theme) -> El {
     let row = SidebarRow::new(config.name.clone())
-        .icon(&icons::DATABASE)
+        .icon(Icon::Database.svg())
         .subtitle(address(config));
     let row = match Source::saved(config) {
         Some(source) => row.on_select(move |s: &mut AppState, _| {

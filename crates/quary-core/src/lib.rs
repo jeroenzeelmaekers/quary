@@ -6,6 +6,7 @@ pub mod driver;
 pub mod error;
 pub mod grid;
 pub mod object;
+pub mod prefs;
 pub mod split;
 pub mod sql;
 pub mod type_class;

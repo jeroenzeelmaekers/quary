@@ -1,4 +1,5 @@
 mod demo;
+mod prefs;
 mod query_tab;
 mod sidebar;
 mod source;

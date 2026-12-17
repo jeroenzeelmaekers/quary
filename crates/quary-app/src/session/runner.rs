@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use quary_core::driver::{RunOptions, Session};
 use quary_core::error::DbError;
+use quary_core::schema::Ticket;
 use quary_core::session::{Stop, repeatable};
 use rune::machine::Seq;
 
@@ -13,12 +14,38 @@ use crate::source::Source;
 use crate::workspace::TabId;
 
 use super::machine::{Effect, Event, State, step};
-use super::{Deliver, Report, RunUpdate};
+use super::{Deliver, Described, Report, RunUpdate};
 
 pub enum Job {
     /// Read what the sidebar and the status bar show.
     Open,
     Run(RunJob),
+    Describe(Describe),
+}
+
+/// A piece of the catalog the sidebar asked for, with the ticket its answer is stored under.
+#[derive(Clone, Debug)]
+pub enum Describe {
+    Schemas(Ticket),
+    Objects(Ticket, Option<String>),
+}
+
+impl Describe {
+    fn answer(&self, session: &mut dyn Session) -> Described {
+        match self {
+            Describe::Schemas(ticket) => Described::Schemas(*ticket, session.schemas()),
+            Describe::Objects(ticket, schema) => {
+                Described::Objects(*ticket, schema.clone(), session.schema_objects(schema.as_deref()))
+            }
+        }
+    }
+
+    fn failed(&self, err: DbError) -> Described {
+        match self {
+            Describe::Schemas(ticket) => Described::Schemas(*ticket, Err(err)),
+            Describe::Objects(ticket, schema) => Described::Objects(*ticket, schema.clone(), Err(err)),
+        }
+    }
 }
 
 pub struct RunJob {
@@ -88,7 +115,7 @@ impl Runner {
             Effect::Wait { attempt, delay } => Some(match job {
                 Job::Run(run) if run.stop.wait(delay) => Event::Stopped { attempt },
                 Job::Run(_) => Event::Due { attempt },
-                Job::Open => {
+                Job::Open | Job::Describe(_) => {
                     std::thread::sleep(delay);
                     Event::Due { attempt }
                 }
@@ -126,6 +153,17 @@ impl Runner {
                         Event::Returned
                     }
                 }
+            }
+            Job::Describe(describe) => {
+                let answer = describe.answer(session);
+                if answer.is_err() && session.is_closed() {
+                    return Event::Dropped {
+                        err: DbError::new("the connection closed"),
+                        repeatable: true,
+                    };
+                }
+                deliver(Report::Described { generation, answer });
+                Event::Returned
             }
             Job::Run(run) if run.stop.is_requested() => Event::Returned,
             Job::Run(run) => {
@@ -172,6 +210,10 @@ impl Runner {
                 tab: run.tab,
                 job: run.job,
                 update: RunUpdate::Ended(Err(err)),
+            },
+            Job::Describe(describe) => Report::Described {
+                generation: self.generation,
+                answer: describe.failed(err),
             },
         });
     }

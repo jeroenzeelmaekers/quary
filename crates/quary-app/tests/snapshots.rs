@@ -11,8 +11,13 @@ use std::path::PathBuf;
 use support::image::{Image, compare};
 use support::tree::Tree;
 
-const SCENES: [&str; 14] = [
+const SCENES: [&str; 19] = [
     "demo",
+    "sidebar",
+    "sidebar-loading",
+    "sidebar-filtered",
+    "sidebar-no-match",
+    "sidebar-large",
     "query",
     "running",
     "capped",
@@ -153,6 +158,53 @@ fn the_demo_scene_shows_the_order_lines_table_with_a_frozen_run_time() {
     assert!(tree.text_within(status).contains("12 ms"));
     assert!(tree.by_key("table/public.order_lines").is_some());
     assert!(tree.by_role("table").is_some() || tree.by_role("grid").is_some());
+}
+
+#[test]
+fn the_sidebar_scenes_show_the_tree_loading_filtered_and_empty() {
+    let tree = Tree::read(&render("sidebar", "light").tree);
+    for key in [
+        "schema/audit",
+        "procedure/audit.record_event(text)",
+        "view/public.order_totals",
+    ] {
+        assert!(tree.by_key(key).is_some(), "{key} is not drawn");
+    }
+    let tree = Tree::read(&render("sidebar-loading", "light").tree);
+    assert!(tree.by_key("loading/audit").is_some());
+    let tree = Tree::read(&render("sidebar-filtered", "light").tree);
+    assert!(tree.by_key("table/public.orders").is_some());
+    assert!(tree.by_key("table/public.customers").is_none());
+    let tree = Tree::read(&render("sidebar-no-match", "light").tree);
+    assert!(tree.by_text("No Matches").is_some());
+    let tree = Tree::read(&render("sidebar-large", "light").tree);
+    assert!(tree.by_key("table/public.table_00000").is_some());
+    assert!(
+        tree.by_key("table/public.table_04999").is_none(),
+        "rows off screen are not built"
+    );
+}
+
+#[test]
+fn keys_move_through_the_sidebar_open_a_table_and_fold_its_group() {
+    let tree = play("demo", "sidebar-keys");
+    let (names, selected) = tabs(&tree);
+    assert_eq!(names, ["order_lines", "orders"]);
+    assert_eq!(selected.as_deref(), Some("orders"));
+    assert!(
+        tree.by_key("table/public.customers").is_none(),
+        "the tables were folded"
+    );
+    assert!(tree.by_key("tables/audit").is_some(), "audit was opened and loaded");
+}
+
+#[test]
+fn a_row_s_context_menu_opens_the_table_in_a_new_tab() {
+    let tree = play("demo", "sidebar-menu");
+    let (names, selected) = tabs(&tree);
+    assert_eq!(names, ["order_lines", "orders"]);
+    assert_eq!(selected.as_deref(), Some("orders"));
+    assert!(tree.by_key("sidebar-menu/sidebar.open").is_none(), "the menu closed");
 }
 
 #[test]

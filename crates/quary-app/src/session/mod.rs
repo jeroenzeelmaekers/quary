@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use quary_core::driver::{Event, ServerInfo};
 use quary_core::error::DbError;
 use quary_core::object::DbObject;
+use quary_core::schema::{SchemaInfo, SchemaObject, Ticket};
 use quary_core::session::{Health, Stop};
 use rune::AppHandle;
 
@@ -21,7 +22,7 @@ use crate::source::Source;
 use crate::state::AppState;
 use crate::workspace::{TabId, WorkspaceId};
 
-pub use runner::{Job, RunJob};
+pub use runner::{Describe, Job, RunJob};
 
 use runner::Runner;
 
@@ -42,6 +43,26 @@ pub enum Report {
         job: u64,
         update: RunUpdate,
     },
+    Described {
+        generation: u64,
+        answer: Described,
+    },
+}
+
+/// A piece of the catalog read on the metadata session, with the ticket it was asked for under.
+#[derive(Debug)]
+pub enum Described {
+    Schemas(Ticket, Result<Vec<SchemaInfo>, DbError>),
+    Objects(Ticket, Option<String>, Result<Vec<SchemaObject>, DbError>),
+}
+
+impl Described {
+    pub fn is_err(&self) -> bool {
+        match self {
+            Described::Schemas(_, result) => result.is_err(),
+            Described::Objects(_, _, result) => result.is_err(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -130,11 +151,20 @@ impl Sessions {
 
     /// Reads the server's description and its objects on the metadata session.
     pub fn open(&mut self) -> std::io::Result<()> {
+        self.metadata(Job::Open)
+    }
+
+    /// Reads a piece of the catalog on the metadata session, after whatever it was given before.
+    pub fn describe(&mut self, describe: Describe) -> std::io::Result<()> {
+        self.metadata(Job::Describe(describe))
+    }
+
+    fn metadata(&mut self, job: Job) -> std::io::Result<()> {
         let lane = match self.metadata.take() {
             Some(lane) => lane,
             None => self.lane("quary.session.metadata")?,
         };
-        let submitted = submit(self.metadata.insert(lane), Job::Open);
+        let submitted = submit(self.metadata.insert(lane), job);
         if submitted.is_err() {
             self.metadata = None;
         }

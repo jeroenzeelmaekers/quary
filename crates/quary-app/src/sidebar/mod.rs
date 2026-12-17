@@ -1,42 +1,170 @@
-//! The sidebar: the workspace's tables grouped by schema, and the pane that holds them.
+//! The sidebar: the database's objects as a tree of schemas and kinds, read lazily from the
+//! workspace's [`SchemaCache`], with a filter above it and a context menu on every row.
 
-use quary_core::object::ObjectRef;
-use rune::El;
-use rune_kit::shell::{self, PaneState, SidebarRow, SidebarSection};
+mod commands;
+mod outline;
+pub mod scenes;
+mod view;
 
-use crate::commands::Command;
+#[cfg(test)]
+mod tests;
+
+use std::collections::BTreeSet;
+
+use quary_core::object::{ObjectKind, ObjectRef};
+use quary_core::schema::{Load, SchemaCache};
+use rune::{PointerPress, TextEdit, Tx};
+use rune_kit::TreeModel;
+use rune_kit::shell::PaneState;
+
 use crate::state::AppState;
-use crate::ui::Theme;
-use crate::ui::icons::Icon;
 use crate::ui::theme::SIZE;
-use crate::workspace::{Workspace, WorkspaceId};
+use crate::workspace::WorkspaceId;
 
-pub const TOGGLE: &str = "sidebar.toggle";
+pub use commands::COMMANDS;
+#[cfg(test)]
+pub use commands::TOGGLE;
+pub use outline::Node;
+pub use view::view;
 
-pub const COMMANDS: &[Command] = &[Command {
-    id: TOGGLE,
-    title: "Toggle Sidebar",
-    category: "View",
-    default_keys: "ctrl+mod+s, mod+shift+b",
-    enabled: |s| s.current().is_some(),
-    run: |s, _| {
-        if let Some(w) = s.current_mut() {
-            w.sidebar.pane.toggle();
-        }
-    },
-}];
+/// The key of the tree, which focus and scripts reach it by.
+pub const TREE: &str = "sidebar-tree";
+/// The key of the filter field.
+pub const FILTER: &str = "sidebar-filter";
 
 pub struct Sidebar {
     pub pane: PaneState,
-    /// The table last opened from the list.
-    pub selected: Option<ObjectRef>,
+    pub tree: TreeModel<Node>,
+    pub filter: TextEdit,
+    /// The nodes left open, kept while the tree is built again from a fresher catalog.
+    expanded: BTreeSet<String>,
+    /// Whether the nodes a connection first shows open have been opened.
+    seeded: bool,
+    /// The row the cursor goes back to once it shows again, after a reload took it away.
+    cursor: Option<String>,
+    /// The row a context menu is open on, and where.
+    pub menu: Option<(String, PointerPress)>,
 }
 
 impl Default for Sidebar {
     fn default() -> Sidebar {
         Sidebar {
             pane: PaneState::new(SIZE.sidebar).range(SIZE.sidebar_min, SIZE.sidebar_max),
-            selected: None,
+            tree: TreeModel::new().key(TREE),
+            filter: TextEdit::new(""),
+            expanded: BTreeSet::new(),
+            seeded: false,
+            cursor: None,
+            menu: None,
+        }
+    }
+}
+
+impl Sidebar {
+    /// Builds the tree again from what `cache` holds, keeping the open nodes, the row the
+    /// cursor is on and the filter.
+    pub fn rebuild(&mut self, cache: &SchemaCache) {
+        let cursor = self.tree.cursor().map(str::to_owned).or(self.cursor.take());
+        self.tree.clear();
+        for entry in outline::outline(cache) {
+            let parent = entry.parent.as_deref();
+            if entry.branch {
+                self.tree.insert_branch(parent, entry.id, entry.node);
+            } else {
+                self.tree.insert(parent, entry.id, entry.node);
+            }
+        }
+        for id in &self.expanded {
+            if self.tree.contains(id) {
+                self.tree.set_expanded(id, true);
+            }
+        }
+        self.apply_filter();
+        match cursor {
+            Some(cursor) if self.tree.contains(&cursor) => self.tree.select(&cursor),
+            cursor => self.cursor = cursor,
+        }
+    }
+
+    /// Opens the nodes a connection first shows open, once its schemas are known.
+    pub fn seed(&mut self, cache: &SchemaCache) {
+        if !self.seeded
+            && let Some(Load::Loaded(schemas)) = cache.schemas()
+        {
+            self.expanded.extend(outline::first_expanded(schemas));
+            self.seeded = true;
+        }
+    }
+
+    /// Narrows the tree to the objects whose names match the filter field, keeping rows that are
+    /// still loading.
+    pub fn apply_filter(&mut self) {
+        let query = self.query().to_owned();
+        if query.is_empty() {
+            self.tree.clear_filter();
+        } else {
+            self.tree.filter(|node| *node == Node::Loading || node.matches(&query));
+        }
+    }
+
+    pub fn query(&self) -> &str {
+        self.filter.text.trim()
+    }
+
+    /// Remembers that the node `id` was opened or closed.
+    pub fn toggled(&mut self, id: &str, open: bool) {
+        if open {
+            self.expanded.insert(id.to_owned());
+        } else {
+            self.expanded.remove(id);
+        }
+    }
+
+    /// The schemas whose objects should load now and have not started to: the one a flat tree
+    /// shows, the open ones, and every one while the filter looks for a name.
+    pub fn wanted(&self, cache: &SchemaCache) -> Vec<String> {
+        let Some(Load::Loaded(schemas)) = cache.schemas() else {
+            return Vec::new();
+        };
+        let all = outline::is_flat(schemas) || !self.query().is_empty();
+        schemas
+            .iter()
+            .filter(|s| all || self.expanded.contains(&outline::schema_id(&s.name)))
+            .filter(|s| cache.objects(Some(&s.name)).is_none())
+            .map(|s| s.name.clone())
+            .collect()
+    }
+
+    /// The row the keyboard cursor is on, which the context menu and the sidebar's commands act
+    /// on.
+    pub fn target(&self) -> Option<&Node> {
+        self.tree.get(self.tree.cursor()?)
+    }
+
+    /// The object the cursor is on.
+    #[cfg(test)]
+    pub fn selected_object(&self) -> Option<&ObjectRef> {
+        Some(&self.target()?.object()?.object)
+    }
+
+    /// Moves the cursor and the focus from the filter field to the first object it kept.
+    pub fn select_first_match(&mut self, tx: &mut Tx) {
+        let first = (0..self.tree.visible_len())
+            .filter_map(|row| self.tree.visible_id(row))
+            .find(|id| self.tree.get(id).is_some_and(|n| n.object().is_some()))
+            .map(str::to_owned);
+        if let Some(first) = first {
+            self.tree.reveal(&first, tx);
+            tx.focus(TREE, true);
+        }
+    }
+
+    /// Puts the cursor on `object`, opening the nodes above it.
+    pub fn select_object(&mut self, kind: ObjectKind, object: &ObjectRef) {
+        let id = outline::object_key(kind, object, None);
+        if self.tree.contains(&id) {
+            self.tree.expand_to(&id);
+            self.tree.select(&id);
         }
     }
 }
@@ -52,77 +180,20 @@ pub fn pane_mut(s: &mut AppState, id: WorkspaceId) -> &mut PaneState {
     }
 }
 
-pub fn view(w: &Workspace, theme: &Theme) -> El {
-    let id = w.id;
-    let mut sb = shell::Sidebar::new().label("Tables");
-    let mut at = 0;
-    while at < w.tables.len() {
-        let schema = w.tables[at].object.schema.as_deref().unwrap_or_default();
-        let end = at
-            + w.tables[at..]
-                .iter()
-                .take_while(|t| t.object.schema.as_deref().unwrap_or_default() == schema)
-                .count();
-        let rows = (at..end).map(|i| {
-            let t = &w.tables[i];
-            let mut r = SidebarRow::new(t.object.name.clone())
-                .icon(Icon::of_kind(t.kind).svg())
-                .height(theme.size.sidebar_row)
-                .selected(w.sidebar.selected.as_ref() == Some(&t.object))
-                .on_select(move |s: &mut AppState, _| {
-                    if let Some(workspace) = s.workspace_mut(id) {
-                        workspace.open_table(i);
-                    }
-                });
-            if let Some(n) = t.estimated_rows {
-                r = r.detail(compact(n));
-            }
-            r.build(&theme.kit).key(format!("table/{schema}.{}", t.object.name))
-        });
-        sb = sb.section(SidebarSection::new(schema.to_owned()).count(end - at).rows(rows));
-        at = end;
-    }
-    sb.build(&theme.kit)
-}
-
-/// A row estimate short enough for a sidebar row: `2.5k`, `1.2M`.
-fn compact(n: u64) -> String {
-    match n {
-        0..1_000 => n.to_string(),
-        1_000..1_000_000 => format!("{:.1}k", n as f64 / 1e3).replace(".0k", "k"),
-        _ => format!("{:.1}M", n as f64 / 1e6).replace(".0M", "M"),
+/// The lens the tree reads its model through.
+fn tree(s: &AppState, id: WorkspaceId) -> &TreeModel<Node> {
+    match s.workspace(id) {
+        Some(workspace) => &workspace.sidebar.tree,
+        None => &s.detached.tree,
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::source::Source;
-
-    #[test]
-    fn row_estimates_are_shortened() {
-        assert_eq!(compact(480), "480");
-        assert_eq!(compact(2_500), "2.5k");
-        assert_eq!(compact(100_000), "100k");
-        assert_eq!(compact(1_200_000), "1.2M");
-    }
-
-    #[test]
-    fn the_pane_lens_reaches_its_workspace_and_no_other() {
-        let mut s = AppState::new(None);
-        let (a, b) = (s.open(Source::demo()), s.open(Source::demo()));
-        pane_mut(&mut s, b).toggle();
-        let pane = |s: &AppState, id| s.workspace(id).map(|w| w.sidebar.pane);
-        assert_ne!(pane(&s, a), pane(&s, b));
-        assert_eq!(pane(&s, a), Some(Sidebar::default().pane));
-    }
-
-    #[test]
-    fn the_pane_lens_of_a_closed_workspace_touches_no_open_one() {
-        let mut s = AppState::new(None);
-        let (a, b) = (s.open(Source::demo()), s.open(Source::demo()));
-        s.workspaces.retain(|w| w.id == a);
-        pane_mut(&mut s, b).toggle();
-        assert_eq!(s.workspace(a).map(|w| w.sidebar.pane), Some(Sidebar::default().pane));
+fn tree_mut(s: &mut AppState, id: WorkspaceId) -> &mut TreeModel<Node> {
+    let AppState {
+        workspaces, detached, ..
+    } = s;
+    match workspaces.iter_mut().find(|w| w.id == id) {
+        Some(workspace) => &mut workspace.sidebar.tree,
+        None => &mut detached.tree,
     }
 }

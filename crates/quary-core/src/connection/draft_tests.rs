@@ -188,6 +188,26 @@ fn a_pasted_url_keeps_what_a_url_does_not_say() {
 }
 
 #[test]
+fn a_client_key_passphrase_is_refused_and_never_shown() {
+    let mut draft = postgres();
+    let before = draft.clone();
+    let url = "postgres://app@db.example.com/shop?sslkey=client.key&sslpassword=generated-passphrase";
+    let error = draft.apply_url(url).expect_err("a key passphrase cannot be used");
+    assert_eq!(error.part, UrlPart::Options);
+    assert!(
+        error.message.contains("sslpassword") && error.message.contains("decrypt"),
+        "{error}"
+    );
+    assert!(!error.to_string().contains("generated-passphrase"));
+    assert_eq!(draft, before);
+    assert!(
+        draft
+            .apply_url("postgres://app@db.example.com/shop?sslpassword=")
+            .is_ok()
+    );
+}
+
+#[test]
 fn a_url_that_does_not_parse_changes_nothing() {
     let mut draft = postgres();
     let before = draft.clone();

@@ -95,11 +95,7 @@ impl Cancel for Ignored {
 }
 
 fn source(driver: &Arc<Flaky>) -> Source {
-    Source {
-        driver: driver.clone(),
-        target: ConnectionTarget::default(),
-        name: "Flaky".to_owned(),
-    }
+    Source::direct(driver.clone(), ConnectionTarget::default(), "Flaky")
 }
 
 fn in_place(driver: &Arc<Flaky>) -> Sessions {

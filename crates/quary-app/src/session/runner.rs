@@ -110,7 +110,7 @@ impl Runner {
             }
             Effect::Connect { attempt } => {
                 self.session = None;
-                Some(match self.source.driver.connect(&self.source.target) {
+                Some(match self.source.connect() {
                     Ok(session) => {
                         self.session = Some(session);
                         Event::Opened { attempt }

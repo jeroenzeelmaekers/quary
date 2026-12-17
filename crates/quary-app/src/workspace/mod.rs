@@ -63,6 +63,14 @@ pub struct Workspace {
     pub tab_drag: TabDragState,
 }
 
+/// Closing the window stops the connection's SSH tunnel at once, rather than when the last
+/// session lets go of it.
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        self.source.close();
+    }
+}
+
 impl Workspace {
     /// A workspace with one empty query tab, not yet connected.
     pub fn new(id: WorkspaceId, source: Source, handle: Option<AppHandle<AppState>>) -> Workspace {

@@ -2218,6 +2218,7 @@ dependencies = [
  "png",
  "quary-core",
  "quary-pg",
+ "quary-testkit",
  "rune",
  "rune-kit",
  "security-framework",

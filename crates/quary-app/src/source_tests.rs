@@ -1,0 +1,278 @@
+use std::fs;
+use std::io::ErrorKind;
+use std::net::TcpListener;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use quary_core::connection::SshSettings;
+
+use super::*;
+use crate::workspace::{Conn, Workspace, WorkspaceId};
+
+#[test]
+fn a_url_names_its_window_after_the_database_else_the_host() {
+    assert_eq!(Source::postgres("postgres://localhost:5432/shop".into()).name, "shop");
+    assert_eq!(Source::postgres("postgres://db.example/".into()).name, "db.example");
+    assert_eq!(Source::postgres("not a url".into()).name, "Postgres");
+}
+
+fn shop() -> ConnectionConfig {
+    let mut config = ConnectionConfig::new("Local shop", DriverKind::Postgres);
+    config.host = "localhost".into();
+    config.user = Some("app".into());
+    config.database = Some("shop".into());
+    config
+}
+
+fn target(source: &Source) -> &str {
+    source
+        .target()
+        .expect("a connection without ssh connects directly")
+        .as_str()
+}
+
+#[test]
+fn a_saved_connection_keeps_its_name_and_takes_the_password_it_is_given() {
+    let config = shop();
+    let source = Source::saved(&config, None).expect("postgres has a driver");
+    assert_eq!(source.name, "Local shop");
+    assert_eq!(target(&source), format_connection_url(&config, None));
+    let password = Password::new("generated-test-password");
+    let with = Source::saved(&config, Some(&password)).expect("postgres has a driver");
+    assert_eq!(target(&with), format_connection_url(&config, Some(&password)));
+    assert!(target(&with).contains("generated-test-password"));
+    let sqlite = ConnectionConfig::new("Mail", DriverKind::Sqlite);
+    assert!(Source::saved(&sqlite, None).is_none());
+    assert!(!Source::supports(&sqlite) && Source::supports(&config));
+}
+
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn scratch() -> Scratch {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "quary-source-test-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create the scratch directory");
+    Scratch(dir)
+}
+
+/// A stand-in for the system ssh that runs `body` with ssh's arguments.
+fn stand_in(dir: &Path, body: &str) -> TunnelOptions {
+    let program = dir.join("ssh");
+    fs::write(&program, format!("#!/bin/sh\n{body}\n")).expect("write the stand-in ssh");
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("make the stand-in executable");
+    TunnelOptions {
+        program,
+        ready_timeout: Duration::from_secs(10),
+        ..TunnelOptions::default()
+    }
+}
+
+/// Listens on the `-L` socket as ssh does, though what answers there is not a database.
+fn listening(dir: &Path) -> TunnelOptions {
+    stand_in(
+        dir,
+        r#"for arg; do [ "$prev" = -L ] && spec=$arg; prev=$arg; done
+exec /usr/bin/nc -lkU "${spec%%:*}""#,
+    )
+}
+
+fn refused_login(dir: &Path) -> TunnelOptions {
+    stand_in(dir, "echo 'app@bastion: Permission denied (publickey).' >&2; exit 255")
+}
+
+/// A database host that counts as reached the moment anything connects to it.
+fn watched_host() -> (TcpListener, ConnectionConfig) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind a local port");
+    listener.set_nonblocking(true).expect("make the listener non-blocking");
+    let mut config = shop();
+    config.host = "127.0.0.1".into();
+    config.port = Some(listener.local_addr().expect("the port").port());
+    config.ssh = Some(SshSettings {
+        host: "bastion".into(),
+        ..SshSettings::default()
+    });
+    (listener, config)
+}
+
+fn never_reached(listener: &TcpListener) {
+    match listener.accept() {
+        Err(err) if err.kind() == ErrorKind::WouldBlock => {}
+        other => panic!("the database host was reached directly: {other:?}"),
+    }
+}
+
+fn alive(pid: u32) -> bool {
+    let state = Command::new("/bin/ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .stderr(Stdio::null())
+        .output()
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        .unwrap_or_default();
+    !state.is_empty() && !state.starts_with('Z')
+}
+
+fn gone(pid: u32) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while alive(pid) {
+        if Instant::now() > deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
+fn socket_dirs() -> Vec<PathBuf> {
+    let prefix = format!("quary-tunnel-{}-", std::process::id());
+    [std::env::temp_dir(), PathBuf::from("/tmp")]
+        .iter()
+        .filter_map(|base| fs::read_dir(base).ok())
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
+        .map(|entry| entry.path())
+        .collect()
+}
+
+#[test]
+fn a_saved_connection_with_ssh_has_no_direct_target_and_opens_nothing_until_it_connects() {
+    let dir = scratch();
+    let (listener, config) = watched_host();
+    let source = Source::saved_with(&config, None, listening(&dir.0)).expect("postgres has a driver");
+    assert!(source.target().is_none());
+    assert_eq!(source.tunnel_pid(), None);
+    never_reached(&listener);
+}
+
+#[test]
+fn a_tunnel_that_fails_is_the_error_and_the_host_is_never_tried() {
+    let dir = scratch();
+    let (listener, config) = watched_host();
+    let source = Source::saved_with(&config, None, refused_login(&dir.0)).expect("postgres has a driver");
+    let err = source.connect().err().expect("the tunnel refused the login");
+    assert!(err.message.contains("SSH server refused the login"), "{}", err.message);
+    let again = source.connect().err().expect("a second connect tries the tunnel again");
+    assert_eq!(again.message, err.message);
+    never_reached(&listener);
+}
+
+#[test]
+fn a_workspace_whose_tunnel_fails_shows_why_without_connecting_directly() {
+    let dir = scratch();
+    let (listener, config) = watched_host();
+    let source = Source::saved_with(&config, None, refused_login(&dir.0)).expect("postgres has a driver");
+    let mut w = Workspace::new(WorkspaceId(0), source, None);
+    w.connect();
+    match &w.conn {
+        Conn::Failed(message) => assert!(message.contains("SSH server refused the login"), "{message}"),
+        other => panic!("the workspace shows the tunnel's failure, not {other:?}"),
+    }
+    never_reached(&listener);
+}
+
+#[test]
+fn every_session_shares_one_tunnel_that_restarts_and_stops_with_its_workspace() {
+    let dir = scratch();
+    let (listener, config) = watched_host();
+    let source = Source::saved_with(&config, None, listening(&dir.0)).expect("postgres has a driver");
+    let socket = format!(".s.PGSQL.{}", config.port.unwrap_or_default());
+    let mut w = Workspace::new(WorkspaceId(0), source.clone(), None);
+    w.connect();
+    assert!(matches!(w.conn, Conn::Failed(_)), "nc is not a database: {:?}", w.conn);
+    let first = source.tunnel_pid().expect("connecting opened the tunnel");
+    assert!(alive(first));
+    let _ = source.connect();
+    assert_eq!(source.tunnel_pid(), Some(first), "a second session reuses the tunnel");
+    let opened: Vec<_> = socket_dirs().into_iter().filter(|d| d.join(&socket).exists()).collect();
+    assert_eq!(opened.len(), 1, "{opened:?}");
+
+    Command::new("/bin/kill")
+        .args(["-KILL", &first.to_string()])
+        .status()
+        .expect("run kill");
+    assert!(gone(first));
+    let _ = source.connect();
+    let second = source.tunnel_pid().expect("the next connect restarts ssh");
+    assert_ne!(second, first);
+    assert!(alive(second));
+
+    drop(w);
+    assert!(gone(second), "ssh outlived its workspace");
+    assert!(!opened[0].exists(), "the socket directory outlived its workspace");
+    let closed = source.connect().err().expect("a closed tunnel does not open again");
+    assert_eq!(closed.message, "The SSH tunnel was closed.");
+    never_reached(&listener);
+}
+
+/// Opens a saved connection with SSH as the welcome window does, through an sshd and Postgres.
+/// Ignored by default and skipped unless an sshd is named, as in `quary-testkit`'s `ssh_tunnel`:
+/// `QUARY_TEST_SSH_CONFIG=<ssh config> QUARY_TEST_SSH_HOST=<host alias in it>
+/// QUARY_TEST_SSH_DB=<postgres host:port seen from sshd> cargo test -p quary-app -- --ignored`.
+#[test]
+#[ignore = "needs an sshd and a Postgres server"]
+fn a_saved_connection_with_ssh_opens_through_a_real_tunnel() {
+    let (Ok(ssh_config), Ok(ssh_host), Ok(db)) = (
+        std::env::var("QUARY_TEST_SSH_CONFIG"),
+        std::env::var("QUARY_TEST_SSH_HOST"),
+        std::env::var("QUARY_TEST_SSH_DB"),
+    ) else {
+        eprintln!("QUARY_TEST_SSH_CONFIG, QUARY_TEST_SSH_HOST or QUARY_TEST_SSH_DB is not set: skipped");
+        return;
+    };
+    let (db_host, db_port) = db.rsplit_once(':').expect("QUARY_TEST_SSH_DB is host:port");
+    let mut config = ConnectionConfig::new("Through the bastion", DriverKind::Postgres);
+    config.host = db_host.into();
+    config.port = Some(db_port.parse().expect("QUARY_TEST_SSH_DB has a port"));
+    config.user = Some("quary".into());
+    config.database = Some("quary".into());
+    config.ssh = Some(SshSettings {
+        host: ssh_host,
+        ..SshSettings::default()
+    });
+    let options = TunnelOptions {
+        config_file: Some(PathBuf::from(ssh_config)),
+        ..TunnelOptions::default()
+    };
+    let password = Password::new("quary");
+    let source = Source::saved_with(&config, Some(&password), options.clone()).expect("postgres has a driver");
+    let mut w = Workspace::new(WorkspaceId(0), source.clone(), None);
+    w.connect();
+    assert_eq!(w.conn, Conn::Ready("quary".into()));
+    let pid = source.tunnel_pid().expect("the workspace opened the tunnel");
+    let mut session = source
+        .connect()
+        .expect("another session connects through the same tunnel");
+    assert_eq!(
+        quary_testkit::scalar(&mut *session, "SELECT count(*) FROM big_table"),
+        Some(quary_testkit::BIG_TABLE_ROWS.to_string())
+    );
+    assert_eq!(source.tunnel_pid(), Some(pid));
+    drop(session);
+    drop(w);
+    assert!(gone(pid), "ssh outlived its workspace");
+
+    let mut unreachable = config.clone();
+    unreachable.ssh = Some(SshSettings {
+        host: "quary-no-such-host.invalid".into(),
+        ..SshSettings::default()
+    });
+    let failing = Source::saved_with(&unreachable, Some(&password), options).expect("postgres has a driver");
+    let mut w = Workspace::new(WorkspaceId(1), failing, None);
+    w.connect();
+    assert!(matches!(w.conn, Conn::Failed(_)), "{:?}", w.conn);
+}

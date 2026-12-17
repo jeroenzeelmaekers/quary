@@ -23,12 +23,21 @@ pub struct Column {
 
 impl Column {
     pub fn new(index: usize, name: &str, ty: &str) -> Column {
-        Column { id: format!("c{index}"), name: name.to_owned(), ty: ty.to_owned(), numeric: is_numeric(ty), width: header_width(name) }
+        Column {
+            id: format!("c{index}"),
+            name: name.to_owned(),
+            ty: ty.to_owned(),
+            numeric: is_numeric(ty),
+            width: header_width(name),
+        }
     }
 }
 
 pub fn is_numeric(ty: &str) -> bool {
-    matches!(ty, "int2" | "int4" | "int8" | "float4" | "float8" | "numeric" | "oid" | "money")
+    matches!(
+        ty,
+        "int2" | "int4" | "int8" | "float4" | "float8" | "numeric" | "oid" | "money"
+    )
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -65,14 +74,24 @@ fn header_width(name: &str) -> f32 {
 
 impl Grid {
     pub fn begin(&mut self, columns: Vec<Column>) {
-        *self = Grid { columns, status: Status::Loading, ..Grid::default() };
+        *self = Grid {
+            columns,
+            status: Status::Loading,
+            ..Grid::default()
+        };
     }
 
     /// Appends rows in arrival order. The first batch also sizes the columns to their content.
     pub fn push(&mut self, batch: Vec<Row>) {
         if self.rows.is_empty() {
             for (c, col) in self.columns.iter_mut().enumerate() {
-                let widest = batch.iter().take(MEASURED).filter_map(|r| r.get(c)?.as_deref()).map(|v| v.chars().take(64).count()).max().unwrap_or(4);
+                let widest = batch
+                    .iter()
+                    .take(MEASURED)
+                    .filter_map(|r| r.get(c)?.as_deref())
+                    .map(|v| v.chars().take(64).count())
+                    .max()
+                    .unwrap_or(4);
                 col.width = col.width.max((widest as f32 * CHAR_W + CELL_PAD).clamp(MIN_W, MAX_W));
             }
         }
@@ -165,7 +184,12 @@ mod tests {
     fn grid() -> Grid {
         let mut g = Grid::default();
         g.begin(vec![Column::new(0, "id", "int4"), Column::new(1, "name", "text")]);
-        g.push(vec![row(&[Some("10"), Some("b")]), row(&[Some("9"), None]), row(&[None, Some("a")]), row(&[Some("100"), Some("c")])]);
+        g.push(vec![
+            row(&[Some("10"), Some("b")]),
+            row(&[Some("9"), None]),
+            row(&[None, Some("a")]),
+            row(&[Some("100"), Some("c")]),
+        ]);
         g
     }
 

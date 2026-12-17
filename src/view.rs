@@ -73,11 +73,28 @@ fn results(s: &State, k: &Kit) -> El {
             (_, Status::Changed(..)) => Some(s.status_line()),
             _ => None,
         };
-        let mut body = col().items_center().gap(6.0).max_w(520.0).child(text(message).font(k.ty.body_medium).color(k.c.text_muted));
+        let mut body = col()
+            .items_center()
+            .gap(6.0)
+            .max_w(520.0)
+            .child(text(message).font(k.ty.body_medium).color(k.c.text_muted));
         if let Some(detail) = detail {
-            body = body.child(text(detail).font(k.ty.text_small).color(k.c.text_faint).wrap().selectable(true));
+            body = body.child(
+                text(detail)
+                    .font(k.ty.text_small)
+                    .color(k.c.text_faint)
+                    .wrap()
+                    .selectable(true),
+            );
         }
-        return col().key("results-empty").w_full().grow(1.0).min_h(0.0).center().padding(24.0).child(body);
+        return col()
+            .key("results-empty")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .center()
+            .padding(24.0)
+            .child(body);
     }
     let digits = s.grid.len().max(1).ilog10() as f32 + 1.0;
     let mut table = Table::new(
@@ -93,9 +110,18 @@ fn results(s: &State, k: &Kit) -> El {
     .selectable_cells(true)
     .scroll_bar(true)
     .zebra(true)
-    .column(TableColumn::new(ROW_NUMBER, ROW_NUMBER).label("Row").width(digits * 7.5 + 24.0).align(Align::End).resizable(false));
+    .column(
+        TableColumn::new(ROW_NUMBER, ROW_NUMBER)
+            .label("Row")
+            .width(digits * 7.5 + 24.0)
+            .align(Align::End)
+            .resizable(false),
+    );
     for c in &s.grid.columns {
-        let column = TableColumn::new(c.id.clone(), c.name.clone()).width(c.width).min(48.0).sortable();
+        let column = TableColumn::new(c.id.clone(), c.name.clone())
+            .width(c.width)
+            .min(48.0)
+            .sortable();
         table = table.column(if c.numeric { column.align(Align::End) } else { column });
     }
     table
@@ -103,7 +129,9 @@ fn results(s: &State, k: &Kit) -> El {
             if id == ROW_NUMBER {
                 return Cell::text((s.grid.row_number(i) + 1).to_string()).mono().muted();
             }
-            let Some(c) = s.grid.column_index(id) else { return Cell::text("") };
+            let Some(c) = s.grid.column_index(id) else {
+                return Cell::text("");
+            };
             match s.grid.value(i, c) {
                 None => Cell::text("NULL").muted(),
                 Some(v) if s.grid.columns[c].numeric => Cell::text(v).mono(),
@@ -135,7 +163,12 @@ fn status_bar(s: &State, k: &Kit) -> El {
         .gap(12.0)
         .center_y()
         .justify_between()
-        .child(text(s.status_line()).font(k.ty.text_small).color(if failed { k.c.danger.icon } else { k.c.text_muted }).truncate())
+        .child(
+            text(s.status_line())
+                .font(k.ty.text_small)
+                .color(if failed { k.c.danger.icon } else { k.c.text_muted })
+                .truncate(),
+        )
         .child(text(connection).font(k.ty.text_small).color(k.c.text_faint))
 }
 
@@ -160,12 +193,26 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(results(s, &k))
         .child(rule(k.c.border_weak))
         .child(status_bar(s, &k));
-    let title = s.selected.and_then(|i| s.tables.get(i)).map_or("Query", |t| t.name.as_str());
+    let title = s
+        .selected
+        .and_then(|i| s.tables.get(i))
+        .map_or("Query", |t| t.name.as_str());
     let loading = s.grid.status == Status::Loading;
     let action = if loading {
-        Button::new("Stop").variant(ButtonVariant::Ghost).control_size(ControlSize::Regular).on_press(|s: &mut State| s.cancel()).build(&k).key("stop")
+        Button::new("Stop")
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Regular)
+            .on_press(|s: &mut State| s.cancel())
+            .build(&k)
+            .key("stop")
     } else {
-        Button::new("Run").variant(ButtonVariant::Ghost).control_size(ControlSize::Regular).shortcut("⌘↩").on_press(|s: &mut State| s.run()).build(&k).key("run")
+        Button::new("Run")
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Regular)
+            .shortcut("⌘↩")
+            .on_press(|s: &mut State| s.run())
+            .build(&k)
+            .key("run")
     };
     SplitView::new(main)
         .sidebar(&s.sidebar, |s: &mut State| &mut s.sidebar, sidebar(s, &k))

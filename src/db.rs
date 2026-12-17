@@ -26,7 +26,11 @@ pub enum Kind {
 
 impl TableRef {
     pub fn select(&self) -> String {
-        format!("SELECT * FROM {}.{}", quote_ident(&self.schema), quote_ident(&self.name))
+        format!(
+            "SELECT * FROM {}.{}",
+            quote_ident(&self.schema),
+            quote_ident(&self.name)
+        )
     }
 }
 
@@ -70,8 +74,15 @@ pub fn list_tables(url: &str) -> Result<(String, Vec<TableRef>), String> {
         .map(|r| TableRef {
             schema: r.get(0).unwrap_or_default().to_owned(),
             name: r.get(1).unwrap_or_default().to_owned(),
-            kind: if matches!(r.get(2), Some("v" | "m")) { Kind::View } else { Kind::Table },
-            rows: r.get(3).and_then(|n| n.parse::<i64>().ok()).and_then(|n| u64::try_from(n).ok()),
+            kind: if matches!(r.get(2), Some("v" | "m")) {
+                Kind::View
+            } else {
+                Kind::Table
+            },
+            rows: r
+                .get(3)
+                .and_then(|n| n.parse::<i64>().ok())
+                .and_then(|n| u64::try_from(n).ok()),
         })
         .collect();
     Ok((name, tables))
@@ -97,25 +108,49 @@ pub fn run(url: &str, sql: &str, cancel: &Arc<AtomicBool>, sink: &dyn Fn(Event))
     let started = Instant::now();
     let sql = sql.trim().trim_end_matches(';').trim_end();
     let result = connect(url).and_then(|mut client| {
-        if returns_rows(sql) { stream(&mut client, sql, cancel, sink, started) } else { execute(&mut client, sql, sink, started) }
+        if returns_rows(sql) {
+            stream(&mut client, sql, cancel, sink, started)
+        } else {
+            execute(&mut client, sql, sink, started)
+        }
     });
     sink(Event::Finished(result.unwrap_or_else(Status::Failed)));
 }
 
 /// A query: read through a server-side cursor so a large result arrives in batches and the
 /// values come back as the text the server would print.
-fn stream(client: &mut Client, sql: &str, cancel: &AtomicBool, sink: &dyn Fn(Event), started: Instant) -> Result<Status, String> {
+fn stream(
+    client: &mut Client,
+    sql: &str,
+    cancel: &AtomicBool,
+    sink: &dyn Fn(Event),
+    started: Instant,
+) -> Result<Status, String> {
     let statement = client.prepare(sql).map_err(describe)?;
-    let columns = statement.columns().iter().enumerate().map(|(i, c)| Column::new(i, c.name(), c.type_().name())).collect();
+    let columns = statement
+        .columns()
+        .iter()
+        .enumerate()
+        .map(|(i, c)| Column::new(i, c.name(), c.type_().name()))
+        .collect();
     sink(Event::Begin(columns));
     client.batch_execute("BEGIN READ ONLY").map_err(describe)?;
-    client.batch_execute(&format!("DECLARE quary_rows NO SCROLL CURSOR FOR {sql}")).map_err(describe)?;
+    client
+        .batch_execute(&format!("DECLARE quary_rows NO SCROLL CURSOR FOR {sql}"))
+        .map_err(describe)?;
     let mut size = FIRST_FETCH;
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Ok(Status::Cancelled);
         }
-        let batch: Vec<Row> = rows(client.simple_query(&format!("FETCH {size} FROM quary_rows")).map_err(describe)?).iter().map(text_row).collect();
+        let batch: Vec<Row> = rows(
+            client
+                .simple_query(&format!("FETCH {size} FROM quary_rows"))
+                .map_err(describe)?,
+        )
+        .iter()
+        .map(text_row)
+        .collect();
         let last = batch.len() < size;
         if !batch.is_empty() {
             sink(Event::Rows(batch));
@@ -135,7 +170,13 @@ fn execute(client: &mut Client, sql: &str, sink: &dyn Fn(Event), started: Instan
     for message in client.simple_query(sql).map_err(describe)? {
         match message {
             SimpleQueryMessage::RowDescription(described) => {
-                columns = Some(described.iter().enumerate().map(|(i, c)| Column::new(i, c.name(), "")).collect());
+                columns = Some(
+                    described
+                        .iter()
+                        .enumerate()
+                        .map(|(i, c)| Column::new(i, c.name(), ""))
+                        .collect(),
+                );
                 batch.clear();
             }
             SimpleQueryMessage::Row(r) => batch.push(text_row(&r)),
@@ -159,7 +200,11 @@ pub fn returns_rows(sql: &str) -> bool {
     if sql.contains(';') {
         return false;
     }
-    let first = sql.split(|c: char| !c.is_ascii_alphabetic()).next().unwrap_or_default().to_ascii_lowercase();
+    let first = sql
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     matches!(first.as_str(), "select" | "with" | "values" | "table")
 }
 
@@ -187,7 +232,12 @@ mod tests {
     fn identifiers_are_quoted_with_embedded_quotes_doubled() {
         assert_eq!(quote_ident("orders"), "\"orders\"");
         assert_eq!(quote_ident("we\"ird"), "\"we\"\"ird\"");
-        let t = TableRef { schema: "public".into(), name: "Order Lines".into(), kind: Kind::Table, rows: None };
+        let t = TableRef {
+            schema: "public".into(),
+            name: "Order Lines".into(),
+            kind: Kind::Table,
+            rows: None,
+        };
         assert_eq!(t.select(), "SELECT * FROM \"public\".\"Order Lines\"");
     }
 }

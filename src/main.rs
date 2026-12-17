@@ -17,8 +17,15 @@ fn source() -> Source {
     if args.iter().any(|a| a == "--demo") {
         return Source::Demo;
     }
-    let flag = args.iter().position(|a| a == "--url").and_then(|at| args.get(at + 1)).cloned();
-    Source::Postgres(flag.or_else(|| std::env::var("DATABASE_URL").ok()).unwrap_or_else(|| DEFAULT_URL.to_owned()))
+    let flag = args
+        .iter()
+        .position(|a| a == "--url")
+        .and_then(|at| args.get(at + 1))
+        .cloned();
+    Source::Postgres(
+        flag.or_else(|| std::env::var("DATABASE_URL").ok())
+            .unwrap_or_else(|| DEFAULT_URL.to_owned()),
+    )
 }
 
 fn demo(s: &mut State) {
@@ -37,16 +44,27 @@ fn main() {
         scenes: &[
             ("demo", demo),
             ("connecting", |_| {}),
-            ("unreachable", |s| s.conn = Conn::Failed("connection refused (os error 61)".into())),
+            ("unreachable", |s| {
+                s.conn = Conn::Failed("connection refused (os error 61)".into())
+            }),
             ("failed", |s| {
                 demo(s);
                 s.grid.begin(Vec::new());
                 s.grid.status = Status::Failed("relation \"order_line\" does not exist".into());
             }),
         ],
-        ..AppSpec::new("Quary", (1180.0, 720.0), || unreachable!("the state is built by App::init"), view::view)
+        ..AppSpec::new(
+            "Quary",
+            (1180.0, 720.0),
+            || unreachable!("the state is built by App::init"),
+            view::view,
+        )
     };
-    let chrome = Chrome { full_size_content: true, traffic_lights: None, drag_regions: true };
+    let chrome = Chrome {
+        full_size_content: true,
+        traffic_lights: None,
+        drag_regions: true,
+    };
     let app = App::new(spec).srgb_blend(true).chrome(chrome).standard_menus();
     let (handle, ready) = (app.handle(), app.handle());
     let source = source();

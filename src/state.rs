@@ -107,7 +107,11 @@ impl State {
         match self.source.clone() {
             Source::Demo => {
                 let started = Instant::now();
-                let count = self.selected.and_then(|i| self.tables.get(i)).and_then(|t| t.rows).unwrap_or(100_000);
+                let count = self
+                    .selected
+                    .and_then(|i| self.tables.get(i))
+                    .and_then(|t| t.rows)
+                    .unwrap_or(100_000);
                 self.grid.begin(demo::columns());
                 self.grid.push(demo::rows(count));
                 self.grid.status = Status::Done(started.elapsed());
@@ -116,7 +120,9 @@ impl State {
                 let Some(handle) = self.handle.clone() else { return };
                 let (job, cancel) = (self.job, self.cancel.clone());
                 self.spawn("quary.query", move || {
-                    db::run(&url, &sql, &cancel, &|event| handle.update(move |s, _| s.apply(job, event)));
+                    db::run(&url, &sql, &cancel, &|event| {
+                        handle.update(move |s, _| s.apply(job, event))
+                    });
                 });
             }
         }
@@ -198,7 +204,11 @@ mod tests {
         let mut s = State::new(Source::Demo, None);
         s.connect();
         assert_eq!(s.conn, Conn::Ready("demo".into()));
-        let lines = s.tables.iter().position(|t| t.name == "order_lines").expect("the demo has order_lines");
+        let lines = s
+            .tables
+            .iter()
+            .position(|t| t.name == "order_lines")
+            .expect("the demo has order_lines");
         s.open_table(lines);
         assert_eq!(s.sql.text, "SELECT * FROM \"public\".\"order_lines\"");
         assert_eq!(s.grid.len(), 100_000);

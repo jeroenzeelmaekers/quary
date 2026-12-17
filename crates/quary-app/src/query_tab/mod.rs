@@ -1,5 +1,6 @@
 //! The tab that holds a SQL editor above its results, and what happens when its SQL is run.
 
+mod commands;
 mod view;
 
 use std::fmt::Display;
@@ -15,6 +16,7 @@ use rune_kit::TableState;
 use crate::session::{RunJob, RunUpdate};
 use crate::workspace::TabId;
 
+pub use commands::{COMMANDS, RUN, STOP};
 pub use view::view;
 
 /// What a query tab is called until it opens a table.

@@ -1,0 +1,167 @@
+//! The one registry of user actions. Every feature lists its own [`Command`]s; the menu bar, the
+//! toolbar buttons and the keys reach an action only through here.
+
+mod keymap;
+mod menu;
+
+use rune::{KeyEvent, Tx};
+
+use crate::state::AppState;
+use crate::{query_tab, sidebar};
+
+pub use keymap::Keymap;
+pub use menu::MenuSync;
+
+/// A user action: what it is called, where the menu bar lists it, the keys it starts with, when
+/// it can run and what it does.
+pub struct Command {
+    /// Stable across releases: the settings file binds keys to it.
+    pub id: &'static str,
+    pub title: &'static str,
+    /// The menu it is listed in, and its group in the command palette.
+    pub category: &'static str,
+    /// Its default keys as a keybind spec: `"mod+enter, mod+r"`, the first shown in menus and
+    /// on buttons, or `""` for none.
+    pub default_keys: &'static str,
+    pub enabled: fn(&AppState) -> bool,
+    pub run: fn(&mut AppState, &mut Tx),
+}
+
+/// Every feature's commands, in menu order. A new command is one entry in its feature's list.
+const REGISTRY: &[&[Command]] = &[sidebar::COMMANDS, query_tab::COMMANDS];
+
+pub fn all() -> impl Iterator<Item = &'static Command> {
+    REGISTRY.iter().flat_map(|commands| commands.iter())
+}
+
+pub fn find(id: &str) -> Option<&'static Command> {
+    all().find(|c| c.id == id)
+}
+
+pub fn is_enabled(s: &AppState, id: &str) -> bool {
+    find(id).is_some_and(|c| (c.enabled)(s))
+}
+
+/// Runs the command `id` if it is enabled; `false` when it did nothing.
+pub fn invoke(s: &mut AppState, id: &str, tx: &mut Tx) -> bool {
+    match find(id) {
+        Some(command) if (command.enabled)(s) => {
+            (command.run)(s, tx);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// The shortcut text of the command `id`, for a button or a tooltip: `"⌘↩"`, or `""` unbound.
+pub fn shortcut(s: &AppState, id: &str) -> String {
+    s.keymap.label(id)
+}
+
+/// The keys no focused control took: the command they are bound to runs if it is enabled. A
+/// disabled command leaves the key to the menu bar and the window.
+pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    match s.keymap.command_for(|chord| chord.matches_tx(ev, tx)) {
+        Some(id) => invoke(s, id, tx),
+        None => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+    use crate::source::Source;
+    use crate::workspace::Conn;
+
+    fn demo() -> AppState {
+        let mut s = AppState::new(None);
+        s.open(Source::demo());
+        if let Some(w) = s.front_mut() {
+            w.connect();
+        }
+        s
+    }
+
+    #[test]
+    fn command_ids_are_unique_and_named_by_their_feature() {
+        let mut seen = HashSet::new();
+        for c in all() {
+            assert!(seen.insert(c.id), "{} is registered twice", c.id);
+            let (feature, action) = c.id.split_once('.').unwrap_or_default();
+            assert!(
+                !feature.is_empty() && !action.is_empty(),
+                "{} is not feature.action",
+                c.id
+            );
+            assert!(
+                !c.title.is_empty() && !c.category.is_empty(),
+                "{} has no title or menu",
+                c.id
+            );
+        }
+    }
+
+    #[test]
+    fn a_command_is_found_by_its_id() {
+        assert_eq!(find(query_tab::RUN).map(|c| c.title), Some("Run"));
+        assert!(find("query.nothing").is_none());
+    }
+
+    #[test]
+    fn a_disabled_command_does_nothing() {
+        let mut s = demo();
+        assert!(!is_enabled(&s, query_tab::STOP));
+        assert!(!invoke(&mut s, query_tab::STOP, &mut Tx::default()));
+        s.workspaces.clear();
+        assert!(!is_enabled(&s, query_tab::RUN));
+        assert!(!invoke(&mut s, query_tab::RUN, &mut Tx::default()));
+        assert!(!invoke(&mut s, sidebar::TOGGLE, &mut Tx::default()));
+        assert!(!invoke(&mut s, "query.nothing", &mut Tx::default()));
+    }
+
+    #[test]
+    fn running_works_on_the_front_workspace_and_its_active_tab() {
+        let mut s = demo();
+        let sql = "SELECT * FROM \"public\".\"products\"";
+        if let Some(q) = s.front_mut().and_then(|w| w.active_query_mut()) {
+            q.sql = rune::TextEdit::new(sql);
+        }
+        assert!(invoke(&mut s, query_tab::RUN, &mut Tx::default()));
+        let rows = s.front().and_then(|w| w.active_query()).map(|q| q.grid.len());
+        assert_eq!(rows, Some(480));
+    }
+
+    #[test]
+    fn toggling_the_sidebar_reaches_the_front_workspace() {
+        let mut s = demo();
+        let before = s.front().map(|w| w.sidebar.pane);
+        assert!(invoke(&mut s, sidebar::TOGGLE, &mut Tx::default()));
+        assert_ne!(s.front().map(|w| w.sidebar.pane), before);
+    }
+
+    #[test]
+    fn stopping_is_enabled_only_while_a_query_runs() {
+        let mut s = demo();
+        if let Some(w) = s.front_mut() {
+            w.conn = Conn::Ready("demo".into());
+            if let Some(q) = w.active_query_mut() {
+                q.grid.begin(Vec::new());
+            }
+        }
+        assert!(is_enabled(&s, query_tab::STOP));
+        assert!(invoke(&mut s, query_tab::STOP, &mut Tx::default()));
+        assert!(!is_enabled(&s, query_tab::STOP));
+    }
+
+    #[test]
+    fn a_button_shows_its_command_s_first_shortcut() {
+        let s = AppState::new(None);
+        if cfg!(target_os = "macos") {
+            assert_eq!(shortcut(&s, query_tab::RUN), "⌘↩");
+            assert_eq!(shortcut(&s, query_tab::STOP), "⌘.");
+        }
+        assert_eq!(shortcut(&s, "query.nothing"), "");
+    }
+}

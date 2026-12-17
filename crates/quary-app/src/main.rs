@@ -1,3 +1,4 @@
+mod commands;
 mod demo;
 mod keychain;
 mod prefs;
@@ -67,7 +68,7 @@ fn main() {
     let spec = AppSpec::<AppState> {
         families: ("System Font", "ui-monospace"),
         min_size: Some((720.0, 420.0)),
-        on_key: Some(view::on_key),
+        on_key: Some(commands::on_key),
         scenes: &[
             ("demo", demo),
             ("connecting", |_| {}),
@@ -87,7 +88,9 @@ fn main() {
         drag_regions: true,
     };
     let app = App::new(spec).srgb_blend(true).chrome(chrome).standard_menus();
-    let (handle, ready) = (app.handle(), app.handle());
+    let (handle, ready, menus) = (app.handle(), app.handle(), app.handle());
+    let mut menu = commands::MenuSync::default();
+    let app = app.on_frame_drawn(move |rt| menu.sync(&rt.state, &menus));
     let source = source();
     app.init(move || {
         let mut state = AppState::new(Some(handle));

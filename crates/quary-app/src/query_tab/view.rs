@@ -6,6 +6,7 @@ use quary_core::grid::{self, Status};
 use rune::{Align, El, Tx, col, row, text};
 use rune_kit::{Cell, CodeEditor, Table, TableColumn, TableState};
 
+use crate::commands;
 use crate::state::AppState;
 use crate::ui::{Theme, rule};
 use crate::workspace::{Conn, TabAt, Workspace};
@@ -172,10 +173,8 @@ pub fn view(s: &AppState, w: &Workspace, q: &QueryTab, at: TabAt, t: &Theme) -> 
         .language("sql")
         .placeholder("SELECT …")
         .on_edit_opt(move |s: &mut AppState| s.query_mut(at).map(|q| &mut q.sql))
-        .on_submit(move |s: &mut AppState, _: &mut Tx| {
-            if let Some(workspace) = s.workspace_mut(at.workspace) {
-                workspace.run(at.tab);
-            }
+        .on_submit(|s: &mut AppState, tx: &mut Tx| {
+            commands::invoke(s, super::RUN, tx);
         })
         .build(&t.kit)
         .key("sql")

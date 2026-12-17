@@ -73,7 +73,10 @@ The URL is a standard
 | Key | Does |
 | --- | --- |
 | <kbd>⌘</kbd> <kbd>↩</kbd> · <kbd>⌘</kbd> <kbd>R</kbd> | Run the SQL in the editor |
-| <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>B</kbd> · <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>S</kbd> | Show or hide the sidebar |
+| <kbd>⌘</kbd> <kbd>.</kbd> | Stop the query that is running |
+| <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>S</kbd> · <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>B</kbd> | Show or hide the sidebar |
+
+The same actions are in the menu bar: Run and Stop under Query, Toggle Sidebar under View.
 
 ## Development
 
@@ -123,7 +126,8 @@ the build profiles that every crate shares.
 | `crates/quary-pg/src/lib.rs` | Postgres access on worker threads: listing tables, streaming results |
 | `crates/quary-app/src/main.rs` | Startup, the command line and the headless scenes |
 | `crates/quary-app/src/state.rs` | The root of the state tree: the open workspaces, and how a handler finds one again |
-| `crates/quary-app/src/view.rs` | The window: the workspace it shows and the shortcuts |
+| `crates/quary-app/src/view.rs` | The window: the workspace it shows |
+| `crates/quary-app/src/commands/` | The command registry, the keymap from shortcuts to commands, and the menu bar built from both |
 | `crates/quary-app/src/workspace/` | One open connection: connecting, its tables, its tabs, and the toolbar around the active tab |
 | `crates/quary-app/src/sidebar/` | The list of tables grouped by schema |
 | `crates/quary-app/src/query_tab/` | The tab with the editor, grid and status line: running, cancelling and sorting |

@@ -103,9 +103,13 @@ fn body(s: &AppState, w: &Workspace, t: &Theme) -> El {
             w.sidebar_toggled(node, open);
         }
     })
-    .on_open(move |s: &mut AppState, node: &str, _: &mut Tx| {
+    .on_open(move |s: &mut AppState, node: &str, tx: &mut Tx| {
         if let Some(w) = s.workspace_mut(id) {
-            w.open_node(node);
+            if tx.mods().cmd {
+                w.open_node_in_new_tab(node);
+            } else {
+                w.open_node(node);
+            }
         }
     })
     .on_menu(move |s: &mut AppState, node: &str, point, _: &mut Tx| {

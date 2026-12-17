@@ -1,0 +1,112 @@
+//! What a table tab can be asked to do: move between pages, load the page again, count the rows,
+//! hand its SQL on, and stop being a preview.
+
+use crate::commands::Command;
+use crate::state::AppState;
+
+use super::TableTab;
+
+pub const NEXT: &str = "table.next_page";
+pub const PREVIOUS: &str = "table.previous_page";
+pub const REFRESH: &str = "table.refresh";
+pub const COUNT: &str = "table.count";
+pub const STOP_COUNT: &str = "table.stop_count";
+pub const COPY_SQL: &str = "table.copy_sql";
+pub const OPEN_SQL: &str = "table.open_sql";
+pub const KEEP: &str = "table.keep_open";
+
+pub const COMMANDS: &[Command] = &[
+    Command {
+        id: PREVIOUS,
+        title: "Previous Page",
+        category: "Table",
+        default_keys: "mod+[",
+        enabled: |s| active(s).is_some_and(TableTab::can_go_previous),
+        run: |s, _| act(s, TableTab::previous),
+    },
+    Command {
+        id: NEXT,
+        title: "Next Page",
+        category: "Table",
+        default_keys: "mod+]",
+        enabled: |s| active(s).is_some_and(TableTab::can_go_next),
+        run: |s, _| act(s, TableTab::next),
+    },
+    Command {
+        id: REFRESH,
+        title: "Refresh Rows",
+        category: "Table",
+        default_keys: "mod+r",
+        enabled: |s| active(s).is_some(),
+        run: |s, _| act(s, TableTab::refresh),
+    },
+    Command {
+        id: COUNT,
+        title: "Count Rows",
+        category: "Table",
+        default_keys: "",
+        enabled: |s| active(s).is_some_and(|t| t.has_page() && !t.is_counting()),
+        run: |s, _| act(s, |t, tab| t.count(tab).into_iter().collect()),
+    },
+    Command {
+        id: STOP_COUNT,
+        title: "Stop Counting",
+        category: "Table",
+        default_keys: "",
+        enabled: |s| active(s).is_some_and(TableTab::is_counting),
+        run: |s, _| {
+            act(s, |t, _| {
+                t.stop_count();
+                Vec::new()
+            })
+        },
+    },
+    Command {
+        id: COPY_SQL,
+        title: "Copy Page SQL",
+        category: "Table",
+        default_keys: "",
+        enabled: |s| active(s).and_then(TableTab::sql).is_some(),
+        run: |s, tx| {
+            if let Some(sql) = active(s).and_then(TableTab::sql) {
+                tx.copy(sql);
+            }
+        },
+    },
+    Command {
+        id: OPEN_SQL,
+        title: "Open SQL in Query Tab",
+        category: "Table",
+        default_keys: "",
+        enabled: |s| active(s).and_then(TableTab::sql).is_some(),
+        run: |s, _| {
+            if let Some(w) = s.current_mut() {
+                w.open_table_sql();
+            }
+        },
+    },
+    Command {
+        id: KEEP,
+        title: "Keep Tab Open",
+        category: "File",
+        default_keys: "",
+        enabled: |s| active(s).is_some_and(|t| t.preview),
+        run: |s, _| {
+            if let Some(w) = s.current_mut()
+                && let Some(id) = w.active_tab
+            {
+                w.keep_tab(id);
+            }
+        },
+    },
+];
+
+fn active(s: &AppState) -> Option<&TableTab> {
+    s.current()?.active_table()
+}
+
+fn act(s: &mut AppState, act: impl FnOnce(&mut TableTab, crate::workspace::TabId) -> Vec<crate::session::TabJob>) {
+    if let Some(w) = s.current_mut() {
+        w.active_table_do(act);
+    }
+}

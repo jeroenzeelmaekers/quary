@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use quary_core::driver::{Event, ServerInfo};
 use quary_core::error::DbError;
 use quary_core::object::DbObject;
-use quary_core::schema::{SchemaInfo, SchemaObject, Ticket};
+use quary_core::schema::{SchemaInfo, SchemaObject, TableStructure, Ticket};
 use quary_core::session::{Health, Stop};
 use rune::AppHandle;
 
@@ -22,7 +22,7 @@ use crate::source::Source;
 use crate::state::AppState;
 use crate::workspace::{TabId, WorkspaceId};
 
-pub use runner::{Describe, Job, RunJob};
+pub use runner::{Describe, Job, RunJob, StructureJob, TabJob};
 
 use runner::Runner;
 
@@ -46,6 +46,12 @@ pub enum Report {
     Described {
         generation: u64,
         answer: Described,
+    },
+    /// A table's structure, read on a table tab's session.
+    Structure {
+        tab: TabId,
+        job: u64,
+        result: Result<TableStructure, DbError>,
     },
 }
 
@@ -84,6 +90,8 @@ pub struct Sessions {
     mode: Mode,
     metadata: Option<Lane>,
     tabs: HashMap<TabId, Lane>,
+    /// The second session a table tab counts its rows on, opened for its first count.
+    counts: HashMap<TabId, Lane>,
 }
 
 enum Mode {
@@ -142,6 +150,7 @@ impl Sessions {
             mode,
             metadata: None,
             tabs: HashMap::new(),
+            counts: HashMap::new(),
         }
     }
 
@@ -173,23 +182,40 @@ impl Sessions {
 
     /// Runs on the tab's own session, opening it for the tab's first run.
     pub fn run(&mut self, run: RunJob) -> std::io::Result<()> {
-        let tab = run.tab;
-        let lane = match self.tabs.remove(&tab) {
-            Some(lane) => lane,
-            None => self.lane("quary.session.tab")?,
+        self.submit(TabJob::Run(run))
+    }
+
+    /// Hands `job` to its tab's own session, after whatever that session was given before,
+    /// opening the session for the tab's first job. A count goes to the tab's second session.
+    pub fn submit(&mut self, job: TabJob) -> std::io::Result<()> {
+        let tab = job.tab();
+        let counting = matches!(job, TabJob::Count(_));
+        let existing = match counting {
+            true => self.counts.remove(&tab),
+            false => self.tabs.remove(&tab),
         };
-        let lane = self.tabs.entry(tab).or_insert(lane);
-        lane.current = Some(run.stop.clone());
-        let submitted = submit(lane, Job::Run(run));
+        let lane = match existing {
+            Some(lane) => lane,
+            None => self.lane(if counting {
+                "quary.session.count"
+            } else {
+                "quary.session.tab"
+            })?,
+        };
+        let lanes = if counting { &mut self.counts } else { &mut self.tabs };
+        let lane = lanes.entry(tab).or_insert(lane);
+        lane.current = Some(job.stop().clone());
+        let submitted = submit(lane, job.into_job());
         if submitted.is_err() {
-            self.tabs.remove(&tab);
+            lanes.remove(&tab);
         }
         submitted
     }
 
-    /// Stops the tab's run in flight and lets its session go, without waiting for either.
+    /// Stops the tab's runs in flight and lets its sessions go, without waiting for either.
     pub fn close_tab(&mut self, tab: TabId) {
         self.tabs.remove(&tab);
+        self.counts.remove(&tab);
     }
 
     /// The tabs that have a session of their own.

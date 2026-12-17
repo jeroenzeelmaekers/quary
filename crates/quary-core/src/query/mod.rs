@@ -9,13 +9,15 @@
 //!
 //! # Paging
 //!
-//! Rows are ordered by [`TableQuery::sort`] and by nothing else. Where `NULL` sorts is left to
-//! the server. Without a sort there is no `ORDER BY`, and with a sort that does not tell every
-//! row apart ties come in any order, so `LIMIT`/`OFFSET` pages may repeat or miss rows. A
-//! caller that pages puts the columns that identify a row at the end of the sort.
+//! Rows are ordered by [`TableQuery::sort`], then by the dialect's row locator when
+//! [`TableQuery::tiebreak`] asks for it. Where `NULL` sorts is left to the server. Without either
+//! there is no `ORDER BY`, and with an order that does not tell every row apart ties come in any
+//! order, so `LIMIT`/`OFFSET` pages may repeat or miss rows. [`page`] chooses an order that
+//! does.
 
 mod error;
 mod filter;
+pub mod page;
 pub mod raw;
 #[cfg(test)]
 mod tests;
@@ -23,7 +25,7 @@ mod value;
 
 use crate::dialect::Dialect;
 use crate::grid::SortDir;
-use crate::object::ObjectRef;
+use crate::object::{ObjectKind, ObjectRef};
 use crate::type_class::TypeClass;
 
 pub use error::QueryError;
@@ -77,6 +79,9 @@ pub struct TableQuery {
     pub raw_where: Option<String>,
     /// The first entry sorts first.
     pub sort: Vec<Sort>,
+    /// Ends the order with the row locator the dialect has for a relation of this kind
+    /// ([`Dialect::row_locator`]), so rows the sort leaves tied keep one place.
+    pub tiebreak: Option<ObjectKind>,
     pub limit: Option<u64>,
     pub offset: u64,
 }
@@ -91,6 +96,7 @@ impl TableQuery {
             combine: Combine::And,
             raw_where: None,
             sort: Vec::new(),
+            tiebreak: None,
             limit: None,
             offset: 0,
         }
@@ -100,12 +106,17 @@ impl TableQuery {
     pub fn to_sql(&self, dialect: &dyn Dialect) -> Result<String, QueryError> {
         let mut sql = format!("SELECT {}", self.selected(dialect)?);
         self.push_source_and_conditions(&mut sql, dialect)?;
-        if !self.sort.is_empty() {
-            let keys = self
-                .sort
-                .iter()
-                .map(|sort| self.sort_key(sort, dialect))
-                .collect::<Result<Vec<String>, QueryError>>()?;
+        let mut keys = self
+            .sort
+            .iter()
+            .map(|sort| self.sort_key(sort, dialect))
+            .collect::<Result<Vec<String>, QueryError>>()?;
+        keys.extend(
+            self.tiebreak
+                .and_then(|kind| dialect.row_locator(kind))
+                .map(str::to_owned),
+        );
+        if !keys.is_empty() {
             sql.push_str("\nORDER BY ");
             sql.push_str(&keys.join(", "));
         }

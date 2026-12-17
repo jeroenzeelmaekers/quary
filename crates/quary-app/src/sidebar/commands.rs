@@ -77,7 +77,7 @@ pub const COMMANDS: &[Command] = &[
                 && let Some(object) = w.sidebar.target().and_then(Node::object).cloned()
                 && object.kind.has_rows()
             {
-                w.open_object(object.kind, &object.object);
+                w.open_object_in_new_tab(object.kind, &object.object);
             }
         },
     },

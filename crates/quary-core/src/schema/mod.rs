@@ -93,6 +93,9 @@ pub struct TableStructure {
     pub estimated_rows: Option<u64>,
     /// Bytes on disk, indexes and out-of-line values included, when the server reports it.
     pub size_bytes: Option<u64>,
+    /// Whether some of the rows a query on the table reads live on another server: one of its
+    /// partitions or inheriting tables, at any depth, is a foreign table.
+    pub has_foreign_parts: bool,
 }
 
 impl TableStructure {
@@ -125,6 +128,10 @@ pub struct ColumnInfo {
     /// The type as the server writes it, with its modifiers: `character varying(40)`, `mood[]`.
     pub type_name: String,
     pub type_class: TypeClass,
+    /// Whether `ORDER BY` can sort the column's values, through
+    /// [`Dialect::comparable`](crate::dialect::Dialect::comparable) where it needs a cast: an
+    /// array only when its element type can be sorted.
+    pub orderable: bool,
     pub nullable: bool,
     /// The default expression, as the server prints it. `None` for identity and generated columns.
     pub default: Option<String>,

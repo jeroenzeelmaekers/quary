@@ -1,6 +1,7 @@
 //! How Postgres spells SQL.
 
 use quary_core::dialect::{self, Dialect};
+use quary_core::object::ObjectKind;
 use quary_core::split::Flavor;
 use quary_core::type_class::TypeClass;
 
@@ -58,6 +59,16 @@ impl Dialect for PgDialect {
     fn like_ignoring_case(&self, text: &str, pattern: &str) -> String {
         format!("{text} ILIKE {pattern}")
     }
+
+    /// A heap row's place, `ctid`, is unique within its table; `tableoid` tells apart the
+    /// partitions and inheriting tables a query on their parent reads. Views have neither, and a
+    /// foreign table's are the remote server's to give.
+    fn row_locator(&self, kind: ObjectKind) -> Option<&'static str> {
+        match kind {
+            ObjectKind::Table | ObjectKind::PartitionedTable | ObjectKind::MaterializedView => Some("tableoid, ctid"),
+            _ => None,
+        }
+    }
 }
 
 /// A string constant that reads the same whatever `standard_conforming_strings` is set to: one
@@ -74,6 +85,37 @@ fn string(value: &str) -> String {
 mod tests {
     use super::*;
     use quary_core::object::ObjectRef;
+
+    #[test]
+    fn tables_and_materialized_views_end_their_order_with_the_row_s_place() {
+        for kind in [
+            ObjectKind::Table,
+            ObjectKind::PartitionedTable,
+            ObjectKind::MaterializedView,
+        ] {
+            assert_eq!(PgDialect.row_locator(kind), Some("tableoid, ctid"));
+        }
+        for kind in [ObjectKind::View, ObjectKind::ForeignTable] {
+            assert_eq!(PgDialect.row_locator(kind), None);
+        }
+        let query = quary_core::query::TableQuery {
+            tiebreak: Some(ObjectKind::Table),
+            limit: Some(10),
+            ..quary_core::query::TableQuery::new(ObjectRef::new(Some("public"), "t"), Vec::new())
+        };
+        assert_eq!(
+            query.to_sql(&PgDialect).ok().as_deref(),
+            Some("SELECT *\nFROM \"public\".\"t\"\nORDER BY tableoid, ctid\nLIMIT 10")
+        );
+        let view = quary_core::query::TableQuery {
+            tiebreak: Some(ObjectKind::View),
+            ..query
+        };
+        assert_eq!(
+            view.to_sql(&PgDialect).ok().as_deref(),
+            Some("SELECT *\nFROM \"public\".\"t\"\nLIMIT 10")
+        );
+    }
 
     #[test]
     fn identifiers_are_quoted_with_embedded_quotes_doubled() {

@@ -12,8 +12,9 @@ lists tables and views, streams `SELECT` results through a server-side cursor in
 grid, sorts in memory, and runs other statements as written. Each tab keeps its connection open,
 with a real cancel and reconnects. Each connection opens in a window of its own; without a URL the app
 opens a welcome window listing the saved connections, which its form adds, edits and tests. A window holds query
-tabs, each with its own session; there are no table tabs, editing, structure views, or other
-databases.
+tabs and table tabs, each with its own session; a table tab pages through a table or view built by
+`TableQuery`, without filter or sort yet. There is no editing, no structure view, and no other
+database.
 
 ## Product principles
 
@@ -97,7 +98,11 @@ pub trait Session: Send {                // one live connection
 
 - A **table tab** shows `SELECT … FROM t WHERE <filters> ORDER BY <sort> LIMIT <page> OFFSET …`
   built by `TableQuery` in core. Filter and sort run on the server. Pages default to 1,000 rows
-  (a setting) with previous/next in the bottom bar.
+  (a setting) with previous/next in the bottom bar. The order ends with the row key, else every
+  sortable column and the dialect's row locator (Postgres's `tableoid, ctid`), so pages hold
+  still; a relation with neither key nor locator and a column nothing sorts shows that its pages
+  may repeat or skip rows (`query::page`). Opening an object shows it in a preview
+  tab that the next open replaces until it is kept.
 - A **query tab** streams results as today, each statement to its own result set, with a row cap
   setting and Stop.
 

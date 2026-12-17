@@ -13,8 +13,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use support::image::{Image, compare};
 use support::tree::Tree;
 
-const SCENES: [&str; 30] = [
+const SCENES: [&str; 34] = [
     "demo",
+    "table",
+    "table-loading",
+    "table-failed",
+    "table-empty",
     "sidebar",
     "sidebar-loading",
     "sidebar-filtered",
@@ -208,6 +212,49 @@ fn the_demo_scene_shows_the_order_lines_table_with_a_frozen_run_time() {
     assert!(tree.text_within(status).contains("12 ms"));
     assert!(tree.by_key("table/public.order_lines").is_some());
     assert!(tree.by_role("table").is_some() || tree.by_role("grid").is_some());
+}
+
+/// The text of the table tab's row range in its bottom bar.
+fn range(tree: &Tree) -> String {
+    let range = tree.by_key("range").expect("the row range is drawn");
+    tree.text_within(range)
+}
+
+#[test]
+fn the_table_scenes_show_a_page_loading_failing_and_empty() {
+    let tree = scene_tree("table", "light");
+    assert_eq!(range(&tree), "rows 1,001–2,000 of ~60K");
+    assert!(status_line(&tree).contains("14 columns · 12 ms"));
+    assert!(tree.by_text("1001").is_some(), "the second page's first row is drawn");
+    assert!(tree.by_key("table.count").is_some());
+    let unstable = tree
+        .by_key("unstable")
+        .expect("a keyless table without a total order says so");
+    assert!(tree.text_within(unstable).contains("pages may repeat or skip rows"));
+    let tree = scene_tree("table-loading", "dark");
+    assert_eq!(range(&tree), "Loading page 2…");
+    assert!(tree.by_text("SKU-21617").is_some(), "the page before stays on screen");
+    let tree = scene_tree("table-failed", "light");
+    assert!(tree.by_text("The page could not be loaded").is_some());
+    let detail = tree.by_key("detail").expect("the error detail is drawn");
+    assert!(tree.text_within(detail).contains("statement timeout"));
+    assert!(tree.by_key("retry").is_some());
+    let tree = scene_tree("table-empty", "light");
+    assert!(tree.by_text("This table has no rows").is_some());
+    assert_eq!(range(&tree), "no rows");
+}
+
+#[test]
+fn a_table_opened_from_the_sidebar_pages_forward_and_back() {
+    let tree = play("demo", "table-paging");
+    let (names, selected) = tabs(&tree);
+    assert_eq!(names, ["order_lines", "orders"]);
+    assert_eq!(selected.as_deref(), Some("orders"));
+    assert_eq!(range(&tree), "rows 1,001–2,000 of 25,000");
+    assert!(
+        tree.by_key("unstable").is_none(),
+        "a table with a key pages in a stable order"
+    );
 }
 
 #[test]

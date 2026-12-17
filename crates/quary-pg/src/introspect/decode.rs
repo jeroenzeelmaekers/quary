@@ -42,6 +42,13 @@ pub fn column_class(oid: u32, category: &str) -> TypeClass {
     }
 }
 
+/// Whether `ORDER BY` can sort a column of `class` whose type, or whose array's element type,
+/// `has_btree` says has a default btree operator class. `json` has none but is compared as
+/// `jsonb`.
+pub fn orderable(class: TypeClass, has_btree: bool) -> bool {
+    has_btree || class == TypeClass::Json
+}
+
 pub fn identity(code: &str) -> Option<Identity> {
     match code {
         "a" => Some(Identity::Always),

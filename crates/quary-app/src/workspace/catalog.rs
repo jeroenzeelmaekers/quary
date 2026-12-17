@@ -1,11 +1,9 @@
 //! What the workspace reads of its database's catalog for the sidebar, on the metadata session,
-//! and how the sidebar opens an object in a tab.
+//! and which sidebar row opens in a tab.
 
 use quary_core::error::DbError;
 use quary_core::object::{ObjectKind, ObjectRef};
 use quary_core::schema::Load;
-use quary_core::split::RunScope;
-use rune::TextEdit;
 
 use crate::session::{Describe, Described};
 use crate::sidebar::Node;
@@ -92,35 +90,29 @@ impl Workspace {
         self.sync_sidebar();
     }
 
-    /// Opens the sidebar's row `id`: an object with rows shows in a tab of its own.
+    /// Opens the sidebar's row `id`: an object with rows shows in the preview tab.
     pub fn open_node(&mut self, id: &str) {
-        if let Some(Node::Object(object)) = self.sidebar.tree.get(id)
-            && object.kind.has_rows()
-        {
-            let (kind, object) = (object.kind, object.object.clone());
+        if let Some((kind, object)) = self.openable_node(id) {
             self.open_object(kind, &object);
         }
     }
 
-    /// Shows the rows of `object` in a new tab, so no tab's SQL is replaced; only an untouched,
-    /// empty query tab is used in place. Until table tabs land (#30) the tab is a query tab that
-    /// runs `SELECT *`.
-    pub fn open_object(&mut self, kind: ObjectKind, object: &ObjectRef) {
-        let id = match self.active_tab.filter(|&id| self.is_blank(id)) {
-            Some(id) => id,
-            None => self.open_query_tab(),
-        };
-        let sql = self.source.driver.dialect().select_all(object);
-        let Some(tab) = self.tab_mut(id) else { return };
-        let Some(query) = tab.as_query_mut() else { return };
-        query.sql = TextEdit::new(sql);
-        query.mark_saved();
-        tab.title = object.name.clone();
-        self.sidebar.select_object(kind, object);
-        self.run(id, RunScope::All);
+    /// Opens the sidebar's row `id` in a new tab that no other open replaces, as ⌘ does.
+    pub fn open_node_in_new_tab(&mut self, id: &str) {
+        if let Some((kind, object)) = self.openable_node(id) {
+            self.open_object_in_new_tab(kind, &object);
+        }
     }
 
-    fn is_blank(&self, id: TabId) -> bool {
+    fn openable_node(&self, id: &str) -> Option<(ObjectKind, ObjectRef)> {
+        match self.sidebar.tree.get(id) {
+            Some(Node::Object(object)) if object.kind.has_rows() => Some((object.kind, object.object.clone())),
+            _ => None,
+        }
+    }
+
+    /// Whether the tab `id` is an untouched, empty query tab, which a table may show in place.
+    pub(super) fn is_blank(&self, id: TabId) -> bool {
         self.tab(id)
             .filter(|tab| !tab.asks_before_closing())
             .and_then(Tab::as_query)

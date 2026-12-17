@@ -1,5 +1,6 @@
 //! What every feature's view draws with: the design tokens, the icons and the shared view helpers.
 
+pub mod cells;
 pub mod fonts;
 pub mod gallery;
 pub mod icons;

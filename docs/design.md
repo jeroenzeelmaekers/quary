@@ -54,7 +54,8 @@ Values for the default (blue) accent, in sRGB.
 | `types` binary | `#656569` | `#a1a1a6` |
 | `types.null` | `#606369` | `#a2a5aa` |
 
-Cell colours are held to AA on a plain row, a striped row and a selected row.
+Cell colours are held to AA on a plain row, a striped row and a selected row. `ui::cells::value` draws a cell from them: `NULL` in `types.null`, numbers in the
+monospaced face, every other value in its class's colour. The table tab draws its cells with it.
 
 ## Spacing
 

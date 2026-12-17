@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 
 use rune::{Chord, KeyPlatform, Keybind};
 
+use crate::{query_tab, table_tab};
+
 /// Keys the standard menus and the system already answer: Undo, Redo, the clipboard, Select
 /// All, Minimize, Hide and Quit. ⌘W is not among them: Close Tab takes it from the standard
 /// Close item, as Safari's does.
@@ -23,6 +25,16 @@ pub const RESERVED: &[&str] = &[
     "mod+alt+h",
     "mod+q",
 ];
+
+/// Commands that may answer the same keys because they act on different kinds of tab, so no
+/// more than one of them is enabled at a time: the keys run the one that is.
+pub const SHARED: &[[&str; 2]] = &[[query_tab::RUN, table_tab::REFRESH]];
+
+fn shared(first: &str, second: &str) -> bool {
+    SHARED
+        .iter()
+        .any(|pair| *pair == [first, second] || *pair == [second, first])
+}
 
 struct Binding {
     id: &'static str,
@@ -83,9 +95,15 @@ impl Keymap {
 
     /// The command whose keys `hit` accepts, the first registered when more than one does.
     pub fn command_for(&self, hit: impl Fn(&Chord) -> bool) -> Option<&'static str> {
+        self.commands_for(hit).next()
+    }
+
+    /// Every command whose keys `hit` accepts, in registry order: more than one only for the
+    /// commands of [`SHARED`].
+    pub fn commands_for(&self, hit: impl Fn(&Chord) -> bool) -> impl Iterator<Item = &'static str> {
         self.bindings
             .iter()
-            .find(|b| b.keys.chords().iter().any(&hit))
+            .filter(move |b| b.keys.chords().iter().any(&hit))
             .map(|b| b.id)
     }
 
@@ -108,11 +126,12 @@ impl Keymap {
                     });
                 }
                 for later in &self.bindings[at + 1..] {
-                    if later
-                        .keys
-                        .chords_on(platform)
-                        .iter()
-                        .any(|c| c.same_keys(chord, platform))
+                    if !shared(binding.id, later.id)
+                        && later
+                            .keys
+                            .chords_on(platform)
+                            .iter()
+                            .any(|c| c.same_keys(chord, platform))
                     {
                         found.push(Conflict::Shared {
                             keys: keys(),
@@ -140,6 +159,18 @@ mod tests {
             .iter()
             .map(|(id, keys)| ((*id).to_owned(), (*keys).to_owned()))
             .collect()
+    }
+
+    #[test]
+    fn run_and_refresh_rows_share_their_keys_and_only_with_each_other() {
+        let keymap = Keymap::default();
+        let r = cmd(Key::Command('r'));
+        let bound: Vec<&str> = keymap
+            .commands_for(|chord| chord.matches_on(&r, KeyPlatform::Mac))
+            .collect();
+        assert_eq!(bound, [query_tab::RUN, crate::table_tab::REFRESH]);
+        let keymap = Keymap::with_overrides(&overrides(&[(sidebar::TOGGLE, "mod+r")]));
+        assert_eq!(keymap.conflicts_on(KeyPlatform::Mac).len(), 2);
     }
 
     fn command_on(keymap: &Keymap, ev: &KeyEvent) -> Option<&'static str> {
@@ -171,13 +202,13 @@ mod tests {
 
     #[test]
     fn a_duplicate_shortcut_is_a_conflict() {
-        let keymap = Keymap::with_overrides(&overrides(&[(sidebar::TOGGLE, "mod+r")]));
+        let keymap = Keymap::with_overrides(&overrides(&[(sidebar::TOGGLE, "mod+t")]));
         assert_eq!(
             keymap.conflicts_on(KeyPlatform::Mac),
             vec![Conflict::Shared {
-                keys: "⌘R".into(),
-                first: sidebar::TOGGLE,
-                second: query_tab::RUN,
+                keys: "⌘T".into(),
+                first: "tab.new",
+                second: sidebar::TOGGLE,
             }]
         );
     }

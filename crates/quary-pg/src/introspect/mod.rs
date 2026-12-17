@@ -78,6 +78,10 @@ pub fn table_structure(client: &mut Client, table: &ObjectRef) -> Result<TableSt
     constraints(client, oid, &mut structure)?;
     structure.indexes = indexes(client, oid)?;
     structure.triggers = triggers(client, oid)?;
+    structure.has_foreign_parts = client
+        .query_one(queries::FOREIGN_PARTS, &[&oid])
+        .map_err(describe)
+        .and_then(|row| get(&row, 0))?;
     Ok(structure)
 }
 
@@ -129,10 +133,12 @@ fn columns(client: &mut Client, oid: u32) -> Result<Vec<ColumnInfo>, DbError> {
             let generated = decode::generated(&get::<String>(row, 5)?, expression.as_deref());
             let identity = decode::identity(&get::<String>(row, 4)?);
             let not_null: bool = get(row, 2)?;
+            let type_class = decode::column_class(get(row, 7)?, &get::<String>(row, 8)?);
             Ok(ColumnInfo {
                 name: get(row, 0)?,
                 type_name: get(row, 1)?,
-                type_class: decode::column_class(get(row, 7)?, &get::<String>(row, 8)?),
+                type_class,
+                orderable: decode::orderable(type_class, get(row, 10)?),
                 nullable: !not_null,
                 default: expression.filter(|_| generated.is_none() && identity.is_none()),
                 identity,

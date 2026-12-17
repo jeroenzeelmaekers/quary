@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use quary_core::driver::{Event as DriverEvent, RunOptions, Session};
 use quary_core::error::DbError;
+use quary_core::object::ObjectRef;
 use quary_core::schema::Ticket;
 use quary_core::script::{OnError, run_script};
 use quary_core::session::{Stop, repeatable};
@@ -23,6 +24,8 @@ pub enum Job {
     Open,
     Run(RunJob),
     Describe(Describe),
+    /// Read one table's structure for a table tab.
+    Structure(StructureJob),
 }
 
 /// A piece of the catalog the sidebar asked for, with the ticket its answer is stored under.
@@ -62,6 +65,45 @@ pub struct RunJob {
     pub stop: Arc<Stop>,
     /// The most rows a result set sends; `None` sends them all.
     pub row_cap: Option<usize>,
+}
+
+pub struct StructureJob {
+    pub tab: TabId,
+    /// The tab's count of jobs, so it can drop what a replaced one still sends.
+    pub job: u64,
+    pub table: ObjectRef,
+    pub stop: Arc<Stop>,
+}
+
+/// A job for one tab's own session, or for its second one: a count, so it never holds up a
+/// page.
+pub enum TabJob {
+    Run(RunJob),
+    Structure(StructureJob),
+    Count(RunJob),
+}
+
+impl TabJob {
+    pub fn tab(&self) -> TabId {
+        match self {
+            TabJob::Run(run) | TabJob::Count(run) => run.tab,
+            TabJob::Structure(structure) => structure.tab,
+        }
+    }
+
+    pub fn stop(&self) -> &Arc<Stop> {
+        match self {
+            TabJob::Run(run) | TabJob::Count(run) => &run.stop,
+            TabJob::Structure(structure) => &structure.stop,
+        }
+    }
+
+    pub(super) fn into_job(self) -> Job {
+        match self {
+            TabJob::Run(run) | TabJob::Count(run) => Job::Run(run),
+            TabJob::Structure(structure) => Job::Structure(structure),
+        }
+    }
 }
 
 pub struct Runner {
@@ -119,8 +161,10 @@ impl Runner {
                 })
             }
             Effect::Wait { attempt, delay } => Some(match job {
-                Job::Run(run) if run.stop.wait(delay) => Event::Stopped { attempt },
-                Job::Run(_) => Event::Due { attempt },
+                Job::Run(RunJob { stop, .. }) | Job::Structure(StructureJob { stop, .. }) if stop.wait(delay) => {
+                    Event::Stopped { attempt }
+                }
+                Job::Run(_) | Job::Structure(_) => Event::Due { attempt },
                 Job::Open | Job::Describe(_) => {
                     std::thread::sleep(delay);
                     Event::Due { attempt }
@@ -169,6 +213,22 @@ impl Runner {
                     };
                 }
                 deliver(Report::Described { generation, answer });
+                Event::Returned
+            }
+            Job::Structure(structure) if structure.stop.is_requested() => Event::Returned,
+            Job::Structure(structure) => {
+                let result = session.table_structure(&structure.table);
+                if result.is_err() && session.is_closed() {
+                    return Event::Dropped {
+                        err: DbError::new("the connection closed"),
+                        repeatable: true,
+                    };
+                }
+                deliver(Report::Structure {
+                    tab: structure.tab,
+                    job: structure.job,
+                    result,
+                });
                 Event::Returned
             }
             Job::Run(run) if run.stop.is_requested() => Event::Returned,
@@ -229,6 +289,11 @@ impl Runner {
             Job::Describe(describe) => Report::Described {
                 generation: self.generation,
                 answer: describe.failed(err),
+            },
+            Job::Structure(structure) => Report::Structure {
+                tab: structure.tab,
+                job: structure.job,
+                result: Err(err),
             },
         });
     }

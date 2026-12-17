@@ -297,13 +297,14 @@ fn the_arrows_move_open_and_close_and_return_opens_a_table_in_a_new_tab() {
 }
 
 #[test]
-fn opening_reuses_only_an_untouched_query_tab() {
+fn opening_reuses_an_untouched_query_tab_then_the_preview_tab() {
     let mut w = demo();
-    let first = w.active_tab;
     w.open_object(ObjectKind::Table, &ObjectRef::new(Some("public"), "orders"));
-    assert_eq!(w.active_tab, first);
+    assert_eq!(w.tabs.len(), 1);
+    assert!(w.active_query().is_none());
     w.open_object(ObjectKind::View, &ObjectRef::new(Some("public"), "order_totals"));
-    assert_eq!(w.tabs.len(), 2);
+    assert_eq!(w.tabs.len(), 1);
+    assert_eq!(w.active().map(|t| t.title.as_str()), Some("order_totals"));
     assert_eq!(w.sidebar.tree.cursor(), Some("view/public.order_totals"));
 }
 

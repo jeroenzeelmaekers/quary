@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 use quary_core::grid::{self, Status};
-use quary_pg::Kind;
+use quary_core::object::ObjectKind;
 use rune::{Align, Color, Cx, El, Icon, KeyEvent, Tx, col, el, row, text};
 use rune_kit::shell::{self, Sidebar, SidebarRow, SidebarSection, SplitView, Toolbar};
 use rune_kit::{Button, ButtonVariant, Cell, CodeEditor, ControlSize, Kit, Table, TableColumn};
@@ -28,21 +28,25 @@ fn sidebar(s: &State, k: &Kit) -> El {
     let mut sb = Sidebar::new().label("Tables");
     let mut at = 0;
     while at < s.tables.len() {
-        let schema = &s.tables[at].schema;
-        let end = at + s.tables[at..].iter().take_while(|t| &t.schema == schema).count();
+        let schema = s.tables[at].object.schema.as_deref().unwrap_or_default();
+        let end = at
+            + s.tables[at..]
+                .iter()
+                .take_while(|t| t.object.schema.as_deref().unwrap_or_default() == schema)
+                .count();
         let rows = (at..end).map(|i| {
             let t = &s.tables[i];
-            let mut r = SidebarRow::new(t.name.clone())
-                .icon(if t.kind == Kind::View { &VIEW } else { &TABLE })
+            let mut r = SidebarRow::new(t.object.name.clone())
+                .icon(if t.kind == ObjectKind::View { &VIEW } else { &TABLE })
                 .height(28.0)
                 .selected(s.selected == Some(i))
                 .on_select(move |s: &mut State, _| s.open_table(i));
-            if let Some(n) = t.rows {
+            if let Some(n) = t.estimated_rows {
                 r = r.detail(compact(n));
             }
-            r.build(k).key(format!("table/{}.{}", t.schema, t.name))
+            r.build(k).key(format!("table/{schema}.{}", t.object.name))
         });
-        sb = sb.section(SidebarSection::new(schema.clone()).count(end - at).rows(rows));
+        sb = sb.section(SidebarSection::new(schema.to_owned()).count(end - at).rows(rows));
         at = end;
     }
     sb.build(k)
@@ -122,7 +126,11 @@ fn results(s: &State, k: &Kit) -> El {
             .width(c.width)
             .min(48.0)
             .sortable();
-        table = table.column(if c.numeric { column.align(Align::End) } else { column });
+        table = table.column(if c.is_numeric() {
+            column.align(Align::End)
+        } else {
+            column
+        });
     }
     table
         .cell(|s: &State, i, id| {
@@ -134,7 +142,7 @@ fn results(s: &State, k: &Kit) -> El {
             };
             match s.grid.value(i, c) {
                 None => Cell::text("NULL").muted(),
-                Some(v) if s.grid.columns[c].numeric => Cell::text(v).mono(),
+                Some(v) if s.grid.columns[c].is_numeric() => Cell::text(v).mono(),
                 Some(v) => Cell::text(grid::display(v)),
             }
         })
@@ -196,7 +204,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let title = s
         .selected
         .and_then(|i| s.tables.get(i))
-        .map_or("Query", |t| t.name.as_str());
+        .map_or("Query", |t| t.object.name.as_str());
     let loading = s.grid.status == Status::Loading;
     let action = if loading {
         Button::new("Stop")

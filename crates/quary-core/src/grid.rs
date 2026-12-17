@@ -4,6 +4,9 @@
 use std::cmp::Ordering;
 use std::time::Duration;
 
+use crate::driver::Finish;
+use crate::type_class::TypeClass;
+
 /// One value as text, or `None` for SQL `NULL`.
 pub type Value = Option<Box<str>>;
 pub type Row = Box<[Value]>;
@@ -15,27 +18,25 @@ pub struct Column {
     pub name: String,
     /// The server's type name (`int4`, `text`, …), empty when unknown.
     pub ty: String,
-    pub numeric: bool,
+    pub class: TypeClass,
     pub width: f32,
 }
 
 impl Column {
-    pub fn new(index: usize, name: &str, ty: &str) -> Column {
+    pub fn new(index: usize, name: &str, ty: &str, class: TypeClass) -> Column {
         Column {
             id: format!("c{index}"),
             name: name.to_owned(),
             ty: ty.to_owned(),
-            numeric: is_numeric(ty),
+            class,
             width: header_width(name),
         }
     }
-}
 
-pub fn is_numeric(ty: &str) -> bool {
-    matches!(
-        ty,
-        "int2" | "int4" | "int8" | "float4" | "float8" | "numeric" | "oid" | "money"
-    )
+    /// Numbers align to the right and sort by value.
+    pub fn is_numeric(&self) -> bool {
+        self.class == TypeClass::Number
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +65,16 @@ pub enum Status {
     Changed(u64, Duration),
     Cancelled,
     Failed(String),
+}
+
+impl From<Finish> for Status {
+    fn from(finish: Finish) -> Status {
+        match finish {
+            Finish::Done(took) => Status::Done(took),
+            Finish::Changed(rows, took) => Status::Changed(rows, took),
+            Finish::Cancelled => Status::Cancelled,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -137,7 +148,7 @@ impl Grid {
 
     /// Reorders the displayed rows by `column`. `NULL`s sort last in both directions.
     pub fn sort(&mut self, column: usize, dir: SortDir) {
-        let numeric = self.columns.get(column).is_some_and(|c| c.numeric);
+        let numeric = self.columns.get(column).is_some_and(Column::is_numeric);
         let rows = &self.rows;
         let value = |i: &u32| rows[*i as usize].get(column).and_then(|v| v.as_deref());
         self.order.sort_by(|a, b| match (value(a), value(b)) {
@@ -201,7 +212,10 @@ mod tests {
 
     fn grid() -> Grid {
         let mut g = Grid::default();
-        g.begin(vec![Column::new(0, "id", "int4"), Column::new(1, "name", "text")]);
+        g.begin(vec![
+            Column::new(0, "id", "int4", TypeClass::Number),
+            Column::new(1, "name", "text", TypeClass::Text),
+        ]);
         g.push(vec![
             row(&[Some("10"), Some("b")]),
             row(&[Some("9"), None]),
@@ -218,7 +232,7 @@ mod tests {
     #[test]
     fn a_grid_is_empty_until_rows_arrive() {
         let mut g = Grid::default();
-        g.begin(vec![Column::new(0, "id", "int4")]);
+        g.begin(vec![Column::new(0, "id", "int4", TypeClass::Number)]);
         assert!(g.is_empty());
         g.push(vec![row(&[Some("1")])]);
         assert!(!g.is_empty());
@@ -231,6 +245,24 @@ mod tests {
         assert_eq!(column(&g, 0), [Some("9"), Some("10"), Some("100"), None]);
         g.sort(0, SortDir::Descending);
         assert_eq!(column(&g, 0), [Some("100"), Some("10"), Some("9"), None]);
+    }
+
+    #[test]
+    fn only_number_columns_sort_by_value() {
+        let mut g = Grid::default();
+        g.begin(vec![Column::new(0, "code", "text", TypeClass::Text)]);
+        g.push(vec![row(&[Some("10")]), row(&[Some("9")])]);
+        g.sort(0, SortDir::Ascending);
+        assert_eq!(column(&g, 0), [Some("10"), Some("9")]);
+        assert!(!g.columns[0].is_numeric());
+    }
+
+    #[test]
+    fn a_finished_run_becomes_the_grid_status() {
+        let took = Duration::from_millis(3);
+        assert_eq!(Status::from(Finish::Done(took)), Status::Done(took));
+        assert_eq!(Status::from(Finish::Changed(7, took)), Status::Changed(7, took));
+        assert_eq!(Status::from(Finish::Cancelled), Status::Cancelled);
     }
 
     #[test]
@@ -256,7 +288,7 @@ mod tests {
     #[test]
     fn the_first_batch_widens_columns_to_their_content() {
         let mut g = Grid::default();
-        g.begin(vec![Column::new(0, "note", "text")]);
+        g.begin(vec![Column::new(0, "note", "text", TypeClass::Text)]);
         let before = g.columns[0].width;
         g.push(vec![row(&[Some("a considerably longer value than the header")])]);
         assert!(g.columns[0].width > before);

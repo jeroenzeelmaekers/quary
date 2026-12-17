@@ -1,0 +1,200 @@
+//! How one database spells SQL. Every identifier and literal that goes into generated SQL is
+//! written by a [`Dialect`], never by hand.
+
+use crate::object::ObjectRef;
+use crate::type_class::TypeClass;
+
+pub trait Dialect: Send + Sync {
+    fn quote_ident(&self, name: &str) -> String;
+
+    /// A value as the server printed it, or `None` for `NULL`, written as a literal for a
+    /// column of `class`.
+    fn literal(&self, value: Option<&str>, class: TypeClass) -> String;
+
+    /// The clause that returns `limit` rows after skipping `offset`.
+    fn limit_offset(&self, limit: u64, offset: u64) -> String;
+
+    /// The placeholder for the bound parameter at `position`, counted from 1.
+    fn placeholder(&self, position: usize) -> String;
+
+    fn qualified(&self, object: &ObjectRef) -> String {
+        match &object.schema {
+            Some(schema) => format!("{}.{}", self.quote_ident(schema), self.quote_ident(&object.name)),
+            None => self.quote_ident(&object.name),
+        }
+    }
+
+    fn select_all(&self, object: &ObjectRef) -> String {
+        format!("SELECT * FROM {}", self.qualified(object))
+    }
+}
+
+/// Standard SQL: `"identifiers"`, `'strings'` with quotes doubled, `LIMIT … OFFSET …` and `?`
+/// parameters.
+pub struct AnsiDialect;
+
+impl Dialect for AnsiDialect {
+    fn quote_ident(&self, name: &str) -> String {
+        double_quoted(name)
+    }
+
+    fn literal(&self, value: Option<&str>, class: TypeClass) -> String {
+        let Some(value) = value else {
+            return "NULL".to_owned();
+        };
+        match class {
+            TypeClass::Number if is_plain_number(value) => value.to_owned(),
+            TypeClass::Bool => match bool_value(value) {
+                Some(true) => "TRUE".to_owned(),
+                Some(false) => "FALSE".to_owned(),
+                None => single_quoted(value),
+            },
+            _ => single_quoted(value),
+        }
+    }
+
+    fn limit_offset(&self, limit: u64, offset: u64) -> String {
+        limit_then_offset(limit, offset)
+    }
+
+    fn placeholder(&self, _position: usize) -> String {
+        "?".to_owned()
+    }
+}
+
+/// `name` between double quotes, with the quotes inside it doubled.
+pub fn double_quoted(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+/// `value` between single quotes, with the quotes inside it doubled.
+pub fn single_quoted(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+pub fn limit_then_offset(limit: u64, offset: u64) -> String {
+    match offset {
+        0 => format!("LIMIT {limit}"),
+        _ => format!("LIMIT {limit} OFFSET {offset}"),
+    }
+}
+
+/// Whether `value` is safe to write unquoted: an optional minus, digits, an optional fraction
+/// and an optional exponent, and nothing else.
+pub fn is_plain_number(value: &str) -> bool {
+    let rest = value.strip_prefix('-').unwrap_or(value);
+    let (mantissa, exponent) = match rest.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => (mantissa, Some(exponent)),
+        None => (rest, None),
+    };
+    let (whole, fraction) = match mantissa.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (mantissa, None),
+    };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    digits(whole)
+        && fraction.is_none_or(digits)
+        && exponent.is_none_or(|e| digits(e.strip_prefix(['+', '-']).unwrap_or(e)))
+}
+
+/// The boolean a server printed, in any of the spellings servers use.
+pub fn bool_value(value: &str) -> Option<bool> {
+    match value {
+        "t" | "true" | "TRUE" => Some(true),
+        "f" | "false" | "FALSE" => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identifiers_are_quoted_with_embedded_quotes_doubled() {
+        assert_eq!(AnsiDialect.quote_ident("orders"), "\"orders\"");
+        assert_eq!(AnsiDialect.quote_ident("Order Lines"), "\"Order Lines\"");
+        assert_eq!(AnsiDialect.quote_ident("we\"ird"), "\"we\"\"ird\"");
+        assert_eq!(AnsiDialect.quote_ident(""), "\"\"");
+    }
+
+    #[test]
+    fn a_hostile_identifier_cannot_leave_its_quotes() {
+        let hostile = "x\"; DROP TABLE users; --";
+        let quoted = AnsiDialect.quote_ident(hostile);
+        assert_eq!(quoted, "\"x\"\"; DROP TABLE users; --\"");
+        let inner = &quoted[1..quoted.len() - 1];
+        assert!(!inner.replace("\"\"", "").contains('"'));
+    }
+
+    #[test]
+    fn objects_are_qualified_by_their_schema_when_they_have_one() {
+        let lines = ObjectRef::new(Some("public"), "Order Lines");
+        assert_eq!(AnsiDialect.qualified(&lines), "\"public\".\"Order Lines\"");
+        assert_eq!(
+            AnsiDialect.select_all(&lines),
+            "SELECT * FROM \"public\".\"Order Lines\""
+        );
+        assert_eq!(
+            AnsiDialect.select_all(&ObjectRef::new(None, "notes")),
+            "SELECT * FROM \"notes\""
+        );
+    }
+
+    #[test]
+    fn null_is_written_bare_for_every_class() {
+        assert_eq!(AnsiDialect.literal(None, TypeClass::Text), "NULL");
+        assert_eq!(AnsiDialect.literal(None, TypeClass::Number), "NULL");
+        assert_eq!(AnsiDialect.literal(Some("NULL"), TypeClass::Text), "'NULL'");
+    }
+
+    #[test]
+    fn numbers_are_bare_only_when_they_are_nothing_but_a_number() {
+        for plain in ["0", "42", "-7", "3.14", "-0.5", "1e10", "6.02E+23", "1.5e-7"] {
+            assert_eq!(AnsiDialect.literal(Some(plain), TypeClass::Number), plain);
+        }
+        for odd in [
+            "", "-", ".5", "5.", "1e", "1e+", "NaN", "Infinity", "$1.00", "1 000", "0x1F", "１２",
+        ] {
+            assert_eq!(AnsiDialect.literal(Some(odd), TypeClass::Number), format!("'{odd}'"));
+        }
+        assert_eq!(
+            AnsiDialect.literal(Some("1; DROP TABLE users"), TypeClass::Number),
+            "'1; DROP TABLE users'"
+        );
+        assert_eq!(AnsiDialect.literal(Some("1 OR 1=1"), TypeClass::Number), "'1 OR 1=1'");
+        assert_eq!(AnsiDialect.literal(Some("42"), TypeClass::Text), "'42'");
+    }
+
+    #[test]
+    fn booleans_are_keywords_when_recognised() {
+        assert_eq!(AnsiDialect.literal(Some("t"), TypeClass::Bool), "TRUE");
+        assert_eq!(AnsiDialect.literal(Some("false"), TypeClass::Bool), "FALSE");
+        assert_eq!(
+            AnsiDialect.literal(Some("true) OR (1=1"), TypeClass::Bool),
+            "'true) OR (1=1'"
+        );
+    }
+
+    #[test]
+    fn hostile_text_stays_inside_its_quotes() {
+        assert_eq!(AnsiDialect.literal(Some("O'Brien"), TypeClass::Text), "'O''Brien'");
+        assert_eq!(
+            AnsiDialect.literal(Some("'; DROP TABLE users; --"), TypeClass::Text),
+            "'''; DROP TABLE users; --'"
+        );
+        assert_eq!(AnsiDialect.literal(Some("''"), TypeClass::Json), "''''''");
+        assert_eq!(
+            AnsiDialect.literal(Some("line\nbreak"), TypeClass::Other),
+            "'line\nbreak'"
+        );
+    }
+
+    #[test]
+    fn paging_and_parameters_use_the_standard_forms() {
+        assert_eq!(AnsiDialect.limit_offset(1000, 0), "LIMIT 1000");
+        assert_eq!(AnsiDialect.limit_offset(1000, 2000), "LIMIT 1000 OFFSET 2000");
+        assert_eq!(AnsiDialect.placeholder(1), "?");
+        assert_eq!(AnsiDialect.placeholder(12), "?");
+    }
+}

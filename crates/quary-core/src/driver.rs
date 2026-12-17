@@ -1,0 +1,133 @@
+//! The seam between the app and a database: a [`Driver`] opens [`Session`]s, a session answers
+//! metadata questions and runs SQL, streaming what comes back as [`Event`]s. Every call blocks
+//! and is meant for a worker thread.
+
+use std::fmt;
+use std::time::Duration;
+
+use crate::dialect::Dialect;
+use crate::error::DbError;
+use crate::grid::{Column, Row};
+use crate::object::DbObject;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DriverKind {
+    Postgres,
+    MySql,
+    Sqlite,
+    /// Generated data, no server.
+    Demo,
+}
+
+/// Where a driver connects to: a connection URL or a file path, in the driver's own form.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct ConnectionTarget(String);
+
+impl ConnectionTarget {
+    pub fn new(target: impl Into<String>) -> ConnectionTarget {
+        ConnectionTarget(target.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for ConnectionTarget {
+    /// A target may carry a password, so it never prints.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ConnectionTarget(…)")
+    }
+}
+
+/// One per database kind.
+pub trait Driver: Send + Sync {
+    fn kind(&self) -> DriverKind;
+    fn dialect(&self) -> &'static dyn Dialect;
+    fn connect(&self, target: &ConnectionTarget) -> Result<Box<dyn Session>, DbError>;
+}
+
+/// One live connection.
+pub trait Session: Send {
+    fn server_info(&mut self) -> Result<ServerInfo, DbError>;
+    fn databases(&mut self) -> Result<Vec<String>, DbError>;
+    /// Tables and views outside the system's own schemas, ordered by schema then name.
+    fn objects(&mut self) -> Result<Vec<DbObject>, DbError>;
+    /// Runs `sql` and streams what it returns to `sink`. Every result set ends with
+    /// [`Event::Finished`]; a failure is returned instead and ends the run.
+    fn run(&mut self, sql: &str, options: &RunOptions, sink: &mut dyn FnMut(Event)) -> Result<(), DbError>;
+    /// A handle that stops the run in flight, usable from another thread.
+    fn canceller(&self) -> Box<dyn Cancel>;
+}
+
+pub trait Cancel: Send + Sync {
+    /// Asks the session to stop what it is running. Returns at once.
+    fn cancel(&self);
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServerInfo {
+    /// The database this session is connected to.
+    pub database: String,
+    /// The server's version as it reports it, empty when unknown.
+    pub version: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunOptions {
+    /// Rows in the first batch, kept small so the grid paints early.
+    pub first_batch: usize,
+    /// Rows in every later batch.
+    pub batch: usize,
+}
+
+impl Default for RunOptions {
+    fn default() -> RunOptions {
+        RunOptions {
+            first_batch: 500,
+            batch: 10_000,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    /// A result set starts, with its columns.
+    Begin(Vec<Column>),
+    Rows(Vec<Row>),
+    /// A message from the server that is not an error.
+    Notice(String),
+    Finished(Finish),
+}
+
+/// How one result set or statement ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Finish {
+    /// Every row arrived.
+    Done(Duration),
+    /// A statement that returns no rows: how many it changed.
+    Changed(u64, Duration),
+    Cancelled,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_connection_target_never_prints_its_contents() {
+        let target = ConnectionTarget::new("postgres://app:hunter2@localhost/app");
+        assert_eq!(target.as_str(), "postgres://app:hunter2@localhost/app");
+        assert!(!format!("{target:?}").contains("hunter2"));
+    }
+
+    #[test]
+    fn the_traits_are_object_safe_and_cross_threads() {
+        fn sendable<T: Send + ?Sized>() {}
+        fn shareable<T: Send + Sync + ?Sized>() {}
+        sendable::<Box<dyn Session>>();
+        shareable::<Box<dyn Driver>>();
+        shareable::<Box<dyn Cancel>>();
+        shareable::<&'static dyn Dialect>();
+    }
+}

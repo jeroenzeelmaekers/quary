@@ -1,0 +1,369 @@
+//! The driver against a real server, through the core traits only. Ignored by default and
+//! skipped when no server is named:
+//! `QUARY_TEST_POSTGRES_URL=postgres://… cargo test -p quary-pg -- --ignored`.
+
+use quary_core::dialect::Dialect;
+use quary_core::driver::{ConnectionTarget, Driver, Event, Finish, RunOptions, Session};
+use quary_core::error::DbError;
+use quary_core::grid::{Column, Row};
+use quary_core::object::{ObjectKind, ObjectRef};
+use quary_core::type_class::TypeClass;
+use quary_pg::PgDriver;
+
+fn session() -> Option<Box<dyn Session>> {
+    let Ok(url) = std::env::var("QUARY_TEST_POSTGRES_URL") else {
+        eprintln!("QUARY_TEST_POSTGRES_URL is not set: skipped");
+        return None;
+    };
+    let driver: Box<dyn Driver> = Box::new(PgDriver);
+    match driver.connect(&ConnectionTarget::new(url)) {
+        Ok(session) => Some(session),
+        Err(err) => panic!("the test server refused the connection: {err}"),
+    }
+}
+
+fn dialect() -> &'static dyn Dialect {
+    PgDriver.dialect()
+}
+
+struct Outcome {
+    columns: Vec<Column>,
+    rows: Vec<Row>,
+    batches: usize,
+    finishes: Vec<Finish>,
+}
+
+fn run_with(session: &mut dyn Session, sql: &str, options: &RunOptions) -> Result<Outcome, DbError> {
+    let mut outcome = Outcome {
+        columns: Vec::new(),
+        rows: Vec::new(),
+        batches: 0,
+        finishes: Vec::new(),
+    };
+    session.run(sql, options, &mut |event| match event {
+        Event::Begin(columns) => outcome.columns = columns,
+        Event::Rows(rows) => {
+            outcome.batches += 1;
+            outcome.rows.extend(rows);
+        }
+        Event::Notice(_) => {}
+        Event::Finished(finish) => outcome.finishes.push(finish),
+    })?;
+    Ok(outcome)
+}
+
+fn run(session: &mut dyn Session, sql: &str) -> Outcome {
+    match run_with(session, sql, &RunOptions::default()) {
+        Ok(outcome) => outcome,
+        Err(err) => panic!("{sql} failed: {err}"),
+    }
+}
+
+fn single(session: &mut dyn Session, sql: &str) -> Option<String> {
+    run(session, sql).rows[0][0].as_deref().map(str::to_owned)
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn the_server_describes_itself_and_lists_its_databases() {
+    let Some(mut session) = session() else { return };
+    let info = session.server_info().expect("server info");
+    assert_eq!(
+        Some(info.database.clone()),
+        single(&mut *session, "SELECT current_database()")
+    );
+    assert!(
+        info.version.chars().next().is_some_and(|c| c.is_ascii_digit()),
+        "{}",
+        info.version
+    );
+    let databases = session.databases().expect("databases");
+    assert!(databases.contains(&info.database));
+    assert!(!databases.iter().any(|d| d == "template0"));
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn tables_and_views_are_listed_and_selected_by_their_quoted_names() {
+    let Some(mut session) = session() else { return };
+    let schema = "quary \"it\" objects";
+    let table = ObjectRef::new(Some(schema), "Order; Lines--");
+    let view = ObjectRef::new(Some(schema), "recent's");
+    let d = dialect();
+    run(
+        &mut *session,
+        &format!("DROP SCHEMA IF EXISTS {} CASCADE", d.quote_ident(schema)),
+    );
+    run(
+        &mut *session,
+        &format!(
+            "CREATE SCHEMA {schema}; CREATE TABLE {table} (id int, {column} text); \
+             INSERT INTO {table} VALUES (1, 'a'), (2, 'b'); CREATE VIEW {view} AS SELECT * FROM {table}",
+            schema = d.quote_ident(schema),
+            table = d.qualified(&table),
+            view = d.qualified(&view),
+            column = d.quote_ident("select \"x\""),
+        ),
+    );
+    let objects = session.objects().expect("objects");
+    let kind = |object: &ObjectRef| objects.iter().find(|o| &o.object == object).map(|o| o.kind);
+    assert_eq!(kind(&table), Some(ObjectKind::Table));
+    assert_eq!(kind(&view), Some(ObjectKind::View));
+    assert!(!objects.iter().any(|o| o.object.schema.as_deref() == Some("pg_catalog")));
+    let selected = run(&mut *session, &d.select_all(&view));
+    assert_eq!(selected.rows.len(), 2);
+    assert_eq!(selected.columns[1].name, "select \"x\"");
+    run(&mut *session, &format!("DROP SCHEMA {} CASCADE", d.quote_ident(schema)));
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_query_streams_in_batches_and_reports_each_column_type() {
+    let Some(mut session) = session() else { return };
+    let options = RunOptions {
+        first_batch: 10,
+        batch: 100,
+    };
+    let outcome = run_with(
+        &mut *session,
+        "SELECT n::int4 AS id, n::numeric / 3 AS ratio, 'row ' || n AS label, n % 2 = 0 AS even, \
+                now() AS at, '{\"a\": 1}'::jsonb AS doc, '\\x6869'::bytea AS raw, \
+                '6f1c2f0e-8a57-4f0b-9d55-0d6f3a1f2b3c'::uuid AS key, ARRAY[n, n] AS pair, \
+                point(1, 2) AS place, NULL::text AS nothing \
+         FROM generate_series(1, 250) AS n;",
+        &options,
+    )
+    .expect("the query runs");
+    assert_eq!(outcome.rows.len(), 250);
+    assert_eq!(outcome.batches, 4);
+    assert!(matches!(outcome.finishes[..], [Finish::Done(_)]));
+    let classes: Vec<(&str, TypeClass)> = outcome.columns.iter().map(|c| (c.ty.as_str(), c.class)).collect();
+    assert_eq!(
+        classes,
+        [
+            ("int4", TypeClass::Number),
+            ("numeric", TypeClass::Number),
+            ("text", TypeClass::Text),
+            ("bool", TypeClass::Bool),
+            ("timestamptz", TypeClass::DateTime),
+            ("jsonb", TypeClass::Json),
+            ("bytea", TypeClass::Binary),
+            ("uuid", TypeClass::Uuid),
+            ("_int4", TypeClass::Array),
+            ("point", TypeClass::Other),
+            ("text", TypeClass::Text),
+        ]
+    );
+    let first = &outcome.rows[0];
+    assert_eq!(first[0].as_deref(), Some("1"));
+    assert_eq!(first[3].as_deref(), Some("f"));
+    assert_eq!(first[6].as_deref(), Some("\\x6869"));
+    assert_eq!(first[8].as_deref(), Some("{1,1}"));
+    assert_eq!(first[10], None);
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn enums_and_domains_are_classified_by_kind() {
+    let Some(mut session) = session() else { return };
+    run(
+        &mut *session,
+        "DROP TYPE IF EXISTS quary_it_mood CASCADE; DROP DOMAIN IF EXISTS quary_it_quantity CASCADE; \
+         CREATE TYPE quary_it_mood AS ENUM ('sad', 'happy'); CREATE DOMAIN quary_it_quantity AS int4",
+    );
+    let outcome = run(
+        &mut *session,
+        "SELECT 'happy'::quary_it_mood, 3::quary_it_quantity, ARRAY['sad']::quary_it_mood[]",
+    );
+    let classes: Vec<TypeClass> = outcome.columns.iter().map(|c| c.class).collect();
+    assert_eq!(classes, [TypeClass::Enum, TypeClass::Number, TypeClass::Array]);
+    assert_eq!(outcome.columns[0].ty, "quary_it_mood");
+    run(
+        &mut *session,
+        "DROP TYPE quary_it_mood CASCADE; DROP DOMAIN quary_it_quantity CASCADE",
+    );
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn statements_without_rows_report_what_they_changed() {
+    let Some(mut session) = session() else { return };
+    run(&mut *session, "CREATE TEMP TABLE quary_it_changes (id int)");
+    let inserted = run(
+        &mut *session,
+        "INSERT INTO quary_it_changes SELECT generate_series(1, 7)",
+    );
+    assert!(matches!(inserted.finishes[..], [Finish::Changed(7, _)]));
+    assert!(inserted.columns.is_empty());
+    let script = run(
+        &mut *session,
+        "DELETE FROM quary_it_changes WHERE id > 5; SELECT id FROM quary_it_changes",
+    );
+    assert_eq!(script.rows.len(), 5);
+    assert_eq!(script.columns[0].class, TypeClass::Other);
+    assert!(matches!(script.finishes[..], [Finish::Done(_)]));
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_failure_carries_the_servers_message_code_and_position() {
+    let Some(mut session) = session() else { return };
+    let missing = run_with(
+        &mut *session,
+        "SELECT * FROM quary_no_such_table",
+        &RunOptions::default(),
+    )
+    .err()
+    .expect("the relation does not exist");
+    assert_eq!(missing.message, "relation \"quary_no_such_table\" does not exist");
+    assert_eq!(missing.sqlstate.as_deref(), Some("42P01"));
+    assert_eq!(missing.position, Some(15));
+    let hinted = run_with(
+        &mut *session,
+        "DROP TABLE pg_catalog.quary_nope, x.y.z.w",
+        &RunOptions::default(),
+    )
+    .err()
+    .expect("the statement is invalid");
+    assert!(hinted.sqlstate.is_some());
+    let halfway = run_with(
+        &mut *session,
+        "SELECT 1 / (3 - n) FROM generate_series(1, 5) AS n",
+        &RunOptions::default(),
+    )
+    .err()
+    .expect("the third row divides by zero");
+    assert_eq!(halfway.sqlstate.as_deref(), Some("22012"));
+    assert!(
+        single(&mut *session, "SELECT 1").is_some(),
+        "the session survives a failed run"
+    );
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn an_unreachable_server_is_an_error_not_a_panic() {
+    if std::env::var("QUARY_TEST_POSTGRES_URL").is_err() {
+        eprintln!("QUARY_TEST_POSTGRES_URL is not set: skipped");
+        return;
+    }
+    let refused = PgDriver.connect(&ConnectionTarget::new("postgres://nobody@127.0.0.1:1/none"));
+    assert!(refused.is_err_and(|err| !err.message.is_empty()));
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn cancelling_stops_a_streaming_query_at_the_next_fetch() {
+    let Some(mut session) = session() else { return };
+    let canceller = session.canceller();
+    let options = RunOptions {
+        first_batch: 10,
+        batch: 10,
+    };
+    let mut rows = 0;
+    let mut finishes = Vec::new();
+    session
+        .run(
+            "SELECT generate_series(1, 100000)",
+            &options,
+            &mut |event| match event {
+                Event::Rows(batch) => {
+                    rows += batch.len();
+                    canceller.cancel();
+                }
+                Event::Finished(finish) => finishes.push(finish),
+                _ => {}
+            },
+        )
+        .expect("a cancelled run is not a failure");
+    assert_eq!(rows, 10);
+    assert_eq!(finishes, [Finish::Cancelled]);
+    assert_eq!(run(&mut *session, "SELECT generate_series(1, 30)").rows.len(), 30);
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn literals_read_back_as_the_value_they_were_written_from() {
+    let Some(mut session) = session() else { return };
+    let d = dialect();
+    let hostile = [
+        "",
+        "plain",
+        "O'Brien",
+        "'; DROP TABLE users; --",
+        "\\",
+        "\\'; SELECT pg_sleep(10); --",
+        "C:\\temp\\new",
+        "tab\tand\nnewline",
+        "$$ dollar $$ quoted",
+        "\"double\"",
+        "E'escape'",
+        "unicode ✓ 日本語",
+        "percent % under_score",
+    ];
+    for conforming in ["on", "off"] {
+        run(
+            &mut *session,
+            &format!("SET standard_conforming_strings = {conforming}"),
+        );
+        for value in hostile {
+            let sql = format!("SELECT {}::text", d.literal(Some(value), TypeClass::Text));
+            assert_eq!(
+                single(&mut *session, &sql).as_deref(),
+                Some(value),
+                "{conforming}: {sql}"
+            );
+        }
+        let typed = [
+            ("-12.50", TypeClass::Number, "numeric"),
+            ("1e-07", TypeClass::Number, "float8"),
+            ("NaN", TypeClass::Number, "float8"),
+            ("t", TypeClass::Bool, "bool"),
+            ("f", TypeClass::Bool, "bool"),
+            ("{\"a\": \"it's \\\\ here\"}", TypeClass::Json, "jsonb"),
+            ("\\x6869", TypeClass::Binary, "bytea"),
+            ("6f1c2f0e-8a57-4f0b-9d55-0d6f3a1f2b3c", TypeClass::Uuid, "uuid"),
+            ("{a,\"b c\",\"d\\\\e\"}", TypeClass::Array, "text[]"),
+            ("2026-01-02", TypeClass::DateTime, "date"),
+        ];
+        for (value, class, ty) in typed {
+            let sql = format!("SELECT ({})::{ty}", d.literal(Some(value), class));
+            assert_eq!(
+                single(&mut *session, &sql).as_deref(),
+                Some(value),
+                "{conforming}: {sql}"
+            );
+        }
+        assert_eq!(
+            single(
+                &mut *session,
+                &format!("SELECT {}::text", d.literal(None, TypeClass::Text))
+            ),
+            None
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn paging_and_placeholders_are_accepted_by_the_server() {
+    let Some(mut session) = session() else { return };
+    let d = dialect();
+    let page = run(
+        &mut *session,
+        &format!(
+            "SELECT n FROM generate_series(1, 50) AS n ORDER BY n {}",
+            d.limit_offset(5, 20)
+        ),
+    );
+    let values: Vec<Option<&str>> = page.rows.iter().map(|r| r[0].as_deref()).collect();
+    assert_eq!(values, [Some("21"), Some("22"), Some("23"), Some("24"), Some("25")]);
+    run(
+        &mut *session,
+        &format!(
+            "PREPARE quary_it_plan (int, int) AS SELECT {} + {}; DEALLOCATE quary_it_plan",
+            d.placeholder(1),
+            d.placeholder(2)
+        ),
+    );
+}

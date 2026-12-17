@@ -1,11 +1,13 @@
 mod demo;
+mod source;
 mod state;
 mod view;
 
 use quary_core::grid::Status;
 use rune::{App, AppSpec, Chrome};
 
-use state::{Conn, Source, State};
+use source::Source;
+use state::{Conn, State};
 
 const DEFAULT_URL: &str = "postgres://postgres:postgres@localhost:5432/postgres";
 
@@ -13,23 +15,27 @@ const DEFAULT_URL: &str = "postgres://postgres:postgres@localhost:5432/postgres"
 fn source() -> Source {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--demo") {
-        return Source::Demo;
+        return Source::demo();
     }
     let flag = args
         .iter()
         .position(|a| a == "--url")
         .and_then(|at| args.get(at + 1))
         .cloned();
-    Source::Postgres(
+    Source::postgres(
         flag.or_else(|| std::env::var("DATABASE_URL").ok())
             .unwrap_or_else(|| DEFAULT_URL.to_owned()),
     )
 }
 
 fn demo(s: &mut State) {
-    s.source = Source::Demo;
+    s.source = Source::demo();
     s.connect();
-    let lines = s.tables.iter().position(|t| t.name == "order_lines").unwrap_or(0);
+    let lines = s
+        .tables
+        .iter()
+        .position(|t| t.object.name == "order_lines")
+        .unwrap_or(0);
     s.open_table(lines);
 }
 

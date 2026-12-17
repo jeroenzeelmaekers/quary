@@ -18,7 +18,7 @@ The first build compiles Rune and takes several minutes; later builds take secon
 ## Checks
 
 ```sh
-scripts/check                  # fmt, size, paths, clippy, test, audit
+scripts/check                  # fmt, size, paths, clippy, test, snapshots, audit
 scripts/check clippy test      # only the steps named
 ```
 
@@ -30,8 +30,9 @@ in a workflow, so it runs the same locally and in CI.
 | `fmt` | `cargo fmt --all -- --check`, following `rustfmt.toml` |
 | `size` | `scripts/file-size.sh`: warns when a Rust file under `src` or `crates/*/src` passes 800 non-test lines and fails past 1,500 |
 | `paths` | `scripts/changed-code-test`: checks that `scripts/changed-code`, which decides whether CI can skip a change, calls renames, deletions and odd file names code |
-| `clippy` | `cargo clippy --workspace --all-targets` with warnings as errors |
+| `clippy` | `cargo clippy --workspace --all-targets` with warnings as errors, then the same for the snapshot test, which `--all-targets` leaves out because it has `test = false` |
 | `test` | `cargo test --workspace` |
+| `snapshots` | `cargo test -p quary-app --test snapshots`: renders every headless scene and compares it with its reference PNG (see [Snapshots](#snapshots)) |
 | `audit` | `cargo audit`; outside the Nix shell it is skipped when `cargo-audit` isn't installed (`cargo install cargo-audit`) |
 | `integration` | Not run by default. `docker compose up -d --wait`, then `cargo test --workspace -- --ignored` once against each Postgres fixture; off macOS it leaves out `quary-app`, which needs the Keychain |
 
@@ -44,6 +45,7 @@ parallel jobs:
 | `audit` | Linux | `audit` |
 | `clippy` | macOS, Apple silicon | `clippy` |
 | `test` | macOS, Apple silicon | `test` |
+| `snapshots` | macOS, Apple silicon | `snapshots`; on failure it uploads `target/snapshots/` as the `snapshots` artifact |
 | `driver integration tests` | Linux | `integration` |
 
 A first job, `changed paths`, runs `scripts/changed-code` on what the change touches. The other
@@ -60,6 +62,38 @@ optimization and no debug info, so a cold build is quicker. The cargo cache is k
 
 `.github/workflows/audit.yml` runs the `audit` step every Monday, so an advisory published
 against a dependency shows up without waiting for a pull request.
+
+## Snapshots
+
+Every headless scene (`cargo run -- --list-scenes`) has a reference PNG per appearance in
+`crates/quary-app/snapshots/<scene>-<theme>.png`, rendered at the window's default size (1180 × 720
+points) and scale 2. `crates/quary-app/tests/snapshots.rs` runs the debug `quary` binary with
+`--scene <scene> --theme light|dark --settle --snap … --tree …` for each, then compares the PNG with
+its reference:
+
+- A pixel has changed when one of its channels differs by more than 24 of 255, which absorbs the
+  antialiasing differences between one Apple GPU and another.
+- A render fails when more than 0.01 % of its pixels changed (about 340 of 2360 × 1440): a single
+  pixel row across the window fails it, as does any change of size.
+- A failure writes the render to `target/snapshots/actual/` and a diff image to
+  `target/snapshots/diff/`: the reference faded, with every changed pixel in red.
+
+To accept a change, regenerate the references, look at every PNG that changed, and commit them with
+the change:
+
+```sh
+UPDATE_SNAPSHOTS=1 scripts/check snapshots
+git status crates/quary-app/snapshots
+```
+
+Renders must not depend on the Mac that draws them. Scenes draw with Inter and IBM Plex Mono from
+`crates/quary-app/assets/fonts/` (SIL Open Font License), not the system's SF Pro and SF Mono, so an
+OS update on a runner changes no glyph; release builds have no scenes and carry none of those fonts.
+A scene freezes whatever varies between runs: the `demo` scene shows a run time of 12 ms. The test
+target has `test = false`, so `cargo test --workspace` leaves it to this step and its own CI job.
+
+The test also asserts on the element trees through `tests/support/tree.rs`, which finds a node of
+the accessibility tree by key, role or text.
 
 ## Fixture servers
 

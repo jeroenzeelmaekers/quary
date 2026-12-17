@@ -96,5 +96,15 @@ Cell colours are held to AA on a plain row, a striped row and a selected row.
 | `caption` | `caption()` | 11 / 16 |
 | `mono` | `mono` | 12 / 18 |
 
-Rendered swatches come with the component gallery; until then, `cargo run -- --scene <name> --theme light|dark`
-renders the screens that use these tokens.
+## Gallery
+
+The `gallery` scene (`crates/quary-app/src/ui/gallery.rs`) draws every token above and every component in
+its states. Its snapshots are the rendered swatches, checked by `scripts/check snapshots`:
+
+| Light | Dark |
+| --- | --- |
+| ![The gallery in light](../crates/quary-app/snapshots/gallery-light.png) | ![The gallery in dark](../crates/quary-app/snapshots/gallery-dark.png) |
+
+Render it yourself with `cargo run -- --scene gallery --theme light|dark --snap target/scenes/gallery.png`.
+Scenes draw with Inter and IBM Plex Mono, so a snapshot is the same on every Mac; the app itself draws with the
+system font, as the type table says.

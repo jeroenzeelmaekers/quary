@@ -2118,11 +2118,13 @@ dependencies = [
 name = "quary-app"
 version = "0.1.0"
 dependencies = [
+ "png",
  "quary-core",
  "quary-pg",
  "rune",
  "rune-kit",
  "security-framework",
+ "serde_json",
 ]
 
 [[package]]

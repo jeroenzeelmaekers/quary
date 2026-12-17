@@ -17,6 +17,8 @@ pub struct AppState {
     next_workspace: u64,
     pub detached: Detached,
     pub keymap: Keymap,
+    /// Shows the component gallery in place of the workspace: only the `gallery` scene sets it.
+    pub gallery: bool,
 }
 
 /// Where a pane or table handler writes once its workspace or tab has closed: the lenses Rune's
@@ -37,6 +39,7 @@ impl AppState {
                 table: TableState::new(),
             },
             keymap: Keymap::default(),
+            gallery: false,
         }
     }
 

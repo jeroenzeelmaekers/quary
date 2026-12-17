@@ -50,6 +50,11 @@ pub trait Driver: Send + Sync {
     fn kind(&self) -> DriverKind;
     fn dialect(&self) -> &'static dyn Dialect;
     fn connect(&self, target: &ConnectionTarget) -> Result<Box<dyn Session>, DbError>;
+    /// Whether every call answers at once from memory, so its sessions can run on the calling
+    /// thread and need no worker.
+    fn is_immediate(&self) -> bool {
+        false
+    }
 }
 
 /// One live connection.
@@ -59,14 +64,20 @@ pub trait Session: Send {
     /// Tables and views outside the system's own schemas, ordered by schema then name.
     fn objects(&mut self) -> Result<Vec<DbObject>, DbError>;
     /// Runs `sql` and streams what it returns to `sink`. Every result set ends with
-    /// [`Event::Finished`]; a failure is returned instead and ends the run.
+    /// [`Event::Finished`], and a script can send several; the run ends when this returns, with
+    /// a failure if there was one, even after a [`Event::Begin`].
     fn run(&mut self, sql: &str, options: &RunOptions, sink: &mut dyn FnMut(Event)) -> Result<(), DbError>;
-    /// A handle that stops the run in flight, usable from another thread.
+    /// A handle that stops the run in flight, usable from another thread. A cancel while nothing
+    /// runs does nothing, so it never reaches a later run.
     fn canceller(&self) -> Box<dyn Cancel>;
+    /// Whether the connection is gone, so the session can never answer again.
+    fn is_closed(&self) -> bool {
+        false
+    }
 }
 
 pub trait Cancel: Send + Sync {
-    /// Asks the session to stop what it is running. Returns at once.
+    /// Asks the session to stop the run in flight. Returns at once.
     fn cancel(&self);
 }
 

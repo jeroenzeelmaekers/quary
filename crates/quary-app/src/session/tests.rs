@@ -1,0 +1,420 @@
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
+
+use quary_core::dialect::{AnsiDialect, Dialect};
+use quary_core::driver::{Cancel, ConnectionTarget, Driver, DriverKind, Finish, RunOptions, Session};
+use quary_core::grid::Column;
+use quary_core::type_class::TypeClass;
+
+use super::*;
+
+/// Counts its connections and drops one when told to, like a server that ends a backend.
+#[derive(Default)]
+struct Flaky {
+    connects: AtomicUsize,
+    drop_next: Arc<AtomicBool>,
+}
+
+struct FlakySession {
+    connection: usize,
+    drop_next: Arc<AtomicBool>,
+    closed: bool,
+}
+
+impl Driver for Flaky {
+    fn kind(&self) -> DriverKind {
+        DriverKind::Demo
+    }
+
+    fn dialect(&self) -> &'static dyn Dialect {
+        &AnsiDialect
+    }
+
+    fn connect(&self, _target: &ConnectionTarget) -> Result<Box<dyn Session>, DbError> {
+        Ok(Box::new(FlakySession {
+            connection: self.connects.fetch_add(1, Ordering::Relaxed) + 1,
+            drop_next: self.drop_next.clone(),
+            closed: false,
+        }))
+    }
+}
+
+impl Session for FlakySession {
+    fn server_info(&mut self) -> Result<ServerInfo, DbError> {
+        Ok(ServerInfo::default())
+    }
+
+    fn databases(&mut self) -> Result<Vec<String>, DbError> {
+        Ok(Vec::new())
+    }
+
+    fn objects(&mut self) -> Result<Vec<DbObject>, DbError> {
+        Ok(Vec::new())
+    }
+
+    /// Answers with the number of the connection it ran on.
+    fn run(&mut self, _sql: &str, _options: &RunOptions, sink: &mut dyn FnMut(Event)) -> Result<(), DbError> {
+        if self.closed || self.drop_next.swap(false, Ordering::Relaxed) {
+            self.closed = true;
+            return Err(DbError::new("connection closed"));
+        }
+        sink(Event::Begin(vec![Column::new(
+            0,
+            "connection",
+            "int8",
+            TypeClass::Number,
+        )]));
+        sink(Event::Rows(vec![Box::from([Some(self.connection.to_string().into())])]));
+        sink(Event::Finished(Finish::Done(Duration::ZERO)));
+        Ok(())
+    }
+
+    fn canceller(&self) -> Box<dyn Cancel> {
+        Box::new(Ignored)
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed
+    }
+}
+
+struct Ignored;
+
+impl Cancel for Ignored {
+    fn cancel(&self) {}
+}
+
+fn source(driver: &Arc<Flaky>) -> Source {
+    Source {
+        driver: driver.clone(),
+        target: ConnectionTarget::default(),
+    }
+}
+
+fn in_place(driver: &Arc<Flaky>) -> Sessions {
+    Sessions::new(source(driver), None, WorkspaceId(0))
+}
+
+fn job(tab: u64, n: u64, sql: &str) -> RunJob {
+    RunJob {
+        tab: TabId(tab),
+        job: n,
+        sql: sql.to_owned(),
+        stop: Arc::default(),
+    }
+}
+
+/// The value of every row a run sent, then how it ended.
+fn outcome(reports: &[Report], job: u64) -> (Vec<String>, Option<Result<(), DbError>>) {
+    let mut values = Vec::new();
+    let mut ended = None;
+    for report in reports {
+        match report {
+            Report::Run {
+                job: j,
+                update: RunUpdate::Event(Event::Rows(rows)),
+                ..
+            } if *j == job => values.extend(rows.iter().filter_map(|r| r[0].as_deref().map(str::to_owned))),
+            Report::Run {
+                job: j,
+                update: RunUpdate::Ended(result),
+                ..
+            } if *j == job => ended = Some(result.clone()),
+            _ => {}
+        }
+    }
+    (values, ended)
+}
+
+fn healths(reports: &[Report]) -> Vec<Health> {
+    reports
+        .iter()
+        .filter_map(|r| match r {
+            Report::Health(health) => Some(health.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_tab_keeps_one_session_for_all_its_runs() {
+    let driver = Arc::new(Flaky::default());
+    let mut sessions = in_place(&driver);
+    for n in 0..10 {
+        sessions.run(job(1, n, "SELECT 1")).expect("runs in place");
+        let reports = sessions.drain();
+        assert_eq!(outcome(&reports, n), (vec!["1".to_owned()], Some(Ok(()))));
+    }
+    assert_eq!(driver.connects.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn metadata_and_every_tab_have_sessions_of_their_own() {
+    let driver = Arc::new(Flaky::default());
+    let mut sessions = in_place(&driver);
+    sessions.open().expect("opens in place");
+    sessions.run(job(1, 0, "SELECT 1")).expect("runs in place");
+    sessions.run(job(2, 0, "SELECT 1")).expect("runs in place");
+    sessions.run(job(1, 1, "SELECT 1")).expect("runs in place");
+    let reports = sessions.drain();
+    assert!(reports.iter().any(|r| matches!(r, Report::Opened(Ok(_)))));
+    assert_eq!(driver.connects.load(Ordering::Relaxed), 3);
+    assert_eq!(sessions.tab_count(), 2);
+}
+
+#[test]
+fn a_dropped_connection_reconnects_and_runs_the_query_again() {
+    let driver = Arc::new(Flaky::default());
+    let mut sessions = in_place(&driver);
+    sessions.run(job(1, 0, "SELECT 1")).expect("runs in place");
+    sessions.drain();
+    driver.drop_next.store(true, Ordering::Relaxed);
+    sessions.run(job(1, 1, "SELECT 1")).expect("runs in place");
+    let reports = sessions.drain();
+    assert_eq!(outcome(&reports, 1), (vec!["2".to_owned()], Some(Ok(()))));
+    assert_eq!(healths(&reports), [Health::Reconnecting, Health::Connected]);
+}
+
+#[test]
+fn a_dropped_change_is_not_repeated_but_the_next_run_has_a_connection() {
+    let driver = Arc::new(Flaky::default());
+    let mut sessions = in_place(&driver);
+    sessions.run(job(1, 0, "SELECT 1")).expect("runs in place");
+    driver.drop_next.store(true, Ordering::Relaxed);
+    sessions.run(job(1, 1, "UPDATE t SET a = 1")).expect("runs in place");
+    sessions.run(job(1, 2, "SELECT 1")).expect("runs in place");
+    let reports = sessions.drain();
+    assert_eq!(
+        outcome(&reports, 1),
+        (Vec::new(), Some(Err(DbError::new("connection closed"))))
+    );
+    assert_eq!(outcome(&reports, 2), (vec!["2".to_owned()], Some(Ok(()))));
+}
+
+#[test]
+fn a_run_stopped_before_it_started_does_not_run() {
+    let driver = Arc::new(Flaky::default());
+    let mut sessions = in_place(&driver);
+    let stopped = job(1, 0, "SELECT 1");
+    stopped.stop.request();
+    sessions.run(stopped).expect("runs in place");
+    assert_eq!(outcome(&sessions.drain(), 0), (Vec::new(), None));
+}
+
+#[test]
+fn the_demo_opens_and_runs_in_place_even_with_a_window() {
+    let mut sessions = Sessions::new(Source::demo(), None, WorkspaceId(0));
+    assert!(matches!(sessions.mode, Mode::InPlace(_)));
+    sessions.open().expect("opens in place");
+    sessions.run(job(0, 0, "SELECT 1")).expect("runs in place");
+    let reports = sessions.drain();
+    assert!(
+        reports
+            .iter()
+            .any(|r| matches!(r, Report::Opened(Ok((info, objects))) if info.database == "demo" && objects.len() == 5))
+    );
+    assert!(matches!(
+        reports.last(),
+        Some(Report::Run {
+            update: RunUpdate::Ended(Ok(())),
+            ..
+        })
+    ));
+}
+
+/// Sessions on worker threads whose reports arrive on the returned channel.
+fn with_workers(source: Source) -> (Sessions, Receiver<Report>) {
+    let (tx, rx) = mpsc::channel();
+    let tx = Mutex::new(tx);
+    let deliver: Deliver = Arc::new(move |report| {
+        let _ = tx.lock().unwrap_or_else(PoisonError::into_inner).send(report);
+    });
+    (Sessions::with_workers(source, deliver), rx)
+}
+
+/// Waits for the run `job` to end, keeping every report on the way.
+fn until_ended(rx: &Receiver<Report>, job: u64, within: Duration) -> Vec<Report> {
+    let deadline = Instant::now() + within;
+    let mut reports = Vec::new();
+    while let Ok(report) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        let ended = matches!(&report, Report::Run { job: j, update: RunUpdate::Ended(_), .. } if *j == job);
+        reports.push(report);
+        if ended {
+            return reports;
+        }
+    }
+    panic!("run {job} did not end within {within:?}: {reports:?}");
+}
+
+#[test]
+fn workers_take_a_tabs_runs_in_order_on_one_session() {
+    let driver = Arc::new(Flaky::default());
+    let (mut sessions, rx) = with_workers(source(&driver));
+    for n in 0..5 {
+        sessions.run(job(1, n, "SELECT 1")).expect("a worker starts");
+    }
+    let reports = until_ended(&rx, 4, Duration::from_secs(5));
+    let ended: Vec<u64> = reports
+        .iter()
+        .filter_map(|r| match r {
+            Report::Run {
+                job,
+                update: RunUpdate::Ended(Ok(())),
+                ..
+            } => Some(*job),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ended, [0, 1, 2, 3, 4]);
+    assert_eq!(driver.connects.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn closing_a_tab_stops_its_run_without_waiting() {
+    let driver = Arc::new(Flaky::default());
+    let (mut sessions, _rx) = with_workers(source(&driver));
+    let run = job(1, 0, "SELECT 1");
+    let stop = run.stop.clone();
+    sessions.run(run).expect("a worker starts");
+    let closing = Instant::now();
+    sessions.close_tab(TabId(1));
+    assert!(closing.elapsed() < Duration::from_millis(50));
+    assert!(stop.is_requested());
+    assert_eq!(sessions.tab_count(), 0);
+}
+
+mod postgres {
+    //! Sessions against a real server. Ignored by default and skipped when no server is named:
+    //! `QUARY_TEST_POSTGRES_URL=postgres://… cargo test -p quary-app -- --ignored`.
+
+    use super::*;
+
+    /// The test server, with its sessions named `name` in `pg_stat_activity`.
+    fn server(name: &str) -> Option<Source> {
+        match std::env::var("QUARY_TEST_POSTGRES_URL") {
+            Ok(url) => {
+                let joint = if url.contains('?') { '&' } else { '?' };
+                Some(Source::postgres(format!("{url}{joint}application_name={name}")))
+            }
+            Err(_) => {
+                eprintln!("QUARY_TEST_POSTGRES_URL is not set: skipped");
+                None
+            }
+        }
+    }
+
+    fn value(reports: &[Report], job: u64) -> String {
+        match outcome(reports, job) {
+            (values, Some(Ok(()))) if values.len() == 1 => values[0].clone(),
+            other => panic!("run {job}: {other:?}"),
+        }
+    }
+
+    fn run(sessions: &mut Sessions, rx: &Receiver<Report>, tab: u64, n: u64, sql: &str) -> Vec<Report> {
+        sessions.run(job(tab, n, sql)).expect("a worker starts");
+        until_ended(rx, n, Duration::from_secs(10))
+    }
+
+    /// This session's backend, and how many backends share its name.
+    const BACKEND: &str = "SELECT pg_backend_pid() || ' ' || (SELECT count(*) FROM pg_stat_activity \
+        WHERE application_name = current_setting('application_name'))";
+
+    #[test]
+    #[ignore = "needs a Postgres server"]
+    fn ten_queries_in_a_tab_use_one_backend() {
+        let Some(source) = server("quary_ten_queries") else {
+            return;
+        };
+        let (mut sessions, rx) = with_workers(source);
+        let backends: Vec<String> = (0..10)
+            .map(|n| value(&run(&mut sessions, &rx, 1, n, BACKEND), n))
+            .collect();
+        assert!(backends.iter().all(|b| *b == backends[0]), "{backends:?}");
+        assert!(backends[0].ends_with(" 1"), "{backends:?}");
+        let other = value(&run(&mut sessions, &rx, 2, 10, BACKEND), 10);
+        assert_ne!(other.split(' ').next(), backends[0].split(' ').next());
+        assert!(other.ends_with(" 2"), "{other}");
+    }
+
+    fn stopped_within_a_second(sql: &str) {
+        let Some(source) = server("quary_stop") else { return };
+        let (mut sessions, rx) = with_workers(source);
+        run(&mut sessions, &rx, 1, 0, "SELECT 1");
+        let sleeping = job(1, 1, sql);
+        let stop = sleeping.stop.clone();
+        sessions.run(sleeping).expect("a worker starts");
+        std::thread::sleep(Duration::from_millis(500));
+        let stopped = Instant::now();
+        stop.request();
+        let reports = until_ended(&rx, 1, Duration::from_secs(1));
+        assert!(stopped.elapsed() < Duration::from_secs(1), "{sql}");
+        let cancelled = reports.iter().any(|r| {
+            matches!(
+                r,
+                Report::Run {
+                    update: RunUpdate::Event(Event::Finished(Finish::Cancelled)),
+                    ..
+                }
+            )
+        });
+        assert!(cancelled, "{sql}: {reports:?}");
+        assert_eq!(value(&run(&mut sessions, &rx, 1, 2, "SELECT 'next'"), 2), "next");
+    }
+
+    #[test]
+    #[ignore = "needs a Postgres server"]
+    fn stop_ends_a_sleeping_query_within_a_second() {
+        stopped_within_a_second("SELECT pg_sleep(30)");
+    }
+
+    #[test]
+    #[ignore = "needs a Postgres server"]
+    fn stop_ends_a_sleeping_script_within_a_second() {
+        stopped_within_a_second("SELECT pg_sleep(30); SELECT 1");
+    }
+
+    #[test]
+    #[ignore = "needs a Postgres server"]
+    fn a_stop_while_idle_does_not_reach_the_next_run() {
+        let Some(source) = server("quary_idle_stop") else {
+            return;
+        };
+        let (mut sessions, rx) = with_workers(source);
+        let finished = job(1, 0, "SELECT 1");
+        let stop = finished.stop.clone();
+        sessions.run(finished).expect("a worker starts");
+        until_ended(&rx, 0, Duration::from_secs(10));
+        stop.request();
+        std::thread::sleep(Duration::from_millis(200));
+        let next = run(&mut sessions, &rx, 1, 1, "SELECT 'ran' FROM pg_sleep(0.5)");
+        assert_eq!(value(&next, 1), "ran");
+    }
+
+    #[test]
+    #[ignore = "needs a Postgres server"]
+    fn a_terminated_backend_reconnects_and_runs_the_query() {
+        let Some(source) = server("quary_reconnect") else {
+            return;
+        };
+        let (mut sessions, rx) = with_workers(source);
+        let first = value(&run(&mut sessions, &rx, 1, 0, BACKEND), 0);
+        let pid = first.split(' ').next().unwrap_or_default().to_owned();
+        let killed = value(
+            &run(
+                &mut sessions,
+                &rx,
+                2,
+                1,
+                &format!("SELECT pg_terminate_backend({pid})::text"),
+            ),
+            1,
+        );
+        assert_eq!(killed, "true");
+        std::thread::sleep(Duration::from_millis(200));
+        let reports = run(&mut sessions, &rx, 1, 2, BACKEND);
+        let second = value(&reports, 2);
+        assert_ne!(second, first);
+        assert_eq!(healths(&reports), [Health::Reconnecting, Health::Connected]);
+    }
+}

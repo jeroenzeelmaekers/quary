@@ -28,8 +28,12 @@ with syntax highlighting, the result grid and a status line.
 - **Streaming results**: a single `SELECT`, `WITH`, `VALUES` or `TABLE` query is read through a
   server-side cursor in a read-only transaction. The first 500 rows come back right away so the
   grid fills quickly, and the rest follow in batches of 10,000.
-- **Stop**: stops a running query at its next batch and keeps the rows that have already loaded.
-  Running a new query replaces the one in flight.
+- **Stop**: sends the server a cancel request, which stops the statement it is running (a query or
+  a script), and keeps the rows that have already loaded. Running a new query replaces the one in
+  flight.
+- **Sessions**: each tab keeps its own connection open between runs, beside one for the sidebar.
+  When a connection drops, Quary opens a new one after 0.25 s, 1 s and 4 s, runs the query again if
+  it was a single query, and shows the connection as lost once every try has failed.
 - **Other statements**: `INSERT`, `UPDATE`, DDL, or several statements at once run as written.
   The status line shows how many rows changed, or the last result if there was one.
 - **Grid**: sort by clicking a column header (numbers sort as numbers), select cells,
@@ -109,6 +113,7 @@ the build profiles that every crate shares.
 | --- | --- |
 | `crates/quary-core/src/grid.rs` | The result set: columns, rows, sorting and column widths |
 | `crates/quary-core/src/sql.rs` | SQL text helpers: quoting identifiers, telling queries from other statements |
+| `crates/quary-core/src/session.rs` | What keeps sessions open: their health, reconnect waits, the stop handle of a run |
 | `crates/quary-pg/src/lib.rs` | Postgres access on worker threads: listing tables, streaming results |
 | `crates/quary-app/src/main.rs` | Startup, the command line and the headless scenes |
 | `crates/quary-app/src/state.rs` | The root of the state tree: the open workspaces, and how a handler finds one again |
@@ -117,7 +122,8 @@ the build profiles that every crate shares.
 | `crates/quary-app/src/sidebar/` | The list of tables grouped by schema |
 | `crates/quary-app/src/query_tab/` | The tab with the editor, grid and status line: running, cancelling and sorting |
 | `crates/quary-app/src/ui/` | What every view draws with: the icons and shared view helpers |
-| `crates/quary-app/src/source.rs` | Where a workspace's data comes from: opening a connection and running SQL through a driver |
+| `crates/quary-app/src/source.rs` | Where a workspace's data comes from: a driver and its target |
+| `crates/quary-app/src/session/` | A workspace's open sessions: a worker and a state machine each, cancel and reconnect |
 | `crates/quary-app/src/demo.rs` | The generated data behind `--demo` |
 
 ## License

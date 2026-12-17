@@ -1,11 +1,10 @@
 //! One Postgres connection. Every call blocks and is meant for a worker thread.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
-use postgres::error::ErrorPosition;
-use postgres::{Client, NoTls, SimpleQueryMessage, SimpleQueryRow};
+use postgres::error::{ErrorPosition, SqlState};
+use postgres::{CancelToken, Client, NoTls, SimpleQueryMessage, SimpleQueryRow};
 
 use quary_core::driver::{Cancel, ConnectionTarget, Event, Finish, RunOptions, ServerInfo, Session};
 use quary_core::error::DbError;
@@ -29,16 +28,17 @@ const LIST_OBJECTS: &str = "SELECT n.nspname, c.relname, c.relkind, c.reltuples:
 
 pub struct PgSession {
     client: Client,
-    cancel_requested: Arc<AtomicBool>,
+    runs: Arc<Runs>,
 }
 
 impl PgSession {
     pub(crate) fn connect(target: &ConnectionTarget) -> Result<PgSession, DbError> {
         let client = Client::connect(target.as_str(), NoTls).map_err(describe)?;
-        Ok(PgSession {
-            client,
-            cancel_requested: Arc::default(),
-        })
+        let runs = Arc::new(Runs {
+            token: client.cancel_token(),
+            state: Mutex::default(),
+        });
+        Ok(PgSession { client, runs })
     }
 
     fn query(&mut self, sql: &str) -> Result<Vec<SimpleQueryRow>, DbError> {
@@ -78,7 +78,7 @@ impl PgSession {
             .map_err(describe)?;
         let mut size = options.first_batch.max(1);
         loop {
-            if self.cancel_requested.load(Ordering::Relaxed) {
+            if self.runs.state().cancelled {
                 return Ok(Finish::Cancelled);
             }
             let batch: Vec<Row> = self
@@ -168,30 +168,95 @@ impl Session for PgSession {
             .collect())
     }
 
-    /// Setting the canceller stops a streaming query at the next fetch.
+    /// The canceller sends the server a cancel request, which stops the statement it is running,
+    /// and stops a streaming query before its next fetch.
     fn run(&mut self, sql: &str, options: &RunOptions, sink: &mut dyn FnMut(Event)) -> Result<(), DbError> {
         let sql = sql.trim().trim_end_matches(';').trim_end();
+        self.runs.start();
         let finish = if returns_rows(sql) {
             self.stream(sql, options, sink)
         } else {
             self.execute(sql, sink)
         };
-        self.cancel_requested.store(false, Ordering::Relaxed);
-        sink(Event::Finished(finish?));
+        let cancelled = self.runs.end();
+        let finish = match finish {
+            Err(err) if cancelled && err.sqlstate.as_deref() == Some(SqlState::QUERY_CANCELED.code()) => {
+                Finish::Cancelled
+            }
+            finish => finish?,
+        };
+        sink(Event::Finished(finish));
         Ok(())
     }
 
     fn canceller(&self) -> Box<dyn Cancel> {
-        Box::new(CooperativeCancel(self.cancel_requested.clone()))
+        Box::new(PgCancel(self.runs.clone()))
+    }
+
+    fn is_closed(&self) -> bool {
+        self.client.is_closed()
     }
 }
 
-/// Raises a flag the streaming loop reads between fetches; nothing is sent to the server.
-struct CooperativeCancel(Arc<AtomicBool>);
+/// The session's runs, counted, so a cancel reaches only the run it was asked for.
+struct Runs {
+    token: CancelToken,
+    state: Mutex<RunState>,
+}
 
-impl Cancel for CooperativeCancel {
+#[derive(Default)]
+struct RunState {
+    run: u64,
+    running: bool,
+    cancelled: bool,
+}
+
+impl Runs {
+    fn start(&self) {
+        let mut state = self.state();
+        state.run += 1;
+        state.running = true;
+        state.cancelled = false;
+    }
+
+    /// Ends the run and tells whether it was cancelled. Waits for a cancel request still being
+    /// sent for it, so that request cannot reach the run after it.
+    fn end(&self) -> bool {
+        let mut state = self.state();
+        state.running = false;
+        state.cancelled
+    }
+
+    fn send_cancel(&self, run: u64) {
+        let state = self.state();
+        if state.running && state.run == run {
+            let _ = self.token.cancel_query(NoTls);
+        }
+    }
+
+    fn state(&self) -> MutexGuard<'_, RunState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Marks the run in flight cancelled and sends the cancel request from a thread of its own, since
+/// it opens a connection to the server.
+struct PgCancel(Arc<Runs>);
+
+impl Cancel for PgCancel {
     fn cancel(&self) {
-        self.0.store(true, Ordering::Relaxed);
+        let run = {
+            let mut state = self.0.state();
+            if !state.running || state.cancelled {
+                return;
+            }
+            state.cancelled = true;
+            state.run
+        };
+        let runs = self.0.clone();
+        let _ = std::thread::Builder::new()
+            .name("quary.pg.cancel".into())
+            .spawn(move || runs.send_cancel(run));
     }
 }
 

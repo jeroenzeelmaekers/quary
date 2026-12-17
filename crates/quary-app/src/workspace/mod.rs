@@ -6,9 +6,11 @@ mod view;
 use quary_core::driver::ServerInfo;
 use quary_core::error::DbError;
 use quary_core::object::DbObject;
+use quary_core::session::Health;
 use rune::{AppHandle, TextEdit};
 
-use crate::query_tab::{Link, QueryTab};
+use crate::query_tab::QueryTab;
+use crate::session::{Report, Sessions};
 use crate::sidebar::Sidebar;
 use crate::source::Source;
 use crate::state::AppState;
@@ -33,7 +35,10 @@ pub struct Workspace {
     /// `None` in tests, where nothing runs off the UI thread.
     handle: Option<AppHandle<AppState>>,
     pub source: Source,
+    sessions: Sessions,
     pub conn: Conn,
+    /// The database the metadata session reported, once it has.
+    database: Option<String>,
     pub tables: Vec<DbObject>,
     pub sidebar: Sidebar,
     pub tabs: Vec<Tab>,
@@ -45,11 +50,14 @@ pub struct Workspace {
 impl Workspace {
     /// A workspace with one empty query tab, not yet connected.
     pub fn new(id: WorkspaceId, source: Source, handle: Option<AppHandle<AppState>>) -> Workspace {
+        let sessions = Sessions::new(source.clone(), handle.clone(), id);
         let mut workspace = Workspace {
             id,
             handle,
             source,
+            sessions,
             conn: Conn::Connecting,
+            database: None,
             tables: Vec::new(),
             sidebar: Sidebar::default(),
             tabs: Vec::new(),
@@ -93,37 +101,66 @@ impl Workspace {
         self.active_mut()?.as_query_mut()
     }
 
-    /// Connects and lists the tables. Runs after the first frame.
+    /// Opens new sessions for the source, closing any before them, and lists the tables. Runs
+    /// after the first frame.
     pub fn connect(&mut self) {
         self.conn = Conn::Connecting;
-        let source = self.source.clone();
-        if source.immediate {
-            self.connected(source.open());
-            return;
-        }
-        let Some(handle) = self.handle.clone() else { return };
-        let id = self.id;
-        let started = rune::task::spawn("quary.connect", move || {
-            let result = source.open();
-            handle.update(move |s, _| {
-                if let Some(workspace) = s.workspace_mut(id) {
-                    workspace.connected(result);
-                }
-            });
-        });
-        if let (Err(err), Some(query)) = (started, self.active_query_mut()) {
+        self.database = None;
+        self.sessions = Sessions::new(self.source.clone(), self.handle.clone(), self.id);
+        if let Err(err) = self.sessions.open()
+            && let Some(query) = self.active_query_mut()
+        {
             query.worker_failed(err);
+        }
+        self.drain();
+    }
+
+    /// Takes what a session sent back.
+    pub fn receive(&mut self, report: Report) {
+        match report {
+            Report::Health(health) => self.health(health),
+            Report::Opened(result) => self.connected(result),
+            Report::Run { tab, job, update } => {
+                if let Some(query) = self.tab_mut(tab).and_then(Tab::as_query_mut) {
+                    query.apply(job, update);
+                }
+            }
+        }
+    }
+
+    fn drain(&mut self) {
+        loop {
+            let reports = self.sessions.drain();
+            if reports.is_empty() {
+                return;
+            }
+            for report in reports {
+                self.receive(report);
+            }
         }
     }
 
     fn connected(&mut self, result: Result<(ServerInfo, Vec<DbObject>), DbError>) {
         match result {
             Ok((info, tables)) => {
+                self.database = Some(info.database.clone());
                 self.conn = Conn::Ready(info.database);
                 self.tables = tables;
             }
             Err(err) => self.conn = Conn::Failed(err.message),
         }
+    }
+
+    /// Shows how the sessions are doing: a reconnect as connecting, and every session's latest
+    /// word on it, since they all reach the same server.
+    fn health(&mut self, health: Health) {
+        self.conn = match (health, &self.database) {
+            (Health::Connecting, _) if matches!(self.conn, Conn::Failed(_)) => Conn::Connecting,
+            (Health::Reconnecting, _) => Conn::Connecting,
+            (Health::Connected, Some(database)) => Conn::Ready(database.clone()),
+            (Health::Lost(err), _) => Conn::Failed(err.message),
+            _ => return,
+        };
     }
 
     /// Shows the table at `index` of the object list in the active tab.
@@ -140,18 +177,33 @@ impl Workspace {
         self.run(id);
     }
 
-    /// Runs the SQL of the tab `id`, replacing whatever its grid shows.
+    /// Runs the SQL of the tab `id` on its own session, replacing whatever its grid shows.
     pub fn run(&mut self, id: TabId) {
-        let link = Link {
-            source: self.source.clone(),
-            handle: self.handle.clone(),
-            at: TabAt {
-                workspace: self.id,
-                tab: id,
-            },
+        let Some(job) = self.tab_mut(id).and_then(Tab::as_query_mut).and_then(|q| q.start(id)) else {
+            return;
         };
-        if let Some(query) = self.tab_mut(id).and_then(Tab::as_query_mut) {
-            query.run(link);
+        if let Err(err) = self.sessions.run(job)
+            && let Some(query) = self.tab_mut(id).and_then(Tab::as_query_mut)
+        {
+            query.worker_failed(err);
+        }
+        self.drain();
+    }
+
+    /// Closes the tab `id`, stopping its run in flight and letting its session go without
+    /// waiting for either.
+    #[cfg_attr(not(test), expect(dead_code, reason = "no command closes a tab yet"))]
+    pub fn close_tab(&mut self, id: TabId) {
+        let Some(index) = self.tabs.iter().position(|t| t.id == id) else {
+            return;
+        };
+        self.tabs.remove(index);
+        self.sessions.close_tab(id);
+        if self.active_tab == Some(id) {
+            self.active_tab = self
+                .tabs
+                .get(index.min(self.tabs.len().saturating_sub(1)))
+                .map(|t| t.id);
         }
     }
 
@@ -216,6 +268,35 @@ mod tests {
     }
 
     #[test]
+    fn closing_a_tab_lets_its_session_go_and_shows_its_neighbour() {
+        let mut w = demo();
+        let first = w.active_tab.expect("a workspace opens with a tab");
+        open(&mut w, "products");
+        let second = w.open_query_tab();
+        w.run(second);
+        assert_eq!(w.sessions.tab_count(), 1);
+        w.close_tab(first);
+        assert_eq!(w.sessions.tab_count(), 0);
+        assert_eq!(w.active_tab, Some(second));
+        w.close_tab(second);
+        assert_eq!(w.active_tab, None);
+        assert!(w.tabs.is_empty());
+    }
+
+    #[test]
+    fn the_sessions_health_shows_as_the_connection() {
+        let mut w = demo();
+        w.receive(Report::Health(Health::Reconnecting));
+        assert_eq!(w.conn, Conn::Connecting);
+        w.receive(Report::Health(Health::Connected));
+        assert_eq!(w.conn, Conn::Ready("demo".into()));
+        w.receive(Report::Health(Health::Lost(DbError::new("connection refused"))));
+        assert_eq!(w.conn, Conn::Failed("connection refused".into()));
+        w.receive(Report::Health(Health::Connecting));
+        assert_eq!(w.conn, Conn::Connecting);
+    }
+
+    #[test]
     fn opening_a_demo_table_fills_the_grid_and_the_editor() {
         let mut w = demo();
         assert_eq!(w.conn, Conn::Ready("demo".into()));
@@ -268,11 +349,7 @@ mod tests {
             eprintln!("QUARY_TEST_POSTGRES_URL is not set: skipped");
             return;
         };
-        let source = Source {
-            immediate: true,
-            ..Source::postgres(url)
-        };
-        let mut w = Workspace::new(WorkspaceId(0), source, None);
+        let mut w = Workspace::new(WorkspaceId(0), Source::postgres(url), None);
         w.connect();
         assert!(matches!(w.conn, Conn::Ready(_)), "{:?}", w.conn);
         let mut run = |sql: &str| {

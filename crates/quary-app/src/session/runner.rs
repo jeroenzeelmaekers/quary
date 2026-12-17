@@ -1,0 +1,148 @@
+//! Carries out one session's jobs: steps its machine and does what each step asks, on whatever
+//! thread owns the runner.
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+
+use quary_core::driver::{RunOptions, Session};
+use quary_core::error::DbError;
+use quary_core::session::{Stop, repeatable};
+use rune::machine::Seq;
+
+use crate::source::Source;
+use crate::workspace::TabId;
+
+use super::machine::{Effect, Event, State, step};
+use super::{Deliver, Report, RunUpdate};
+
+pub enum Job {
+    /// Read what the sidebar and the status bar show.
+    Open,
+    Run(RunJob),
+}
+
+pub struct RunJob {
+    pub tab: TabId,
+    /// The tab's count of runs, so it can drop what a replaced run still sends.
+    pub job: u64,
+    pub sql: String,
+    pub stop: Arc<Stop>,
+}
+
+pub struct Runner {
+    source: Source,
+    deliver: Deliver,
+    seq: Seq,
+    state: State,
+    session: Option<Box<dyn Session>>,
+}
+
+impl Runner {
+    pub fn new(source: Source, deliver: Deliver) -> Runner {
+        Runner {
+            source,
+            deliver,
+            seq: Seq::default(),
+            state: State::Idle,
+            session: None,
+        }
+    }
+
+    /// Takes `job` from start to end: connecting, reconnecting and reporting on the way.
+    pub fn handle(&mut self, job: &Job) {
+        let mut events = VecDeque::from([Event::Job]);
+        while let Some(event) = events.pop_front() {
+            for effect in step(&mut self.seq, &mut self.state, event) {
+                events.extend(self.carry_out(effect, job));
+            }
+        }
+    }
+
+    fn carry_out(&mut self, effect: Effect, job: &Job) -> Option<Event> {
+        match effect {
+            Effect::Report(health) => {
+                (self.deliver)(Report::Health(health));
+                None
+            }
+            Effect::Connect { attempt } => {
+                self.session = None;
+                Some(match self.source.driver.connect(&self.source.target) {
+                    Ok(session) => {
+                        self.session = Some(session);
+                        Event::Opened { attempt }
+                    }
+                    Err(err) => Event::OpenFailed { attempt, err },
+                })
+            }
+            Effect::Wait { attempt, delay } => {
+                std::thread::sleep(delay);
+                Some(Event::Due { attempt })
+            }
+            Effect::Run => Some(self.run(job)),
+            Effect::Fail(err) => {
+                self.fail(job, err);
+                None
+            }
+        }
+    }
+
+    fn run(&mut self, job: &Job) -> Event {
+        let Some(session) = self.session.as_deref_mut() else {
+            return Event::Dropped {
+                err: DbError::new("not connected"),
+                repeatable: true,
+            };
+        };
+        let deliver = &self.deliver;
+        match job {
+            Job::Open => {
+                let opened = session.server_info().and_then(|info| Ok((info, session.objects()?)));
+                match opened {
+                    Err(err) if session.is_closed() => Event::Dropped { err, repeatable: true },
+                    opened => {
+                        deliver(Report::Opened(opened));
+                        Event::Returned
+                    }
+                }
+            }
+            Job::Run(run) if run.stop.is_requested() => Event::Returned,
+            Job::Run(run) => {
+                let send = |update| {
+                    deliver(Report::Run {
+                        tab: run.tab,
+                        job: run.job,
+                        update,
+                    })
+                };
+                let mut sent = false;
+                run.stop.arm(session.canceller());
+                let result = session.run(&run.sql, &RunOptions::default(), &mut |event| {
+                    sent = true;
+                    send(RunUpdate::Event(event));
+                });
+                run.stop.disarm();
+                match result {
+                    Err(err) if session.is_closed() => Event::Dropped {
+                        err,
+                        repeatable: !sent && repeatable(&run.sql),
+                    },
+                    result => {
+                        send(RunUpdate::Ended(result));
+                        Event::Returned
+                    }
+                }
+            }
+        }
+    }
+
+    fn fail(&self, job: &Job, err: DbError) {
+        (self.deliver)(match job {
+            Job::Open => Report::Opened(Err(err)),
+            Job::Run(run) => Report::Run {
+                tab: run.tab,
+                job: run.job,
+                update: RunUpdate::Ended(Err(err)),
+            },
+        });
+    }
+}

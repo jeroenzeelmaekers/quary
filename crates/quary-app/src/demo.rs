@@ -38,6 +38,11 @@ impl Driver for DemoDriver {
     fn connect(&self, _target: &ConnectionTarget) -> Result<Box<dyn Session>, DbError> {
         Ok(Box::new(DemoSession))
     }
+
+    /// Generated in memory, so headless scenes and tests run it in place and stay deterministic.
+    fn is_immediate(&self) -> bool {
+        true
+    }
 }
 
 struct DemoSession;
@@ -216,6 +221,7 @@ mod tests {
     fn the_demo_driver_describes_itself_through_the_trait() {
         let driver: Box<dyn Driver> = Box::new(DemoDriver);
         assert_eq!(driver.kind(), DriverKind::Demo);
+        assert!(driver.is_immediate());
         let mut session = driver
             .connect(&ConnectionTarget::default())
             .expect("the demo always connects");

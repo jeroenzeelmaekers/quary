@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use quary_core::connection::{ConnectionConfig, DriverKind, format_connection_url, parse_connection_url};
+use quary_core::connection::{ConnectionConfig, DriverKind, Password, format_connection_url, parse_connection_url};
 use quary_core::driver::{ConnectionTarget, Driver};
 
 use crate::demo::DemoDriver;
@@ -39,12 +39,18 @@ impl Source {
         }
     }
 
-    /// A saved connection, without its secrets; `None` for a database Quary has no driver for.
-    pub fn saved(config: &ConnectionConfig) -> Option<Source> {
+    /// A saved connection with the password read from the Keychain, if it has one; `None` for a
+    /// database Quary has no driver for.
+    pub fn saved(config: &ConnectionConfig, password: Option<&Password>) -> Option<Source> {
         (config.driver == DriverKind::Postgres).then(|| Source {
             name: config.name.clone(),
-            ..Source::postgres(format_connection_url(config, None))
+            ..Source::postgres(format_connection_url(config, password))
         })
+    }
+
+    /// Whether Quary has a driver for a saved connection's database.
+    pub fn supports(config: &ConnectionConfig) -> bool {
+        config.driver == DriverKind::Postgres
     }
 }
 
@@ -60,13 +66,20 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_connection_keeps_its_name_and_leaves_its_password_out() {
+    fn a_saved_connection_keeps_its_name_and_takes_the_password_it_is_given() {
         let mut config = ConnectionConfig::new("Local shop", DriverKind::Postgres);
         config.host = "localhost".into();
+        config.user = Some("app".into());
         config.database = Some("shop".into());
-        let source = Source::saved(&config).expect("postgres has a driver");
+        let source = Source::saved(&config, None).expect("postgres has a driver");
         assert_eq!(source.name, "Local shop");
         assert_eq!(source.target.as_str(), format_connection_url(&config, None));
-        assert!(Source::saved(&ConnectionConfig::new("Mail", DriverKind::Sqlite)).is_none());
+        let password = Password::new("generated-test-password");
+        let with = Source::saved(&config, Some(&password)).expect("postgres has a driver");
+        assert_eq!(with.target.as_str(), format_connection_url(&config, Some(&password)));
+        assert!(with.target.as_str().contains("generated-test-password"));
+        let sqlite = ConnectionConfig::new("Mail", DriverKind::Sqlite);
+        assert!(Source::saved(&sqlite, None).is_none());
+        assert!(!Source::supports(&sqlite) && Source::supports(&config));
     }
 }

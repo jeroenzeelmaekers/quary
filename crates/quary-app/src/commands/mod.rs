@@ -7,7 +7,7 @@ mod menu;
 use rune::{KeyEvent, Tx};
 
 use crate::state::AppState;
-use crate::{query_tab, sidebar, windows, workspace};
+use crate::{query_tab, sidebar, welcome, windows, workspace};
 
 pub use keymap::Keymap;
 pub use menu::MenuSync;
@@ -31,6 +31,7 @@ pub struct Command {
 const REGISTRY: &[&[Command]] = &[
     windows::COMMANDS,
     workspace::COMMANDS,
+    welcome::COMMANDS,
     sidebar::COMMANDS,
     query_tab::COMMANDS,
 ];

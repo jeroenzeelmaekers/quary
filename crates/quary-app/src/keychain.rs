@@ -1,12 +1,5 @@
 //! The macOS Keychain as the store for saved secrets: generic password items under one service,
 //! with the account `<connection id>/<kind>`.
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the connection form starts saving secrets here in a later change"
-    )
-)]
 
 use quary_core::connection::{ConnectionId, Password};
 use quary_core::secrets::{SecretKind, SecretOp, Secrets, SecretsError, account};

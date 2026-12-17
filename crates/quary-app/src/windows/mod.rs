@@ -116,6 +116,15 @@ impl Windows {
             .map(|(k, _)| k.as_str())
     }
 
+    /// Whether the welcome window is the one commands act on: it has focus, or, before any
+    /// window took focus, it is the only window open.
+    pub fn welcome_active(&self) -> bool {
+        match &self.focused {
+            Some(key) => self.role(key) == Some(Role::Welcome),
+            None => self.welcome().is_some() && !self.has_workspace(),
+        }
+    }
+
     pub fn has_workspace(&self) -> bool {
         self.open.iter().any(|(_, role)| matches!(role, Role::Workspace(_)))
     }

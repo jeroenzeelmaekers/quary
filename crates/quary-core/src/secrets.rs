@@ -104,6 +104,20 @@ pub trait Secrets: Send + Sync {
     fn delete(&self, connection: &ConnectionId, kind: SecretKind) -> Result<(), SecretsError>;
 }
 
+impl<S: Secrets + ?Sized> Secrets for std::sync::Arc<S> {
+    fn get(&self, connection: &ConnectionId, kind: SecretKind) -> Result<Option<Password>, SecretsError> {
+        (**self).get(connection, kind)
+    }
+
+    fn set(&self, connection: &ConnectionId, kind: SecretKind, secret: &Password) -> Result<(), SecretsError> {
+        (**self).set(connection, kind, secret)
+    }
+
+    fn delete(&self, connection: &ConnectionId, kind: SecretKind) -> Result<(), SecretsError> {
+        (**self).delete(connection, kind)
+    }
+}
+
 /// Removes every secret of a deleted connection. Tries each kind and returns the first failure.
 pub fn delete_connection_secrets(
     secrets: &(impl Secrets + ?Sized),

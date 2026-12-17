@@ -15,13 +15,11 @@ mod workspace;
 
 use std::time::Duration;
 
-use quary_core::connection::{ConnectionConfig, DriverKind};
 use quary_core::grid::Status;
 use rune::{App, AppSpec, TextEdit};
 
 use source::Source;
 use state::AppState;
-use welcome::Saved;
 use windows::{Host, MAIN, Role};
 use workspace::{Conn, Workspace};
 
@@ -145,28 +143,6 @@ fn failed(s: &mut AppState) {
     }
 }
 
-fn welcome(s: &mut AppState) {
-    if let Some(Role::Workspace(id)) = s.windows.role(MAIN) {
-        s.close_workspace(id);
-    }
-    s.windows.opened(MAIN, Role::Welcome);
-    let saved = [
-        ("Local shop", "localhost", Some("shop")),
-        ("Staging", "staging.example.com", Some("orders")),
-        ("Analytics", "10.0.0.12", None),
-    ];
-    let list = saved
-        .into_iter()
-        .map(|(name, host, database)| {
-            let mut config = ConnectionConfig::new(name, DriverKind::Postgres);
-            config.host = host.to_owned();
-            config.database = database.map(str::to_owned);
-            config
-        })
-        .collect();
-    s.welcome.saved = Saved::Loaded(list);
-}
-
 fn main() {
     rune::prewarm_gpu();
     let faces = ui::fonts::for_args(&std::env::args().collect::<Vec<_>>());
@@ -184,7 +160,9 @@ fn main() {
             ("unreachable", unreachable),
             ("failed", failed),
             ("gallery", |s| s.gallery = true),
-            ("welcome", welcome),
+            ("welcome", welcome::scenes::welcome),
+            ("welcome-empty", welcome::scenes::empty),
+            ("welcome-search", welcome::scenes::searching),
         ],
         ..AppSpec::new(
             "Quary",

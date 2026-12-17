@@ -6,7 +6,9 @@
 
 mod support;
 
+use std::ffi::OsStr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use support::image::{Image, compare};
 use support::tree::Tree;
@@ -60,49 +62,77 @@ fn updating() -> bool {
     std::env::var_os("UPDATE_SNAPSHOTS").is_some_and(|v| v != "0" && !v.is_empty())
 }
 
-struct Render {
-    png: PathBuf,
-    tree: PathBuf,
+static CAPTURES: AtomicUsize = AtomicUsize::new(0);
+
+/// A path under `target/snapshots/<dir>/` that no other capture, in this run or another, writes.
+fn private_path(dir: &str, name: &str) -> PathBuf {
+    let dir = output().join(dir);
+    std::fs::create_dir_all(&dir).expect("the snapshot directory is writable");
+    let capture = CAPTURES.fetch_add(1, Ordering::Relaxed);
+    dir.join(format!("{name}-{}-{capture}.json", std::process::id()))
 }
 
-fn render(scene: &str, theme: &str) -> Render {
+/// Runs the quary binary with `args` and `--tree` to a private file, and returns the tree's JSON.
+fn capture_tree(dir: &str, name: &str, args: &[&OsStr]) -> String {
+    let path = private_path(dir, name);
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_quary"))
+        .args(args)
+        .arg("--tree")
+        .arg(&path)
+        .status()
+        .expect("the quary binary runs");
+    assert!(status.success(), "capturing {name} failed: {status}");
+    let json = std::fs::read_to_string(&path).expect("the tree was written");
+    std::fs::remove_file(&path).expect("the private tree can be removed");
+    json
+}
+
+/// The element tree of `scene` in `theme`, as JSON, rendered by this caller alone.
+fn tree_json(scene: &str, theme: &str) -> String {
+    capture_tree(
+        "trees",
+        &format!("{scene}-{theme}"),
+        &["--scene", scene, "--theme", theme, "--settle"].map(OsStr::new),
+    )
+}
+
+fn scene_tree(scene: &str, theme: &str) -> Tree {
+    Tree::parse(&tree_json(scene, theme))
+}
+
+/// Renders `scene` in `theme` to `target/snapshots/actual/`, which only the comparison writes.
+fn render(scene: &str, theme: &str) -> PathBuf {
     let dir = output().join("actual");
     std::fs::create_dir_all(&dir).expect("the snapshot directory is writable");
     let name = format!("{scene}-{theme}");
-    let render = Render {
-        png: dir.join(format!("{name}.png")),
-        tree: dir.join(format!("{name}.json")),
-    };
+    let png = dir.join(format!("{name}.png"));
     let status = std::process::Command::new(env!("CARGO_BIN_EXE_quary"))
         .args(["--scene", scene, "--theme", theme, "--settle"])
         .arg("--snap")
-        .arg(&render.png)
+        .arg(&png)
         .arg("--tree")
-        .arg(&render.tree)
+        .arg(dir.join(format!("{name}.json")))
         .status()
         .expect("the quary binary runs");
     assert!(status.success(), "rendering {name} failed: {status}");
-    render
+    png
 }
 
 /// Replays `tests/scripts/<script>.json` on `scene` and reads the tree once it has settled.
 fn play(scene: &str, script: &str) -> Tree {
-    let dir = output().join("scripted");
-    std::fs::create_dir_all(&dir).expect("the snapshot directory is writable");
-    let tree = dir.join(format!("{script}.json"));
     let steps = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/scripts")
         .join(format!("{script}.json"));
-    let status = std::process::Command::new(env!("CARGO_BIN_EXE_quary"))
-        .args(["--scene", scene, "--settle", "--at", "3"])
-        .arg("--script")
-        .arg(&steps)
-        .arg("--tree")
-        .arg(&tree)
-        .status()
-        .expect("the quary binary runs");
-    assert!(status.success(), "playing {script} on {scene} failed: {status}");
-    Tree::read(&tree)
+    let args = [
+        OsStr::new("--scene"),
+        OsStr::new(scene),
+        OsStr::new("--settle"),
+        OsStr::new("--at"),
+        OsStr::new("3"),
+        OsStr::new("--script"),
+        steps.as_os_str(),
+    ];
+    Tree::parse(&capture_tree("scripted", script, &args))
 }
 
 /// The workspace's tabs, in order, and the one selected.
@@ -136,7 +166,7 @@ fn strip_tabs(tree: &Tree, strip: &str) -> (Vec<String>, Option<String>) {
 
 fn check(scene: &str, theme: &str) -> Result<(), String> {
     let name = format!("{scene}-{theme}");
-    let actual = Image::read(&render(scene, theme).png)?;
+    let actual = Image::read(&render(scene, theme))?;
     let reference = references().join(format!("{name}.png"));
     if updating() {
         std::fs::create_dir_all(references()).map_err(|e| e.to_string())?;
@@ -173,7 +203,7 @@ fn every_scene_matches_its_snapshot_in_light_and_dark() {
 
 #[test]
 fn the_demo_scene_shows_the_order_lines_table_with_a_frozen_run_time() {
-    let tree = Tree::read(&render("demo", "light").tree);
+    let tree = scene_tree("demo", "light");
     let status = tree.by_key("status").expect("the status line is drawn");
     assert!(tree.text_within(status).contains("12 ms"));
     assert!(tree.by_key("table/public.order_lines").is_some());
@@ -182,7 +212,7 @@ fn the_demo_scene_shows_the_order_lines_table_with_a_frozen_run_time() {
 
 #[test]
 fn the_sidebar_scenes_show_the_tree_loading_filtered_and_empty() {
-    let tree = Tree::read(&render("sidebar", "light").tree);
+    let tree = scene_tree("sidebar", "light");
     for key in [
         "schema/audit",
         "procedure/audit.record_event(text)",
@@ -190,14 +220,14 @@ fn the_sidebar_scenes_show_the_tree_loading_filtered_and_empty() {
     ] {
         assert!(tree.by_key(key).is_some(), "{key} is not drawn");
     }
-    let tree = Tree::read(&render("sidebar-loading", "light").tree);
+    let tree = scene_tree("sidebar-loading", "light");
     assert!(tree.by_key("loading/audit").is_some());
-    let tree = Tree::read(&render("sidebar-filtered", "light").tree);
+    let tree = scene_tree("sidebar-filtered", "light");
     assert!(tree.by_key("table/public.orders").is_some());
     assert!(tree.by_key("table/public.customers").is_none());
-    let tree = Tree::read(&render("sidebar-no-match", "light").tree);
+    let tree = scene_tree("sidebar-no-match", "light");
     assert!(tree.by_text("No Matches").is_some());
-    let tree = Tree::read(&render("sidebar-large", "light").tree);
+    let tree = scene_tree("sidebar-large", "light");
     assert!(tree.by_key("table/public.table_00000").is_some());
     assert!(
         tree.by_key("table/public.table_04999").is_none(),
@@ -240,7 +270,7 @@ fn command_r_over_a_row_s_menu_closes_it_and_never_runs_the_query() {
 
 #[test]
 fn the_failed_scene_says_why_the_query_failed() {
-    let tree = Tree::read(&render("failed", "dark").tree);
+    let tree = scene_tree("failed", "dark");
     let messages = tree.by_key("messages").expect("the messages are shown");
     assert!(
         tree.text_within(messages)
@@ -251,7 +281,7 @@ fn the_failed_scene_says_why_the_query_failed() {
 
 #[test]
 fn the_results_scene_shows_a_tab_for_each_result_set_and_the_messages() {
-    let tree = Tree::read(&render("results", "light").tree);
+    let tree = scene_tree("results", "light");
     let (names, selected) = strip_tabs(&tree, "result-tabs");
     assert_eq!(names, ["Result 1", "Result 2", "Messages"]);
     assert_eq!(selected.as_deref(), Some("Result 2"));
@@ -261,7 +291,7 @@ fn the_results_scene_shows_a_tab_for_each_result_set_and_the_messages() {
 
 #[test]
 fn the_messages_scene_lists_every_statement_with_its_notice_and_failure() {
-    let tree = Tree::read(&render("messages", "dark").tree);
+    let tree = scene_tree("messages", "dark");
     let (_, selected) = strip_tabs(&tree, "result-tabs");
     assert_eq!(selected.as_deref(), Some("Messages"));
     let listed = tree.text_within(tree.by_key("messages").expect("the messages are shown"));
@@ -280,7 +310,7 @@ fn the_messages_scene_lists_every_statement_with_its_notice_and_failure() {
 
 #[test]
 fn the_transaction_scene_says_the_commit_rolled_back_and_a_transaction_is_open() {
-    let tree = Tree::read(&render("transaction", "light").tree);
+    let tree = scene_tree("transaction", "light");
     let listed = tree.text_within(tree.by_key("messages").expect("the messages are shown"));
     assert!(listed.contains("ROLLBACK · 1 ms: the transaction had failed"));
     let badge = tree.by_key("transaction").expect("the open transaction is shown");
@@ -290,7 +320,7 @@ fn the_transaction_scene_says_the_commit_rolled_back_and_a_transaction_is_open()
 
 #[test]
 fn the_error_position_scene_offers_to_jump_to_the_failure() {
-    let tree = Tree::read(&render("error-position", "light").tree);
+    let tree = scene_tree("error-position", "light");
     let listed = tree.text_within(tree.by_key("messages").expect("the messages are shown"));
     assert!(listed.contains("column \"totaal\" does not exist"));
     assert!(listed.contains("Hint: Perhaps you meant"));
@@ -305,7 +335,7 @@ fn status_line(tree: &Tree) -> String {
 
 #[test]
 fn the_query_scene_shows_the_rows_of_the_statement_under_the_caret() {
-    let tree = Tree::read(&render("query", "light").tree);
+    let tree = scene_tree("query", "light");
     assert!(status_line(&tree).starts_with("480 rows · 14 columns · 12 ms"));
     assert!(tree.by_text("NULL").is_some());
     assert!(tree.by_key("capped").is_none());
@@ -313,7 +343,7 @@ fn the_query_scene_shows_the_rows_of_the_statement_under_the_caret() {
 
 #[test]
 fn the_running_scene_offers_stop_in_place_of_run() {
-    let tree = Tree::read(&render("running", "dark").tree);
+    let tree = scene_tree("running", "dark");
     assert!(status_line(&tree).starts_with("Running…"));
     assert!(tree.by_key("stop").is_some());
     assert!(tree.by_key("run").is_none());
@@ -321,7 +351,7 @@ fn the_running_scene_offers_stop_in_place_of_run() {
 
 #[test]
 fn the_capped_scene_says_only_the_first_rows_are_shown() {
-    let tree = Tree::read(&render("capped", "light").tree);
+    let tree = scene_tree("capped", "light");
     let notice = tree.by_key("capped").expect("the row cap notice is drawn");
     assert!(tree.text_within(notice).contains("first 1,000 rows"));
     assert!(status_line(&tree).starts_with("First 1,000 rows"));
@@ -338,7 +368,7 @@ fn typing_a_script_and_pressing_run_runs_the_statement_under_the_caret() {
 
 #[test]
 fn the_gallery_has_a_section_for_every_token_and_component() {
-    let tree = Tree::read(&render("gallery", "light").tree);
+    let tree = scene_tree("gallery", "light");
     for section in [
         "colours",
         "change",
@@ -363,7 +393,7 @@ fn the_gallery_has_a_section_for_every_token_and_component() {
 
 #[test]
 fn the_welcome_scene_groups_the_saved_connections_and_tags_their_environment() {
-    let tree = Tree::read(&render("welcome", "light").tree);
+    let tree = scene_tree("welcome", "light");
     let connections = tree.by_key("welcome/connections").expect("the connections are listed");
     let listed = tree.text_within(connections);
     for text in [
@@ -385,7 +415,7 @@ fn the_welcome_scene_groups_the_saved_connections_and_tags_their_environment() {
 
 #[test]
 fn the_tabs_scene_marks_the_edited_and_the_running_tab() {
-    let tree = Tree::read(&render("tabs", "light").tree);
+    let tree = scene_tree("tabs", "light");
     let (names, selected) = tabs(&tree);
     assert_eq!(names, ["order_lines", "Query", "Query 2", "Query 3"]);
     assert_eq!(selected.as_deref(), Some("order_lines"));
@@ -424,7 +454,7 @@ fn closing_an_edited_tab_closes_it_once_confirmed() {
 
 #[test]
 fn the_close_tab_scene_asks_why() {
-    let tree = Tree::read(&render("close-tab", "light").tree);
+    let tree = scene_tree("close-tab", "light");
     let dialog = tree.by_role("dialog").expect("the question is asked");
     assert_eq!(dialog["name"], "Close “Query”?");
     assert_eq!(dialog["description"], "Its SQL has changes that will be lost.");
@@ -433,7 +463,7 @@ fn the_close_tab_scene_asks_why() {
 
 #[test]
 fn the_empty_welcome_scene_offers_a_new_connection_and_the_demo() {
-    let tree = Tree::read(&render("welcome-empty", "light").tree);
+    let tree = scene_tree("welcome-empty", "light");
     assert!(tree.by_text("No saved connections yet").is_some());
     assert!(tree.by_key("welcome/new").is_some());
     assert!(tree.by_key("welcome/demo").is_some());
@@ -441,7 +471,7 @@ fn the_empty_welcome_scene_offers_a_new_connection_and_the_demo() {
 
 #[test]
 fn the_searching_welcome_scene_lists_only_the_matches() {
-    let tree = Tree::read(&render("welcome-search", "dark").tree);
+    let tree = scene_tree("welcome-search", "dark");
     let listed = tree.text_within(tree.by_key("welcome/connections").expect("the matches are listed"));
     assert!(listed.contains("Shop staging") && listed.contains("Local shop"));
     assert!(!listed.contains("Events warehouse") && !listed.contains("Analytics"));
@@ -449,7 +479,7 @@ fn the_searching_welcome_scene_lists_only_the_matches() {
 
 #[test]
 fn the_new_connection_form_opens_on_its_connection_page() {
-    let tree = Tree::read(&render("connection-new", "light").tree);
+    let tree = scene_tree("connection-new", "light");
     let sheet = tree.by_role("dialog").expect("the form is a sheet");
     assert_eq!(sheet["name"], "New Connection");
     for key in [
@@ -467,7 +497,7 @@ fn the_new_connection_form_opens_on_its_connection_page() {
 
 #[test]
 fn the_edit_form_is_filled_from_the_saved_connection() {
-    let tree = Tree::read(&render("connection-edit", "dark").tree);
+    let tree = scene_tree("connection-edit", "dark");
     assert_eq!(
         tree.by_role("dialog").expect("the form is open")["name"],
         "Edit “Shop production”"
@@ -482,7 +512,7 @@ fn the_edit_form_is_filled_from_the_saved_connection() {
 
 #[test]
 fn the_invalid_form_says_what_is_wrong_beside_each_field() {
-    let tree = Tree::read(&render("connection-invalid", "light").tree);
+    let tree = scene_tree("connection-invalid", "light");
     for message in [
         "Give the connection a name.",
         "A host has no spaces.",
@@ -499,18 +529,17 @@ fn a_test_result_shows_in_the_footer_and_never_the_password() {
         ("connection-passed", "Connected to PostgreSQL 17.2"),
         ("connection-failed", "password authentication failed for user \"app\""),
     ] {
-        let render = render(scene, "light");
-        let tree = Tree::read(&render.tree);
+        let dump = tree_json(scene, "light");
+        let tree = Tree::parse(&dump);
         let status = tree.by_key("connection-form/status").expect("the status is drawn");
         assert!(tree.text_within(status).contains(shown), "{scene}");
-        let dump = std::fs::read_to_string(&render.tree).expect("the tree is written");
         assert!(!dump.contains("generated-scene-password"), "{scene} shows the password");
     }
 }
 
 #[test]
 fn the_ssh_page_shows_the_tunnel_once_switched_on() {
-    let tree = Tree::read(&render("connection-ssh", "dark").tree);
+    let tree = scene_tree("connection-ssh", "dark");
     for key in [
         "connection-form/ssh",
         "connection-form/ssh-host",

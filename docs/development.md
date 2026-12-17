@@ -78,6 +78,11 @@ its reference:
 - A failure writes the render to `target/snapshots/actual/` and a diff image to
   `target/snapshots/diff/`: the reference faded, with every changed pixel in red.
 
+Only that comparison writes `target/snapshots/actual/`. The tests that read a scene's element tree
+or replay an input script write the tree alone, without a PNG, to a file of their own under
+`target/snapshots/trees/` or `target/snapshots/scripted/`, read it and delete it: tests run in
+parallel, and no test reads a file another test writes.
+
 To accept a change, regenerate the references, look at every PNG that changed, and commit them with
 the change:
 

@@ -12,4 +12,5 @@ pub mod secrets;
 pub mod session;
 pub mod split;
 pub mod sql;
+pub mod ssh;
 pub mod type_class;

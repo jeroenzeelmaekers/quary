@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 profile="${QUARY_CHECK_PROFILE:-dev}"
-all_steps=(fmt size clippy test audit)
+all_steps=(fmt size paths clippy test audit)
 steps=("$@")
 [ ${#steps[@]} -gt 0 ] || steps=("${all_steps[@]}")
 
@@ -11,6 +11,7 @@ for s in "${steps[@]}"; do
   case "$s" in
     fmt) step fmt; cargo fmt --all -- --check ;;
     size) step file size; scripts/file-size.sh ;;
+    paths) step changed paths; scripts/changed-code-test ;;
     clippy) step clippy; cargo clippy --workspace --locked --profile "$profile" --all-targets -- -D warnings ;;
     test) step test; cargo test --workspace --locked --profile "$profile" ;;
     audit)

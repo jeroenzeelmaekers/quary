@@ -41,6 +41,8 @@ measure() {
 
 annotate() { [ "${GITHUB_ACTIONS:-}" = true ] && echo "::$1 file=$2::$3" || true; }
 
+rows=$(measure | sort -rn)
+
 files=0 warnings=0 errors=0
 while read -r lines path; do
   [ -n "$path" ] || continue
@@ -54,7 +56,7 @@ while read -r lines path; do
     printf '%6d  warn  %s (soft limit %d)\n' "$lines" "$path" "$SOFT"
     annotate warning "$path" "$lines non-test lines (soft limit $SOFT)"
   fi
-done < <(measure | sort -rn)
+done <<< "$rows"
 
 echo "$files Rust files; over $SOFT: $warnings, over $HARD: $errors"
 [ "$errors" -eq 0 ]

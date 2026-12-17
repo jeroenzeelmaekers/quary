@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -uo pipefail
+base="${1:-}"
+
+every_path_is_docs() {
+  local seen=0 path
+  while IFS= read -r -d '' path || [ -n "$path" ]; do
+    seen=1
+    case "$path" in
+      crates/*) return 1 ;;
+      docs/* | LICENSE | .github/ISSUE_TEMPLATE/* | *.md) ;;
+      *) return 1 ;;
+    esac
+  done
+  [ "$seen" -eq 1 ]
+}
+
+if [ -n "$base" ] && git diff --no-renames --name-only -z "$base" HEAD | every_path_is_docs; then
+  echo false
+else
+  echo true
+fi

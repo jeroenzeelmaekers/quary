@@ -18,7 +18,7 @@ The first build compiles Rune and takes several minutes; later builds take secon
 ## Checks
 
 ```sh
-scripts/check                  # fmt, size, clippy, test, audit
+scripts/check                  # fmt, size, paths, clippy, test, audit
 scripts/check clippy test      # only the steps named
 ```
 
@@ -29,6 +29,7 @@ in a workflow, so it runs the same locally and in CI.
 | --- | --- |
 | `fmt` | `cargo fmt --all -- --check`, following `rustfmt.toml` |
 | `size` | `scripts/file-size.sh`: warns when a Rust file under `src` or `crates/*/src` passes 800 non-test lines and fails past 1,500 |
+| `paths` | `scripts/changed-code-test`: checks that `scripts/changed-code`, which decides whether CI can skip a change, calls renames, deletions and odd file names code |
 | `clippy` | `cargo clippy --workspace --all-targets` with warnings as errors |
 | `test` | `cargo test --workspace` |
 | `audit` | `cargo audit`; outside the Nix shell it is skipped when `cargo-audit` isn't installed (`cargo install cargo-audit`) |
@@ -38,17 +39,23 @@ parallel jobs:
 
 | Job | Runner | Steps |
 | --- | --- | --- |
-| `fmt, file size` | Linux | `fmt`, `size` |
+| `fmt, file size` | Linux | `fmt`, `size`, `paths` |
 | `audit` | Linux | `audit` |
 | `clippy` | macOS, Apple silicon | `clippy` |
 | `test` | macOS, Apple silicon | `test` |
 | `driver integration tests` | Linux | switched off until the fixtures land |
 
-A first job, `changed paths`, lists what the change touches. When that is only Markdown, `docs/`,
-`LICENSE` or the issue templates, the other jobs are skipped, and a skipped job counts as passed
-for a required status check. CI sets `QUARY_CHECK_PROFILE=ci`, which builds with `[profile.ci]`
-from `Cargo.toml`: no optimization and no debug info, so a cold build is quicker. The cargo cache
-is keyed on `Cargo.lock`, so a run that changes no dependency skips compiling Rune.
+A first job, `changed paths`, runs `scripts/changed-code` on what the change touches. The other
+jobs are skipped only when it answers that every path is documentation: `docs/`, `LICENSE`, the
+issue templates, or Markdown outside `crates/`. A rename counts as a deletion and an addition, so
+moving a source file into `docs/` is still code. A skipped job counts as passed for a required
+status check, so the skip fails open: when `changed paths` fails, times out or gives no answer,
+every check runs.
+
+A newer push to a pull request cancels its running checks; every push to `main` runs to the end.
+CI sets `QUARY_CHECK_PROFILE=ci`, which builds with `[profile.ci]` from `Cargo.toml`: no
+optimization and no debug info, so a cold build is quicker. The cargo cache is keyed on
+`Cargo.lock`, so a run that changes no dependency skips compiling Rune.
 
 `.github/workflows/audit.yml` runs the `audit` step every Monday, so an advisory published
 against a dependency shows up without waiting for a pull request.

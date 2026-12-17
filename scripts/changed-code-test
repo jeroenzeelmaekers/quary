@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+set -euo pipefail
+classify="$(cd "$(dirname "$0")" && pwd)/changed-code"
+work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid
+export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
+
+failures=0 cases=0
+expect() {
+  local want="$1" name="$2" base="${3-HEAD^1}" got
+  cases=$((cases + 1))
+  got=$(cd "$work/repo" && "$classify" "$base" 2>/dev/null)
+  if [ "$got" != "$want" ]; then
+    failures=$((failures + 1))
+    echo "FAIL $name: code=$got, expected $want"
+  fi
+}
+
+snapshot() { git add -A; git commit -q --allow-empty --message "test: $1"; }
+fresh() {
+  rm -rf "$work/repo"; mkdir -p "$work/repo"; cd "$work/repo"
+  git init -q
+  mkdir -p src docs crates/quary-core/src .github/ISSUE_TEMPLATE
+  seq 200 > src/main.rs; seq 300 > build.rs; seq 400 > Cargo.toml
+  echo plan > docs/PLAN.md; echo readme > README.md; echo mit > LICENSE
+  echo bug > .github/ISSUE_TEMPLATE/bug.yml; echo notes > crates/quary-core/src/notes.md
+  snapshot base
+}
+change() { snapshot change; }
+
+fresh; echo more >> README.md; echo more >> docs/PLAN.md; echo more >> LICENSE; echo more >> .github/ISSUE_TEMPLATE/bug.yml; change
+expect false "markdown, docs, licence and issue templates"
+fresh; echo new > docs/diagram.svg; change; expect false "a new file under docs"
+fresh; git rm -q docs/PLAN.md; change; expect false "a deleted doc"
+fresh; git mv README.md docs/README.md; change; expect false "a doc renamed to another doc path"
+
+fresh; echo more >> src/main.rs; change; expect true "an edited source file"
+fresh; echo more >> README.md; echo more >> Cargo.toml; change; expect true "docs and code together"
+fresh; git mv src/main.rs docs/main.rs; change; expect true "source renamed into docs"
+fresh; git mv Cargo.toml Cargo.md; change; expect true "manifest renamed to markdown"
+fresh; git rm -q LICENSE; git mv build.rs LICENSE; change; expect true "build script renamed over the licence"
+fresh; git mv src/main.rs docs/main.rs; echo edited >> docs/main.rs; change; expect true "source moved into docs and edited"
+fresh; git rm -q src/main.rs; change; expect true "a deleted source file"
+fresh; change; expect true "an empty diff"
+fresh; echo more >> crates/quary-core/src/notes.md; change; expect true "markdown under crates"
+fresh; echo x > "$(printf 'docs/a\nsrc.md')"; echo y > "$(printf 'odd\nname.rs')"; change; expect true "a code file name with a newline"
+fresh; echo x > 'with space.rs'; echo y > './-dash.toml'; echo z > 'docs.rs'; change; expect true "odd code file names"
+fresh; echo x > 'LICENSE.rs'; change; expect true "a name that starts like the licence"
+fresh; echo x > 'notes.md.rs'; change; expect true "a name with markdown in the middle"
+fresh; echo more >> README.md; change
+expect true "a base that does not resolve" 0000000000000000000000000000000000000000
+expect true "no base" ""
+
+echo "$cases cases, $failures failed"
+[ "$failures" -eq 0 ]

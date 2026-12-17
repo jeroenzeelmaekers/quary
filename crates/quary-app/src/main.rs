@@ -81,6 +81,46 @@ fn demo(s: &mut AppState) {
     freeze_run_time(w);
 }
 
+/// The sidebar with both demo schemas open.
+fn sidebar(s: &mut AppState) {
+    demo(s);
+    if let Some(w) = main_workspace(s) {
+        sidebar::scenes::populated(w);
+    }
+}
+
+/// A schema of the sidebar opened while its objects load.
+fn sidebar_loading(s: &mut AppState) {
+    demo(s);
+    if let Some(w) = main_workspace(s) {
+        sidebar::scenes::loading(w);
+    }
+}
+
+/// The sidebar narrowed to the objects whose names match `ord`.
+fn sidebar_filtered(s: &mut AppState) {
+    demo(s);
+    if let Some(w) = main_workspace(s) {
+        sidebar::scenes::filtered(w, "ord");
+    }
+}
+
+/// A filter that matches nothing.
+fn sidebar_no_match(s: &mut AppState) {
+    demo(s);
+    if let Some(w) = main_workspace(s) {
+        sidebar::scenes::filtered(w, "invoices");
+    }
+}
+
+/// A schema of five thousand tables.
+fn sidebar_large(s: &mut AppState) {
+    demo(s);
+    if let Some(w) = main_workspace(s) {
+        sidebar::scenes::large(w);
+    }
+}
+
 /// The demo with four tabs: a table, an edited query, a running one and an empty one.
 fn tabs(s: &mut AppState) {
     demo(s);
@@ -214,6 +254,11 @@ fn main() {
             ("tabs", tabs),
             ("tab-overflow", tab_overflow),
             ("close-tab", close_tab),
+            ("sidebar", sidebar),
+            ("sidebar-loading", sidebar_loading),
+            ("sidebar-filtered", sidebar_filtered),
+            ("sidebar-no-match", sidebar_no_match),
+            ("sidebar-large", sidebar_large),
             ("connecting", connecting),
             ("unreachable", unreachable),
             ("failed", failed),

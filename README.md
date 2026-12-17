@@ -18,9 +18,17 @@ a sidebar of tables, a SQL editor with syntax highlighting, the result grid and 
 
 ## Features
 
-- **Tables and views**: the sidebar lists every table, partitioned table, view and materialized
-  view outside `pg_catalog` and `information_schema`, grouped by schema, with the planner's row
-  estimate next to each (`2.5k`, `1.2M`). Clicking one runs `SELECT * FROM` it.
+- **Object tree**: the sidebar lists the schemas outside `pg_catalog` and `information_schema`,
+  and in each its tables, views, materialized views, functions, procedures, sequences and types,
+  grouped by kind, with the planner's row estimate next to each table (`2.5k`, `1.2M`). A schema
+  is read only when it is first opened, on the sidebar's own session, and shows *Loading…* until
+  it arrives; a database with one schema lists its groups at the top. `public` opens with its
+  tables. The filter field above the tree keeps the objects whose names hold its letters in
+  order (`ordln` finds `order_lines`), with the groups above them open, reading every schema
+  as it looks. Double-clicking a table or view, or pressing <kbd>↩</kbd> on it, runs
+  `SELECT * FROM` it in a new tab, so no edited SQL is replaced; an untouched empty tab is used
+  in place. A row's context menu has Open in New Tab, Copy Name, Copy Qualified Name, Copy SELECT
+  Statement, Refresh (that schema) and Refresh All.
 - **Editor**: SQL with syntax highlighting and line numbers. ⌘↩ runs the selection, or the
   statement under the caret when nothing is selected; the statement splitter finds it, so
   semicolons in strings, comments and dollar quotes don't end it. ⇧⌘↩ runs the whole script, and
@@ -115,6 +123,9 @@ Example: `postgres://app@db.example.com/app?sslmode=verify-full&sslrootcert=/etc
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>↩</kbd> | Run every statement in the editor |
 | <kbd>⌘</kbd> <kbd>.</kbd> | Stop the query that is running |
 | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>S</kbd> · <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>B</kbd> | Show or hide the sidebar |
+| <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>F</kbd> | Filter the sidebar's objects |
+| <kbd>↑</kbd> <kbd>↓</kbd> · <kbd>←</kbd> <kbd>→</kbd> · <kbd>↩</kbd> | In the sidebar: move, close or open a schema or group, open a table or view |
+| <kbd>⌘</kbd> <kbd>R</kbd> (sidebar, its filter or a row's menu focused) | Read the schema under the cursor again |
 | <kbd>⌘</kbd> <kbd>T</kbd> | Open a new query tab |
 | <kbd>⌘</kbd> <kbd>W</kbd> | Close the tab, and the window with its last tab |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>T</kbd> | Reopen the tab closed last |
@@ -129,10 +140,12 @@ Example: `postgres://app@db.example.com/app?sslmode=verify-full&sslrootcert=/etc
 | <kbd>⌘</kbd> <kbd>D</kbd> | Duplicate the selected connection (welcome window) |
 | <kbd>⌘</kbd> <kbd>⌫</kbd> | Delete the selected connection, after asking (welcome window, search empty) |
 
-The same actions are in the menu bar: Welcome Window, New Tab, Reopen Closed Tab and Close Tab
-under File, Run and Stop under Query, Toggle Sidebar under View, Cycle Through Windows, Show Next
-Tab, Show Previous Tab and Show Tab 1 to Show Last Tab under Window, and Find, Connect, Duplicate,
-Copy URL and Delete under Connection. Each acts on the window in front.
+The same actions are in the menu bar: Welcome Window, New Tab, Reopen Closed Tab, Close Tab and
+Open in New Tab under File, Copy Name, Copy Qualified Name and Copy SELECT Statement under Edit,
+Run and Stop under Query, Toggle Sidebar, Find in Sidebar, Refresh and Refresh All under View, and
+Cycle Through Windows, Show Next Tab, Show Previous Tab and Show Tab 1 to Show Last Tab under
+Window, and Find, Connect, Duplicate, Copy URL and Delete under Connection. Each acts on the window
+in front; the sidebar's act on the row its cursor is on.
 
 ## Development
 
@@ -189,7 +202,7 @@ the build profiles that every crate shares.
 | `crates/quary-app/src/welcome/` | The welcome window: the saved connections, their commands, the Keychain reads and deletes, and its scenes |
 | `crates/quary-app/src/commands/` | The command registry, the keymap from shortcuts to commands, and the menu bar built from both |
 | `crates/quary-app/src/workspace/` | One open connection: connecting, its tables, its tabs and their commands, the tab strip, and the toolbar around the active tab |
-| `crates/quary-app/src/sidebar/` | The list of tables grouped by schema |
+| `crates/quary-app/src/sidebar/` | The object tree: its outline of the catalog, filter, context menu and commands |
 | `crates/quary-app/src/query_tab/` | The tab with the editor, grid and status line: what each run command sends, the run's state machine, cancelling and sorting |
 | `crates/quary-app/src/ui/` | What every view draws with: the design tokens, icons, shared view helpers, the component gallery and the fonts scenes render with |
 | `crates/quary-app/snapshots/` | The reference PNG of every headless scene, in light and dark |

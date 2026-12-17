@@ -68,11 +68,12 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
     let action = command_button(s, command, k).key(key);
     let mut layer = Vec::new();
     strip::confirm(w, &t, &mut layer);
+    let sidebar = sidebar::view(s, w, &t, &mut layer);
     let window = SplitView::new(main)
         .sidebar(
             &w.sidebar.pane,
             move |s: &mut AppState| sidebar::pane_mut(s, id),
-            sidebar::view(w, &t),
+            sidebar,
         )
         .toolbar(Toolbar::new().title(title).trailing(action))
         .titlebar_inset(cx.titlebar_inset())

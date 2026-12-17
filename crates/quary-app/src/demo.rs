@@ -10,11 +10,24 @@ use quary_core::driver::{
 use quary_core::error::DbError;
 use quary_core::grid::{Column, Row};
 use quary_core::object::{DbObject, ObjectKind, ObjectRef};
+use quary_core::schema::{SchemaInfo, SchemaObject};
 use quary_core::type_class::TypeClass;
 
 const DATABASE: &str = "demo";
 /// Rows returned for SQL that names none of the demo tables.
 const DEFAULT_ROWS: u64 = 100_000;
+
+const SCHEMAS: [&str; 2] = ["audit", "public"];
+
+/// What the demo's schemas hold besides their tables, so the sidebar shows every group.
+const OTHERS: [(&str, &str, ObjectKind, Option<&str>); 6] = [
+    ("public", "order_totals", ObjectKind::View, None),
+    ("public", "daily_sales", ObjectKind::MaterializedView, None),
+    ("public", "order_total", ObjectKind::Function, Some("bigint")),
+    ("public", "orders_id_seq", ObjectKind::Sequence, None),
+    ("public", "order_status", ObjectKind::Enum, None),
+    ("audit", "record_event", ObjectKind::Procedure, Some("text")),
+];
 
 const TABLES: [(&str, &str, u64); 5] = [
     ("public", "customers", 2_500),
@@ -63,6 +76,40 @@ impl Session for DemoSession {
         Ok(tables())
     }
 
+    fn schemas(&mut self) -> Result<Vec<SchemaInfo>, DbError> {
+        Ok(SCHEMAS
+            .iter()
+            .map(|&name| SchemaInfo {
+                name: name.to_owned(),
+                owner: None,
+                comment: None,
+            })
+            .collect())
+    }
+
+    fn schema_objects(&mut self, schema: Option<&str>) -> Result<Vec<SchemaObject>, DbError> {
+        let tables = tables().into_iter().map(|t| SchemaObject {
+            object: t.object,
+            kind: t.kind,
+            estimated_rows: t.estimated_rows,
+            comment: None,
+            arguments: None,
+        });
+        let others = OTHERS.iter().map(|&(schema, name, kind, arguments)| SchemaObject {
+            object: ObjectRef::new(Some(schema), name),
+            kind,
+            estimated_rows: None,
+            comment: None,
+            arguments: arguments.map(str::to_owned),
+        });
+        let mut objects: Vec<SchemaObject> = tables
+            .chain(others)
+            .filter(|o| o.object.schema.as_deref() == schema)
+            .collect();
+        objects.sort_by(|a, b| a.object.name.cmp(&b.object.name));
+        Ok(objects)
+    }
+
     /// Every statement returns order lines: as many as the table it names holds, up to the cap.
     fn run(&mut self, sql: &str, options: &RunOptions, sink: &mut dyn FnMut(Event)) -> Result<(), DbError> {
         let started = Instant::now();
@@ -102,6 +149,19 @@ fn tables() -> Vec<DbObject> {
             object: ObjectRef::new(Some(schema), name),
             kind: ObjectKind::Table,
             estimated_rows: Some(rows),
+        })
+        .collect()
+}
+
+/// `count` generated tables in `schema`, for showing how the sidebar copes with a large catalog.
+pub fn many_tables(schema: &str, count: usize) -> Vec<SchemaObject> {
+    (0..count)
+        .map(|i| SchemaObject {
+            object: ObjectRef::new(Some(schema), &format!("table_{i:05}")),
+            kind: ObjectKind::Table,
+            estimated_rows: Some((i as u64 * 7_919) % 2_000_000),
+            comment: None,
+            arguments: None,
         })
         .collect()
 }
@@ -251,6 +311,21 @@ mod tests {
         assert!(objects.iter().all(|o| o.kind == ObjectKind::Table));
         assert_eq!(objects[4].object.schema.as_deref(), Some("audit"));
         assert_eq!(objects[0].estimated_rows, Some(2_500));
+    }
+
+    #[test]
+    fn the_demo_describes_its_schemas_and_every_kind_of_object() {
+        let mut session = DemoDriver
+            .connect(&ConnectionTarget::default())
+            .expect("the demo always connects");
+        let schemas = session.schemas().expect("the demo lists its schemas");
+        assert_eq!(schemas.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), SCHEMAS);
+        let public = session.schema_objects(Some("public")).expect("the demo lists public");
+        assert!(public.windows(2).all(|w| w[0].object.name <= w[1].object.name));
+        assert!(public.iter().any(|o| o.kind == ObjectKind::MaterializedView));
+        assert_eq!(session.schema_objects(Some("audit")).map(|o| o.len()), Ok(2));
+        assert_eq!(session.schema_objects(None).map(|o| o.len()), Ok(0));
+        assert_eq!(many_tables("public", 3)[2].object.name, "table_00002");
     }
 
     #[test]

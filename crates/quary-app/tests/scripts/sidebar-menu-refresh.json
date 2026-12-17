@@ -1,0 +1,4 @@
+[
+  {"t": 0.10, "type": "secondary-click", "key": "table/public.orders"},
+  {"t": 0.50, "type": "key", "name": "r", "cmd": true}
+]

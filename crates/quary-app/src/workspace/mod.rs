@@ -1,5 +1,6 @@
 //! One open connection: its status, the objects it lists, its sidebar and its tabs.
 
+mod catalog;
 mod commands;
 mod strip;
 mod tab;
@@ -9,9 +10,10 @@ mod view;
 use quary_core::driver::ServerInfo;
 use quary_core::error::DbError;
 use quary_core::object::DbObject;
+use quary_core::schema::SchemaCache;
 use quary_core::session::Health;
 use quary_core::split::RunScope;
-use rune::{AppHandle, TextEdit};
+use rune::AppHandle;
 use rune_kit::shell::TabDragState;
 
 use crate::query_tab::QueryTab;
@@ -47,6 +49,8 @@ pub struct Workspace {
     /// The database the metadata session reported, once it has.
     database: Option<String>,
     pub tables: Vec<DbObject>,
+    /// What the database's catalog holds, as far as the sidebar has read it.
+    pub catalog: SchemaCache,
     pub sidebar: Sidebar,
     pub tabs: Vec<Tab>,
     pub active_tab: Option<TabId>,
@@ -71,6 +75,7 @@ impl Workspace {
             conn: Conn::Connecting,
             database: None,
             tables: Vec::new(),
+            catalog: SchemaCache::default(),
             sidebar: Sidebar::default(),
             tabs: Vec::new(),
             active_tab: None,
@@ -113,6 +118,8 @@ impl Workspace {
         self.conn = Conn::Connecting;
         self.database = None;
         self.sessions = Sessions::new(self.source.clone(), self.handle.clone(), self.id);
+        self.catalog.refresh();
+        self.sidebar.rebuild(&self.catalog);
         if let Err(err) = self.sessions.open()
             && let Some(query) = self.active_query_mut()
         {
@@ -126,7 +133,10 @@ impl Workspace {
         match report {
             Report::Health { generation, health } if generation == self.sessions.generation() => self.health(health),
             Report::Opened { generation, result } if generation == self.sessions.generation() => self.connected(result),
-            Report::Health { .. } | Report::Opened { .. } => {}
+            Report::Described { generation, answer } if generation == self.sessions.generation() => {
+                self.described(answer)
+            }
+            Report::Health { .. } | Report::Opened { .. } | Report::Described { .. } => {}
             Report::Run { tab, job, update } => {
                 if let Some(query) = self.tab_mut(tab).and_then(Tab::as_query_mut) {
                     query.apply(job, update);
@@ -153,6 +163,7 @@ impl Workspace {
                 self.database = Some(info.database.clone());
                 self.conn = Conn::Ready(info.database);
                 self.tables = tables;
+                self.sync_sidebar();
             }
             Err(err) => self.conn = Conn::Failed(err.message),
         }
@@ -170,22 +181,12 @@ impl Workspace {
         };
     }
 
-    /// Shows the table at `index` of the object list in the active tab.
+    /// Opens the table at `index` of the object list, as the sidebar opens an object.
     pub fn open_table(&mut self, index: usize) {
-        let Some(table) = self.tables.get(index) else { return };
-        let object = table.object.clone();
-        let sql = self.source.driver.dialect().select_all(&object);
-        let id = match self.active_tab {
-            Some(id) => id,
-            None => self.open_query_tab(),
-        };
-        let Some(tab) = self.tab_mut(id) else { return };
-        let Some(query) = tab.as_query_mut() else { return };
-        query.sql = TextEdit::new(sql);
-        query.mark_saved();
-        tab.title = object.name.clone();
-        self.sidebar.selected = Some(object);
-        self.run(id, RunScope::All);
+        if let Some(table) = self.tables.get(index) {
+            let (kind, object) = (table.kind, table.object.clone());
+            self.open_object(kind, &object);
+        }
     }
 
     /// Runs what `scope` takes from the SQL of the tab `id` on the tab's own session, replacing
@@ -226,6 +227,7 @@ mod tests {
     use super::*;
     use quary_core::grid::Status;
     use quary_core::object::ObjectRef;
+    use rune::TextEdit;
 
     fn demo() -> Workspace {
         let mut w = Workspace::new(WorkspaceId(0), Source::demo(), None);
@@ -252,7 +254,7 @@ mod tests {
         assert_eq!(w.conn, Conn::Connecting);
         assert_eq!(w.tabs.len(), 1);
         assert_eq!(w.active().map(|t| t.title.as_str()), Some("Query"));
-        assert_eq!(w.sidebar.selected, None);
+        assert_eq!(w.sidebar.selected_object(), None);
         assert!(query(&w).grid.columns.is_empty());
     }
 
@@ -337,7 +339,10 @@ mod tests {
         let mut w = demo();
         open(&mut w, "products");
         assert_eq!(w.active().map(|t| t.title.as_str()), Some("products"));
-        assert_eq!(w.sidebar.selected, Some(ObjectRef::new(Some("public"), "products")));
+        assert_eq!(
+            w.sidebar.selected_object(),
+            Some(&ObjectRef::new(Some("public"), "products"))
+        );
         w.open_table(99);
         assert_eq!(w.active().map(|t| t.title.as_str()), Some("products"));
     }

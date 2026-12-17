@@ -71,12 +71,25 @@ pub fn shortcut(s: &AppState, id: &str) -> String {
 }
 
 /// The keys no focused control took: the command they are bound to runs if it is enabled. A
-/// disabled command leaves the key to the menu bar and the window.
+/// disabled command leaves the key to the menu bar and the window. While a context menu is open
+/// it has the first say, and the commands that act on the editor behind it do not run.
 pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    windows::adopt(s, tx);
+    let menu_open = match sidebar::menu_key(s, ev, tx) {
+        Some(true) => return true,
+        Some(false) => true,
+        None => false,
+    };
     match s.keymap.command_for(|chord| chord.matches_tx(ev, tx)) {
+        Some(id) if menu_open && acts_on_editor(id) => true,
         Some(id) => press(s, id, tx),
         None => false,
     }
+}
+
+/// The commands that act on the active tab's editor, which a menu drawn over it holds back.
+fn acts_on_editor(id: &str) -> bool {
+    query_tab::COMMANDS.iter().any(|c| c.id == id)
 }
 
 #[cfg(test)]

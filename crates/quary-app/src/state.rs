@@ -1,11 +1,12 @@
 //! The root of the state tree: the open workspaces, the windows that show them, and the way from
 //! a handler back to one of them.
 
-use rune_kit::TableState;
 use rune_kit::shell::{PaneState, TabDragState};
+use rune_kit::{TableState, TreeModel};
 
 use crate::commands::Keymap;
 use crate::query_tab::QueryTab;
+use crate::sidebar::Node;
 use crate::source::Source;
 use crate::welcome::Welcome;
 use crate::windows::{Host, Windows};
@@ -31,6 +32,7 @@ pub struct Detached {
     pub pane: PaneState,
     pub table: TableState,
     pub tab_drag: TabDragState,
+    pub tree: TreeModel<Node>,
 }
 
 impl AppState {
@@ -45,6 +47,7 @@ impl AppState {
                 pane: PaneState::new(0.0),
                 table: TableState::new(),
                 tab_drag: TabDragState::new(),
+                tree: TreeModel::new(),
             },
             keymap: Keymap::default(),
             gallery: false,

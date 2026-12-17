@@ -1,0 +1,12 @@
+[
+  {"t": 0.10, "focus_key": "sidebar-tree"},
+  {"t": 0.30, "type": "key", "name": "Down"},
+  {"t": 0.50, "type": "key", "name": "Enter"},
+  {"t": 0.80, "type": "key", "name": "Up"},
+  {"t": 1.00, "type": "key", "name": "Up"},
+  {"t": 1.20, "type": "key", "name": "Up"},
+  {"t": 1.40, "type": "key", "name": "Left"},
+  {"t": 1.60, "type": "key", "name": "Up"},
+  {"t": 1.80, "type": "key", "name": "Up"},
+  {"t": 2.00, "type": "key", "name": "Right"}
+]

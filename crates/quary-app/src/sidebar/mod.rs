@@ -1,13 +1,14 @@
 //! The sidebar: the workspace's tables grouped by schema, and the pane that holds them.
 
-use quary_core::object::{ObjectKind, ObjectRef};
+use quary_core::object::ObjectRef;
 use rune::El;
 use rune_kit::shell::{self, PaneState, SidebarRow, SidebarSection};
 
 use crate::commands::Command;
 use crate::state::AppState;
+use crate::ui::Theme;
+use crate::ui::icons::Icon;
 use crate::ui::theme::SIZE;
-use crate::ui::{Theme, icons};
 use crate::workspace::{Workspace, WorkspaceId};
 
 pub const TOGGLE: &str = "sidebar.toggle";
@@ -65,11 +66,7 @@ pub fn view(w: &Workspace, theme: &Theme) -> El {
         let rows = (at..end).map(|i| {
             let t = &w.tables[i];
             let mut r = SidebarRow::new(t.object.name.clone())
-                .icon(if t.kind == ObjectKind::View {
-                    &icons::VIEW
-                } else {
-                    &icons::TABLE
-                })
+                .icon(Icon::of_kind(t.kind).svg())
                 .height(theme.size.sidebar_row)
                 .selected(w.sidebar.selected.as_ref() == Some(&t.object))
                 .on_select(move |s: &mut AppState, _| {

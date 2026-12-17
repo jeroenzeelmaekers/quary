@@ -4,11 +4,12 @@
 
 use quary_core::connection::Environment;
 use quary_core::type_class::TypeClass;
-use rune::{Color, Cx, El, Icon, TextStyle, col, el, icon, row, text};
+use rune::{Color, Cx, El, TextStyle, col, el, row, text};
 use rune_kit::shell::SidebarRow;
 use rune_kit::{Button, ButtonVariant, ControlSize};
 
-use super::{Theme, icons, rule};
+use super::icons::{Group, Icon};
+use super::{Theme, rule};
 
 const SWATCH: (f32, f32) = (28.0, 20.0);
 const COLUMN: f32 = 340.0;
@@ -255,31 +256,37 @@ fn buttons(t: &Theme) -> El {
     )
 }
 
-fn glyph(t: &Theme, name: &str, i: &'static Icon) -> El {
-    col()
-        .key(format!("icon/{name}"))
-        .items_center()
-        .gap(t.space.xs)
-        .child(icon(i, 16.0).color(t.kit.c.icon_base))
-        .child(text(name.to_owned()).font(t.ty.caption).color(t.faint_text))
+fn glyph(t: &Theme, i: Icon) -> El {
+    row()
+        .key(format!("icon/{}", i.label()))
+        .w(t.size.icon + t.space.lg)
+        .h(t.size.icon + t.space.lg)
+        .center()
+        .child(i.view(t))
+}
+
+fn icon_group(t: &Theme, group: Group) -> El {
+    let icons = Icon::ALL.iter().filter(|i| i.group() == group);
+    row()
+        .key(format!("icons/{}", group.title()))
+        .w_full()
+        .child(
+            text(group.title())
+                .font(t.ty.secondary)
+                .color(t.faint_text)
+                .w(COLUMN / 4.5),
+        )
+        .child(row().grow(1.0).flex_wrap().children(icons.map(|&i| glyph(t, i))))
 }
 
 fn icon_set(t: &Theme) -> El {
-    section(
-        t,
-        "icons",
-        "Icons",
-        [row()
-            .gap(t.space.xl)
-            .child(glyph(t, "table", &icons::TABLE))
-            .child(glyph(t, "view", &icons::VIEW))],
-    )
+    section(t, "icons", "Icons", Group::ALL.map(|g| icon_group(t, g)))
 }
 
 fn sidebar_rows(t: &Theme) -> El {
-    let entry = |name: &str, detail: &str, i: &'static Icon, selected: bool| {
+    let entry = |name: &str, detail: &str, i: Icon, selected: bool| {
         SidebarRow::new(name.to_owned())
-            .icon(i)
+            .icon(i.svg())
             .detail(detail.to_owned())
             .height(t.size.sidebar_row)
             .selected(selected)
@@ -292,9 +299,9 @@ fn sidebar_rows(t: &Theme) -> El {
         "Sidebar rows",
         [col()
             .w(t.size.sidebar)
-            .child(entry("customers", "2.5k", &icons::TABLE, false))
-            .child(entry("order_lines", "100k", &icons::TABLE, true))
-            .child(entry("customer_orders", "", &icons::VIEW, false))],
+            .child(entry("customers", "2.5k", Icon::Table, false))
+            .child(entry("order_lines", "100k", Icon::Table, true))
+            .child(entry("customer_orders", "", Icon::View, false))],
     )
 }
 
@@ -350,11 +357,8 @@ pub fn view<S: 'static>(cx: &mut Cx<S>) -> El {
         .padding(t.space.xxl)
         .gap(t.space.xxl + t.space.xl)
         .child(column(&t, [colours(&t), changes(&t), environments(&t), spacing(&t)]))
-        .child(column(&t, [cell_types(&t), type_scale(&t)]))
-        .child(column(
-            &t,
-            [buttons(&t), icon_set(&t), sidebar_rows(&t), messages(&t), radii(&t)],
-        ))
+        .child(column(&t, [cell_types(&t), type_scale(&t), radii(&t)]))
+        .child(column(&t, [buttons(&t), icon_set(&t), sidebar_rows(&t), messages(&t)]))
 }
 
 #[cfg(test)]

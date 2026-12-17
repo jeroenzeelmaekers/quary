@@ -79,6 +79,7 @@ Cell colours are held to AA on a plain row, a striped row and a selected row.
 | `column_min` | 48 | The narrowest a result column resizes to |
 | `mono_digit` | 7.5 | One digit of the monospaced cell face |
 | `grid_compact`, `grid_regular` | 22, 26 | Grid rows at each `Density` (`theme.row_height`) |
+| `icon` | 16 | An icon's square |
 
 ## Radius
 
@@ -95,6 +96,26 @@ Cell colours are held to AA on a plain row, a striped row and a selected row.
 | `secondary` | `text_small` | 13 / 19.5 |
 | `caption` | `caption()` | 11 / 16 |
 | `mono` | `mono` | 12 / 18 |
+
+## Icons
+
+`ui::icons::Icon` is the one set every view draws icons from: object kinds (database, schema, table, view,
+materialized view, column, index, trigger, function, procedure, sequence, type, extension), actions (run, stop,
+refresh, filter, sort ascending and descending, add, remove, add and delete row, commit, discard, connect,
+disconnect, copy, export, import, pin, search, settings, sidebar, panel, console), type classes (text, number,
+boolean, date and time, JSON, binary, UUID, array) and states (warning, error, primary and foreign key, null,
+locked, link). `Icon::of_kind` and `Icon::of_type` pick the icon for an `ObjectKind` and a `TypeClass`.
+
+- `icon.view(&theme)` draws it at `theme.size.icon` in `icon.tint(&theme)`: the kit's `icon_base`, or its
+  warning and danger colours for a warning and an error. It carries `icon.label()` as its accessible label.
+- Components that take a Rune icon (`SidebarRow::icon`, menu items) get `icon.svg()`.
+- Each is a 16 × 16 outline with a 1.2 pt stroke, round caps and joins, in `currentColor`, after the weight
+  and shape of SF Symbols at the regular weight and small scale, so it sits beside the system's own controls.
+
+Rune draws SF Symbols only in native menus (`MenuItem::symbol`); an element in a window can only draw an SVG
+`rune::Icon`, and Apple's licence forbids shipping the symbols as files. So the set is drawn in
+`ui/icons.rs` as Quary's own work, under the repository's licence, and nothing third-party is bundled. Each
+icon also names the SF Symbol that means the same (`icon.sf_symbol()`), for native menus to use.
 
 ## Gallery
 

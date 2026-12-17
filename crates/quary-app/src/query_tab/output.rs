@@ -1,0 +1,347 @@
+//! What a query tab's runs leave under the editor: a result set for each statement that returned
+//! rows, and the messages of the last run, one per statement with how it ended and what the
+//! server said while it ran.
+
+use std::ops::Range;
+use std::time::Duration;
+
+use quary_core::driver::Finish;
+use quary_core::error::DbError;
+use quary_core::grid::{Column, Grid, Row, SortDir, Status};
+use quary_core::script::error_offset;
+use rune_kit::TableState;
+
+/// One statement of the last run.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Statement {
+    /// Its bytes in the SQL the run sent.
+    pub range: Range<usize>,
+    /// Whether it inserts, updates, deletes or merges rows, so its count reads as rows affected.
+    pub modifies_data: bool,
+    pub outcome: Outcome,
+    /// What the server said while it ran, notices and warnings.
+    pub notices: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Outcome {
+    Waiting,
+    Running,
+    /// It returned rows: all of them, or as many as the row cap let through.
+    Rows {
+        rows: usize,
+        capped: bool,
+        took: Duration,
+    },
+    /// It changed this many rows.
+    Affected(u64, Duration),
+    /// It ran and has nothing to count, as DDL does.
+    Ok(Duration),
+    Failed(Failure),
+    Cancelled,
+    /// It never ran: a statement before it failed, or the run was stopped.
+    Skipped,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Failure {
+    pub error: DbError,
+    /// The byte of the SQL the run sent that the server pointed at.
+    pub at: Option<usize>,
+}
+
+/// The rows one statement returned, in a result tab of its own.
+pub struct ResultSet {
+    pub id: u64,
+    pub title: String,
+    pub grid: Grid,
+    pub table: TableState,
+    /// Kept when the next run starts.
+    pub pinned: bool,
+    /// The statement of the last run it came from; `None` for one pinned in an earlier run.
+    statement: Option<usize>,
+}
+
+/// What the area under the editor shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Shown {
+    /// Nothing has run yet, or the run has not returned anything to show.
+    #[default]
+    Nothing,
+    Result(u64),
+    Messages,
+}
+
+#[derive(Default)]
+pub struct Output {
+    /// The SQL the last run sent.
+    sent: String,
+    /// Where [`Self::sent`] starts in the editor.
+    base: usize,
+    pub statements: Vec<Statement>,
+    pub sets: Vec<ResultSet>,
+    shown: Shown,
+    current: Option<usize>,
+    next_id: u64,
+}
+
+impl Output {
+    /// A run of `sent`, taken from the editor at byte `base`, starts with `statements`: the
+    /// bytes of each and whether it modifies data. Pinned result sets stay and the rest go.
+    pub fn start(&mut self, sent: String, base: usize, statements: Vec<(Range<usize>, bool)>) {
+        self.sets.retain(|set| set.pinned);
+        for set in &mut self.sets {
+            set.statement = None;
+        }
+        self.sent = sent;
+        self.base = base;
+        self.statements = statements
+            .into_iter()
+            .map(|(range, modifies_data)| Statement {
+                range,
+                modifies_data,
+                outcome: Outcome::Waiting,
+                notices: Vec::new(),
+            })
+            .collect();
+        self.current = None;
+        self.shown = Shown::Nothing;
+    }
+
+    /// The statement at `index` starts; one sent again, after its connection dropped, starts over.
+    pub fn statement(&mut self, index: usize) {
+        if index >= self.statements.len() {
+            return;
+        }
+        self.current = Some(index);
+        self.sets.retain(|set| set.statement != Some(index));
+        if let Some(statement) = self.statements.get_mut(index) {
+            statement.outcome = Outcome::Running;
+            statement.notices.clear();
+        }
+        if matches!(self.shown, Shown::Result(id) if self.set(id).is_none()) {
+            self.shown = Shown::Nothing;
+        }
+    }
+
+    /// The statement events belong to: the one started last, or the first when none was.
+    fn current(&self) -> Option<usize> {
+        self.current.or_else(|| (!self.statements.is_empty()).then_some(0))
+    }
+
+    fn current_mut(&mut self) -> Option<&mut Statement> {
+        let index = self.current()?;
+        self.statements.get_mut(index)
+    }
+
+    pub fn begin(&mut self, columns: Vec<Column>) {
+        let statement = self.current();
+        let id = self.next_id;
+        self.next_id += 1;
+        let count = self.sets.iter().filter(|set| set.statement.is_some()).count();
+        let mut grid = Grid::default();
+        grid.begin(columns);
+        self.sets.push(ResultSet {
+            id,
+            title: format!("Result {}", count + 1),
+            grid,
+            table: TableState::new().key(format!("results-{id}")).multi_select(true),
+            pinned: false,
+            statement,
+        });
+        if self.shown == Shown::Nothing {
+            self.shown = Shown::Result(id);
+        }
+        if let Some(statement) = self.current_mut() {
+            statement.outcome = Outcome::Running;
+        }
+    }
+
+    /// The result set the statement in flight is filling.
+    fn loading_mut(&mut self) -> Option<&mut ResultSet> {
+        let statement = self.current();
+        self.sets
+            .iter_mut()
+            .rev()
+            .find(|set| set.statement == statement && set.grid.status == Status::Loading)
+    }
+
+    pub fn rows(&mut self, rows: Vec<Row>) {
+        if let Some(set) = self.loading_mut() {
+            set.grid.push(rows);
+        }
+    }
+
+    pub fn notice(&mut self, notice: String) {
+        if let Some(statement) = self.current_mut() {
+            statement.notices.push(notice);
+        }
+    }
+
+    /// The statement in flight finished as `finish`. A sort chosen while its rows were still
+    /// arriving is applied again now that they all have.
+    pub fn finished(&mut self, finish: Finish) {
+        let mut rows = None;
+        if let Some(set) = self.loading_mut() {
+            set.grid.status = finish.clone().into();
+            if let Some((column, dir)) = set.table.sort().map(|(c, d)| (c.to_owned(), d)) {
+                sort_grid(&mut set.grid, &column, crate::query_tab::sort_dir(dir));
+            }
+            rows = Some(set.grid.len());
+        }
+        let Some(statement) = self.current_mut() else { return };
+        statement.outcome = match (finish, rows) {
+            (Finish::Cancelled, _) => Outcome::Cancelled,
+            (Finish::Done(took), Some(rows)) => Outcome::Rows {
+                rows,
+                capped: false,
+                took,
+            },
+            (Finish::Capped(took), Some(rows)) => Outcome::Rows {
+                rows,
+                capped: true,
+                took,
+            },
+            (Finish::Changed(n, took), _) if statement.modifies_data => Outcome::Affected(n, took),
+            (Finish::Done(took) | Finish::Capped(took) | Finish::Changed(_, took), _) => Outcome::Ok(took),
+        };
+    }
+
+    /// The statement in flight failed with `error`.
+    pub fn failed(&mut self, error: DbError) {
+        if let Some(set) = self.loading_mut() {
+            set.grid.status = Status::Failed(error.message.clone());
+        }
+        let Some(index) = self.current() else { return };
+        let at = self
+            .statements
+            .get(index)
+            .and_then(|statement| self.sent.get(statement.range.clone()))
+            .and_then(|text| error_offset(text, &error))
+            .zip(self.statements.get(index))
+            .map(|(offset, statement)| statement.range.start + offset);
+        if let Some(statement) = self.statements.get_mut(index) {
+            statement.outcome = Outcome::Failed(Failure { error, at });
+        }
+    }
+
+    /// The run returned: `Err` when it could not go on, such as when its connection was lost.
+    /// The statements it never reached are skipped. A run that failed shows its messages, and
+    /// one that returned no rows shows what each statement did.
+    pub fn ended(&mut self, result: Result<(), DbError>) {
+        if let Err(error) = result {
+            if self.current.is_none() {
+                self.current = self.statements.iter().position(|s| s.outcome == Outcome::Waiting);
+            }
+            self.failed(error);
+        }
+        self.settle(Outcome::Cancelled);
+        if self.has_failure() {
+            self.shown = Shown::Messages;
+        } else if self.shown == Shown::Nothing {
+            let first = self.sets.iter().find(|set| set.statement.is_some());
+            self.shown = first.map_or(Shown::Messages, |set| Shown::Result(set.id));
+        }
+    }
+
+    /// The run was stopped: what was loading keeps its rows.
+    pub fn cancel(&mut self) {
+        for set in &mut self.sets {
+            if set.grid.status == Status::Loading {
+                set.grid.status = Status::Cancelled;
+            }
+        }
+        self.settle(Outcome::Cancelled);
+    }
+
+    fn settle(&mut self, running: Outcome) {
+        for statement in &mut self.statements {
+            match statement.outcome {
+                Outcome::Waiting => statement.outcome = Outcome::Skipped,
+                Outcome::Running => statement.outcome = running.clone(),
+                _ => {}
+            }
+        }
+    }
+
+    pub fn has_failure(&self) -> bool {
+        self.failures().next().is_some()
+    }
+
+    pub fn failures(&self) -> impl Iterator<Item = (usize, &Failure)> {
+        self.statements
+            .iter()
+            .enumerate()
+            .filter_map(|(index, statement)| match &statement.outcome {
+                Outcome::Failed(failure) => Some((index, failure)),
+                _ => None,
+            })
+    }
+
+    pub fn shown(&self) -> Shown {
+        self.shown
+    }
+
+    pub fn show(&mut self, shown: Shown) {
+        self.shown = shown;
+    }
+
+    pub fn set(&self, id: u64) -> Option<&ResultSet> {
+        self.sets.iter().find(|set| set.id == id)
+    }
+
+    pub fn set_mut(&mut self, id: u64) -> Option<&mut ResultSet> {
+        self.sets.iter_mut().find(|set| set.id == id)
+    }
+
+    /// The result set on screen, if one is.
+    pub fn shown_set(&self) -> Option<&ResultSet> {
+        match self.shown {
+            Shown::Result(id) => self.set(id),
+            _ => None,
+        }
+    }
+
+    pub fn shown_set_mut(&mut self) -> Option<&mut ResultSet> {
+        match self.shown {
+            Shown::Result(id) => self.set_mut(id),
+            _ => None,
+        }
+    }
+
+    /// Whether the last run ran anything, so its messages can be shown.
+    pub fn has_messages(&self) -> bool {
+        !self.statements.is_empty()
+    }
+
+    /// The text of the statement at `index`, as the run sent it.
+    pub fn text(&self, index: usize) -> &str {
+        self.statements
+            .get(index)
+            .and_then(|statement| self.sent.get(statement.range.clone()))
+            .unwrap_or_default()
+    }
+
+    /// The bytes of `editor` that hold the statement at `index`, while they still hold it.
+    pub fn editor_range(&self, index: usize, editor: &str) -> Option<Range<usize>> {
+        let statement = self.statements.get(index)?;
+        let range = self.base + statement.range.start..self.base + statement.range.end;
+        (editor.get(range.clone())? == self.sent.get(statement.range.clone())?).then_some(range)
+    }
+
+    /// The first failed statement as bytes of `editor`, and the byte the server pointed at in it,
+    /// while the editor still holds the statement.
+    pub fn error_mark(&self, editor: &str) -> Option<(Range<usize>, Option<usize>)> {
+        let (index, failure) = self.failures().next()?;
+        let range = self.editor_range(index, editor)?;
+        Some((range, failure.at.map(|at| self.base + at)))
+    }
+}
+
+/// Sorts `grid` by the column `id`, or puts it back in arrival order when it has none.
+pub fn sort_grid(grid: &mut Grid, column: &str, dir: SortDir) {
+    match grid.column_index(column) {
+        Some(index) => grid.sort(index, dir),
+        None => grid.unsort(),
+    }
+}

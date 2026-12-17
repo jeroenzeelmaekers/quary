@@ -32,8 +32,8 @@ a sidebar of tables, a SQL editor with syntax highlighting, the result grid and 
 - **Editor**: SQL with syntax highlighting and line numbers. ⌘↩ runs the selection, or the
   statement under the caret when nothing is selected; the statement splitter finds it, so
   semicolons in strings, comments and dollar quotes don't end it. ⇧⌘↩ runs the whole script, and
-  Run Selection in the Query menu runs only the selection. The statement that is running is marked
-  in the editor.
+  Run Selection in the Query menu runs only the selection. A script runs one statement at a time,
+  and the statement that is running is marked in the editor.
 - **Streaming results**: a single `SELECT`, `WITH`, `VALUES` or `TABLE` query that changes no data
   is read through a server-side cursor in a transaction that commits when the run ends, so
   `FOR UPDATE` and functions such as `nextval()` behave as they would on their own. The first 500
@@ -46,8 +46,21 @@ a sidebar of tables, a SQL editor with syntax highlighting, the result grid and 
 - **Sessions**: each tab keeps its own connection open between runs, beside one for the sidebar.
   When a connection drops, Quary opens a new one after 0.25 s, 1 s and 4 s, runs the query again,
   read-only, if it was a single query, and shows the connection as lost once every try has failed.
-- **Other statements**: `INSERT`, `UPDATE`, DDL, or several statements at once run as written.
-  The status line shows how many rows changed, or the last result if there was one.
+- **Result tabs**: each statement that returns rows gets a result tab of its own under the editor,
+  with its own row cap notice and time in the status line. Pin a result tab with the pin button or
+  Pin Result in the Query menu, and the next run keeps it.
+- **Messages**: the Messages tab lists every statement of the last run with how it ended: its
+  rows, "N rows affected" for a write, "OK" for DDL, how long it took, the server's notices and
+  warnings (`RAISE NOTICE`), and its error with the server's detail and hint. It opens by itself
+  when a run fails or returns no rows.
+- **Errors**: a script stops at the first statement that fails, unless Continue on error is
+  ticked above the results (or chosen in the Query menu) for the runs after it. The failed
+  statement is marked in the editor, with the place the server points at (Postgres's error
+  position) underlined, also when the statement ran from a selection or the middle of a script.
+  Jump to Error (⇧⌘E) puts the caret there.
+- **Transactions**: statements of a script share the tab's connection, so `BEGIN` … `COMMIT`
+  spans them, and a query inside the script's transaction reads through its cursor without
+  ending it.
 - **Grid**: sort by clicking a column header (numbers sort as numbers), select cells,
   and see `NULL` shown apart from empty text. Values are shown as the text the server sends.
 - **Status line**: row and column counts, how long the query took, and the server's error
@@ -131,6 +144,7 @@ Example: `postgres://app@db.example.com/app?sslmode=verify-full&sslrootcert=/etc
 | <kbd>⌘</kbd> <kbd>↩</kbd> · <kbd>⌘</kbd> <kbd>R</kbd> | Run the selection, or the statement under the caret |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>↩</kbd> | Run every statement in the editor |
 | <kbd>⌘</kbd> <kbd>.</kbd> | Stop the query that is running |
+| <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>E</kbd> | Put the caret where the last run failed |
 | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>S</kbd> · <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>B</kbd> | Show or hide the sidebar |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>F</kbd> | Filter the sidebar's objects |
 | <kbd>↑</kbd> <kbd>↓</kbd> · <kbd>←</kbd> <kbd>→</kbd> · <kbd>↩</kbd> | In the sidebar: move, close or open a schema or group, open a table or view |
@@ -151,12 +165,12 @@ Example: `postgres://app@db.example.com/app?sslmode=verify-full&sslrootcert=/etc
 
 The same actions are in the menu bar: Welcome Window, New Connection, New Tab, Reopen Closed Tab,
 Close Tab and Open in New Tab under File, Copy Name, Copy Qualified Name and Copy SELECT Statement
-under Edit, Run and Stop under Query, Toggle Sidebar, Find in Sidebar, Refresh and Refresh All under
-View, and Cycle Through Windows, Show Next Tab, Show Previous Tab and Show Tab 1 to Show Last Tab
-under Window, and Find, Connect, Edit, Duplicate, Copy URL and Delete under Connection, with the
-form's Save, Save and Connect, Test, Stop Testing and Discard while it is open. Each acts on the
-window in front; the sidebar's act on the row its cursor is on. In the form <kbd>↩</kbd> saves and
-<kbd>⎋</kbd> closes it.
+under Edit, Run, Run All, Run Selection, Stop, Continue on Error, Jump to Error and Pin Result under
+Query, Toggle Sidebar, Find in Sidebar, Refresh and Refresh All under View, and Cycle Through
+Windows, Show Next Tab, Show Previous Tab and Show Tab 1 to Show Last Tab under Window, and Find,
+Connect, Edit, Duplicate, Copy URL and Delete under Connection, with the form's Save, Save and
+Connect, Test, Stop Testing and Discard while it is open. Each acts on the window in front; the
+sidebar's act on the row its cursor is on. In the form <kbd>↩</kbd> saves and <kbd>⎋</kbd> closes it.
 
 ## Development
 
@@ -216,7 +230,8 @@ the build profiles that every crate shares.
 | `crates/quary-app/src/commands/` | The command registry, the keymap from shortcuts to commands, and the menu bar built from both |
 | `crates/quary-app/src/workspace/` | One open connection: connecting, its tables, its tabs and their commands, the tab strip, and the toolbar around the active tab |
 | `crates/quary-app/src/sidebar/` | The object tree: its outline of the catalog, filter, context menu and commands |
-| `crates/quary-app/src/query_tab/` | The tab with the editor, grid and status line: what each run command sends, the run's state machine, cancelling and sorting |
+| `crates/quary-core/src/script.rs` | Running a script one statement at a time, and mapping a server's error position into it |
+| `crates/quary-app/src/query_tab/` | The tab with the editor, result tabs, messages and status line: what each run command sends, the run's state machine, error marks, pinning, cancelling, sorting and its scenes |
 | `crates/quary-app/src/ui/` | What every view draws with: the design tokens, icons, shared view helpers, the component gallery and the fonts scenes render with |
 | `crates/quary-app/snapshots/` | The reference PNG of every headless scene, in light and dark |
 | `crates/quary-app/tests/snapshots.rs` | Renders every scene and compares it with its reference, and replays the input scripts in `tests/scripts/` |

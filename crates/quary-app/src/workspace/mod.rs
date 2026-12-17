@@ -229,6 +229,10 @@ mod tests {
     use quary_core::object::ObjectRef;
     use rune::TextEdit;
 
+    fn grid(q: &QueryTab) -> &quary_core::grid::Grid {
+        q.grid().expect("a result set is shown")
+    }
+
     fn demo() -> Workspace {
         let mut w = Workspace::new(WorkspaceId(0), Source::demo(), None);
         w.connect();
@@ -255,7 +259,7 @@ mod tests {
         assert_eq!(w.tabs.len(), 1);
         assert_eq!(w.active().map(|t| t.title.as_str()), Some("Query"));
         assert_eq!(w.sidebar.selected_object(), None);
-        assert!(query(&w).grid.columns.is_empty());
+        assert!(query(&w).grid().is_none());
     }
 
     #[test]
@@ -329,8 +333,8 @@ mod tests {
         open(&mut w, "order_lines");
         let q = query(&w);
         assert_eq!(q.sql.text, "SELECT * FROM \"public\".\"order_lines\"");
-        assert_eq!(q.grid.len(), 100_000);
-        assert!(matches!(q.grid.status, Status::Done(_)));
+        assert_eq!(grid(q).len(), 100_000);
+        assert!(matches!(grid(q).status, Status::Done(_)));
         assert!(q.status_line().starts_with("100,000 rows · 14 columns"));
     }
 
@@ -352,9 +356,9 @@ mod tests {
         let mut w = demo();
         open(&mut w, "products");
         let q = query(&w);
-        assert_eq!(q.grid.len(), 480);
-        assert!(q.grid.columns[0].is_numeric());
-        assert!(!q.grid.columns[2].is_numeric());
+        assert_eq!(grid(q).len(), 480);
+        assert!(grid(q).columns[0].is_numeric());
+        assert!(!grid(q).columns[2].is_numeric());
     }
 
     #[test]
@@ -365,7 +369,11 @@ mod tests {
         let second = w.open_query_tab();
         w.cancel_active();
         w.run_active(RunScope::All);
-        let loaded = |id| w.tab(id).and_then(Tab::as_query).map(|q| q.grid.len());
+        let loaded = |id| {
+            w.tab(id)
+                .and_then(Tab::as_query)
+                .map(|q| q.grid().map_or(0, |g| g.len()))
+        };
         assert_eq!(loaded(first), Some(480));
         assert_eq!(loaded(second), Some(0));
     }
@@ -387,10 +395,10 @@ mod tests {
         };
         run("SELECT n, n::text AS label FROM generate_series(1, 1200) AS n;");
         let q = query(&w);
-        assert_eq!(q.grid.len(), 1200);
-        assert!(matches!(q.grid.status, Status::Done(_)));
-        assert!(q.grid.columns[0].is_numeric());
-        assert!(!q.grid.columns[1].is_numeric());
+        assert_eq!(grid(q).len(), 1200);
+        assert!(matches!(grid(q).status, Status::Done(_)));
+        assert!(grid(q).columns[0].is_numeric());
+        assert!(!grid(q).columns[1].is_numeric());
         let mut run = |sql: &str| {
             w.active_query_mut().expect("a workspace opens with a query tab").sql = TextEdit::new(sql);
             w.run_active(RunScope::All);

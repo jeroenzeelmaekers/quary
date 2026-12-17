@@ -379,7 +379,7 @@ mod tests {
         let tab = w.tab(reopened).expect("it reopened");
         assert_eq!(tab.title, "customers");
         assert!(!tab.is_dirty());
-        assert!(tab.as_query().is_some_and(|q| q.grid.columns.is_empty()));
+        assert!(tab.as_query().is_some_and(|q| q.grid().is_none()));
     }
 
     #[test]

@@ -124,6 +124,6 @@ impl Workspace {
         self.tab(id)
             .filter(|tab| !tab.asks_before_closing())
             .and_then(Tab::as_query)
-            .is_some_and(|q| q.sql.text.is_empty() && q.grid.columns.is_empty())
+            .is_some_and(|q| q.sql.text.is_empty() && !q.output.has_messages())
     }
 }

@@ -141,9 +141,14 @@ pub enum Event {
     /// A result set starts, with its columns.
     Begin(Vec<Column>),
     Rows(Vec<Row>),
-    /// A message from the server that is not an error.
+    /// A message from the server that is not an error, such as a notice or a warning.
     Notice(String),
     Finished(Finish),
+    /// A statement of a script starts: its index among the statements the run was given. Every
+    /// event up to the next one belongs to it.
+    Statement(usize),
+    /// The statement in flight failed, and the script goes on or stops as the run asked.
+    Failed(DbError),
 }
 
 /// How one result set or statement ended.

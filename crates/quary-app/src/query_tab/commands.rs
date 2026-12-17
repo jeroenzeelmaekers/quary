@@ -1,5 +1,6 @@
 //! What a query tab can be asked to do: run the statement under the caret, the whole script or
-//! the selection, or stop the run in flight.
+//! the selection, stop the run in flight, choose whether a script goes on after a failure, jump
+//! to where the server says it failed, and pin the result set on screen.
 
 use quary_core::split::RunScope;
 
@@ -12,6 +13,9 @@ pub const RUN: &str = "query.run";
 pub const RUN_ALL: &str = "query.run_all";
 pub const RUN_SELECTION: &str = "query.run_selection";
 pub const STOP: &str = "query.stop";
+pub const CONTINUE_ON_ERROR: &str = "query.continue_on_error";
+pub const JUMP_TO_ERROR: &str = "query.jump_to_error";
+pub const PIN_RESULT: &str = "query.pin_result";
 
 pub const COMMANDS: &[Command] = &[
     Command {
@@ -50,10 +54,50 @@ pub const COMMANDS: &[Command] = &[
             }
         },
     },
+    Command {
+        id: CONTINUE_ON_ERROR,
+        title: "Continue on Error",
+        category: "Query",
+        default_keys: "",
+        enabled: |s| active(s).is_some(),
+        run: |s, _| {
+            if let Some(q) = active_mut(s) {
+                q.toggle_continue_on_error();
+            }
+        },
+    },
+    Command {
+        id: JUMP_TO_ERROR,
+        title: "Jump to Error",
+        category: "Query",
+        default_keys: "mod+shift+e",
+        enabled: |s| active(s).is_some_and(|q| q.error_mark().is_some()),
+        run: |s, _| {
+            if let Some(q) = active_mut(s) {
+                q.jump_to_error();
+            }
+        },
+    },
+    Command {
+        id: PIN_RESULT,
+        title: "Pin Result",
+        category: "Query",
+        default_keys: "",
+        enabled: |s| active(s).is_some_and(|q| q.output.shown_set().is_some()),
+        run: |s, _| {
+            if let Some(q) = active_mut(s) {
+                q.toggle_pin();
+            }
+        },
+    },
 ];
 
 fn active(s: &AppState) -> Option<&QueryTab> {
     s.current()?.active_query()
+}
+
+fn active_mut(s: &mut AppState) -> Option<&mut QueryTab> {
+    s.current_mut()?.active_query_mut()
 }
 
 fn run(s: &mut AppState, scope: RunScope) {

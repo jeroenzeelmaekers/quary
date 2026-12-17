@@ -13,13 +13,13 @@ use crate::{query_tab, sidebar};
 
 use super::{Tab, TabAt, TabKind, Workspace, strip};
 
-fn tab_pane(s: &AppState, w: &Workspace, tab: &Tab, t: &Theme) -> El {
+fn tab_pane(s: &AppState, w: &Workspace, tab: &Tab, cx: &mut Cx<AppState>, t: &Theme) -> El {
     let at = TabAt {
         workspace: w.id,
         tab: tab.id,
     };
     match &tab.kind {
-        TabKind::Query(query) => query_tab::view(s, w, query, at, t),
+        TabKind::Query(query) => query_tab::view(s, w, query, at, cx, t),
     }
 }
 
@@ -46,7 +46,7 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
     let id = w.id;
     let tab = w.active();
     let pane = match tab {
-        Some(tab) => tab_pane(s, w, tab, &t).key(Tab::key(tab.id)),
+        Some(tab) => tab_pane(s, w, tab, cx, &t).key(Tab::key(tab.id)),
         None => col().key("empty").w_full().grow(1.0).min_h(0.0),
     };
     let main = col()

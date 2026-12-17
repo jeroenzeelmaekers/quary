@@ -4,17 +4,17 @@ use std::path::Path;
 use super::error::{SettingField, TunnelError};
 use crate::connection::SshSettings;
 
-/// The address the local end of every tunnel listens on.
-pub const LOCAL_ADDRESS: &str = "127.0.0.1";
+/// The longest socket path a Unix socket address holds on macOS, less its terminating NUL.
+pub const MAX_SOCKET_PATH: usize = 103;
 
 const KEEPALIVE_SECONDS: u32 = 15;
 const KEEPALIVE_MISSES: u32 = 3;
 const CONNECT_TIMEOUT_SECONDS: u32 = 10;
 
-/// What a tunnel forwards: the local port it listens on and the database it reaches from the SSH host.
+/// What a tunnel forwards: the local Unix socket ssh listens on and the database it reaches from the SSH host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Forward<'a> {
-    pub local_port: u16,
+    pub local_socket: &'a Path,
     pub remote_host: &'a str,
     pub remote_port: u16,
 }
@@ -28,14 +28,15 @@ pub fn ssh_arguments(
     config_file: Option<&Path>,
 ) -> Result<Vec<OsString>, TunnelError> {
     let host = checked_word(SettingField::Host, &settings.host)?;
-    let local_port = checked_port(SettingField::LocalPort, forward.local_port)?;
+    let local_socket = checked_socket(forward.local_socket)?;
     let remote_port = checked_port(SettingField::RemotePort, forward.remote_port)?;
     let remote_host = forward_host(forward.remote_host)?;
 
-    let mut args: Vec<OsString> = vec!["-N".into(), "-v".into()];
+    let mut args: Vec<OsString> = vec!["-N".into()];
     for option in [
         "BatchMode=yes".to_string(),
         "ExitOnForwardFailure=yes".to_string(),
+        "StreamLocalBindUnlink=yes".to_string(),
         format!("ServerAliveInterval={KEEPALIVE_SECONDS}"),
         format!("ServerAliveCountMax={KEEPALIVE_MISSES}"),
         format!("ConnectTimeout={CONNECT_TIMEOUT_SECONDS}"),
@@ -48,7 +49,7 @@ pub fn ssh_arguments(
         args.push(checked_path(SettingField::ConfigFile, file)?.to_owned());
     }
     args.push("-L".into());
-    args.push(format!("{LOCAL_ADDRESS}:{local_port}:{remote_host}:{remote_port}").into());
+    args.push(format!("{local_socket}:{remote_host}:{remote_port}").into());
     if let Some(port) = settings.port {
         args.push("-p".into());
         args.push(checked_port(SettingField::Port, port)?.to_string().into());
@@ -111,6 +112,23 @@ fn checked_path(field: SettingField, path: &Path) -> Result<&OsStr, TunnelError>
     Ok(path.as_os_str())
 }
 
+fn checked_socket(path: &Path) -> Result<&str, TunnelError> {
+    let field = SettingField::LocalSocket;
+    let Some(text) = path.to_str() else {
+        return Err(invalid(field, "is not valid UTF-8"));
+    };
+    if !path.is_absolute() {
+        return Err(invalid(field, "is not an absolute path"));
+    }
+    if text.len() > MAX_SOCKET_PATH {
+        return Err(invalid(field, "is too long for a Unix socket"));
+    }
+    if text.chars().any(|c| c == ':' || c.is_whitespace() || c.is_control()) {
+        return Err(invalid(field, "may not contain ':', spaces or control characters"));
+    }
+    Ok(text)
+}
+
 fn forward_host(value: &str) -> Result<String, TunnelError> {
     let field = SettingField::RemoteHost;
     let bare = value
@@ -146,9 +164,11 @@ mod tests {
         }
     }
 
+    const SOCKET: &str = "/tmp/quary-tunnel-1/.s.PGSQL.5432";
+
     fn forward(remote_host: &str) -> Forward<'_> {
         Forward {
-            local_port: 40000,
+            local_socket: Path::new(SOCKET),
             remote_host,
             remote_port: 5432,
         }
@@ -158,13 +178,14 @@ mod tests {
         args.iter().map(|a| a.to_string_lossy().into_owned()).collect()
     }
 
-    const FIXED: [&str; 12] = [
+    const FIXED: [&str; 13] = [
         "-N",
-        "-v",
         "-o",
         "BatchMode=yes",
         "-o",
         "ExitOnForwardFailure=yes",
+        "-o",
+        "StreamLocalBindUnlink=yes",
         "-o",
         "ServerAliveInterval=15",
         "-o",
@@ -177,7 +198,12 @@ mod tests {
     fn minimal_settings_forward_to_the_host_after_a_double_dash() {
         let args = ssh_arguments(&settings("bastion"), &forward("db.internal"), None).unwrap();
         let mut expected: Vec<&str> = FIXED.to_vec();
-        expected.extend(["-L", "127.0.0.1:40000:db.internal:5432", "--", "bastion"]);
+        expected.extend([
+            "-L",
+            "/tmp/quary-tunnel-1/.s.PGSQL.5432:db.internal:5432",
+            "--",
+            "bastion",
+        ]);
         assert_eq!(strings(&args), expected);
     }
 
@@ -197,7 +223,7 @@ mod tests {
             "-F",
             "/tmp/test config",
             "-L",
-            "127.0.0.1:40000:localhost:5432",
+            "/tmp/quary-tunnel-1/.s.PGSQL.5432:localhost:5432",
             "-p",
             "2222",
             "-l",
@@ -215,13 +241,13 @@ mod tests {
     #[test]
     fn ipv6_remote_hosts_are_bracketed_once() {
         for (remote, spec) in [
-            ("::1", "127.0.0.1:40000:[::1]:5432"),
-            ("[::1]", "127.0.0.1:40000:[::1]:5432"),
-            ("fe80::1%en0", "127.0.0.1:40000:[fe80::1%en0]:5432"),
-            ("10.0.0.5", "127.0.0.1:40000:10.0.0.5:5432"),
+            ("::1", "[::1]:5432"),
+            ("[::1]", "[::1]:5432"),
+            ("fe80::1%en0", "[fe80::1%en0]:5432"),
+            ("10.0.0.5", "10.0.0.5:5432"),
         ] {
             let args = strings(&ssh_arguments(&settings("h"), &forward(remote), None).unwrap());
-            assert!(args.contains(&spec.to_string()), "{remote}: {args:?}");
+            assert!(args.contains(&format!("{SOCKET}:{spec}")), "{remote}: {args:?}");
         }
     }
 
@@ -293,29 +319,37 @@ mod tests {
     }
 
     #[test]
-    fn zero_ports_and_hostile_config_files_are_refused() {
-        let zero_local = Forward {
-            local_port: 0,
-            ..forward("db")
-        };
+    fn bad_ports_sockets_and_config_files_are_refused() {
+        let long = format!("/tmp/{}/.s.PGSQL.5432", "x".repeat(100));
+        let sockets = [
+            "relative/.s.PGSQL.5432",
+            "/tmp/a:b/.s.PGSQL.5432",
+            "/tmp/a b/.s.PGSQL.5432",
+            "/tmp/a\nb/.s.PGSQL.5432",
+            long.as_str(),
+        ];
+        let mut cases: Vec<(Result<Vec<OsString>, TunnelError>, SettingField)> = sockets
+            .iter()
+            .map(|socket| {
+                let forward = Forward {
+                    local_socket: Path::new(socket),
+                    ..forward("db")
+                };
+                (ssh_arguments(&settings("h"), &forward, None), SettingField::LocalSocket)
+            })
+            .collect();
         let zero_remote = Forward {
             remote_port: 0,
             ..forward("db")
         };
-        let cases = [
-            (
-                ssh_arguments(&settings("h"), &zero_local, None),
-                SettingField::LocalPort,
-            ),
-            (
-                ssh_arguments(&settings("h"), &zero_remote, None),
-                SettingField::RemotePort,
-            ),
-            (
-                ssh_arguments(&settings("h"), &forward("db"), Some(Path::new("-config"))),
-                SettingField::ConfigFile,
-            ),
-        ];
+        cases.push((
+            ssh_arguments(&settings("h"), &zero_remote, None),
+            SettingField::RemotePort,
+        ));
+        cases.push((
+            ssh_arguments(&settings("h"), &forward("db"), Some(Path::new("-config"))),
+            SettingField::ConfigFile,
+        ));
         for (outcome, field) in cases {
             assert!(
                 matches!(outcome, Err(TunnelError::InvalidSetting { field: got, .. }) if got == field),

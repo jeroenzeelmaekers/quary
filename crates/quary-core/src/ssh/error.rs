@@ -10,7 +10,7 @@ pub enum SettingField {
     JumpHost,
     RemoteHost,
     RemotePort,
-    LocalPort,
+    LocalSocket,
     ConfigFile,
 }
 
@@ -24,7 +24,7 @@ impl SettingField {
             SettingField::JumpHost => "jump host",
             SettingField::RemoteHost => "database host",
             SettingField::RemotePort => "database port",
-            SettingField::LocalPort => "local port",
+            SettingField::LocalSocket => "tunnel socket path",
             SettingField::ConfigFile => "ssh config file",
         }
     }
@@ -40,7 +40,7 @@ pub enum TunnelError {
     HostKeyUnknown,
     HostKeyChanged,
     PermissionDenied,
-    PortInUse,
+    SocketInUse,
     ConnectionRefused,
     /// The SSH server would not open the forward to the database host and port.
     ForwardRefused,
@@ -67,7 +67,7 @@ impl fmt::Display for TunnelError {
                 "The SSH server refused the login. Check the user and the identity file, \
                  and that the key is loaded in the SSH agent.",
             ),
-            TunnelError::PortInUse => f.write_str("The local port for the SSH tunnel is already in use."),
+            TunnelError::SocketInUse => f.write_str("The local socket for the SSH tunnel is already in use."),
             TunnelError::ForwardRefused => f.write_str(
                 "The SSH server could not forward to the database. Check the database host and port as \
                  seen from the SSH host, and that the server allows TCP forwarding.",
@@ -105,7 +105,7 @@ pub fn classify_stderr(stderr: &str) -> TunnelError {
         "could not request local forwarding",
         "cannot listen to port",
     ]) {
-        TunnelError::PortInUse
+        TunnelError::SocketInUse
     } else if has(&["permission denied", "too many authentication failures"]) {
         TunnelError::PermissionDenied
     } else if has(&["open failed", "administratively prohibited"]) {
@@ -169,7 +169,7 @@ mod tests {
                 "bind [127.0.0.1]:40000: Address already in use\n\
                  channel_setup_fwd_listener_tcpip: cannot listen to port: 40000\n\
                  Could not request local forwarding.\n",
-                TunnelError::PortInUse,
+                TunnelError::SocketInUse,
             ),
             (
                 "ssh: connect to host bastion port 22: Connection refused\n",
@@ -223,8 +223,8 @@ mod tests {
                 "The jump host is empty.",
             ),
             (
-                TunnelError::PortInUse,
-                "The local port for the SSH tunnel is already in use.",
+                TunnelError::SocketInUse,
+                "The local socket for the SSH tunnel is already in use.",
             ),
             (TunnelError::Exited(String::new()), "ssh exited without a message."),
             (TunnelError::Exited("boom".into()), "ssh failed: boom"),

@@ -1,8 +1,10 @@
 use std::ffi::OsString;
+use std::fs;
 use std::io::{BufRead, BufReader, Read};
-use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::os::unix::fs::FileTypeExt;
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -12,7 +14,7 @@ use std::time::{Duration, Instant};
 use super::args::{Forward, ssh_arguments};
 use super::error::{TunnelError, classify_stderr};
 use super::log::SshLog;
-use super::port::free_local_port;
+use super::socket_dir::SocketDir;
 use crate::connection::SshSettings;
 
 /// Runs ssh in its own process group and gives it a lifeline: a watcher in the same group reads the
@@ -24,9 +26,7 @@ const LIFELINE_SCRIPT: &str = "exec 3<&0; \
     exec \"$@\" </dev/null 3<&-";
 const SCRIPT_NAME: &str = "quary-ssh-tunnel";
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
-const PROBE_TIMEOUT: Duration = Duration::from_millis(250);
 const STDERR_GRACE: Duration = Duration::from_millis(500);
-const PORT_ATTEMPTS: usize = 3;
 
 /// How a [`Tunnel`] runs ssh.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,8 +35,11 @@ pub struct TunnelOptions {
     pub program: PathBuf,
     /// An ssh config file passed with `-F` in place of `~/.ssh/config`.
     pub config_file: Option<PathBuf>,
-    /// How long to wait for the local port to accept a connection.
+    /// How long to wait for ssh to listen on the tunnel's socket.
     pub ready_timeout: Duration,
+    /// How long the readiness connection waits for ssh to close it, which it does when the server
+    /// refuses the forward.
+    pub refusal_wait: Duration,
 }
 
 impl Default for TunnelOptions {
@@ -45,11 +48,25 @@ impl Default for TunnelOptions {
             program: PathBuf::from("/usr/bin/ssh"),
             config_file: None,
             ready_timeout: Duration::from_secs(20),
+            refusal_wait: Duration::from_millis(500),
         }
     }
 }
 
-/// A running `ssh -N -L` that forwards a local port to a database host reachable from the SSH host.
+/// Where a driver connects to reach the database through a tunnel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TunnelEndpoint {
+    /// The private directory holding the socket: the `host` for Postgres, which looks for
+    /// `.s.PGSQL.<port>` in it.
+    pub socket_dir: PathBuf,
+    /// The socket itself, for clients such as MySQL's that take the whole path.
+    pub socket_path: PathBuf,
+    /// The database's port, which names the socket.
+    pub port: u16,
+}
+
+/// A running `ssh -N -L <socket>:<host>:<port>` that forwards a Unix socket in a private directory to a
+/// database reachable from the SSH host.
 ///
 /// Dropping it, or the process exiting in any way, stops ssh and everything it started.
 #[derive(Debug)]
@@ -58,8 +75,9 @@ pub struct Tunnel {
     remote_host: String,
     remote_port: u16,
     options: TunnelOptions,
-    local_port: u16,
+    socket_path: PathBuf,
     process: SshProcess,
+    dir: SocketDir,
 }
 
 impl Tunnel {
@@ -74,20 +92,33 @@ impl Tunnel {
         remote_port: u16,
         options: TunnelOptions,
     ) -> Result<Tunnel, TunnelError> {
-        let (local_port, process) = start_on_any_port(settings, remote_host, remote_port, &options, None)?;
+        let socket_name = format!(".s.PGSQL.{remote_port}");
+        let dir = SocketDir::create(&socket_name).map_err(|err| TunnelError::Spawn(err.to_string()))?;
+        let socket_path = dir.path().join(socket_name);
+        let process = start(settings, remote_host, remote_port, &options, &socket_path)?;
         Ok(Tunnel {
             settings: settings.clone(),
             remote_host: remote_host.to_string(),
             remote_port,
             options,
-            local_port,
+            socket_path,
             process,
+            dir,
         })
     }
 
-    /// The port on 127.0.0.1 that reaches the database.
-    pub fn local_port(&self) -> u16 {
-        self.local_port
+    /// Where to connect to reach the database.
+    pub fn endpoint(&self) -> TunnelEndpoint {
+        TunnelEndpoint {
+            socket_dir: self.dir.path().to_path_buf(),
+            socket_path: self.socket_path.clone(),
+            port: self.remote_port,
+        }
+    }
+
+    /// The Unix socket ssh listens on.
+    pub fn socket_path(&self) -> &Path {
+        &self.socket_path
     }
 
     /// The process id of ssh, which is also its process group id.
@@ -105,49 +136,37 @@ impl Tunnel {
         self.process.exit_error()
     }
 
-    /// Stops ssh and starts it again, on the same local port when that is still free, and returns the port.
-    pub fn restart(&mut self) -> Result<u16, TunnelError> {
+    /// Stops ssh and starts it again on the same socket.
+    pub fn restart(&mut self) -> Result<(), TunnelError> {
         self.process.stop();
-        let (local_port, process) = start_on_any_port(
+        let _ = fs::remove_file(&self.socket_path);
+        self.process = start(
             &self.settings,
             &self.remote_host,
             self.remote_port,
             &self.options,
-            Some(self.local_port),
+            &self.socket_path,
         )?;
-        self.local_port = local_port;
-        self.process = process;
-        Ok(local_port)
+        Ok(())
     }
 }
 
-fn start_on_any_port(
+fn start(
     settings: &SshSettings,
     remote_host: &str,
     remote_port: u16,
     options: &TunnelOptions,
-    preferred: Option<u16>,
-) -> Result<(u16, SshProcess), TunnelError> {
-    let mut last = TunnelError::PortInUse;
-    for attempt in 0..PORT_ATTEMPTS {
-        let local_port = match preferred.filter(|_| attempt == 0) {
-            Some(port) => port,
-            None => free_local_port().map_err(|err| TunnelError::Spawn(err.to_string()))?,
-        };
-        let forward = Forward {
-            local_port,
-            remote_host,
-            remote_port,
-        };
-        let args = ssh_arguments(settings, &forward, options.config_file.as_deref())?;
-        let mut process = SshProcess::spawn(options, local_port, args)?;
-        match process.wait_until_ready(local_port, options.ready_timeout) {
-            Ok(()) => return Ok((local_port, process)),
-            Err(TunnelError::PortInUse) => last = TunnelError::PortInUse,
-            Err(err) => return Err(err),
-        }
-    }
-    Err(last)
+    socket_path: &Path,
+) -> Result<SshProcess, TunnelError> {
+    let forward = Forward {
+        local_socket: socket_path,
+        remote_host,
+        remote_port,
+    };
+    let args = ssh_arguments(settings, &forward, options.config_file.as_deref())?;
+    let mut process = SshProcess::spawn(options, args)?;
+    process.wait_until_ready(socket_path, options)?;
+    Ok(process)
 }
 
 #[derive(Debug)]
@@ -165,7 +184,7 @@ enum Probe {
 }
 
 impl SshProcess {
-    fn spawn(options: &TunnelOptions, local_port: u16, args: Vec<OsString>) -> Result<SshProcess, TunnelError> {
+    fn spawn(options: &TunnelOptions, args: Vec<OsString>) -> Result<SshProcess, TunnelError> {
         if !options.program.is_file() {
             return Err(TunnelError::Spawn(format!(
                 "{} does not exist",
@@ -185,7 +204,7 @@ impl SshProcess {
             .spawn()
             .map_err(|err| TunnelError::Spawn(err.to_string()))?;
         let lifeline = child.stdin.take();
-        let log = Arc::new(Mutex::new(SshLog::new(local_port)));
+        let log = Arc::new(Mutex::new(SshLog::default()));
         let (done, log_done) = mpsc::channel();
         if let Some(pipe) = child.stderr.take() {
             let sink = Arc::clone(&log);
@@ -207,18 +226,17 @@ impl SshProcess {
         })
     }
 
-    /// Ready once ssh itself reports the local forward listening, is still running, and the port accepts.
-    fn wait_until_ready(&mut self, local_port: u16, timeout: Duration) -> Result<(), TunnelError> {
-        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, local_port));
-        let deadline = Instant::now() + timeout;
+    /// Ready once ssh is running and its socket, in a directory only this user can write, accepts.
+    fn wait_until_ready(&mut self, socket_path: &Path, options: &TunnelOptions) -> Result<(), TunnelError> {
+        let deadline = Instant::now() + options.ready_timeout;
         loop {
             if let Some(failure) = self.exit_error() {
                 return Err(failure);
             }
-            if lock(&self.log).listening() {
-                match probe(&address) {
+            if is_socket(socket_path) {
+                match probe(socket_path, options.refusal_wait) {
                     Probe::Open => return Ok(()),
-                    Probe::ClosedAtOnce => return self.forward_outcome(),
+                    Probe::ClosedAtOnce => return self.forward_outcome(options.refusal_wait),
                     Probe::Refused => {}
                 }
             }
@@ -229,8 +247,8 @@ impl SshProcess {
         }
     }
 
-    fn forward_outcome(&self) -> Result<(), TunnelError> {
-        let deadline = Instant::now() + STDERR_GRACE;
+    fn forward_outcome(&self, refusal_wait: Duration) -> Result<(), TunnelError> {
+        let deadline = Instant::now() + refusal_wait;
         loop {
             if classify_stderr(lock(&self.log).text()) == TunnelError::ForwardRefused {
                 return Err(TunnelError::ForwardRefused);
@@ -270,11 +288,15 @@ fn lock(log: &Mutex<SshLog>) -> MutexGuard<'_, SshLog> {
     log.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn probe(address: &SocketAddr) -> Probe {
-    let Ok(mut stream) = TcpStream::connect_timeout(address, PROBE_TIMEOUT) else {
+fn is_socket(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_socket())
+}
+
+fn probe(path: &Path, refusal_wait: Duration) -> Probe {
+    let Ok(mut stream) = UnixStream::connect(path) else {
         return Probe::Refused;
     };
-    if stream.set_read_timeout(Some(PROBE_TIMEOUT)).is_err() {
+    if stream.set_read_timeout(Some(refusal_wait)).is_err() {
         return Probe::Open;
     }
     match stream.read(&mut [0u8; 1]) {

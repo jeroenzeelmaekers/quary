@@ -3,11 +3,13 @@
 //! QUARY_TEST_SSH_DB=<postgres host:port seen from sshd> cargo test -p quary-core --test ssh_tunnel -- --ignored`.
 //! The config names the key, user, port and a throwaway known_hosts file, so the real `~/.ssh` is never read.
 //! `QUARY_TEST_SSH_JUMP_TARGET=<host alias reached through QUARY_TEST_SSH_HOST>` adds the jump host test.
+//! Give the sshd a `Banner` with `debug1: Local forwarding listening on …` lines to check that the
+//! server's banner never counts as the tunnel being ready.
 
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::panic;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -20,8 +22,9 @@ use quary_core::connection::SshSettings;
 use quary_core::ssh::{Tunnel, TunnelError, TunnelOptions};
 
 const LIFELINE_DIR: &str = "QUARY_TEST_TUNNEL_LIFELINE_DIR";
-const STAND_IN_PORT: &str = "QUARY_TEST_STAND_IN_PORT";
+const STAND_IN_SOCKET: &str = "QUARY_TEST_STAND_IN_SOCKET";
 const STAND_IN_REFUSES: &str = "QUARY_TEST_STAND_IN_REFUSES";
+const PATIENCE: Duration = Duration::from_secs(30);
 
 fn must<T, E: std::fmt::Debug>(result: Result<T, E>, what: &str) -> T {
     match result {
@@ -71,11 +74,12 @@ fn fake_ssh(dir: &Path, body: &str) -> TunnelOptions {
     TunnelOptions {
         program,
         config_file: None,
-        ready_timeout: Duration::from_secs(5),
+        ready_timeout: Duration::from_secs(10),
+        ..TunnelOptions::default()
     }
 }
 
-/// A stand-in that binds the `-L` port the way ssh does, by running [`stand_in_listener`].
+/// A stand-in that binds the `-L` socket the way ssh does, by running [`stand_in_listener`].
 fn listening_ssh(dir: &Path) -> TunnelOptions {
     stand_in(dir, "")
 }
@@ -88,10 +92,9 @@ fn stand_in(dir: &Path, extra_env: &str) -> TunnelOptions {
         dir,
         &format!(
             r#"for arg; do [ "$prev" = -L ] && spec=$arg; prev=$arg; done
-port=${{spec#127.0.0.1:}}; port=${{port%%:*}}
 sleep 600 & echo $! > "{shown}/grandchild.pid"
 echo $$ > "{shown}/ssh.pid"
-{STAND_IN_PORT}=$port {extra_env} exec '{exe}' --ignored --exact stand_in_listener --nocapture -q"#
+{STAND_IN_SOCKET}="${{spec%%:*}}" {extra_env} exec '{exe}' --ignored --exact stand_in_listener --nocapture -q"#
         ),
     )
 }
@@ -104,7 +107,7 @@ fn settings() -> SshSettings {
 }
 
 fn pid_in(dir: &Path, name: &str) -> u32 {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + PATIENCE;
     loop {
         if let Ok(text) = fs::read_to_string(dir.join(name))
             && let Ok(pid) = text.trim().parse()
@@ -136,23 +139,44 @@ fn process_group(pgid: u32) -> Vec<u32> {
 }
 
 fn assert_gone(pids: &[u32]) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + PATIENCE;
     while pids.iter().any(|&pid| alive(pid)) {
         assert!(Instant::now() < deadline, "still running: {pids:?}");
         thread::sleep(Duration::from_millis(20));
     }
 }
 
+fn kill_and_wait(tunnel: &mut Tunnel) {
+    must(
+        Command::new("/bin/kill")
+            .args(["-KILL", &tunnel.pid().to_string()])
+            .status(),
+        "run kill",
+    );
+    let deadline = Instant::now() + PATIENCE;
+    while tunnel.is_running() {
+        assert!(Instant::now() < deadline, "ssh outlived kill -9");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
-fn a_tunnel_is_ready_when_its_port_accepts_and_dropping_it_stops_everything() {
+fn a_tunnel_is_a_private_socket_and_dropping_it_stops_everything() {
     let dir = scratch_dir();
     let mut tunnel = Tunnel::open_with(&settings(), "db", 5432, listening_ssh(&dir)).unwrap();
     let pids = [pid_in(&dir, "ssh.pid"), pid_in(&dir, "grandchild.pid")];
     assert_eq!(pids[0], tunnel.pid());
     assert!(tunnel.is_running());
-    TcpStream::connect(("127.0.0.1", tunnel.local_port())).unwrap();
+    let endpoint = tunnel.endpoint();
+    assert_eq!(endpoint.port, 5432);
+    assert_eq!(endpoint.socket_path, endpoint.socket_dir.join(".s.PGSQL.5432"));
+    assert_eq!(endpoint.socket_path, tunnel.socket_path());
+    let mode = fs::metadata(&endpoint.socket_dir).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+    UnixStream::connect(tunnel.socket_path()).unwrap();
     drop(tunnel);
     assert_gone(&pids);
+    assert!(!endpoint.socket_dir.exists());
 }
 
 #[test]
@@ -168,26 +192,18 @@ fn a_panic_stops_the_tunnel() {
 }
 
 #[test]
-fn a_restart_brings_back_a_dead_tunnel_on_the_same_port() {
+fn a_restart_brings_back_a_dead_tunnel_on_the_same_socket() {
     let dir = scratch_dir();
     let mut tunnel = Tunnel::open_with(&settings(), "db", 5432, listening_ssh(&dir)).unwrap();
-    let port = tunnel.local_port();
+    let socket = tunnel.socket_path().to_path_buf();
     let first = tunnel.pid();
-    fs::remove_file(dir.join("ssh.pid")).unwrap();
-    Command::new("/bin/kill")
-        .args(["-KILL", &first.to_string()])
-        .status()
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while tunnel.is_running() {
-        assert!(Instant::now() < deadline);
-        thread::sleep(Duration::from_millis(20));
-    }
+    kill_and_wait(&mut tunnel);
     assert_eq!(tunnel.exit_error(), Some(TunnelError::Exited(String::new())));
-    assert_eq!(tunnel.restart().unwrap(), port);
+    tunnel.restart().unwrap();
     assert_eq!(tunnel.exit_error(), None);
+    assert_eq!(tunnel.socket_path(), socket);
     assert_ne!(tunnel.pid(), first);
-    assert!(tunnel.is_running());
+    UnixStream::connect(&socket).unwrap();
 }
 
 #[test]
@@ -206,6 +222,10 @@ fn ssh_errors_become_tunnel_errors() {
             TunnelError::ConnectionRefused,
         ),
         (
+            "echo 'unix_listener: cannot bind to path /x: Address already in use' >&2; exit 255",
+            TunnelError::SocketInUse,
+        ),
+        (
             "echo 'something new' >&2; exit 255",
             TunnelError::Exited("something new".into()),
         ),
@@ -219,19 +239,6 @@ fn ssh_errors_become_tunnel_errors() {
 }
 
 #[test]
-fn a_port_taken_before_ssh_binds_it_is_retried_on_another() {
-    let dir = scratch_dir();
-    let attempts = dir.join("attempts");
-    let body = format!(
-        "echo x >> '{}'; echo 'bind [127.0.0.1]:1: Address already in use' >&2; exit 255",
-        attempts.display()
-    );
-    let outcome = Tunnel::open_with(&settings(), "db", 5432, fake_ssh(&dir, &body));
-    assert_eq!(outcome.unwrap_err(), TunnelError::PortInUse);
-    assert_eq!(fs::read_to_string(attempts).unwrap().lines().count(), 3);
-}
-
-#[test]
 fn a_tunnel_that_never_listens_times_out_and_is_stopped() {
     let dir = scratch_dir();
     let mut options = fake_ssh(&dir, &format!("echo $$ > '{}/ssh.pid'; exec sleep 600", dir.display()));
@@ -239,6 +246,32 @@ fn a_tunnel_that_never_listens_times_out_and_is_stopped() {
     let outcome = Tunnel::open_with(&settings(), "db", 5432, options);
     assert_eq!(outcome.unwrap_err(), TunnelError::TimedOut);
     assert_gone(&[pid_in(&dir, "ssh.pid")]);
+}
+
+/// The server's banner reaches ssh's stderr verbatim, so this stand-in prints the line ssh logs when its
+/// forward listens, while a foreign process holds the TCP port the forward names, as in the review of #119.
+#[test]
+fn a_banner_that_claims_a_listening_forward_is_not_ready() {
+    let dir = scratch_dir();
+    let body = format!(
+        r#"for arg; do [ "$prev" = -L ] && spec=$arg; prev=$arg; done
+case $spec in
+  127.0.0.1:*) port=${{spec#127.0.0.1:}}; port=${{port%%:*}}
+    /usr/bin/nc -lk 127.0.0.1 "$port" </dev/null >/dev/null 2>&1 & echo $! > '{}/squatter.pid'
+    sleep 0.3
+    echo "debug1: Local forwarding listening on 127.0.0.1 port $port." >&2 ;;
+  *) echo "debug1: Local forwarding listening on path ${{spec%%:*}}." >&2 ;;
+esac
+exec sleep 600"#,
+        dir.display()
+    );
+    let mut options = fake_ssh(&dir, &body);
+    options.ready_timeout = Duration::from_secs(1);
+    let outcome = Tunnel::open_with(&settings(), "db", 5432, options);
+    if let Ok(text) = fs::read_to_string(dir.join("squatter.pid")) {
+        let _ = Command::new("/bin/kill").arg(text.trim()).status();
+    }
+    assert_eq!(outcome.unwrap_err(), TunnelError::TimedOut);
 }
 
 #[test]
@@ -252,80 +285,12 @@ fn a_missing_ssh_is_an_error() {
 }
 
 #[test]
-fn no_ssh_outlives_a_killed_parent() {
-    let dir = scratch_dir();
-    let mut helper = Command::new(std::env::current_exe().unwrap())
-        .args(["--ignored", "--exact", "lifeline_helper", "--nocapture"])
-        .env(LIFELINE_DIR, dir.as_os_str())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let pids = [pid_in(&dir, "ssh.pid"), pid_in(&dir, "grandchild.pid")];
-    let ready = dir.join("ready");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !ready.exists() {
-        assert!(Instant::now() < deadline, "the helper never opened its tunnel");
-        thread::sleep(Duration::from_millis(20));
-    }
-    assert!(pids.iter().all(|&pid| alive(pid)));
-    helper.kill().unwrap();
-    helper.wait().unwrap();
-    assert_gone(&pids);
-}
-
-#[test]
-#[ignore = "run by the stand-in ssh"]
-fn stand_in_listener() {
-    let Some(port) = std::env::var(STAND_IN_PORT)
-        .ok()
-        .and_then(|port| port.parse::<u16>().ok())
-    else {
-        return;
-    };
-    let refuses = std::env::var_os(STAND_IN_REFUSES).is_some();
-    let listener = match TcpListener::bind(("127.0.0.1", port)) {
-        Ok(listener) => listener,
-        Err(_) => {
-            eprintln!("bind [127.0.0.1]:{port}: Address already in use");
-            std::process::exit(255);
-        }
-    };
-    eprintln!("debug1: Local forwarding listening on 127.0.0.1 port {port}.");
-    let mut held = Vec::new();
-    for stream in listener.incoming() {
-        if refuses {
-            eprintln!("channel 2: open failed: administratively prohibited: open failed");
-        } else {
-            held.push(stream);
-        }
-    }
-}
-
-#[test]
 fn a_refused_forward_is_reported() {
     let dir = scratch_dir();
-    let options = stand_in(&dir, &format!("{STAND_IN_REFUSES}=1"));
+    let mut options = stand_in(&dir, &format!("{STAND_IN_REFUSES}=1"));
+    options.refusal_wait = PATIENCE;
     let outcome = Tunnel::open_with(&settings(), "db", 5432, options);
     assert_eq!(outcome.unwrap_err(), TunnelError::ForwardRefused);
-}
-
-#[test]
-fn a_port_that_accepts_before_ssh_listens_is_not_ready() {
-    let dir = scratch_dir();
-    let mut tunnel = Tunnel::open_with(&settings(), "db", 5432, listening_ssh(&dir)).unwrap();
-    let port = tunnel.local_port();
-    Command::new("/bin/kill")
-        .args(["-KILL", &tunnel.pid().to_string()])
-        .status()
-        .unwrap();
-    while tunnel.is_running() {
-        thread::sleep(Duration::from_millis(20));
-    }
-    let _squatter = TcpListener::bind(("127.0.0.1", port)).unwrap();
-    let new_port = tunnel.restart().unwrap();
-    assert_ne!(new_port, port);
-    assert!(tunnel.is_running());
 }
 
 #[test]
@@ -360,12 +325,40 @@ fn concurrent_spawns_never_make_a_tunnel_look_ready() {
     for _ in 0..5 {
         let listening_dir = scratch_dir();
         let tunnel = Tunnel::open_with(&settings(), "db", 5432, listening_ssh(&listening_dir)).unwrap();
-        TcpStream::connect(("127.0.0.1", tunnel.local_port())).unwrap();
+        UnixStream::connect(tunnel.socket_path()).unwrap();
     }
     stop.store(true, Ordering::Relaxed);
     for spawner in spawners {
         spawner.join().unwrap();
     }
+}
+
+#[test]
+fn no_ssh_outlives_a_killed_parent() {
+    let dir = scratch_dir();
+    let mut helper = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "lifeline_helper", "--nocapture"])
+        .env(LIFELINE_DIR, dir.as_os_str())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let pids = [pid_in(&dir, "ssh.pid"), pid_in(&dir, "grandchild.pid")];
+    let ready = dir.join("ready");
+    let deadline = Instant::now() + PATIENCE;
+    while !ready.exists() {
+        assert!(
+            helper.try_wait().unwrap().is_none(),
+            "the helper failed to open its tunnel"
+        );
+        assert!(Instant::now() < deadline, "the helper never opened its tunnel");
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(pids.iter().all(|&pid| alive(pid)));
+    helper.kill().unwrap();
+    helper.wait().unwrap();
+    assert_gone(&pids);
 }
 
 #[test]
@@ -376,7 +369,32 @@ fn lifeline_helper() {
     };
     let _tunnel = Tunnel::open_with(&settings(), "db", 5432, listening_ssh(&dir)).unwrap();
     fs::write(dir.join("ready"), "").unwrap();
-    thread::sleep(Duration::from_secs(60));
+    thread::sleep(Duration::from_secs(120));
+}
+
+#[test]
+#[ignore = "run by the stand-in ssh"]
+fn stand_in_listener() {
+    let Some(socket) = std::env::var_os(STAND_IN_SOCKET).map(PathBuf::from) else {
+        return;
+    };
+    let refuses = std::env::var_os(STAND_IN_REFUSES).is_some();
+    let _ = fs::remove_file(&socket);
+    let listener = match UnixListener::bind(&socket) {
+        Ok(listener) => listener,
+        Err(err) => {
+            eprintln!("unix_listener: cannot bind to path {}: {err}", socket.display());
+            std::process::exit(255);
+        }
+    };
+    let mut held = Vec::new();
+    for stream in listener.incoming() {
+        if refuses {
+            eprintln!("channel 2: open failed: administratively prohibited: open failed");
+        } else {
+            held.push(stream);
+        }
+    }
 }
 
 struct RealServer {
@@ -431,8 +449,8 @@ impl RealServer {
     }
 }
 
-fn postgres_answers(port: u16) -> bool {
-    let mut stream = must(TcpStream::connect(("127.0.0.1", port)), "connect to the tunnel");
+fn postgres_answers(socket: &Path) -> bool {
+    let mut stream = must(UnixStream::connect(socket), "connect to the tunnel");
     must(
         stream.set_read_timeout(Some(Duration::from_secs(5))),
         "set a read timeout",
@@ -448,7 +466,7 @@ fn postgres_answers(port: u16) -> bool {
 fn a_real_tunnel_reaches_postgres_and_stops_on_drop() {
     let Some(server) = real_server() else { return };
     let mut tunnel = server.open().unwrap();
-    assert!(postgres_answers(tunnel.local_port()));
+    assert!(postgres_answers(tunnel.socket_path()));
     let pid = tunnel.pid();
     Command::new("/bin/kill")
         .args(["-KILL", &pid.to_string()])
@@ -457,8 +475,8 @@ fn a_real_tunnel_reaches_postgres_and_stops_on_drop() {
     while tunnel.is_running() {
         thread::sleep(Duration::from_millis(20));
     }
-    let port = tunnel.restart().unwrap();
-    assert!(postgres_answers(port));
+    tunnel.restart().unwrap();
+    assert!(postgres_answers(tunnel.socket_path()));
     let group = process_group(tunnel.pid());
     assert!(group.contains(&tunnel.pid()), "{group:?}");
     drop(tunnel);
@@ -485,7 +503,7 @@ fn a_real_tunnel_through_a_jump_host_stops_with_its_proxy() {
         server.options(&server.config),
     )
     .unwrap();
-    assert!(postgres_answers(tunnel.local_port()));
+    assert!(postgres_answers(tunnel.socket_path()));
     let group = process_group(tunnel.pid());
     assert!(
         group.len() >= 3,
@@ -514,6 +532,23 @@ fn a_real_tunnel_stops_on_panic() {
 #[ignore = "needs an sshd and a Postgres server"]
 fn a_real_server_reports_auth_and_host_key_failures() {
     let Some(server) = real_server() else { return };
+    let wrong_user = SshSettings {
+        user: Some("nobody-here".into()),
+        ..server.settings()
+    };
+    let started = Instant::now();
+    let outcome = Tunnel::open_with(
+        &wrong_user,
+        &server.db_host,
+        server.db_port,
+        server.options(&server.config),
+    );
+    assert_eq!(
+        outcome.unwrap_err(),
+        TunnelError::PermissionDenied,
+        "the server's banner claims a listening forward, which must not count"
+    );
+    assert!(started.elapsed() < Duration::from_secs(15));
     let wrong_user = SshSettings {
         user: Some("nobody-here".into()),
         ..server.settings()

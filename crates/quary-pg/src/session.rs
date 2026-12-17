@@ -1,11 +1,10 @@
 //! One Postgres connection. Every call blocks and is meant for a worker thread.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
-use postgres::error::ErrorPosition;
-use postgres::{Client, NoTls, SimpleQueryMessage, SimpleQueryRow};
+use postgres::error::{ErrorPosition, SqlState};
+use postgres::{CancelToken, Client, Config, NoTls, SimpleQueryMessage, SimpleQueryRow};
 
 use quary_core::driver::{Cancel, ConnectionTarget, Event, Finish, RunOptions, ServerInfo, Session};
 use quary_core::error::DbError;
@@ -27,22 +26,42 @@ const LIST_OBJECTS: &str = "SELECT n.nspname, c.relname, c.relkind, c.reltuples:
       AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_toast' \
     ORDER BY n.nspname, c.relname";
 
+/// How long opening a connection may take, a cancel request's included, unless the target says.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
 pub struct PgSession {
-    client: Client,
-    cancel_requested: Arc<AtomicBool>,
+    config: Config,
+    /// `None` once a run was cancelled: a cancel request reaches the server some time after it is
+    /// sent, so the connection it was sent for is never used again, and the next call opens one.
+    client: Option<Client>,
+    runs: Arc<Runs>,
 }
 
 impl PgSession {
     pub(crate) fn connect(target: &ConnectionTarget) -> Result<PgSession, DbError> {
-        let client = Client::connect(target.as_str(), NoTls).map_err(describe)?;
+        let mut config: Config = target.as_str().parse().map_err(describe)?;
+        if config.get_connect_timeout().is_none() {
+            config.connect_timeout(CONNECT_TIMEOUT);
+        }
+        let client = config.connect(NoTls).map_err(describe)?;
         Ok(PgSession {
-            client,
-            cancel_requested: Arc::default(),
+            config,
+            client: Some(client),
+            runs: Arc::default(),
         })
     }
 
+    /// The open connection, opening a new one when the last was retired.
+    fn client(&mut self) -> Result<&mut Client, DbError> {
+        let client = match self.client.take() {
+            Some(client) => client,
+            None => self.config.connect(NoTls).map_err(describe)?,
+        };
+        Ok(self.client.insert(client))
+    }
+
     fn query(&mut self, sql: &str) -> Result<Vec<SimpleQueryRow>, DbError> {
-        Ok(rows(self.client.simple_query(sql).map_err(describe)?))
+        Ok(rows(self.client()?.simple_query(sql).map_err(describe)?))
     }
 
     /// A query: read through a server-side cursor so a large result arrives in batches and the
@@ -50,7 +69,7 @@ impl PgSession {
     /// the cursor ends with the run, so the session can run again.
     fn stream(&mut self, sql: &str, options: &RunOptions, sink: &mut dyn FnMut(Event)) -> Result<Finish, DbError> {
         let started = Instant::now();
-        let statement = self.client.prepare(sql).map_err(describe)?;
+        let statement = self.client()?.prepare(sql).map_err(describe)?;
         let columns = statement
             .columns()
             .iter()
@@ -58,9 +77,9 @@ impl PgSession {
             .map(|(i, c)| Column::new(i, c.name(), c.type_().name(), type_class(c.type_())))
             .collect();
         sink(Event::Begin(columns));
-        self.client.batch_execute("BEGIN READ ONLY").map_err(describe)?;
+        self.client()?.batch_execute("BEGIN READ ONLY").map_err(describe)?;
         let fetched = self.fetch_through_cursor(sql, options, sink, started);
-        let closed = self.client.batch_execute("ROLLBACK").map_err(describe);
+        let closed = self.client()?.batch_execute("ROLLBACK").map_err(describe);
         let finish = fetched?;
         closed?;
         Ok(finish)
@@ -73,12 +92,12 @@ impl PgSession {
         sink: &mut dyn FnMut(Event),
         started: Instant,
     ) -> Result<Finish, DbError> {
-        self.client
+        self.client()?
             .batch_execute(&format!("DECLARE quary_rows NO SCROLL CURSOR FOR {sql}"))
             .map_err(describe)?;
         let mut size = options.first_batch.max(1);
         loop {
-            if self.cancel_requested.load(Ordering::Relaxed) {
+            if self.runs.state().cancelled {
                 return Ok(Finish::Cancelled);
             }
             let batch: Vec<Row> = self
@@ -103,7 +122,7 @@ impl PgSession {
         let mut changed = 0;
         let mut batch: Vec<Row> = Vec::new();
         let mut columns: Option<Vec<Column>> = None;
-        for message in self.client.simple_query(sql).map_err(describe)? {
+        for message in self.client()?.simple_query(sql).map_err(describe)? {
             match message {
                 SimpleQueryMessage::RowDescription(described) => {
                     columns = Some(
@@ -168,30 +187,93 @@ impl Session for PgSession {
             .collect())
     }
 
-    /// Setting the canceller stops a streaming query at the next fetch.
+    /// The canceller sends the server a cancel request, which stops the statement it is running,
+    /// and stops a streaming query before its next fetch.
     fn run(&mut self, sql: &str, options: &RunOptions, sink: &mut dyn FnMut(Event)) -> Result<(), DbError> {
         let sql = sql.trim().trim_end_matches(';').trim_end();
+        let token = self.client()?.cancel_token();
+        self.runs.start(token);
         let finish = if returns_rows(sql) {
             self.stream(sql, options, sink)
         } else {
             self.execute(sql, sink)
         };
-        self.cancel_requested.store(false, Ordering::Relaxed);
-        sink(Event::Finished(finish?));
+        let cancelled = self.runs.end();
+        if cancelled {
+            self.client = None;
+        }
+        let finish = match finish {
+            Err(err) if cancelled && err.sqlstate.as_deref() == Some(SqlState::QUERY_CANCELED.code()) => {
+                Finish::Cancelled
+            }
+            finish => finish?,
+        };
+        sink(Event::Finished(finish));
         Ok(())
     }
 
     fn canceller(&self) -> Box<dyn Cancel> {
-        Box::new(CooperativeCancel(self.cancel_requested.clone()))
+        Box::new(PgCancel(self.runs.clone()))
+    }
+
+    /// Also when a new connection was needed and could not be opened.
+    fn is_closed(&self) -> bool {
+        self.client.as_ref().is_none_or(Client::is_closed)
     }
 }
 
-/// Raises a flag the streaming loop reads between fetches; nothing is sent to the server.
-struct CooperativeCancel(Arc<AtomicBool>);
+/// The session's runs, counted, so a cancel reaches only the run it was asked for. The lock is
+/// never held across network I/O, so a cancel from the UI thread never waits on the server.
+#[derive(Default)]
+struct Runs {
+    state: Mutex<RunState>,
+}
 
-impl Cancel for CooperativeCancel {
+#[derive(Default)]
+struct RunState {
+    run: u64,
+    /// The token of the run in flight; `None` while idle.
+    running: Option<CancelToken>,
+    cancelled: bool,
+}
+
+impl Runs {
+    fn start(&self, token: CancelToken) {
+        let mut state = self.state();
+        state.run += 1;
+        state.running = Some(token);
+        state.cancelled = false;
+    }
+
+    /// Ends the run and tells whether a cancel request was sent for it.
+    fn end(&self) -> bool {
+        let mut state = self.state();
+        state.running = None;
+        state.cancelled
+    }
+
+    fn state(&self) -> MutexGuard<'_, RunState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Marks the run in flight cancelled, which retires its connection when it returns, and sends
+/// the cancel request from a thread of its own, since that opens a connection to the server.
+struct PgCancel(Arc<Runs>);
+
+impl Cancel for PgCancel {
     fn cancel(&self) {
-        self.0.store(true, Ordering::Relaxed);
+        let token = {
+            let mut state = self.0.state();
+            let Some(token) = state.running.clone().filter(|_| !state.cancelled) else {
+                return;
+            };
+            state.cancelled = true;
+            token
+        };
+        let _ = std::thread::Builder::new()
+            .name("quary.pg.cancel".into())
+            .spawn(move || token.cancel_query(NoTls));
     }
 }
 

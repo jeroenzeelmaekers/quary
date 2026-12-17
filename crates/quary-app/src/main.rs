@@ -2,6 +2,7 @@ mod demo;
 mod keychain;
 mod prefs;
 mod query_tab;
+mod session;
 mod sidebar;
 mod source;
 mod state;

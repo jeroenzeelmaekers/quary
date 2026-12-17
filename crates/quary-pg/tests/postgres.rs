@@ -2,6 +2,8 @@
 //! skipped when no server is named:
 //! `QUARY_TEST_POSTGRES_URL=postgres://… cargo test -p quary-pg -- --ignored`.
 
+use std::time::{Duration, Instant};
+
 use quary_core::dialect::Dialect;
 use quary_core::driver::{ConnectionTarget, Driver, Event, Finish, RunOptions, Session};
 use quary_core::error::DbError;
@@ -281,6 +283,61 @@ fn cancelling_stops_a_streaming_query_at_the_next_fetch() {
     assert_eq!(run(&mut *session, "SELECT generate_series(1, 30)").rows.len(), 30);
 }
 
+fn cancelled_within_a_second(sql: &str) {
+    let Some(mut session) = session() else { return };
+    let canceller = session.canceller();
+    let stopper = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        canceller.cancel();
+        Instant::now()
+    });
+    let outcome = run_with(&mut *session, sql, &RunOptions::default());
+    let returned = Instant::now();
+    let Ok(cancelled) = stopper.join() else {
+        panic!("the stopping thread panicked")
+    };
+    assert!(returned.duration_since(cancelled) < Duration::from_secs(1), "{sql}");
+    match outcome {
+        Ok(outcome) => assert_eq!(outcome.finishes, [Finish::Cancelled], "{sql}"),
+        Err(err) => panic!("a cancelled run is not a failure: {err}"),
+    }
+    assert_eq!(
+        single(&mut *session, "SELECT 'still open'").as_deref(),
+        Some("still open")
+    );
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn cancelling_stops_a_long_query_on_the_server() {
+    cancelled_within_a_second("SELECT pg_sleep(30)");
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn cancelling_stops_a_long_script_on_the_server() {
+    cancelled_within_a_second("SELECT pg_sleep(30); SELECT 1");
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_cancel_while_idle_does_not_reach_the_next_run() {
+    let Some(mut session) = session() else { return };
+    let canceller = session.canceller();
+    canceller.cancel();
+    std::thread::sleep(Duration::from_millis(200));
+    let streamed = run(
+        &mut *session,
+        "SELECT n FROM generate_series(1, 30) AS n, pg_sleep(0.3)",
+    );
+    assert_eq!(streamed.rows.len(), 30);
+    assert!(matches!(streamed.finishes[..], [Finish::Done(_)]));
+    canceller.cancel();
+    std::thread::sleep(Duration::from_millis(200));
+    let executed = run(&mut *session, "SELECT pg_sleep(0.3); SELECT 2");
+    assert!(matches!(executed.finishes[..], [Finish::Done(_)]));
+}
+
 #[test]
 #[ignore = "needs a Postgres server"]
 fn literals_read_back_as_the_value_they_were_written_from() {
@@ -366,4 +423,47 @@ fn paging_and_placeholders_are_accepted_by_the_server() {
             d.placeholder(2)
         ),
     );
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_terminated_backend_closes_the_session() {
+    let (Some(mut victim), Some(mut killer)) = (session(), session()) else {
+        return;
+    };
+    let pid = single(&mut *victim, "SELECT pg_backend_pid()").expect("a pid");
+    assert!(!victim.is_closed());
+    run(&mut *killer, &format!("SELECT pg_terminate_backend({pid})"));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(run_with(&mut *victim, "SELECT 1", &RunOptions::default()).is_err());
+    assert!(victim.is_closed());
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_cancel_for_one_run_never_reaches_the_runs_after_it() {
+    let Some(mut session) = session() else { return };
+    let rounds = 240;
+    let mut cancelled = 0;
+    let mut failures = Vec::new();
+    for round in 0..rounds {
+        let canceller = session.canceller();
+        let delay = Duration::from_micros(15_000 + (round * 37 % 10_000));
+        let stopper = std::thread::spawn(move || {
+            std::thread::sleep(delay);
+            canceller.cancel();
+        });
+        let sleeping = run_with(&mut *session, "SELECT pg_sleep(0.02)", &RunOptions::default());
+        if sleeping.is_ok_and(|o| o.finishes == [Finish::Cancelled]) {
+            cancelled += 1;
+        }
+        stopper.join().expect("the stopping thread does not panic");
+        for sql in ["SELECT pg_sleep(0.1)", "SELECT pg_sleep(0.01); SELECT 1"] {
+            if let Err(err) = run_with(&mut *session, sql, &RunOptions::default()) {
+                failures.push(format!("round {round}, {sql}: {:?} {}", err.sqlstate, err.message));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+    assert!(cancelled > 0, "no round was cancelled, so nothing was tested");
 }

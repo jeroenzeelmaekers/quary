@@ -9,8 +9,8 @@ issue builds on. An issue may refine a decision; it should not silently contradi
 
 One crate, about 1,200 lines. It connects to Postgres without TLS from a URL on the command line,
 lists tables and views, streams `SELECT` results through a server-side cursor into a virtualized
-grid, sorts in memory, and runs other statements as written. It opens a new connection for every
-query. There are no saved connections, tabs, editing, structure views, or other databases.
+grid, sorts in memory, and runs other statements as written. Each tab keeps its connection open,
+with a real cancel and reconnects. There are no saved connections, tabs, editing, structure views, or other databases.
 
 ## Product principles
 

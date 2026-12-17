@@ -9,6 +9,7 @@ pub mod object;
 pub mod prefs;
 pub mod query;
 pub mod secrets;
+pub mod session;
 pub mod split;
 pub mod sql;
 pub mod type_class;

@@ -1,5 +1,5 @@
-//! A query tab's run: idle until one starts, running until it returns or is stopped. A run
-//! started while another is in flight stops the one before it.
+//! A query tab's run: idle until one starts, running one statement after another until it
+//! returns or is stopped. A run started while another is in flight stops the one before it.
 
 use std::ops::Range;
 
@@ -8,10 +8,12 @@ use rune::machine::{Attempt, Effects, Seq};
 #[derive(Clone, Debug, PartialEq)]
 pub enum Phase {
     Idle,
-    /// A run is in flight: the bytes `ran` of the editor's SQL, sent as `attempt`.
+    /// A run is in flight: the bytes `ran` of the editor's SQL, sent as `attempt`, and the
+    /// index of the statement it is running once one started.
     Running {
         attempt: Attempt,
         ran: Range<usize>,
+        statement: Option<usize>,
     },
     /// The last run returned, failed or was stopped.
     Ended {
@@ -25,6 +27,11 @@ pub enum Event {
         ran: Range<usize>,
     },
     Stop,
+    /// The run `attempt` started its statement `index`.
+    Statement {
+        attempt: Attempt,
+        index: usize,
+    },
     /// The session finished the run `attempt`, however it ended.
     Returned {
         attempt: Attempt,
@@ -55,25 +62,49 @@ impl Phase {
             _ => None,
         }
     }
+
+    /// The statement the run in flight is running.
+    pub fn running_statement(&self) -> Option<usize> {
+        match self {
+            Phase::Running { statement, .. } => *statement,
+            _ => None,
+        }
+    }
 }
 
 pub fn step(seq: &mut Seq, phase: &mut Phase, event: Event) -> Effects<Effect> {
     match (&*phase, event) {
         (Phase::Running { .. }, Event::Start { ran }) => {
             let attempt = seq.next();
-            *phase = Phase::Running { attempt, ran };
+            *phase = Phase::Running {
+                attempt,
+                ran,
+                statement: None,
+            };
             Effects::two(Effect::Cancel, Effect::Submit { attempt })
         }
         (_, Event::Start { ran }) => {
             let attempt = seq.next();
-            *phase = Phase::Running { attempt, ran };
+            *phase = Phase::Running {
+                attempt,
+                ran,
+                statement: None,
+            };
             Effects::one(Effect::Submit { attempt })
         }
         (Phase::Running { ran, .. }, Event::Stop) => {
             *phase = Phase::Ended { ran: ran.clone() };
             Effects::one(Effect::Cancel)
         }
-        (Phase::Running { attempt, ran }, Event::Returned { attempt: a }) if *attempt == a => {
+        (Phase::Running { attempt, ran, .. }, Event::Statement { attempt: a, index }) if *attempt == a => {
+            *phase = Phase::Running {
+                attempt: a,
+                ran: ran.clone(),
+                statement: Some(index),
+            };
+            Effects::none()
+        }
+        (Phase::Running { attempt, ran, .. }, Event::Returned { attempt: a }) if *attempt == a => {
             *phase = Phase::Ended { ran: ran.clone() };
             Effects::none()
         }
@@ -142,6 +173,30 @@ mod tests {
         assert_eq!(m.step(Event::Returned { attempt }), []);
         assert_eq!(m.step(Event::Stop), []);
         assert_eq!(m.phase, Phase::Ended { ran: 0..8 });
+    }
+
+    #[test]
+    fn a_run_follows_its_statements_and_ignores_those_of_a_replaced_run() {
+        let mut m = Machine::new();
+        m.step(Event::Start { ran: 0..20 });
+        let first = m.attempt();
+        assert_eq!(m.phase.running_statement(), None);
+        assert_eq!(
+            m.step(Event::Statement {
+                attempt: first,
+                index: 1
+            }),
+            []
+        );
+        assert_eq!(m.phase.running_statement(), Some(1));
+        m.step(Event::Start { ran: 0..20 });
+        m.step(Event::Statement {
+            attempt: first,
+            index: 2,
+        });
+        assert_eq!(m.phase.running_statement(), None);
+        m.step(Event::Returned { attempt: m.attempt() });
+        assert_eq!(m.phase.running_statement(), None);
     }
 
     #[test]

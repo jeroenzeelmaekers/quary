@@ -141,9 +141,29 @@ pub enum Event {
     /// A result set starts, with its columns.
     Begin(Vec<Column>),
     Rows(Vec<Row>),
-    /// A message from the server that is not an error.
+    /// A message from the server that is not an error, such as a notice or a warning.
     Notice(String),
     Finished(Finish),
+    /// A statement of a script starts: its index among the statements the run was given. Every
+    /// event up to the next one belongs to it.
+    Statement(usize),
+    /// The statement in flight failed, and the script goes on or stops as the run asked.
+    Failed(DbError),
+    /// Where the session's transaction stands after the statement, for a driver that knows.
+    Transaction(Transaction),
+}
+
+/// Where a session's transaction stands between statements.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Transaction {
+    /// Each statement commits on its own.
+    #[default]
+    Idle,
+    /// A transaction a statement began is open until a `COMMIT` or `ROLLBACK`.
+    Open,
+    /// The open transaction failed: the server ignores every statement until it ends, and a
+    /// `COMMIT` rolls it back.
+    Failed,
 }
 
 /// How one result set or statement ended.
@@ -155,6 +175,8 @@ pub enum Finish {
     Capped(Duration),
     /// A statement that returns no rows: how many it changed.
     Changed(u64, Duration),
+    /// A `COMMIT` of a failed transaction, which the server rolled back instead.
+    RolledBack(Duration),
     Cancelled,
 }
 

@@ -35,7 +35,7 @@ fn try_run(session: &mut dyn Session, sql: &str) -> Result<(Vec<QueryColumn>, Ve
                 .collect();
         }
         Event::Rows(batch) => rows.extend(batch),
-        Event::Notice(_) | Event::Finished(_) => {}
+        Event::Notice(_) | Event::Finished(_) | Event::Statement(_) | Event::Failed(_) | Event::Transaction(_) => {}
     })?;
     Ok((columns, rows))
 }

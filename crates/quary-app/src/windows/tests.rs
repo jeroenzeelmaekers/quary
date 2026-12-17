@@ -16,7 +16,7 @@ fn welcome() -> AppState {
 }
 
 fn grid_len(s: &AppState, id: WorkspaceId) -> Option<usize> {
-    s.workspace(id)?.active_query().map(|q| q.grid.len())
+    s.workspace(id)?.active_query().map(|q| q.grid().map_or(0, |g| g.len()))
 }
 
 #[test]

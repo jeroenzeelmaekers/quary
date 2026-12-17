@@ -9,8 +9,19 @@ pub struct DbError {
     pub hint: Option<String>,
     /// Where in the statement the server points, as a character offset starting at 1.
     pub position: Option<u32>,
+    /// Where the server points inside a query it ran on the statement's behalf, such as a
+    /// function body, when [`Self::position`] does not say.
+    pub internal: Option<Box<InternalPosition>>,
     /// The five-character SQLSTATE code, when the database has one.
     pub sqlstate: Option<String>,
+}
+
+/// A position in a query the server ran on a statement's behalf.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InternalPosition {
+    /// A character offset into [`Self::query`], starting at 1.
+    pub position: u32,
+    pub query: String,
 }
 
 impl DbError {

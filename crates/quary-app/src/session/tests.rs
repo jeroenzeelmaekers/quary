@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use quary_core::dialect::{AnsiDialect, Dialect};
 use quary_core::driver::{Cancel, ConnectionTarget, Driver, DriverKind, Finish, RunOptions, Session};
 use quary_core::grid::Column;
+use quary_core::script::OnError;
 use quary_core::type_class::TypeClass;
 
 use super::*;
@@ -110,6 +111,8 @@ fn job(tab: u64, n: u64, sql: &str) -> RunJob {
         tab: TabId(tab),
         job: n,
         sql: sql.to_owned(),
+        statements: std::iter::once(0..sql.len()).collect(),
+        on_error: OnError::Stop,
         stop: Arc::default(),
         row_cap: None,
     }

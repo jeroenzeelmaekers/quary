@@ -8,12 +8,12 @@ use postgres::{CancelToken, Client, Config, SimpleQueryMessage, SimpleQueryRow};
 use quary_core::connection::TlsSettings;
 use tokio_postgres_rustls::MakeRustlsConnect;
 
-use quary_core::driver::{Cancel, ConnectionTarget, Event, Finish, RunOptions, ServerInfo, Session};
-use quary_core::error::DbError;
+use quary_core::driver::{Cancel, ConnectionTarget, Event, Finish, RunOptions, ServerInfo, Session, Transaction};
+use quary_core::error::{DbError, InternalPosition};
 use quary_core::grid::{Column, Row};
 use quary_core::object::{DbObject, ObjectKind, ObjectRef};
 use quary_core::schema::{SchemaInfo, SchemaObject, TableStructure};
-use quary_core::split::Flavor;
+use quary_core::split::{Flavor, split};
 use quary_core::sql::is_cursor_query;
 use quary_core::type_class::TypeClass;
 
@@ -43,6 +43,9 @@ pub struct PgSession {
     /// sent, so the connection it was sent for is never used again, and the next call opens one.
     client: Option<Client>,
     runs: Arc<Runs>,
+    notices: Notices,
+    /// Where the transaction stood after the last statement run, on the open connection.
+    transaction: Transaction,
 }
 
 impl PgSession {
@@ -56,12 +59,17 @@ impl PgSession {
             config.connect_timeout(CONNECT_TIMEOUT);
         }
         let connector = tls::connector(&tls, key_passphrase)?;
+        let notices = Notices::default();
+        let heard = notices.clone();
+        config.notice_callback(move |notice| heard.push(&notice));
         let mut session = PgSession {
             config,
             tls,
             connector,
             client: None,
             runs: Arc::default(),
+            notices,
+            transaction: Transaction::Idle,
         };
         session.client()?;
         Ok(session)
@@ -78,7 +86,11 @@ impl PgSession {
     fn client(&mut self) -> Result<&mut Client, DbError> {
         let client = match self.client.take() {
             Some(client) => client,
-            None => self.open()?,
+            None => {
+                let client = self.open()?;
+                self.transaction = Transaction::Idle;
+                client
+            }
         };
         Ok(self.client.insert(client))
     }
@@ -102,13 +114,37 @@ impl PgSession {
             .map(|(i, c)| Column::new(i, c.name(), c.type_().name(), type_class(c.type_())))
             .collect();
         sink(Event::Begin(columns));
-        let begin = if options.read_only { "BEGIN READ ONLY" } else { "BEGIN" };
-        self.client()?.batch_execute(begin).map_err(describe)?;
+        let inside = self.in_transaction()?;
+        if !inside {
+            let begin = if options.read_only { "BEGIN READ ONLY" } else { "BEGIN" };
+            self.client()?.batch_execute(begin).map_err(describe)?;
+        }
         let fetched = self.fetch_through_cursor(sql, options, sink, started);
-        let closed = self.client()?.batch_execute("COMMIT").map_err(describe);
+        let end = if inside { "CLOSE quary_rows" } else { "COMMIT" };
+        let closed = self.client()?.batch_execute(end).map_err(describe);
         let finish = fetched?;
         closed?;
         Ok(finish)
+    }
+
+    /// Where the transaction stands now: a failed one refuses even this query. `None` when the
+    /// server could not be asked.
+    fn transaction(&mut self) -> Option<Transaction> {
+        match self.in_transaction() {
+            Ok(true) => Some(Transaction::Open),
+            Ok(false) => Some(Transaction::Idle),
+            Err(err) if err.sqlstate.as_deref() == Some(SqlState::IN_FAILED_SQL_TRANSACTION.code()) => {
+                Some(Transaction::Failed)
+            }
+            Err(_) => None,
+        }
+    }
+
+    /// Whether a transaction the script began is open, which a query's cursor joins instead of
+    /// committing it: outside one, each statement starts a transaction of its own.
+    fn in_transaction(&mut self) -> Result<bool, DbError> {
+        let rows = self.query("SELECT transaction_timestamp() <> statement_timestamp()")?;
+        Ok(rows.first().and_then(|row| row.get(0)) == Some("t"))
     }
 
     fn fetch_through_cursor(
@@ -118,9 +154,10 @@ impl PgSession {
         sink: &mut dyn FnMut(Event),
         started: Instant,
     ) -> Result<Finish, DbError> {
+        let declare = format!("{DECLARE}{sql}");
         self.client()?
-            .batch_execute(&format!("DECLARE quary_rows NO SCROLL CURSOR FOR {sql}"))
-            .map_err(describe)?;
+            .batch_execute(&declare)
+            .map_err(|err| shifted(describe(err), DECLARE))?;
         let mut size = options.first_batch.max(1);
         let mut left = options.row_cap;
         loop {
@@ -139,6 +176,7 @@ impl PgSession {
                 *left -= batch.len();
             }
             let last = batch.len() < wanted;
+            self.notices.send(sink);
             if !batch.is_empty() {
                 sink(Event::Rows(batch));
             }
@@ -250,8 +288,11 @@ impl Session for PgSession {
     /// The canceller sends the server a cancel request, which stops the statement it is running,
     /// and stops a streaming query before its next fetch.
     fn run(&mut self, sql: &str, options: &RunOptions, sink: &mut dyn FnMut(Event)) -> Result<(), DbError> {
+        let skipped = &sql[..sql.len() - sql.trim_start().len()];
         let sql = sql.trim().trim_end_matches(';').trim_end();
+        self.notices.clear();
         let token = self.client()?.cancel_token();
+        let rolls_back = self.transaction == Transaction::Failed && is_commit(sql);
         self.runs.start(token, self.connector.clone());
         let finish = if is_cursor_query(sql, Flavor::Postgres) {
             self.stream(sql, options, sink)
@@ -261,12 +302,18 @@ impl Session for PgSession {
         let cancelled = self.runs.end();
         if cancelled {
             self.client = None;
+        } else if let Some(transaction) = self.transaction() {
+            self.transaction = transaction;
+            sink(Event::Transaction(transaction));
         }
+        self.notices.send(sink);
         let finish = match finish {
             Err(err) if cancelled && err.sqlstate.as_deref() == Some(SqlState::QUERY_CANCELED.code()) => {
                 Finish::Cancelled
             }
-            finish => finish?,
+            Err(err) => return Err(unshifted(err, skipped)),
+            Ok(Finish::Changed(_, took)) if rolls_back => Finish::RolledBack(took),
+            Ok(finish) => finish,
         };
         sink(Event::Finished(finish));
         Ok(())
@@ -338,6 +385,56 @@ impl Cancel for PgCancel {
     }
 }
 
+/// Whether `sql` ends the transaction with a commit, which the server turns into a rollback
+/// when the transaction failed.
+fn is_commit(sql: &str) -> bool {
+    let statements = split(sql, Flavor::Postgres);
+    let keyword = statements.first().and_then(|statement| statement.first_keyword(sql));
+    keyword.is_some_and(|word| word.eq_ignore_ascii_case("commit") || word.eq_ignore_ascii_case("end"))
+}
+
+const DECLARE: &str = "DECLARE quary_rows NO SCROLL CURSOR FOR ";
+
+/// What the server says while a statement runs, kept until the run sends it on.
+#[derive(Clone, Default)]
+struct Notices(Arc<Mutex<Vec<String>>>);
+
+impl Notices {
+    fn push(&self, notice: &postgres::error::DbError) {
+        self.held().push(format!("{}: {}", notice.severity(), notice.message()));
+    }
+
+    fn clear(&self) {
+        self.held().clear();
+    }
+
+    fn send(&self, sink: &mut dyn FnMut(Event)) {
+        let notices = std::mem::take(&mut *self.held());
+        for notice in notices {
+            sink(Event::Notice(notice));
+        }
+    }
+
+    fn held(&self) -> MutexGuard<'_, Vec<String>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// `err` from a statement sent after `prefix`, with its position counted in the statement alone.
+fn shifted(mut err: DbError, prefix: &str) -> DbError {
+    let chars = u32::try_from(prefix.chars().count()).unwrap_or(u32::MAX);
+    err.position = err.position.map(|at| at.saturating_sub(chars).max(1));
+    err
+}
+
+/// `err` from a statement that was sent without the text `skipped` before it, with its position
+/// counted from where the statement was given.
+fn unshifted(mut err: DbError, skipped: &str) -> DbError {
+    let chars = u32::try_from(skipped.chars().count()).unwrap_or(u32::MAX);
+    err.position = err.position.map(|at| at.saturating_add(chars));
+    err
+}
+
 pub(crate) fn describe(err: postgres::Error) -> DbError {
     let Some(db) = err.as_db_error() else {
         return DbError {
@@ -345,14 +442,23 @@ pub(crate) fn describe(err: postgres::Error) -> DbError {
             ..DbError::new(err.to_string())
         };
     };
+    let (position, internal) = match db.position() {
+        Some(ErrorPosition::Original(at)) => (Some(*at), None),
+        Some(ErrorPosition::Internal { position, query }) => (
+            None,
+            Some(Box::new(InternalPosition {
+                position: *position,
+                query: query.clone(),
+            })),
+        ),
+        None => (None, None),
+    };
     DbError {
         message: db.message().to_owned(),
         detail: db.detail().map(str::to_owned),
         hint: db.hint().map(str::to_owned),
-        position: db.position().map(|p| match p {
-            ErrorPosition::Original(at) => *at,
-            ErrorPosition::Internal { position, .. } => *position,
-        }),
+        position,
+        internal,
         sqlstate: Some(db.code().code().to_owned()),
     }
 }
@@ -376,4 +482,29 @@ fn rows(messages: Vec<SimpleQueryMessage>) -> Vec<SimpleQueryRow> {
 
 fn text_row(r: &SimpleQueryRow) -> Row {
     (0..r.len()).map(|i| r.get(i).map(Box::from)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_commit_is_told_from_other_statements_by_its_first_keyword() {
+        for sql in ["COMMIT", "commit work", "END", "  -- done\nEnd transaction"] {
+            assert!(is_commit(sql), "{sql}");
+        }
+        for sql in ["ROLLBACK", "SELECT 'commit'", "COMMENT ON TABLE t IS 'x'", ""] {
+            assert!(!is_commit(sql), "{sql}");
+        }
+    }
+
+    #[test]
+    fn a_position_counts_from_the_text_the_statement_was_given_as() {
+        let at = |position| DbError {
+            position: Some(position),
+            ..DbError::new("syntax error")
+        };
+        assert_eq!(shifted(at(45), DECLARE).position, Some(5));
+        assert_eq!(unshifted(at(5), "  \n ").position, Some(9));
+    }
 }

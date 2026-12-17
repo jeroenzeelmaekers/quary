@@ -2,11 +2,13 @@
 //! thread owns the runner.
 
 use std::collections::VecDeque;
+use std::ops::Range;
 use std::sync::Arc;
 
-use quary_core::driver::{RunOptions, Session};
+use quary_core::driver::{Event as DriverEvent, RunOptions, Session};
 use quary_core::error::DbError;
 use quary_core::schema::Ticket;
+use quary_core::script::{OnError, run_script};
 use quary_core::session::{Stop, repeatable};
 use rune::machine::Seq;
 
@@ -53,6 +55,10 @@ pub struct RunJob {
     /// The tab's count of runs, so it can drop what a replaced run still sends.
     pub job: u64,
     pub sql: String,
+    /// The bytes of each statement of `sql`, run one after the other.
+    pub statements: Vec<Range<usize>>,
+    /// Whether the statements after a failed one still run.
+    pub on_error: OnError,
     pub stop: Arc<Stop>,
     /// The most rows a result set sends; `None` sends them all.
     pub row_cap: Option<usize>,
@@ -181,10 +187,19 @@ impl Runner {
                     read_only: self.repeating,
                     ..RunOptions::default()
                 };
-                let result = session.run(&run.sql, &options, &mut |event| {
-                    sent = true;
-                    send(RunUpdate::Event(event));
-                });
+                let stopped = || run.stop.is_requested();
+                let result = run_script(
+                    session,
+                    &run.sql,
+                    &run.statements,
+                    &options,
+                    run.on_error,
+                    &stopped,
+                    &mut |event| {
+                        sent |= !matches!(event, DriverEvent::Statement(_));
+                        send(RunUpdate::Event(event));
+                    },
+                );
                 run.stop.disarm();
                 match result {
                     Err(err) if session.is_closed() => Event::Dropped {

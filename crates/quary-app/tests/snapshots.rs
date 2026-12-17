@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use support::image::{Image, compare};
 use support::tree::Tree;
 
-const SCENES: [&str; 26] = [
+const SCENES: [&str; 30] = [
     "demo",
     "sidebar",
     "sidebar-loading",
@@ -21,6 +21,10 @@ const SCENES: [&str; 26] = [
     "query",
     "running",
     "capped",
+    "results",
+    "messages",
+    "error-position",
+    "transaction",
     "tabs",
     "tab-overflow",
     "close-tab",
@@ -101,9 +105,18 @@ fn play(scene: &str, script: &str) -> Tree {
     Tree::read(&tree)
 }
 
-/// The tabs of the strip, in order, and the one selected.
+/// The workspace's tabs, in order, and the one selected.
 fn tabs(tree: &Tree) -> (Vec<String>, Option<String>) {
-    let tabs: Vec<&support::tree::Node> = tree.nodes().into_iter().filter(|n| n["role"] == "tab").collect();
+    strip_tabs(tree, "tabs")
+}
+
+/// The tabs of the strip keyed `strip`, in order, and the one selected.
+fn strip_tabs(tree: &Tree, strip: &str) -> (Vec<String>, Option<String>) {
+    let Some(strip) = tree.by_key(strip) else {
+        return (Vec::new(), None);
+    };
+    let within = Tree::parse(&strip.to_string());
+    let tabs: Vec<&support::tree::Node> = within.nodes().into_iter().filter(|n| n["role"] == "tab").collect();
     let names = tabs
         .iter()
         .filter_map(|n| n["name"].as_str())
@@ -219,7 +232,7 @@ fn command_r_over_a_row_s_menu_closes_it_and_never_runs_the_query() {
     let tree = play("failed", "sidebar-menu-refresh");
     assert!(tree.by_key("sidebar-menu/sidebar.refresh").is_none(), "the menu closed");
     assert!(
-        tree.by_text("The query failed").is_some(),
+        status_line(&tree).contains("relation \"order_line\" does not exist"),
         "the query did not run again"
     );
     assert!(tree.by_key("table/public.orders").is_some());
@@ -228,9 +241,60 @@ fn command_r_over_a_row_s_menu_closes_it_and_never_runs_the_query() {
 #[test]
 fn the_failed_scene_says_why_the_query_failed() {
     let tree = Tree::read(&render("failed", "dark").tree);
-    assert!(tree.by_text("The query failed").is_some());
-    let detail = tree.by_key("detail").expect("the error detail is drawn");
-    assert!(tree.text_within(detail).contains("does not exist"));
+    let messages = tree.by_key("messages").expect("the messages are shown");
+    assert!(
+        tree.text_within(messages)
+            .contains("relation \"order_line\" does not exist")
+    );
+    assert!(status_line(&tree).contains("does not exist"));
+}
+
+#[test]
+fn the_results_scene_shows_a_tab_for_each_result_set_and_the_messages() {
+    let tree = Tree::read(&render("results", "light").tree);
+    let (names, selected) = strip_tabs(&tree, "result-tabs");
+    assert_eq!(names, ["Result 1", "Result 2", "Messages"]);
+    assert_eq!(selected.as_deref(), Some("Result 2"));
+    assert!(status_line(&tree).starts_with("2 rows · 2 columns · 2 ms"));
+    assert!(tree.by_key("pin-result").is_some());
+}
+
+#[test]
+fn the_messages_scene_lists_every_statement_with_its_notice_and_failure() {
+    let tree = Tree::read(&render("messages", "dark").tree);
+    let (_, selected) = strip_tabs(&tree, "result-tabs");
+    assert_eq!(selected.as_deref(), Some("Messages"));
+    let listed = tree.text_within(tree.by_key("messages").expect("the messages are shown"));
+    for text in [
+        "3 rows · 3 ms",
+        "4 rows affected · 2 ms",
+        "OK · 1 ms",
+        "NOTICE: orders shipped: 4",
+        "relation \"order_line\" does not exist",
+        "Not run",
+    ] {
+        assert!(listed.contains(text), "{text} is not listed");
+    }
+    assert!(tree.by_key("jump-to-error").is_some());
+}
+
+#[test]
+fn the_transaction_scene_says_the_commit_rolled_back_and_a_transaction_is_open() {
+    let tree = Tree::read(&render("transaction", "light").tree);
+    let listed = tree.text_within(tree.by_key("messages").expect("the messages are shown"));
+    assert!(listed.contains("ROLLBACK · 1 ms: the transaction had failed"));
+    let badge = tree.by_key("transaction").expect("the open transaction is shown");
+    assert!(tree.text_within(badge).contains("Transaction open"));
+    assert!(tree.by_key("transaction").is_some());
+}
+
+#[test]
+fn the_error_position_scene_offers_to_jump_to_the_failure() {
+    let tree = Tree::read(&render("error-position", "light").tree);
+    let listed = tree.text_within(tree.by_key("messages").expect("the messages are shown"));
+    assert!(listed.contains("column \"totaal\" does not exist"));
+    assert!(listed.contains("Hint: Perhaps you meant"));
+    assert!(tree.by_key("jump-to-error").is_some());
 }
 
 /// The text of the status line under the results.

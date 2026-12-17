@@ -153,7 +153,10 @@ mod tests {
             q.sql = rune::TextEdit::new(sql);
         }
         assert!(invoke(&mut s, query_tab::RUN, &mut Tx::default()));
-        let rows = s.current().and_then(|w| w.active_query()).map(|q| q.grid.len());
+        let rows = s
+            .current()
+            .and_then(|w| w.active_query())
+            .map(|q| q.grid().map_or(0, |g| g.len()));
         assert_eq!(rows, Some(480));
     }
 
@@ -161,7 +164,11 @@ mod tests {
     fn each_run_command_sends_its_part_of_the_script() {
         let mut s = demo();
         let script = "SELECT 1;\nSELECT * FROM \"public\".\"products\";\nSELECT 3;";
-        let rows = |s: &AppState| s.current().and_then(|w| w.active_query()).map(|q| q.grid.len());
+        let rows = |s: &AppState| {
+            s.current()
+                .and_then(|w| w.active_query())
+                .map(|q| q.grid().map_or(0, |g| g.len()))
+        };
         let edit = |s: &mut AppState, caret: usize, selected: usize| {
             if let Some(q) = s.current_mut().and_then(|w| w.active_query_mut()) {
                 q.sql = rune::TextEdit::new(script);
@@ -179,7 +186,11 @@ mod tests {
         assert!(invoke(&mut s, query_tab::RUN_SELECTION, &mut Tx::default()));
         assert_eq!(rows(&s), Some(480));
         assert!(invoke(&mut s, query_tab::RUN_ALL, &mut Tx::default()));
-        assert_eq!(rows(&s), Some(480));
+        let sets = s.current().and_then(|w| w.active_query()).map(|q| {
+            let lens = q.output.sets.iter().map(|set| set.grid.len());
+            lens.collect::<Vec<_>>()
+        });
+        assert_eq!(sets, Some(vec![100_000, 480, 100_000]));
     }
 
     #[test]

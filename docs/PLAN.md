@@ -79,7 +79,13 @@ pub trait Session: Send {                // one live connection
   tab that is running something. Sessions are reused, kept alive, and reconnected on failure.
 - **Cancel** is real: Postgres cancel request, `sqlite3_interrupt`, `KILL QUERY`.
 - `Event` stays a stream (`Begin(columns)`, `Rows`, `Notice`, `Finished(status)`), and a script can
-  produce several result sets.
+  produce several result sets. A script runs one statement at a time on its tab's session
+  (`quary_core::script`), which adds `Statement(index)` before each statement's events and
+  `Failed(error)` for a statement that fails, and stops there or goes on as the run asked. Error
+  positions count characters in the statement as it was given, and map back into the editor
+  through the splitter's spans. A driver that can tell sends `Transaction(state)` after each
+  statement (idle, open or failed), and finishes a `COMMIT` of a failed transaction as
+  `RolledBack`, since the server rolls it back.
 - **Values stay text** as the server prints them (`Option<Box<str>>`), which is what keeps large
   grids cheap. Each column carries a `TypeClass` (number, text, bool, date-time, json, binary,
   uuid, enum, array, other) plus the server's type name, and that drives alignment, rendering,

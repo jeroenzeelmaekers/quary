@@ -21,6 +21,7 @@ use quary_core::grid::Status;
 use quary_core::split::{Flavor, RunScope};
 use rune::{App, AppSpec, TextEdit};
 
+use query_tab::Outcome;
 use session::RunUpdate;
 use source::Source;
 use state::AppState;
@@ -212,10 +213,26 @@ fn capped(s: &mut AppState) {
 }
 
 fn freeze_run_time(w: &mut Workspace) {
-    if let Some(q) = w.active_query_mut()
-        && let Status::Done(took) | Status::Capped(took) = &mut q.grid.status
+    let Some(q) = w.active_query_mut() else { return };
+    if let Some(grid) = q.grid_mut()
+        && let Status::Done(took) | Status::Capped(took) = &mut grid.status
     {
         *took = SCENE_RUN_TIME;
+    }
+    for statement in &mut q.output.statements {
+        if let Outcome::Rows { took, .. } | Outcome::Affected(_, took) | Outcome::Ok(took) | Outcome::RolledBack(took) =
+            &mut statement.outcome
+        {
+            *took = SCENE_RUN_TIME;
+        }
+    }
+}
+
+/// A script that ran in a new tab of the demo, through `scene`.
+fn script_run(s: &mut AppState, scene: fn(&mut Workspace)) {
+    demo(s);
+    if let Some(w) = main_workspace(s) {
+        scene(w);
     }
 }
 
@@ -266,6 +283,10 @@ fn main() {
             ("query", query),
             ("running", running),
             ("capped", capped),
+            ("results", |s| script_run(s, query_tab::scenes::results)),
+            ("messages", |s| script_run(s, query_tab::scenes::messages)),
+            ("error-position", |s| script_run(s, query_tab::scenes::error_position)),
+            ("transaction", |s| script_run(s, query_tab::scenes::transaction)),
             ("gallery", |s| s.gallery = true),
             ("welcome", welcome::scenes::welcome),
             ("welcome-empty", welcome::scenes::empty),

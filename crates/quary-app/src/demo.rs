@@ -1,7 +1,7 @@
 //! Generated data, so the app runs and snapshots without a database (`--demo`).
 
-use crate::db::{Kind, TableRef};
-use crate::grid::{Column, Row};
+use quary_core::grid::{Column, Row};
+use quary_pg::{Kind, TableRef};
 
 const TABLES: [(&str, &str, u64); 5] = [
     ("public", "customers", 2_500),
@@ -88,7 +88,7 @@ pub fn rows(count: u64) -> Vec<Row> {
                 some(format!("SKU-{:05}", r >> 9 & 0xffff)),
                 some(pick(&PRODUCTS, r >> 3).to_owned()),
                 some((r >> 13 & 7).wrapping_add(1).to_string()),
-                some(format!("{}.{:02}", r >> 17 & 0x3ff, r >> 27 & 0x7f % 100)),
+                some(format!("{}.{:02}", r >> 17 & 0x3ff, (r >> 27) & (0x7f % 100))),
                 (r >> 31 & 3 == 0).then(|| format!("0.{:02}", (r >> 33 & 7) * 5).into_boxed_str()),
                 some(pick(&CURRENCIES, r >> 37).to_owned()),
                 some(pick(&STATUSES, r >> 41).to_owned()),

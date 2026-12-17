@@ -4,13 +4,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use quary_core::grid::{self, Grid, SortDir, Status};
+use quary_pg::{self as db, Event, TableRef};
 use rune::{AppHandle, TextEdit};
+use rune_kit::TableState;
 use rune_kit::shell::PaneState;
-use rune_kit::{SortDir, TableState};
 
-use crate::db::{self, Event, TableRef};
 use crate::demo;
-use crate::grid::{Grid, Status};
 
 #[derive(Clone)]
 pub enum Source {
@@ -40,6 +40,14 @@ pub struct State {
     /// Counts runs, so events from a run that was replaced are dropped.
     job: u64,
     cancel: Arc<AtomicBool>,
+}
+
+/// The grid's sort direction for the one the table widget reports.
+pub fn sort_dir(dir: rune_kit::SortDir) -> SortDir {
+    match dir {
+        rune_kit::SortDir::Ascending => SortDir::Ascending,
+        rune_kit::SortDir::Descending => SortDir::Descending,
+    }
 }
 
 fn table_state() -> TableState {
@@ -149,7 +157,7 @@ impl State {
                 self.grid.status = status;
                 // Rows that arrived after a header click are still in arrival order.
                 if let Some((column, dir)) = self.table.sort().map(|(c, d)| (c.to_owned(), d)) {
-                    self.sort(&column, dir);
+                    self.sort(&column, sort_dir(dir));
                 }
             }
         }
@@ -169,14 +177,14 @@ impl State {
     }
 
     pub fn status_line(&self) -> String {
-        let rows = crate::grid::thousands(self.grid.len() as u64);
+        let rows = grid::thousands(self.grid.len() as u64);
         let columns = self.grid.columns.len();
         match &self.grid.status {
             Status::Empty => String::new(),
             Status::Loading if columns == 0 => "Running…".into(),
             Status::Loading => format!("Loading… {rows} rows"),
             Status::Done(took) => format!("{rows} rows · {columns} columns · {}", duration(*took)),
-            Status::Changed(n, took) => format!("{} rows changed · {}", crate::grid::thousands(*n), duration(*took)),
+            Status::Changed(n, took) => format!("{} rows changed · {}", grid::thousands(*n), duration(*took)),
             Status::Cancelled => format!("Cancelled · {rows} rows loaded"),
             Status::Failed(err) => err.clone(),
         }
@@ -193,9 +201,9 @@ fn duration(d: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::grid::Column;
+    use quary_core::grid::{Column, Row};
 
-    fn row(v: &str) -> crate::grid::Row {
+    fn row(v: &str) -> Row {
         Box::from([Some(Box::from(v))])
     }
 
@@ -234,7 +242,7 @@ mod tests {
         let mut s = State::new(Source::Demo, None);
         s.apply(s.job, Event::Begin(vec![Column::new(0, "a", "text")]));
         s.apply(s.job, Event::Rows(vec![row("b")]));
-        s.table.set_sort("c0", SortDir::Ascending);
+        s.table.set_sort("c0", rune_kit::SortDir::Ascending);
         s.sort("c0", SortDir::Ascending);
         s.apply(s.job, Event::Rows(vec![row("a")]));
         assert_eq!(s.grid.value(1, 0), Some("a"));

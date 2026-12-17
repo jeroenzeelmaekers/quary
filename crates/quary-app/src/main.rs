@@ -1,12 +1,10 @@
-mod db;
 mod demo;
-mod grid;
 mod state;
 mod view;
 
+use quary_core::grid::Status;
 use rune::{App, AppSpec, Chrome};
 
-use grid::Status;
 use state::{Conn, Source, State};
 
 const DEFAULT_URL: &str = "postgres://postgres:postgres@localhost:5432/postgres";

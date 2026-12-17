@@ -1,0 +1,10 @@
+[package]
+name = "quary-core"
+description = "Quary's domain: values, result sets and SQL helpers, with no UI and no drivers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

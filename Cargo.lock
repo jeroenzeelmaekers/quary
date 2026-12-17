@@ -2099,12 +2099,25 @@ dependencies = [
 ]
 
 [[package]]
-name = "quary"
+name = "quary-app"
+version = "0.1.0"
+dependencies = [
+ "quary-core",
+ "quary-pg",
+ "rune",
+ "rune-kit",
+]
+
+[[package]]
+name = "quary-core"
+version = "0.1.0"
+
+[[package]]
+name = "quary-pg"
 version = "0.1.0"
 dependencies = [
  "postgres",
- "rune",
- "rune-kit",
+ "quary-core",
 ]
 
 [[package]]

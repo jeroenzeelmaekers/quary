@@ -1,4 +1,5 @@
-//! A workspace's window: the sidebar beside the active tab, under a toolbar that runs or stops it.
+//! A workspace's window: the sidebar beside the tab strip and the active tab, under a toolbar that
+//! runs or stops it.
 
 use quary_core::grid::Status;
 use rune::{Cx, El, Tx, col};
@@ -7,10 +8,10 @@ use rune_kit::{Button, ButtonVariant, ControlSize};
 
 use crate::commands;
 use crate::state::AppState;
-use crate::ui::Theme;
+use crate::ui::{self, Theme};
 use crate::{query_tab, sidebar};
 
-use super::{Tab, TabAt, TabKind, Workspace};
+use super::{Tab, TabAt, TabKind, Workspace, strip};
 
 fn tab_pane(s: &AppState, w: &Workspace, tab: &Tab, t: &Theme) -> El {
     let at = TabAt {
@@ -44,10 +45,19 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
     let k = &t.kit;
     let id = w.id;
     let tab = w.active();
-    let main = match tab {
-        Some(tab) => tab_pane(s, w, tab, &t),
-        None => col().key("main").w_full().h_full().min_h(0.0),
+    let pane = match tab {
+        Some(tab) => tab_pane(s, w, tab, &t).key(Tab::key(tab.id)),
+        None => col().key("empty").w_full().grow(1.0).min_h(0.0),
     };
+    let main = col()
+        .key("main")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .child_exit_motion(rune::Anim::INSTANT)
+        .child(strip::view(s, w, cx, &t))
+        .child(ui::rule(&t))
+        .child(pane);
     let title = tab.map_or("", |t| t.title.as_str());
     let loading = w.active_query().is_some_and(|q| q.grid.status == Status::Loading);
     let (command, key) = if loading {
@@ -56,7 +66,9 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
         (query_tab::RUN, "run")
     };
     let action = command_button(s, command, k).key(key);
-    SplitView::new(main)
+    let mut layer = Vec::new();
+    strip::confirm(w, &t, &mut layer);
+    let window = SplitView::new(main)
         .sidebar(
             &w.sidebar.pane,
             move |s: &mut AppState| sidebar::pane_mut(s, id),
@@ -66,5 +78,6 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
         .titlebar_inset(cx.titlebar_inset())
         .flat_main(true)
         .reduced_motion(cx.is_reduced_motion())
-        .build(k)
+        .build(k);
+    rune_kit::root(window, layer)
 }

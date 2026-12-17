@@ -26,6 +26,8 @@ pub struct QueryTab {
     pub grid: Grid,
     pub table: TableState,
     pub sql: TextEdit,
+    /// The SQL as it was last opened or saved: the editor holds unsaved changes while it differs.
+    saved: String,
     /// Counts runs, so events from a run that was replaced are dropped.
     job: u64,
     stop: Arc<Stop>,
@@ -51,6 +53,7 @@ impl Default for QueryTab {
             grid: Grid::default(),
             table: table_state(),
             sql: TextEdit::new(""),
+            saved: String::new(),
             job: 0,
             stop: Arc::default(),
             finished: None,
@@ -59,6 +62,30 @@ impl Default for QueryTab {
 }
 
 impl QueryTab {
+    /// A tab whose editor holds `sql`, of which `saved` was last saved.
+    pub fn restored(sql: String, saved: String) -> QueryTab {
+        QueryTab {
+            sql: TextEdit::new(sql),
+            saved,
+            ..QueryTab::default()
+        }
+    }
+
+    /// The SQL as it was last opened or saved.
+    pub fn saved(&self) -> &str {
+        &self.saved
+    }
+
+    /// Whether the editor holds SQL that closing the tab would lose.
+    pub fn is_dirty(&self) -> bool {
+        self.sql.text != self.saved
+    }
+
+    /// Takes what the editor holds as saved.
+    pub fn mark_saved(&mut self) {
+        self.saved.clone_from(&self.sql.text);
+    }
+
     /// Starts a run of the editor's SQL, replacing whatever the grid shows, and returns the job
     /// for the tab `tab`'s session; `None` when there is nothing to run.
     pub fn start(&mut self, tab: TabId) -> Option<RunJob> {
@@ -295,6 +322,21 @@ mod tests {
         );
         assert_eq!(t.grid.status, Status::Loading);
         assert_eq!(t.grid.columns.len(), 1);
+    }
+
+    #[test]
+    fn edits_make_the_tab_dirty_until_they_are_saved_or_undone() {
+        let mut t = QueryTab::restored("SELECT 1".into(), "SELECT 1".into());
+        assert!(!t.is_dirty());
+        assert!(QueryTab::restored("SELECT 1".into(), String::new()).is_dirty());
+        t.sql = TextEdit::new("SELECT 2");
+        assert!(t.is_dirty());
+        t.sql = TextEdit::new("SELECT 1");
+        assert!(!t.is_dirty());
+        t.sql = TextEdit::new("SELECT 3");
+        t.mark_saved();
+        assert!(!t.is_dirty());
+        assert!(!QueryTab::default().is_dirty());
     }
 
     #[test]

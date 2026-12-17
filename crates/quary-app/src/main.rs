@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use quary_core::connection::{ConnectionConfig, DriverKind};
 use quary_core::grid::Status;
-use rune::{App, AppSpec};
+use rune::{App, AppSpec, TextEdit};
 
 use source::Source;
 use state::AppState;
@@ -84,6 +84,49 @@ fn demo(s: &mut AppState) {
     }
 }
 
+/// The demo with four tabs: a table, an edited query, a running one and an empty one.
+fn tabs(s: &mut AppState) {
+    demo(s);
+    let Some(w) = main_workspace(s) else { return };
+    let table = w.active_tab;
+    w.open_query_tab();
+    if let Some(q) = w.active_query_mut() {
+        q.sql = TextEdit::new("SELECT status, count(*) FROM orders GROUP BY status");
+    }
+    w.open_query_tab();
+    if let Some(q) = w.active_query_mut() {
+        q.sql = TextEdit::new("SELECT * FROM events");
+        q.mark_saved();
+        q.grid.begin(Vec::new());
+    }
+    w.open_query_tab();
+    if let Some(table) = table {
+        w.select(table);
+    }
+}
+
+/// More tabs than the strip fits, so it scrolls.
+fn tab_overflow(s: &mut AppState) {
+    demo(s);
+    let Some(w) = main_workspace(s) else { return };
+    let shown = w.active_tab;
+    for _ in 0..24 {
+        w.open_query_tab();
+    }
+    if let Some(shown) = shown {
+        w.select(shown);
+    }
+}
+
+/// Closing an edited tab asks first.
+fn close_tab(s: &mut AppState) {
+    tabs(s);
+    let Some(w) = main_workspace(s) else { return };
+    if let Some(edited) = w.tabs.get(1).map(|t| t.id) {
+        w.request_close(edited);
+    }
+}
+
 fn connecting(s: &mut AppState) {
     main_workspace(s);
 }
@@ -134,6 +177,9 @@ fn main() {
         on_key: Some(commands::on_key),
         scenes: &[
             ("demo", demo),
+            ("tabs", tabs),
+            ("tab-overflow", tab_overflow),
+            ("close-tab", close_tab),
             ("connecting", connecting),
             ("unreachable", unreachable),
             ("failed", failed),

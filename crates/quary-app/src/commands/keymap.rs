@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use rune::{Chord, KeyPlatform, Keybind};
 
 /// Keys the standard menus and the system already answer: Undo, Redo, the clipboard, Select
-/// All, Minimize, Close, Hide and Quit.
+/// All, Minimize, Hide and Quit. ⌘W is not among them: Close Tab takes it from the standard
+/// Close item, as Safari's does.
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "the shortcuts setting is the first to list conflicts")
@@ -18,7 +19,6 @@ pub const RESERVED: &[&str] = &[
     "mod+v",
     "mod+a",
     "mod+m",
-    "mod+w",
     "mod+h",
     "mod+alt+h",
     "mod+q",
@@ -184,11 +184,11 @@ mod tests {
 
     #[test]
     fn a_reserved_shortcut_is_a_conflict() {
-        let keymap = Keymap::with_overrides(&overrides(&[(query_tab::STOP, "mod+w")]));
+        let keymap = Keymap::with_overrides(&overrides(&[(query_tab::STOP, "mod+q")]));
         assert_eq!(
             keymap.conflicts_on(KeyPlatform::Mac),
             vec![Conflict::Reserved {
-                keys: "⌘W".into(),
+                keys: "⌘Q".into(),
                 command: query_tab::STOP,
             }]
         );

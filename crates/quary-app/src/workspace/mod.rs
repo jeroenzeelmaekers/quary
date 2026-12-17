@@ -1,6 +1,9 @@
 //! One open connection: its status, the objects it lists, its sidebar and its tabs.
 
+mod commands;
+mod strip;
 mod tab;
+mod tabs;
 mod view;
 
 use quary_core::driver::ServerInfo;
@@ -8,6 +11,7 @@ use quary_core::error::DbError;
 use quary_core::object::DbObject;
 use quary_core::session::Health;
 use rune::{AppHandle, TextEdit};
+use rune_kit::shell::TabDragState;
 
 use crate::query_tab::QueryTab;
 use crate::session::{Report, Sessions};
@@ -15,7 +19,9 @@ use crate::sidebar::Sidebar;
 use crate::source::Source;
 use crate::state::AppState;
 
+pub use commands::COMMANDS;
 pub use tab::{Tab, TabAt, TabId, TabKind};
+pub use tabs::Closing;
 pub use view::view;
 
 /// Names a workspace for as long as the app runs: never given to another.
@@ -45,6 +51,11 @@ pub struct Workspace {
     pub active_tab: Option<TabId>,
     /// Counts tabs ever opened, so an id is never used twice.
     next_tab: u64,
+    /// The tab whose closing waits for the user to confirm it.
+    pub confirm: Option<TabId>,
+    /// The tabs closed most recently, the last closed last, for reopening.
+    closed: Vec<tabs::Closed>,
+    pub tab_drag: TabDragState,
 }
 
 impl Workspace {
@@ -63,18 +74,12 @@ impl Workspace {
             tabs: Vec::new(),
             active_tab: None,
             next_tab: 0,
+            confirm: None,
+            closed: Vec::new(),
+            tab_drag: TabDragState::new(),
         };
         workspace.open_query_tab();
         workspace
-    }
-
-    /// Adds an empty query tab and shows it.
-    pub fn open_query_tab(&mut self) -> TabId {
-        let id = TabId(self.next_tab);
-        self.next_tab += 1;
-        self.tabs.push(Tab::query(id));
-        self.active_tab = Some(id);
-        id
     }
 
     pub fn tab(&self, id: TabId) -> Option<&Tab> {
@@ -169,10 +174,14 @@ impl Workspace {
         let Some(table) = self.tables.get(index) else { return };
         let object = table.object.clone();
         let sql = self.source.driver.dialect().select_all(&object);
-        let Some(id) = self.active_tab else { return };
+        let id = match self.active_tab {
+            Some(id) => id,
+            None => self.open_query_tab(),
+        };
         let Some(tab) = self.tab_mut(id) else { return };
         let Some(query) = tab.as_query_mut() else { return };
         query.sql = TextEdit::new(sql);
+        query.mark_saved();
         tab.title = object.name.clone();
         self.sidebar.selected = Some(object);
         self.run(id);
@@ -189,23 +198,6 @@ impl Workspace {
             query.worker_failed(err);
         }
         self.drain();
-    }
-
-    /// Closes the tab `id`, stopping its run in flight and letting its session go without
-    /// waiting for either.
-    #[cfg_attr(not(test), expect(dead_code, reason = "no command closes a tab yet"))]
-    pub fn close_tab(&mut self, id: TabId) {
-        let Some(index) = self.tabs.iter().position(|t| t.id == id) else {
-            return;
-        };
-        self.tabs.remove(index);
-        self.sessions.close_tab(id);
-        if self.active_tab == Some(id) {
-            self.active_tab = self
-                .tabs
-                .get(index.min(self.tabs.len().saturating_sub(1)))
-                .map(|t| t.id);
-        }
     }
 
     pub fn run_active(&mut self) {
@@ -261,7 +253,7 @@ mod tests {
     fn a_tab_id_is_not_used_again_after_its_tab_closed() {
         let mut w = demo();
         let first = w.active_tab.expect("a workspace opens with a tab");
-        w.tabs.clear();
+        w.close_tab(first);
         let second = w.open_query_tab();
         assert_ne!(first, second);
         assert!(w.tab(first).is_none());

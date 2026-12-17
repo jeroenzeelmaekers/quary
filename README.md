@@ -36,6 +36,11 @@ a sidebar of tables, a SQL editor with syntax highlighting, the result grid and 
   and see `NULL` shown apart from empty text. Values are shown as the text the server sends.
 - **Status line**: row and column counts, how long the query took, and the server's error
   message when a query fails.
+- **Tabs**: each window holds query tabs, each with its own SQL, results and connection, so a
+  query keeps streaming into a tab that is not in front. A dot marks a tab whose SQL changed since
+  it was opened, and a spinner one whose query is running; closing either asks first, and closing
+  a tab stops its query. Drag a tab to reorder it, and reopen the last ones closed. Closing the
+  last tab closes the window.
 - **Windows**: a welcome window lists the saved connections and opens the demo database, and
   every connection opened from it gets a window of its own, with its own sessions. Closing a
   connection's window stops its queries and closes its sessions; closing the last one brings the
@@ -95,11 +100,20 @@ Example: `postgres://app@db.example.com/app?sslmode=verify-full&sslrootcert=/etc
 | <kbd>⌘</kbd> <kbd>↩</kbd> · <kbd>⌘</kbd> <kbd>R</kbd> | Run the SQL in the editor |
 | <kbd>⌘</kbd> <kbd>.</kbd> | Stop the query that is running |
 | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>S</kbd> · <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>B</kbd> | Show or hide the sidebar |
+| <kbd>⌘</kbd> <kbd>T</kbd> | Open a new query tab |
+| <kbd>⌘</kbd> <kbd>W</kbd> | Close the tab, and the window with its last tab |
+| <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>T</kbd> | Reopen the tab closed last |
+| <kbd>⌃</kbd> <kbd>⇥</kbd> · <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>]</kbd> | Show the next tab |
+| <kbd>⌃</kbd> <kbd>⇧</kbd> <kbd>⇥</kbd> · <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>[</kbd> | Show the previous tab |
+| <kbd>⌘</kbd> <kbd>1</kbd> … <kbd>⌘</kbd> <kbd>8</kbd> | Show that tab |
+| <kbd>⌘</kbd> <kbd>9</kbd> | Show the last tab |
 | <kbd>⌘</kbd> <kbd>N</kbd> | Show the welcome window |
 | <kbd>⌘</kbd> <kbd>`</kbd> | Move to the next window |
 
-The same actions are in the menu bar: Welcome Window under File, Run and Stop under Query, Toggle
-Sidebar under View, and Cycle Through Windows under Window. Each acts on the window in front.
+The same actions are in the menu bar: Welcome Window, New Tab, Reopen Closed Tab and Close Tab
+under File, Run and Stop under Query, Toggle Sidebar under View, and Cycle Through Windows, Show
+Next Tab, Show Previous Tab and Show Tab 1 to Show Last Tab under Window. Each acts on the window
+in front.
 
 ## Development
 
@@ -155,12 +169,12 @@ the build profiles that every crate shares.
 | `crates/quary-app/src/windows/` | The welcome window and one window per workspace: opening, closing, focus and the workspace commands act on |
 | `crates/quary-app/src/welcome/` | The welcome window: the saved connections and the demo database |
 | `crates/quary-app/src/commands/` | The command registry, the keymap from shortcuts to commands, and the menu bar built from both |
-| `crates/quary-app/src/workspace/` | One open connection: connecting, its tables, its tabs, and the toolbar around the active tab |
+| `crates/quary-app/src/workspace/` | One open connection: connecting, its tables, its tabs and their commands, the tab strip, and the toolbar around the active tab |
 | `crates/quary-app/src/sidebar/` | The list of tables grouped by schema |
 | `crates/quary-app/src/query_tab/` | The tab with the editor, grid and status line: running, cancelling and sorting |
 | `crates/quary-app/src/ui/` | What every view draws with: the design tokens, icons, shared view helpers, the component gallery and the fonts scenes render with |
 | `crates/quary-app/snapshots/` | The reference PNG of every headless scene, in light and dark |
-| `crates/quary-app/tests/snapshots.rs` | Renders every scene and compares it with its reference |
+| `crates/quary-app/tests/snapshots.rs` | Renders every scene and compares it with its reference, and replays the input scripts in `tests/scripts/` |
 | `crates/quary-app/src/source.rs` | Where a workspace's data comes from: a driver and its target |
 | `crates/quary-app/src/session/` | A workspace's open sessions: a worker and a state machine each, cancel and reconnect |
 | `crates/quary-app/src/demo.rs` | The generated data behind `--demo` |

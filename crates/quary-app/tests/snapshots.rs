@@ -11,7 +11,17 @@ use std::path::PathBuf;
 use support::image::{Image, compare};
 use support::tree::Tree;
 
-const SCENES: [&str; 6] = ["demo", "connecting", "unreachable", "failed", "gallery", "welcome"];
+const SCENES: [&str; 9] = [
+    "demo",
+    "tabs",
+    "tab-overflow",
+    "close-tab",
+    "connecting",
+    "unreachable",
+    "failed",
+    "gallery",
+    "welcome",
+];
 const THEMES: [&str; 2] = ["light", "dark"];
 
 fn references() -> PathBuf {
@@ -52,6 +62,46 @@ fn render(scene: &str, theme: &str) -> Render {
         .expect("the quary binary runs");
     assert!(status.success(), "rendering {name} failed: {status}");
     render
+}
+
+/// Replays `tests/scripts/<script>.json` on `scene` and reads the tree once it has settled.
+fn play(scene: &str, script: &str) -> Tree {
+    let dir = output().join("scripted");
+    std::fs::create_dir_all(&dir).expect("the snapshot directory is writable");
+    let tree = dir.join(format!("{script}.json"));
+    let steps = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/scripts")
+        .join(format!("{script}.json"));
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_quary"))
+        .args(["--scene", scene, "--settle", "--at", "3"])
+        .arg("--script")
+        .arg(&steps)
+        .arg("--tree")
+        .arg(&tree)
+        .status()
+        .expect("the quary binary runs");
+    assert!(status.success(), "playing {script} on {scene} failed: {status}");
+    Tree::read(&tree)
+}
+
+/// The tabs of the strip, in order, and the one selected.
+fn tabs(tree: &Tree) -> (Vec<String>, Option<String>) {
+    let tabs: Vec<&support::tree::Node> = tree.nodes().into_iter().filter(|n| n["role"] == "tab").collect();
+    let names = tabs
+        .iter()
+        .filter_map(|n| n["name"].as_str())
+        .map(str::to_owned)
+        .collect();
+    let selected = tabs
+        .iter()
+        .find(|n| {
+            n["states"]
+                .as_array()
+                .is_some_and(|s| s.iter().any(|s| s == "selected"))
+        })
+        .and_then(|n| n["name"].as_str())
+        .map(str::to_owned);
+    (names, selected)
 }
 
 fn check(scene: &str, theme: &str) -> Result<(), String> {
@@ -142,4 +192,52 @@ fn the_welcome_scene_lists_the_saved_connections_and_the_demo() {
         assert!(listed.contains(name), "{name} is not listed");
     }
     assert!(tree.by_key("welcome/demo").is_some());
+}
+
+#[test]
+fn the_tabs_scene_marks_the_edited_and_the_running_tab() {
+    let tree = Tree::read(&render("tabs", "light").tree);
+    let (names, selected) = tabs(&tree);
+    assert_eq!(names, ["order_lines", "Query", "Query 2", "Query 3"]);
+    assert_eq!(selected.as_deref(), Some("order_lines"));
+    assert!(
+        tree.by_key("tab-0").is_some(),
+        "the active tab's pane is keyed by its tab"
+    );
+    assert!(tree.by_key("new-tab").is_some());
+}
+
+#[test]
+fn keys_open_switch_close_and_reopen_tabs() {
+    let tree = play("demo", "tab-keys");
+    let (names, selected) = tabs(&tree);
+    assert_eq!(names, ["order_lines", "Query", "Query 2"]);
+    assert_eq!(selected.as_deref(), Some("Query 2"));
+    assert!(tree.by_key("tab-3").is_some(), "the reopened tab is a new tab");
+}
+
+#[test]
+fn closing_an_edited_tab_asks_and_keeps_it_when_cancelled() {
+    let tree = play("tabs", "close-cancel");
+    let (names, selected) = tabs(&tree);
+    assert_eq!(names, ["order_lines", "Query", "Query 2", "Query 3"]);
+    assert_eq!(selected.as_deref(), Some("Query"));
+    assert!(tree.by_role("dialog").is_none());
+}
+
+#[test]
+fn closing_an_edited_tab_closes_it_once_confirmed() {
+    let tree = play("tabs", "close-confirm");
+    let (names, selected) = tabs(&tree);
+    assert_eq!(names, ["order_lines", "Query 2", "Query 3"]);
+    assert_eq!(selected.as_deref(), Some("Query 2"));
+}
+
+#[test]
+fn the_close_tab_scene_asks_why() {
+    let tree = Tree::read(&render("close-tab", "light").tree);
+    let dialog = tree.by_role("dialog").expect("the question is asked");
+    assert_eq!(dialog["name"], "Close “Query”?");
+    assert_eq!(dialog["description"], "Its SQL has changes that will be lost.");
+    assert!(tree.by_key("confirm/close").is_some() && tree.by_key("confirm/cancel").is_some());
 }

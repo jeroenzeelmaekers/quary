@@ -93,7 +93,10 @@ A scene freezes whatever varies between runs: the `demo` scene shows a run time 
 target has `test = false`, so `cargo test --workspace` leaves it to this step and its own CI job.
 
 The test also asserts on the element trees through `tests/support/tree.rs`, which finds a node of
-the accessibility tree by key, role or text.
+the accessibility tree by key, role or text. Behaviour that takes key presses or clicks is replayed
+from Rune input scripts in `crates/quary-app/tests/scripts/` (`--script <file> --at 3 --tree …`),
+and the test asserts on the tree it ends with: `tab-keys.json` opens, switches, closes and reopens
+tabs from the keyboard.
 
 ## Fixture servers
 

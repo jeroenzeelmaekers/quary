@@ -1,5 +1,9 @@
 //! One tab of a workspace: what every kind of tab has, around the state of its own kind.
 
+use quary_core::grid::Status;
+use rune::Icon;
+use rune_kit::glyphs;
+
 use crate::query_tab::{self, QueryTab};
 
 use super::WorkspaceId;
@@ -45,5 +49,73 @@ impl Tab {
         match &mut self.kind {
             TabKind::Query(query) => Some(query),
         }
+    }
+
+    /// The icon the tab strip shows for this kind of tab.
+    pub fn icon(&self) -> &'static Icon {
+        match &self.kind {
+            TabKind::Query(_) => &glyphs::FILE_CODE,
+        }
+    }
+
+    /// Holds changes that closing it would lose.
+    pub fn is_dirty(&self) -> bool {
+        match &self.kind {
+            TabKind::Query(query) => query.is_dirty(),
+        }
+    }
+
+    /// Has a run in flight.
+    pub fn is_running(&self) -> bool {
+        match &self.kind {
+            TabKind::Query(query) => query.grid.status == Status::Loading,
+        }
+    }
+
+    /// Closing it asks first: it holds unsaved changes or a run in flight.
+    pub fn asks_before_closing(&self) -> bool {
+        self.is_dirty() || self.is_running()
+    }
+
+    /// The key the tab strip names it by, and that scopes the elements of its pane.
+    pub fn key(id: TabId) -> String {
+        format!("tab-{}", id.0)
+    }
+
+    /// The tab a key from [`Tab::key`] names.
+    pub fn parse_key(key: &str) -> Option<TabId> {
+        key.strip_prefix("tab-")?.parse().ok().map(TabId)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune::TextEdit;
+
+    #[test]
+    fn a_tab_key_names_its_tab_and_nothing_else() {
+        assert_eq!(Tab::key(TabId(12)), "tab-12");
+        assert_eq!(Tab::parse_key("tab-12"), Some(TabId(12)));
+        assert_eq!(Tab::parse_key("tab-"), None);
+        assert_eq!(Tab::parse_key("tabs"), None);
+        assert_eq!(Tab::parse_key("12"), None);
+    }
+
+    #[test]
+    fn a_tab_asks_before_closing_while_it_is_edited_or_running() {
+        let mut tab = Tab::query(TabId(0));
+        assert!(!tab.asks_before_closing());
+        if let Some(q) = tab.as_query_mut() {
+            q.sql = TextEdit::new("SELECT 1");
+        }
+        assert!(tab.is_dirty() && !tab.is_running());
+        assert!(tab.asks_before_closing());
+        if let Some(q) = tab.as_query_mut() {
+            q.mark_saved();
+            q.grid.begin(Vec::new());
+        }
+        assert!(!tab.is_dirty() && tab.is_running());
+        assert!(tab.asks_before_closing());
     }
 }

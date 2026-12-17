@@ -7,7 +7,7 @@ mod menu;
 use rune::{KeyEvent, Tx};
 
 use crate::state::AppState;
-use crate::{query_tab, sidebar, windows};
+use crate::{query_tab, sidebar, windows, workspace};
 
 pub use keymap::Keymap;
 pub use menu::MenuSync;
@@ -28,7 +28,12 @@ pub struct Command {
 }
 
 /// Every feature's commands, in menu order. A new command is one entry in its feature's list.
-const REGISTRY: &[&[Command]] = &[windows::COMMANDS, sidebar::COMMANDS, query_tab::COMMANDS];
+const REGISTRY: &[&[Command]] = &[
+    windows::COMMANDS,
+    workspace::COMMANDS,
+    sidebar::COMMANDS,
+    query_tab::COMMANDS,
+];
 
 pub fn all() -> impl Iterator<Item = &'static Command> {
     REGISTRY.iter().flat_map(|commands| commands.iter())

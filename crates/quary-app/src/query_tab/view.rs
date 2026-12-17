@@ -181,10 +181,10 @@ pub fn view(s: &AppState, w: &Workspace, q: &QueryTab, at: TabAt, t: &Theme) -> 
         .w_full()
         .h(t.size.editor);
     col()
-        .key("main")
         .w_full()
-        .h_full()
+        .grow(1.0)
         .min_h(0.0)
+        .child_exit_motion(rune::Anim::INSTANT)
         .child(editor)
         .child(rule(t))
         .child(results(s, w, q, at, t))

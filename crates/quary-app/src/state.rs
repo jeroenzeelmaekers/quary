@@ -4,6 +4,7 @@ use rune::AppHandle;
 use rune_kit::TableState;
 use rune_kit::shell::PaneState;
 
+use crate::commands::Keymap;
 use crate::query_tab::QueryTab;
 use crate::source::Source;
 use crate::workspace::{Tab, TabAt, Workspace, WorkspaceId};
@@ -15,6 +16,7 @@ pub struct AppState {
     /// Counts workspaces ever opened, so an id is never used twice.
     next_workspace: u64,
     pub detached: Detached,
+    pub keymap: Keymap,
 }
 
 /// Where a pane or table handler writes once its workspace or tab has closed: the lenses Rune's
@@ -34,6 +36,7 @@ impl AppState {
                 pane: PaneState::new(0.0),
                 table: TableState::new(),
             },
+            keymap: Keymap::default(),
         }
     }
 

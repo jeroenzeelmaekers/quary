@@ -1,10 +1,11 @@
 //! A workspace's window: the sidebar beside the active tab, under a toolbar that runs or stops it.
 
 use quary_core::grid::Status;
-use rune::{Cx, El, KeyEvent, col};
-use rune_kit::shell::{self, SplitView, Toolbar};
+use rune::{Cx, El, Tx, col};
+use rune_kit::shell::{SplitView, Toolbar};
 use rune_kit::{Button, ButtonVariant, ControlSize};
 
+use crate::commands;
 use crate::state::AppState;
 use crate::ui::Theme;
 use crate::{query_tab, sidebar};
@@ -21,6 +22,23 @@ fn tab_pane(s: &AppState, w: &Workspace, tab: &Tab, t: &Theme) -> El {
     }
 }
 
+/// A toolbar button for the command `id`: its title, its shortcut, and enabled while it is.
+fn command_button(s: &AppState, id: &'static str, k: &rune_kit::Kit) -> El {
+    let title = commands::find(id).map_or(id, |c| c.title);
+    let shortcut = commands::shortcut(s, id);
+    let mut button = Button::new(title)
+        .variant(ButtonVariant::Ghost)
+        .control_size(ControlSize::Regular)
+        .disabled(!commands::is_enabled(s, id))
+        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+            commands::invoke(s, id, tx);
+        });
+    if !shortcut.is_empty() {
+        button = button.shortcut(shortcut);
+    }
+    button.build(k)
+}
+
 pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
     let t = Theme::of(cx);
     let k = &t.kit;
@@ -32,30 +50,12 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
     };
     let title = tab.map_or("", |t| t.title.as_str());
     let loading = w.active_query().is_some_and(|q| q.grid.status == Status::Loading);
-    let action = if loading {
-        Button::new("Stop")
-            .variant(ButtonVariant::Ghost)
-            .control_size(ControlSize::Regular)
-            .on_press(move |s: &mut AppState| {
-                if let Some(workspace) = s.workspace_mut(id) {
-                    workspace.cancel_active();
-                }
-            })
-            .build(k)
-            .key("stop")
+    let (command, key) = if loading {
+        (query_tab::STOP, "stop")
     } else {
-        Button::new("Run")
-            .variant(ButtonVariant::Ghost)
-            .control_size(ControlSize::Regular)
-            .shortcut("⌘↩")
-            .on_press(move |s: &mut AppState| {
-                if let Some(workspace) = s.workspace_mut(id) {
-                    workspace.run_active();
-                }
-            })
-            .build(k)
-            .key("run")
+        (query_tab::RUN, "run")
     };
+    let action = command_button(s, command, k).key(key);
     SplitView::new(main)
         .sidebar(
             &w.sidebar.pane,
@@ -67,16 +67,4 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
         .flat_main(true)
         .reduced_motion(cx.is_reduced_motion())
         .build(k)
-}
-
-pub fn on_key(w: &mut Workspace, ev: &KeyEvent) -> bool {
-    if shell::is_sidebar_toggle(ev) {
-        w.sidebar.pane.toggle();
-        return true;
-    }
-    if ev.is_command('r') {
-        w.run_active();
-        return true;
-    }
-    false
 }

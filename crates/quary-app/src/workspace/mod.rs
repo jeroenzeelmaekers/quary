@@ -16,7 +16,7 @@ use crate::source::Source;
 use crate::state::AppState;
 
 pub use tab::{Tab, TabAt, TabId, TabKind};
-pub use view::{on_key, view};
+pub use view::view;
 
 /// Names a workspace for as long as the app runs: never given to another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

@@ -4,10 +4,26 @@ use quary_core::object::{ObjectKind, ObjectRef};
 use rune::El;
 use rune_kit::shell::{self, PaneState, SidebarRow, SidebarSection};
 
+use crate::commands::Command;
 use crate::state::AppState;
 use crate::ui::theme::SIZE;
 use crate::ui::{Theme, icons};
 use crate::workspace::{Workspace, WorkspaceId};
+
+pub const TOGGLE: &str = "sidebar.toggle";
+
+pub const COMMANDS: &[Command] = &[Command {
+    id: TOGGLE,
+    title: "Toggle Sidebar",
+    category: "View",
+    default_keys: "ctrl+mod+s, mod+shift+b",
+    enabled: |s| s.front().is_some(),
+    run: |s, _| {
+        if let Some(w) = s.front_mut() {
+            w.sidebar.pane.toggle();
+        }
+    },
+}];
 
 pub struct Sidebar {
     pub pane: PaneState,

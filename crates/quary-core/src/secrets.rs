@@ -239,10 +239,57 @@ impl<S: Secrets> SecretVault<S> {
                 self.session.delete(connection, kind)
             }
             Persistence::NeverSave => {
+                let before = self.session.get(connection, kind)?;
                 self.session.set(connection, kind, secret)?;
-                self.saved.delete(connection, kind)
+                if let Err(err) = self.saved.delete(connection, kind) {
+                    let _ = match before {
+                        Some(before) => self.session.set(connection, kind, &before),
+                        None => self.session.delete(connection, kind),
+                    };
+                    return Err(err);
+                }
+                Ok(())
             }
         }
+    }
+
+    /// Where the secret is kept now: `NeverSave` while the session holds it, else `Save`.
+    /// Reads only memory, so it never waits on the persistent store.
+    pub fn persistence(&self, connection: &ConnectionId, kind: SecretKind) -> Persistence {
+        match self.session.get(connection, kind) {
+            Ok(Some(_)) => Persistence::NeverSave,
+            Ok(None) | Err(_) => Persistence::Save,
+        }
+    }
+
+    /// Whether the session holds the secret, so it can move to the persistent store.
+    pub fn in_session(&self, connection: &ConnectionId, kind: SecretKind) -> bool {
+        self.persistence(connection, kind) == Persistence::NeverSave
+    }
+
+    /// Moves a secret to the other store. Either it moves whole or nothing changes: a copy that
+    /// cannot leave its old store is taken back out of the new one. Moving a secret that is not
+    /// there succeeds and changes nothing.
+    pub fn move_to(&self, connection: &ConnectionId, kind: SecretKind, to: Persistence) -> Result<(), SecretsError> {
+        let (from, into): (&dyn Secrets, &dyn Secrets) = match to {
+            Persistence::Save => (&self.session, &self.saved),
+            Persistence::NeverSave => (&self.saved, &self.session),
+        };
+        let Some(secret) = from.get(connection, kind)? else {
+            return Ok(());
+        };
+        into.set(connection, kind, &secret)?;
+        if let Err(err) = from.delete(connection, kind) {
+            let _ = into.delete(connection, kind);
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    /// Removes one secret, saved or not; one that was never stored counts as removed.
+    pub fn forget(&self, connection: &ConnectionId, kind: SecretKind) -> Result<(), SecretsError> {
+        let session = self.session.delete(connection, kind);
+        self.saved.delete(connection, kind).and(session)
     }
 
     /// Removes every secret of a deleted connection, saved or not.
@@ -381,6 +428,90 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct Refusing {
+        held: MemorySecrets,
+        refuse_set: bool,
+        refuse_delete: bool,
+    }
+
+    impl Secrets for Refusing {
+        fn get(&self, connection: &ConnectionId, kind: SecretKind) -> Result<Option<Password>, SecretsError> {
+            self.held.get(connection, kind)
+        }
+
+        fn set(&self, connection: &ConnectionId, kind: SecretKind, secret: &Password) -> Result<(), SecretsError> {
+            match self.refuse_set {
+                true => Err(SecretsError::new(SecretOp::Save, connection, kind, "denied")),
+                false => self.held.set(connection, kind, secret),
+            }
+        }
+
+        fn delete(&self, connection: &ConnectionId, kind: SecretKind) -> Result<(), SecretsError> {
+            match self.refuse_delete {
+                true => Err(SecretsError::new(SecretOp::Delete, connection, kind, "denied")),
+                false => self.held.delete(connection, kind),
+            }
+        }
+    }
+
+    #[test]
+    fn a_secret_moves_between_the_stores_whole_and_reports_where_it_is() {
+        let vault = SecretVault::new(MemorySecrets::new());
+        let kind = SecretKind::DatabasePassword;
+        assert_eq!(vault.persistence(&first(), kind), Persistence::Save);
+        vault.move_to(&first(), kind, Persistence::NeverSave).unwrap();
+        assert!(vault.session.is_empty(), "nothing to move is no change");
+        vault
+            .remember(&first(), kind, &Password::new(SECRET), Persistence::Save)
+            .unwrap();
+        vault.move_to(&first(), kind, Persistence::NeverSave).unwrap();
+        assert!(vault.saved.is_empty());
+        assert!(vault.in_session(&first(), kind));
+        assert_eq!(vault.get(&first(), kind).unwrap(), Some(Password::new(SECRET)));
+        vault.move_to(&first(), kind, Persistence::Save).unwrap();
+        assert!(vault.session.is_empty());
+        assert_eq!(vault.persistence(&first(), kind), Persistence::Save);
+        assert_eq!(vault.saved.get(&first(), kind).unwrap(), Some(Password::new(SECRET)));
+    }
+
+    #[test]
+    fn a_move_the_store_refuses_changes_nothing() {
+        let kind = SecretKind::DatabasePassword;
+        let vault = SecretVault::new(Refusing {
+            refuse_delete: true,
+            ..Refusing::default()
+        });
+        vault.saved.held.set(&first(), kind, &Password::new(SECRET)).unwrap();
+        assert!(vault.move_to(&first(), kind, Persistence::NeverSave).is_err());
+        assert!(vault.session.is_empty(), "the session copy is taken back");
+        assert_eq!(vault.persistence(&first(), kind), Persistence::Save);
+
+        let vault = SecretVault::new(Refusing {
+            refuse_set: true,
+            ..Refusing::default()
+        });
+        vault
+            .remember(&first(), kind, &Password::new(SECRET), Persistence::NeverSave)
+            .unwrap();
+        assert!(vault.move_to(&first(), kind, Persistence::Save).is_err());
+        assert!(vault.in_session(&first(), kind));
+    }
+
+    #[test]
+    fn keeping_a_secret_for_the_session_is_undone_when_the_saved_copy_stays() {
+        let kind = SecretKind::DatabasePassword;
+        let vault = SecretVault::new(Refusing {
+            refuse_delete: true,
+            ..Refusing::default()
+        });
+        vault.saved.held.set(&first(), kind, &Password::new(SECRET)).unwrap();
+        let refused = vault.remember(&first(), kind, &Password::new("other"), Persistence::NeverSave);
+        assert!(refused.is_err());
+        assert!(vault.session.is_empty());
+        assert_eq!(vault.get(&first(), kind).unwrap(), Some(Password::new(SECRET)));
+    }
+
     #[test]
     fn deleting_a_connection_tries_every_kind_and_reports_the_first_failure() {
         let secrets = FailingDeletes {
@@ -449,6 +580,25 @@ mod tests {
             .unwrap();
         assert!(vault.session.is_empty());
         assert_eq!(vault.get(&first(), kind).unwrap(), Some(Password::new("saved again")));
+    }
+
+    #[test]
+    fn forgetting_one_kind_removes_it_from_both_stores_and_keeps_the_others() {
+        let vault = SecretVault::new(MemorySecrets::new());
+        let password = SecretKind::DatabasePassword;
+        let passphrase = SecretKind::KeyPassphrase;
+        vault
+            .remember(&first(), password, &Password::new("saved"), Persistence::Save)
+            .unwrap();
+        vault
+            .remember(&first(), passphrase, &Password::new("kept"), Persistence::NeverSave)
+            .unwrap();
+        vault.forget(&first(), password).unwrap();
+        assert_eq!(vault.get(&first(), password).unwrap(), None);
+        assert_eq!(vault.get(&first(), passphrase).unwrap(), Some(Password::new("kept")));
+        vault.forget(&first(), password).unwrap();
+        vault.forget(&first(), passphrase).unwrap();
+        assert!(vault.saved.is_empty() && vault.session.is_empty());
     }
 
     #[test]

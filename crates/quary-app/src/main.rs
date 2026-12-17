@@ -1,4 +1,5 @@
 mod commands;
+mod connection_form;
 mod demo;
 mod keychain;
 mod prefs;
@@ -269,6 +270,13 @@ fn main() {
             ("welcome", welcome::scenes::welcome),
             ("welcome-empty", welcome::scenes::empty),
             ("welcome-search", welcome::scenes::searching),
+            ("connection-new", connection_form::scenes::new),
+            ("connection-edit", connection_form::scenes::edit),
+            ("connection-invalid", connection_form::scenes::invalid),
+            ("connection-testing", connection_form::scenes::testing),
+            ("connection-passed", connection_form::scenes::passed),
+            ("connection-failed", connection_form::scenes::failed),
+            ("connection-ssh", connection_form::scenes::ssh),
         ],
         ..AppSpec::new(
             "Quary",

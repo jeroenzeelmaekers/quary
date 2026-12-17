@@ -1,0 +1,102 @@
+<h1 align="center">Quary</h1>
+
+<p align="center">A native Postgres client for macOS, written in Rust on <a href="https://github.com/anomalyco/rune">Rune</a>.</p>
+
+<p align="center">
+  <a href="#run">Run</a> ·
+  <a href="#connecting">Connecting</a> ·
+  <a href="#shortcuts">Shortcuts</a> ·
+  <a href="#development">Development</a>
+</p>
+
+Quary lists a database's tables and views, opens any of them in a single click, and runs the SQL
+you write in its editor. Results show up in a grid that stays responsive with hundreds of
+thousands of rows.
+
+Rune draws the interface on the GPU with Metal. The window has a sidebar of tables, a SQL editor
+with syntax highlighting, the result grid and a status line.
+
+> [!NOTE]
+> This is an early version. It connects to Postgres only, and without TLS, so use it with a
+> local server or one reached through an SSH tunnel.
+
+## Features
+
+- **Tables and views**: the sidebar lists every table, partitioned table, view and materialized
+  view outside `pg_catalog` and `information_schema`, grouped by schema, with the planner's row
+  estimate next to each (`2.5k`, `1.2M`). Clicking one runs `SELECT * FROM` it.
+- **Streaming results**: a single `SELECT`, `WITH`, `VALUES` or `TABLE` query is read through a
+  server-side cursor in a read-only transaction. The first 500 rows come back right away so the
+  grid fills quickly, and the rest follow in batches of 10,000.
+- **Stop**: stops a running query at its next batch and keeps the rows that have already loaded.
+  Running a new query replaces the one in flight.
+- **Other statements**: `INSERT`, `UPDATE`, DDL, or several statements at once run as written.
+  The status line shows how many rows changed, or the last result if there was one.
+- **Grid**: sort by clicking a column header (numbers sort as numbers), select cells,
+  and see `NULL` shown apart from empty text. Values are shown as the text the server sends.
+- **Status line**: row and column counts, how long the query took, and the server's error
+  message when a query fails.
+
+Not built yet: TLS, saved connections, other databases, editing cells and query history.
+
+## Run
+
+Quary needs macOS on Apple silicon. There is no packaged release yet, so build it from source.
+[Development](#development) covers the toolchain. The first build compiles Rune and takes a few
+minutes.
+
+```sh
+cargo run --release -- --url postgres://user:password@localhost:5432/mydb
+cargo run --release -- --demo     # generated data, no database needed
+```
+
+## Connecting
+
+Quary picks the first of these that is set:
+
+| Source | Example |
+| --- | --- |
+| `--demo` | Generated tables (`customers`, `orders`, `order_lines`, …) instead of a database |
+| `--url <url>` | `--url postgres://user:password@host:5432/db` |
+| `DATABASE_URL` | `DATABASE_URL=postgres://… cargo run` |
+| Default | `postgres://postgres:postgres@localhost:5432/postgres` |
+
+The URL is a standard
+[libpq connection URI](https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING-URIS).
+
+## Shortcuts
+
+| Key | Does |
+| --- | --- |
+| <kbd>⌘</kbd> <kbd>↩</kbd> · <kbd>⌘</kbd> <kbd>R</kbd> | Run the SQL in the editor |
+| <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>B</kbd> · <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>S</kbd> | Show or hide the sidebar |
+
+## Development
+
+Quary uses Rust 1.99.1, the version Rune pins. `rust-toolchain.toml` sets it, and you can get it
+either way:
+
+- **Nix**: `flake.nix` provides a dev shell with that toolchain, rust-analyzer and cargo-audit.
+  With [nix-direnv](https://github.com/nix-community/nix-direnv), run `direnv allow` once and the
+  shell loads every time you `cd` into the project. Without it, run `nix develop`. The shell
+  still compiles and links with Xcode's clang, so what you build runs on Macs without Nix.
+- **rustup**: installs the toolchain with clippy and rustfmt the first time cargo runs here.
+
+```sh
+cargo test                        # unit tests, no database needed
+cargo clippy --all-targets
+cargo fmt --all                   # follows rustfmt.toml
+```
+
+| File | What it holds |
+| --- | --- |
+| `src/main.rs` | Startup, the command line and the headless scenes |
+| `src/state.rs` | The window's state: connecting, opening a table, running and cancelling queries |
+| `src/db.rs` | Postgres access on worker threads: listing tables, streaming results |
+| `src/grid.rs` | The result set: columns, rows, sorting and column widths |
+| `src/view.rs` | The interface: sidebar, editor, grid, status line and shortcuts |
+| `src/demo.rs` | The generated data behind `--demo` |
+
+## License
+
+MIT.

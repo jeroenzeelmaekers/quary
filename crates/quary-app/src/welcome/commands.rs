@@ -1,0 +1,144 @@
+//! What the welcome window does to its connections, as commands: the menu bar, the keys, the
+//! buttons and each row's context menu all reach them here.
+
+use quary_core::connection::ConnectionId;
+use rune::{PopupItem, PopupMenu, Tx};
+
+use crate::commands::Command;
+use crate::source::Source;
+use crate::state::AppState;
+
+use super::Saved;
+
+pub const NEW: &str = "welcome.new";
+pub const FIND: &str = "welcome.find";
+pub const CONNECT: &str = "welcome.connect";
+pub const EDIT: &str = "welcome.edit";
+pub const DUPLICATE: &str = "welcome.duplicate";
+pub const COPY_URL: &str = "welcome.copy_url";
+pub const DELETE: &str = "welcome.delete";
+
+/// Whether the connection form exists yet: it comes with #20, which turns this on and makes
+/// [`super::open_form`] open it.
+const FORM_READY: bool = false;
+
+const CATEGORY: &str = "Connection";
+
+pub const COMMANDS: &[Command] = &[
+    Command {
+        id: NEW,
+        title: "New Connection…",
+        category: "File",
+        default_keys: "",
+        enabled: |s| FORM_READY && listed(s),
+        run: |s, _| super::open_form(s, None),
+    },
+    Command {
+        id: FIND,
+        title: "Find Connection",
+        category: CATEGORY,
+        default_keys: "mod+f",
+        enabled: listed,
+        run: |s, _| super::find(s),
+    },
+    Command {
+        id: CONNECT,
+        title: "Connect",
+        category: CATEGORY,
+        default_keys: "",
+        enabled: |s| selected(s).is_some_and(|id| supported(s, &id)),
+        run: |s, _| {
+            if let Some(id) = selected(s) {
+                super::connect(s, &id);
+            }
+        },
+    },
+    Command {
+        id: EDIT,
+        title: "Edit Connection…",
+        category: CATEGORY,
+        default_keys: "",
+        enabled: |s| FORM_READY && selected(s).is_some(),
+        run: |s, _| {
+            let id = selected(s);
+            super::open_form(s, id.as_ref());
+        },
+    },
+    Command {
+        id: DUPLICATE,
+        title: "Duplicate Connection",
+        category: CATEGORY,
+        default_keys: "mod+d",
+        enabled: |s| selected(s).is_some(),
+        run: |s, _| {
+            if let Some(id) = selected(s) {
+                super::duplicate(s, &id);
+            }
+        },
+    },
+    Command {
+        id: COPY_URL,
+        title: "Copy Connection URL",
+        category: CATEGORY,
+        default_keys: "",
+        enabled: |s| selected(s).is_some(),
+        run: copy_url,
+    },
+    Command {
+        id: DELETE,
+        title: "Delete Connection…",
+        category: CATEGORY,
+        default_keys: "mod+backspace",
+        enabled: |s| selected(s).is_some() && s.welcome.confirm_delete.is_none(),
+        run: |s, _| s.welcome.confirm_delete = selected(s),
+    },
+];
+
+/// What a row's context menu lists, in order; `None` is a separator.
+const CONTEXT: [Option<&str>; 6] = [
+    Some(CONNECT),
+    Some(EDIT),
+    Some(DUPLICATE),
+    Some(COPY_URL),
+    None,
+    Some(DELETE),
+];
+
+/// Whether the welcome window has focus and lists the saved connections.
+fn listed(s: &AppState) -> bool {
+    s.windows.welcome_active() && matches!(s.welcome.saved, Saved::Loaded(_))
+}
+
+fn selected(s: &AppState) -> Option<ConnectionId> {
+    if !listed(s) {
+        return None;
+    }
+    s.welcome.selected_config().map(|config| config.id.clone())
+}
+
+fn supported(s: &AppState, id: &ConnectionId) -> bool {
+    s.welcome
+        .store()
+        .and_then(|store| store.connection(id))
+        .is_some_and(Source::supports)
+}
+
+fn copy_url(s: &mut AppState, tx: &mut Tx) {
+    if let Some(url) = s.welcome.selected_url() {
+        tx.copy(url);
+    }
+}
+
+/// The context menu of the selected connection: each item a command, enabled as it is now.
+pub fn context_menu(s: &AppState) -> PopupMenu {
+    CONTEXT.iter().fold(PopupMenu::new(), |menu, entry| {
+        match entry.and_then(crate::commands::find) {
+            Some(command) => menu.item(
+                PopupItem::new(command.id, command.title)
+                    .enabled((command.enabled)(s))
+                    .destructive(command.id == DELETE),
+            ),
+            None => menu.separator(),
+        }
+    })
+}

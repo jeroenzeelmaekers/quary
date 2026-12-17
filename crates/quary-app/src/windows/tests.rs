@@ -164,3 +164,15 @@ fn a_window_reused_for_another_role_shows_only_that() {
     assert_eq!(w.closed(MAIN), None);
     assert_eq!(w.next(), None);
 }
+
+#[test]
+fn the_welcome_window_is_active_when_it_has_focus_or_is_all_there_is() {
+    let mut s = welcome();
+    assert!(s.windows.welcome_active());
+    let id = open_workspace(&mut s, Source::demo());
+    assert!(!s.windows.welcome_active());
+    s.windows.focus(MAIN);
+    assert!(s.windows.welcome_active());
+    s.windows.focus(&workspace_key(id));
+    assert!(!s.windows.welcome_active());
+}

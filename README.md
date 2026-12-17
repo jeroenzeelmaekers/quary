@@ -41,12 +41,17 @@ a sidebar of tables, a SQL editor with syntax highlighting, the result grid and 
   it was opened, and a spinner one whose query is running; closing either asks first, and closing
   a tab stops its query. Drag a tab to reorder it, and reopen the last ones closed. Closing the
   last tab closes the window.
+- **Saved connections**: the welcome window lists them by group, each with its database, host and
+  environment tag. Type to filter, move with the arrow keys, press <kbd>↩</kbd> or double-click to
+  connect, and right-click to connect, duplicate, copy its URL or delete it. Drag a connection to
+  reorder it within its group. A connection's password is read from the Keychain when it connects
+  and deleted from it with the connection.
 - **Windows**: a welcome window lists the saved connections and opens the demo database, and
   every connection opened from it gets a window of its own, with its own sessions. Closing a
   connection's window stops its queries and closes its sessions; closing the last one brings the
   welcome window back. The menu bar and shortcuts act on the window in front.
 
-Not built yet: adding and editing saved connections, other databases, editing cells and query
+Not built yet: adding and editing saved connections, moving them between groups, other databases, editing cells and query
 history.
 
 ## Run
@@ -71,8 +76,9 @@ Quary opens a window on the first of these that is set:
 | `DATABASE_URL` | `DATABASE_URL=postgres://… cargo run` |
 
 With none of them, it opens the welcome window. That lists the saved connections in
-`~/Library/Application Support/Quary/connections.json` and opens the demo database. Nothing in the
-app adds a connection there yet, and a saved connection connects without its password.
+`~/Library/Application Support/Quary/connections.json` and opens the demo database. A saved
+connection connects with the password stored for it in the Keychain, if any. Nothing in the app adds
+a connection there yet.
 
 The URL is a standard
 [libpq connection URI](https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING-URIS).
@@ -109,11 +115,15 @@ Example: `postgres://app@db.example.com/app?sslmode=verify-full&sslrootcert=/etc
 | <kbd>⌘</kbd> <kbd>9</kbd> | Show the last tab |
 | <kbd>⌘</kbd> <kbd>N</kbd> | Show the welcome window |
 | <kbd>⌘</kbd> <kbd>`</kbd> | Move to the next window |
+| <kbd>⌘</kbd> <kbd>F</kbd> | Search the saved connections (welcome window) |
+| <kbd>↑</kbd> <kbd>↓</kbd> · <kbd>↩</kbd> | Select a saved connection, connect to it (welcome window) |
+| <kbd>⌘</kbd> <kbd>D</kbd> | Duplicate the selected connection (welcome window) |
+| <kbd>⌘</kbd> <kbd>⌫</kbd> | Delete the selected connection, after asking (welcome window, search empty) |
 
 The same actions are in the menu bar: Welcome Window, New Tab, Reopen Closed Tab and Close Tab
-under File, Run and Stop under Query, Toggle Sidebar under View, and Cycle Through Windows, Show
-Next Tab, Show Previous Tab and Show Tab 1 to Show Last Tab under Window. Each acts on the window
-in front.
+under File, Run and Stop under Query, Toggle Sidebar under View, Cycle Through Windows, Show Next
+Tab, Show Previous Tab and Show Tab 1 to Show Last Tab under Window, and Find, Connect, Duplicate,
+Copy URL and Delete under Connection. Each acts on the window in front.
 
 ## Development
 
@@ -167,7 +177,7 @@ the build profiles that every crate shares.
 | `crates/quary-app/src/state.rs` | The root of the state tree: the open workspaces, the windows, and how a handler finds one again |
 | `crates/quary-app/src/view.rs` | A window: the workspace it shows, or the welcome screen |
 | `crates/quary-app/src/windows/` | The welcome window and one window per workspace: opening, closing, focus and the workspace commands act on |
-| `crates/quary-app/src/welcome/` | The welcome window: the saved connections and the demo database |
+| `crates/quary-app/src/welcome/` | The welcome window: the saved connections, their commands, the Keychain reads and deletes, and its scenes |
 | `crates/quary-app/src/commands/` | The command registry, the keymap from shortcuts to commands, and the menu bar built from both |
 | `crates/quary-app/src/workspace/` | One open connection: connecting, its tables, its tabs and their commands, the tab strip, and the toolbar around the active tab |
 | `crates/quary-app/src/sidebar/` | The list of tables grouped by schema |

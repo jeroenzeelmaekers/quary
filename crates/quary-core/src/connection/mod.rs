@@ -1,7 +1,9 @@
-//! Saved connections: the secret-free config, the versioned store and connection URLs.
+//! Saved connections: the secret-free config, the versioned store, the list the welcome window
+//! shows and connection URLs.
 
 mod config;
 mod id;
+mod list;
 mod percent;
 mod storage;
 mod store;
@@ -14,6 +16,7 @@ pub use config::{
     is_secret_option,
 };
 pub use id::{ConnectionId, GroupId, InvalidId, Timestamp};
+pub use list::{ConnectionFilter, ListSection, Step, after_removing, keep, reachable, sections, step};
 pub use storage::{FileStorage, Storage, StorageError};
 pub use store::{ConnectionStore, Migration, Schema, StoreError};
 pub use tls::CertificateCheck;

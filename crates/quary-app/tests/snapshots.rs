@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use support::image::{Image, compare};
 use support::tree::Tree;
 
-const SCENES: [&str; 9] = [
+const SCENES: [&str; 11] = [
     "demo",
     "tabs",
     "tab-overflow",
@@ -21,6 +21,8 @@ const SCENES: [&str; 9] = [
     "failed",
     "gallery",
     "welcome",
+    "welcome-empty",
+    "welcome-search",
 ];
 const THEMES: [&str; 2] = ["light", "dark"];
 
@@ -184,13 +186,24 @@ fn the_gallery_has_a_section_for_every_token_and_component() {
 }
 
 #[test]
-fn the_welcome_scene_lists_the_saved_connections_and_the_demo() {
+fn the_welcome_scene_groups_the_saved_connections_and_tags_their_environment() {
     let tree = Tree::read(&render("welcome", "light").tree);
     let connections = tree.by_key("welcome/connections").expect("the connections are listed");
     let listed = tree.text_within(connections);
-    for name in ["Local shop", "Staging", "Analytics"] {
-        assert!(listed.contains(name), "{name} is not listed");
+    for text in [
+        "Ungrouped",
+        "Example Shop",
+        "Analytics",
+        "Local shop",
+        "Shop production",
+        "Events warehouse",
+        "Development",
+        "Staging",
+        "Production",
+    ] {
+        assert!(listed.contains(text), "{text} is not shown");
     }
+    assert!(tree.by_key("welcome/search").is_some());
     assert!(tree.by_key("welcome/demo").is_some());
 }
 
@@ -240,4 +253,17 @@ fn the_close_tab_scene_asks_why() {
     assert_eq!(dialog["name"], "Close “Query”?");
     assert_eq!(dialog["description"], "Its SQL has changes that will be lost.");
     assert!(tree.by_key("confirm/close").is_some() && tree.by_key("confirm/cancel").is_some());
+fn the_empty_welcome_scene_offers_a_new_connection_and_the_demo() {
+    let tree = Tree::read(&render("welcome-empty", "light").tree);
+    assert!(tree.by_text("No saved connections yet").is_some());
+    assert!(tree.by_key("welcome/new").is_some());
+    assert!(tree.by_key("welcome/demo").is_some());
+}
+
+#[test]
+fn the_searching_welcome_scene_lists_only_the_matches() {
+    let tree = Tree::read(&render("welcome-search", "dark").tree);
+    let listed = tree.text_within(tree.by_key("welcome/connections").expect("the matches are listed"));
+    assert!(listed.contains("Shop staging") && listed.contains("Local shop"));
+    assert!(!listed.contains("Events warehouse") && !listed.contains("Analytics"));
 }

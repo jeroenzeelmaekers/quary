@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 use crate::dialect::Dialect;
 use crate::error::DbError;
 use crate::grid::{Column, Row};
-use crate::object::DbObject;
+use crate::object::{DbObject, ObjectRef};
+use crate::schema::{SchemaInfo, SchemaObject, TableStructure};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -63,6 +64,24 @@ pub trait Session: Send {
     fn databases(&mut self) -> Result<Vec<String>, DbError>;
     /// Tables and views outside the system's own schemas, ordered by schema then name.
     fn objects(&mut self) -> Result<Vec<DbObject>, DbError>;
+    /// The schemas of the connected database outside the system's own, ordered by name.
+    fn schemas(&mut self) -> Result<Vec<SchemaInfo>, DbError> {
+        Err(not_described())
+    }
+    /// Everything `schema` holds, in one round trip, ordered by name. `None` for a database
+    /// without namespaces.
+    fn schema_objects(&mut self, _schema: Option<&str>) -> Result<Vec<SchemaObject>, DbError> {
+        Err(not_described())
+    }
+    /// The full structure of a table, view or materialized view.
+    fn table_structure(&mut self, _table: &ObjectRef) -> Result<TableStructure, DbError> {
+        Err(not_described())
+    }
+    /// The text that creates a view, materialized view, function or procedure, as the server
+    /// writes it.
+    fn definition(&mut self, _object: &SchemaObject) -> Result<String, DbError> {
+        Err(not_described())
+    }
     /// Runs `sql` and streams what it returns to `sink`. Every result set ends with
     /// [`Event::Finished`], and a script can send several; the run ends when this returns, with
     /// a failure if there was one, even after a [`Event::Begin`].
@@ -74,6 +93,10 @@ pub trait Session: Send {
     fn is_closed(&self) -> bool {
         false
     }
+}
+
+fn not_described() -> DbError {
+    DbError::new("this database does not describe its schema")
 }
 
 pub trait Cancel: Send + Sync {

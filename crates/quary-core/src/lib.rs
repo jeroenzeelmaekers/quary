@@ -8,6 +8,7 @@ pub mod grid;
 pub mod object;
 pub mod prefs;
 pub mod query;
+pub mod schema;
 pub mod secrets;
 pub mod session;
 pub mod split;

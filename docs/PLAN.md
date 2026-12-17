@@ -56,13 +56,22 @@ pub trait Driver {                       // one per database kind
 pub trait Session: Send {                // one live connection
     fn server_info(&mut self) -> Result<ServerInfo, DbError>;
     fn databases(&mut self) -> Result<Vec<String>, DbError>;
-    fn objects(&mut self) -> Result<Vec<DbObject>, DbError>;          // tables, views, functions…
+    fn objects(&mut self) -> Result<Vec<DbObject>, DbError>;          // tables and views
+    fn schemas(&mut self) -> Result<Vec<SchemaInfo>, DbError>;
+    fn schema_objects(&mut self, schema: Option<&str>) -> Result<Vec<SchemaObject>, DbError>;
     fn table_structure(&mut self, t: &ObjectRef) -> Result<TableStructure, DbError>;
+    fn definition(&mut self, o: &SchemaObject) -> Result<String, DbError>; // CREATE text
     fn run(&mut self, sql: &str, opts: RunOptions, sink: &mut dyn FnMut(Event)) -> Result<(), DbError>;
     fn canceller(&self) -> Box<dyn Cancel>;                           // usable from another thread
 }
 ```
 
+- The **schema model** (`quary_core::schema`) loads in pieces, never all at once: the schema list,
+  then everything one schema holds in a single query (tables, partitioned and foreign tables,
+  views, materialized views, functions, procedures, sequences, enum, composite and domain types,
+  extensions), then one table's full structure when it is opened. A `SchemaCache` per workspace
+  holds what is loaded and drops it on refresh or after a statement that changes the schema.
+  Postgres reads `pg_catalog` with bound parameters, and every name comes back as stored.
 - A **workspace** owns a small set of sessions for one saved connection: one for metadata, one per
   tab that is running something. Sessions are reused, kept alive, and reconnected on failure.
 - **Cancel** is real: Postgres cancel request, `sqlite3_interrupt`, `KILL QUERY`.

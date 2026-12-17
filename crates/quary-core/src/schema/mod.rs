@@ -1,0 +1,256 @@
+//! What a database holds, as its catalog describes it: schemas, the objects in each, and the full
+//! structure of a table. Every name is exactly as the server stores it, never quoted or folded.
+//!
+//! A database with thousands of tables stays fast because nothing loads all at once: the schema
+//! list, the objects of one schema and the structure of one table each load on their own, through
+//! a [`SchemaCache`].
+
+mod cache;
+mod ddl;
+
+#[cfg(test)]
+mod tests;
+
+pub use self::cache::{Load, SchemaCache, Ticket};
+pub use self::ddl::changes_schema;
+
+use crate::object::{DbObject, ObjectKind, ObjectRef};
+use crate::type_class::TypeClass;
+
+/// One namespace of a database.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SchemaInfo {
+    pub name: String,
+    pub owner: Option<String>,
+    pub comment: Option<String>,
+}
+
+/// One object a schema lists, cheap enough to read for thousands at once.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SchemaObject {
+    pub object: ObjectRef,
+    pub kind: ObjectKind,
+    /// The server's row estimate for a table or materialized view, `None` when it has none yet.
+    pub estimated_rows: Option<u64>,
+    pub comment: Option<String>,
+    /// A function's or procedure's argument types as the server lists them, which tell overloads
+    /// of one name apart. `None` for every other kind.
+    pub arguments: Option<String>,
+}
+
+impl SchemaObject {
+    /// The object as the sidebar's list of tables and views knows it.
+    pub fn to_db_object(&self) -> DbObject {
+        DbObject {
+            object: self.object.clone(),
+            kind: self.kind,
+            estimated_rows: self.estimated_rows,
+        }
+    }
+}
+
+impl ObjectKind {
+    /// Whether the object holds rows that a table tab can show.
+    pub fn has_rows(self) -> bool {
+        matches!(
+            self,
+            ObjectKind::Table
+                | ObjectKind::PartitionedTable
+                | ObjectKind::ForeignTable
+                | ObjectKind::View
+                | ObjectKind::MaterializedView
+        )
+    }
+
+    /// Whether [`TableStructure`] describes the object.
+    pub fn has_structure(self) -> bool {
+        self.has_rows()
+    }
+
+    /// Whether the server keeps the text that created the object, so a session can show it.
+    pub fn has_definition(self) -> bool {
+        matches!(
+            self,
+            ObjectKind::View | ObjectKind::MaterializedView | ObjectKind::Function | ObjectKind::Procedure
+        )
+    }
+}
+
+/// Everything about one table, view or materialized view.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TableStructure {
+    pub columns: Vec<ColumnInfo>,
+    pub primary_key: Option<Key>,
+    pub unique_keys: Vec<Key>,
+    pub indexes: Vec<Index>,
+    /// Keys this table holds that point at another table.
+    pub foreign_keys: Vec<ForeignKey>,
+    /// Keys other tables hold that point at this one.
+    pub referenced_by: Vec<ForeignKey>,
+    pub checks: Vec<Check>,
+    pub triggers: Vec<Trigger>,
+    pub comment: Option<String>,
+    pub estimated_rows: Option<u64>,
+    /// Bytes on disk, indexes and out-of-line values included, when the server reports it.
+    pub size_bytes: Option<u64>,
+}
+
+impl TableStructure {
+    pub fn column(&self, name: &str) -> Option<&ColumnInfo> {
+        self.columns.iter().find(|c| c.name == name)
+    }
+
+    /// The columns that address one row: the primary key, else the first unique key whose
+    /// columns are all `NOT NULL`. `None` when the table has neither.
+    pub fn row_key(&self) -> Option<&[String]> {
+        if let Some(key) = &self.primary_key {
+            return Some(&key.columns);
+        }
+        self.unique_keys
+            .iter()
+            .find(|key| {
+                !key.columns.is_empty()
+                    && key
+                        .columns
+                        .iter()
+                        .all(|name| self.column(name).is_some_and(|c| !c.nullable))
+            })
+            .map(|key| key.columns.as_slice())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ColumnInfo {
+    pub name: String,
+    /// The type as the server writes it, with its modifiers: `character varying(40)`, `mood[]`.
+    pub type_name: String,
+    pub type_class: TypeClass,
+    pub nullable: bool,
+    /// The default expression, as the server prints it. `None` for identity and generated columns.
+    pub default: Option<String>,
+    pub identity: Option<Identity>,
+    pub generated: Option<Generated>,
+    pub comment: Option<String>,
+    /// The labels of an enum column, or of a domain over one, in their sort order.
+    pub enum_values: Vec<String>,
+}
+
+impl ColumnInfo {
+    /// Whether an insert may leave the column out and still get a value.
+    pub fn has_default(&self) -> bool {
+        self.default.is_some() || self.identity.is_some() || self.generated.is_some()
+    }
+
+    /// Whether an insert or update may write the column at all.
+    pub fn is_writable(&self) -> bool {
+        self.generated.is_none() && self.identity != Some(Identity::Always)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Identity {
+    /// `GENERATED ALWAYS AS IDENTITY`: a value can only be written with an override.
+    Always,
+    /// `GENERATED BY DEFAULT AS IDENTITY`.
+    ByDefault,
+}
+
+/// A column computed from others.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Generated {
+    pub expression: String,
+    /// Whether the value is written to disk; otherwise it is computed when read.
+    pub stored: bool,
+}
+
+/// A primary or unique key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Key {
+    pub name: String,
+    pub columns: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForeignKey {
+    pub name: String,
+    pub table: ObjectRef,
+    pub columns: Vec<String>,
+    pub referenced_table: ObjectRef,
+    pub referenced_columns: Vec<String>,
+    pub on_update: ReferentialAction,
+    pub on_delete: ReferentialAction,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ReferentialAction {
+    #[default]
+    NoAction,
+    Restrict,
+    Cascade,
+    SetNull,
+    SetDefault,
+}
+
+impl ReferentialAction {
+    /// The words a `REFERENCES` clause uses for the action.
+    pub fn sql(self) -> &'static str {
+        match self {
+            ReferentialAction::NoAction => "NO ACTION",
+            ReferentialAction::Restrict => "RESTRICT",
+            ReferentialAction::Cascade => "CASCADE",
+            ReferentialAction::SetNull => "SET NULL",
+            ReferentialAction::SetDefault => "SET DEFAULT",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Index {
+    pub name: String,
+    /// Each key column's name, or the expression it indexes.
+    pub columns: Vec<String>,
+    pub unique: bool,
+    pub primary: bool,
+    /// The access method: `btree`, `gin`, `hash`.
+    pub method: String,
+    /// The `WHERE` condition of a partial index.
+    pub predicate: Option<String>,
+    /// The statement that creates the index, as the server writes it.
+    pub definition: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Check {
+    pub name: String,
+    /// The constraint as the server writes it: `CHECK ((quantity > 0))`.
+    pub definition: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Trigger {
+    pub name: String,
+    pub timing: TriggerTiming,
+    pub events: Vec<TriggerEvent>,
+    /// Whether it fires once per row rather than once per statement.
+    pub for_each_row: bool,
+    /// The function it runs.
+    pub function: ObjectRef,
+    pub enabled: bool,
+    /// The statement that creates the trigger, as the server writes it.
+    pub definition: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TriggerTiming {
+    Before,
+    After,
+    InsteadOf,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TriggerEvent {
+    Insert,
+    Update,
+    Delete,
+    Truncate,
+}

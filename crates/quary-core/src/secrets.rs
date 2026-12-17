@@ -245,6 +245,12 @@ impl<S: Secrets> SecretVault<S> {
         }
     }
 
+    /// Removes one secret, saved or not; one that was never stored counts as removed.
+    pub fn forget(&self, connection: &ConnectionId, kind: SecretKind) -> Result<(), SecretsError> {
+        let session = self.session.delete(connection, kind);
+        self.saved.delete(connection, kind).and(session)
+    }
+
     /// Removes every secret of a deleted connection, saved or not.
     pub fn forget_connection(&self, connection: &ConnectionId) -> Result<(), SecretsError> {
         let session = delete_connection_secrets(&self.session, connection);
@@ -449,6 +455,25 @@ mod tests {
             .unwrap();
         assert!(vault.session.is_empty());
         assert_eq!(vault.get(&first(), kind).unwrap(), Some(Password::new("saved again")));
+    }
+
+    #[test]
+    fn forgetting_one_kind_removes_it_from_both_stores_and_keeps_the_others() {
+        let vault = SecretVault::new(MemorySecrets::new());
+        let password = SecretKind::DatabasePassword;
+        let passphrase = SecretKind::KeyPassphrase;
+        vault
+            .remember(&first(), password, &Password::new("saved"), Persistence::Save)
+            .unwrap();
+        vault
+            .remember(&first(), passphrase, &Password::new("kept"), Persistence::NeverSave)
+            .unwrap();
+        vault.forget(&first(), password).unwrap();
+        assert_eq!(vault.get(&first(), password).unwrap(), None);
+        assert_eq!(vault.get(&first(), passphrase).unwrap(), Some(Password::new("kept")));
+        vault.forget(&first(), password).unwrap();
+        vault.forget(&first(), passphrase).unwrap();
+        assert!(vault.saved.is_empty() && vault.session.is_empty());
     }
 
     #[test]

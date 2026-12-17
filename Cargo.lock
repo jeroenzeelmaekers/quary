@@ -730,6 +730,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1e0e367e4e7da84520dedcac1901e4da967309406d1e51017ae1abfb97adbd38"
 dependencies = [
  "bitflags",
+ "block2",
+ "libc",
  "objc2",
 ]
 
@@ -2357,6 +2359,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "rfd"
+version = "0.17.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "20dafead71c16a34e1ff357ddefc8afc11e7d51d6d2b9fbd07eaa48e3e540220"
+dependencies = [
+ "block2",
+ "dispatch2",
+ "js-sys",
+ "libc",
+ "log",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-core-foundation",
+ "objc2-foundation",
+ "percent-encoding",
+ "raw-window-handle",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "rgb"
 version = "0.8.53"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2395,10 +2420,14 @@ source = "git+https://github.com/anomalyco/rune?rev=e585972d7211cd58ad181eb60e5f
 dependencies = [
  "accesskit",
  "accesskit_android",
+ "async-channel",
+ "async-executor",
+ "async-io",
  "blake3",
  "block2",
  "bytemuck",
  "console_error_panic_hook",
+ "futures-lite",
  "jni-sys 0.3.1",
  "js-sys",
  "libc",
@@ -2416,6 +2445,7 @@ dependencies = [
  "pollster",
  "procwatch",
  "raw-window-handle",
+ "rfd",
  "rune-accesskit-macos",
  "rune-accesskit-unix",
  "rune-accesskit-windows",
@@ -2434,6 +2464,7 @@ dependencies = [
  "rune-text",
  "rune-transfer",
  "rustc-hash 2.1.4",
+ "serde",
  "serde_json",
  "taffy",
  "wasm-bindgen",
@@ -2451,6 +2482,7 @@ dependencies = [
  "windows-sys 0.61.2",
  "winit",
  "xkbcommon-dl",
+ "zbus",
  "zeroize",
 ]
 
@@ -2520,6 +2552,8 @@ dependencies = [
  "portable-atomic",
  "rune-motion",
  "rustc-hash 2.1.4",
+ "serde",
+ "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
@@ -2536,6 +2570,7 @@ dependencies = [
  "parley",
  "rune-core",
  "rune-text",
+ "serde_json",
  "zeroize",
 ]
 

@@ -387,6 +387,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .build(&t.kit);
     let mut layer = Vec::new();
     confirm_delete(s, &t, &mut layer);
+    crate::connection_form::view(s, &t, &mut layer);
     rune_kit::root(page, layer)
 }
 

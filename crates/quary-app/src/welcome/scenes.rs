@@ -1,7 +1,10 @@
 //! The welcome window's headless scenes: generated connections on `localhost` and
 //! `example.com`, nothing real.
 
+use std::sync::Arc;
+
 use quary_core::connection::{ConnectionConfig, ConnectionStore, DriverKind, Environment, GroupId, Step};
+use quary_core::secrets::MemorySecrets;
 use rune::TextEdit;
 
 use crate::state::AppState;
@@ -111,12 +114,14 @@ pub fn populated() -> ConnectionStore {
     store
 }
 
-fn show(s: &mut AppState, store: ConnectionStore) {
+/// Shows the welcome window on `store`, with secrets kept in memory so a scene never reaches
+/// the Keychain.
+pub fn show(s: &mut AppState, store: ConnectionStore) {
     if let Some(Role::Workspace(id)) = s.windows.role(MAIN) {
         s.close_workspace(id);
     }
     s.windows.opened(MAIN, Role::Welcome);
-    s.welcome = Welcome::default();
+    s.welcome = Welcome::with_secrets(Arc::new(MemorySecrets::new()));
     s.welcome.loaded(Saved::Loaded(store));
 }
 

@@ -232,17 +232,19 @@ fn nothing_is_written_before_the_store_was_read() {
 #[test]
 fn the_commands_wait_for_the_welcome_window_and_a_selection() {
     let mut f = fixture();
-    for id in [FIND, CONNECT, DUPLICATE, COPY_URL, DELETE] {
+    for id in [NEW, FIND, CONNECT, EDIT, DUPLICATE, COPY_URL, DELETE] {
         assert!(registry::is_enabled(&f.s, id), "{id}");
     }
+    assert!(registry::invoke(&mut f.s, EDIT, &mut tx()));
     for id in [NEW, EDIT] {
-        assert!(!registry::is_enabled(&f.s, id), "{id} waits for the form");
+        assert!(!registry::is_enabled(&f.s, id), "{id} while the form is open");
     }
+    f.s.welcome.form = None;
     f.s.welcome.selected = None;
     assert!(!registry::is_enabled(&f.s, CONNECT));
     f.s.welcome.reselect();
     crate::windows::open_workspace(&mut f.s, crate::source::Source::demo());
-    for id in [FIND, CONNECT, DUPLICATE, COPY_URL, DELETE] {
+    for id in [NEW, FIND, CONNECT, EDIT, DUPLICATE, COPY_URL, DELETE] {
         assert!(!registry::is_enabled(&f.s, id), "{id} in a workspace window");
     }
 }
@@ -263,7 +265,7 @@ fn the_context_menu_lists_the_commands_as_they_stand() {
         items,
         [
             (CONNECT.to_owned(), true),
-            (EDIT.to_owned(), false),
+            (EDIT.to_owned(), true),
             (DUPLICATE.to_owned(), true),
             (COPY_URL.to_owned(), true),
             (DELETE.to_owned(), true),

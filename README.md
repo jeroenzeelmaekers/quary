@@ -62,13 +62,22 @@ a sidebar of tables, a SQL editor with syntax highlighting, the result grid and 
   connect, and right-click to connect, duplicate, copy its URL or delete it. Drag a connection to
   reorder it within its group. A connection's password is read from the Keychain when it connects
   and deleted from it with the connection.
+- **The connection form**: New Connection and Edit Connection open a sheet with the name and kind,
+  a URL that fills the fields as it is pasted (and follows them as they change), host, port, user,
+  password and database; colour, environment, group and safe mode; the TLS mode with CA,
+  certificate and key files; and an SSH tunnel. Problems show beside their fields when saving.
+  Test Connection connects on a worker, through the tunnel when there is one, and shows the server
+  version or the error; Stop drops a test still running. The password goes only to the Keychain,
+  or with "Don't save in the Keychain" stays in memory until Quary quits. A password in a pasted
+  URL moves to the password field and out of the URL. Cancel drops the edits; closing the sheet
+  with edits asks first.
 - **Windows**: a welcome window lists the saved connections and opens the demo database, and
   every connection opened from it gets a window of its own, with its own sessions. Closing a
   connection's window stops its queries and closes its sessions; closing the last one brings the
   welcome window back. The menu bar and shortcuts act on the window in front.
 
-Not built yet: adding and editing saved connections, moving them between groups, other
-databases, editing cells and query history.
+Not built yet: creating groups, testing or opening other databases than Postgres, editing cells
+and query history.
 
 ## Run
 
@@ -93,8 +102,8 @@ Quary opens a window on the first of these that is set:
 
 With none of them, it opens the welcome window. That lists the saved connections in
 `~/Library/Application Support/Quary/connections.json` and opens the demo database. A saved
-connection connects with the password stored for it in the Keychain, if any. Nothing in the app adds
-a connection there yet.
+connection connects with the password stored for it in the Keychain, if any. New Connection adds
+one there.
 
 The URL is a standard
 [libpq connection URI](https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING-URIS).
@@ -140,12 +149,14 @@ Example: `postgres://app@db.example.com/app?sslmode=verify-full&sslrootcert=/etc
 | <kbd>⌘</kbd> <kbd>D</kbd> | Duplicate the selected connection (welcome window) |
 | <kbd>⌘</kbd> <kbd>⌫</kbd> | Delete the selected connection, after asking (welcome window, search empty) |
 
-The same actions are in the menu bar: Welcome Window, New Tab, Reopen Closed Tab, Close Tab and
-Open in New Tab under File, Copy Name, Copy Qualified Name and Copy SELECT Statement under Edit,
-Run and Stop under Query, Toggle Sidebar, Find in Sidebar, Refresh and Refresh All under View, and
-Cycle Through Windows, Show Next Tab, Show Previous Tab and Show Tab 1 to Show Last Tab under
-Window, and Find, Connect, Duplicate, Copy URL and Delete under Connection. Each acts on the window
-in front; the sidebar's act on the row its cursor is on.
+The same actions are in the menu bar: Welcome Window, New Connection, New Tab, Reopen Closed Tab,
+Close Tab and Open in New Tab under File, Copy Name, Copy Qualified Name and Copy SELECT Statement
+under Edit, Run and Stop under Query, Toggle Sidebar, Find in Sidebar, Refresh and Refresh All under
+View, and Cycle Through Windows, Show Next Tab, Show Previous Tab and Show Tab 1 to Show Last Tab
+under Window, and Find, Connect, Edit, Duplicate, Copy URL and Delete under Connection, with the
+form's Save, Save and Connect, Test, Stop Testing and Discard while it is open. Each acts on the
+window in front; the sidebar's act on the row its cursor is on. In the form <kbd>↩</kbd> saves and
+<kbd>⎋</kbd> closes it.
 
 ## Development
 
@@ -200,6 +211,8 @@ the build profiles that every crate shares.
 | `crates/quary-app/src/view.rs` | A window: the workspace it shows, or the welcome screen |
 | `crates/quary-app/src/windows/` | The welcome window and one window per workspace: opening, closing, focus and the workspace commands act on |
 | `crates/quary-app/src/welcome/` | The welcome window: the saved connections, their commands, the Keychain reads and deletes, and its scenes |
+| `crates/quary-app/src/connection_form/` | The sheet that creates, edits and tests a connection, its commands and its scenes |
+| `crates/quary-core/src/connection/draft.rs` | A connection as the form edits it: the driver's fields, the checks, and the URL both ways |
 | `crates/quary-app/src/commands/` | The command registry, the keymap from shortcuts to commands, and the menu bar built from both |
 | `crates/quary-app/src/workspace/` | One open connection: connecting, its tables, its tabs and their commands, the tab strip, and the toolbar around the active tab |
 | `crates/quary-app/src/sidebar/` | The object tree: its outline of the catalog, filter, context menu and commands |

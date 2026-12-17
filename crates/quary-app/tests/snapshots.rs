@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use support::image::{Image, compare};
 use support::tree::Tree;
 
-const SCENES: [&str; 19] = [
+const SCENES: [&str; 26] = [
     "demo",
     "sidebar",
     "sidebar-loading",
@@ -31,6 +31,13 @@ const SCENES: [&str; 19] = [
     "welcome",
     "welcome-empty",
     "welcome-search",
+    "connection-new",
+    "connection-edit",
+    "connection-invalid",
+    "connection-testing",
+    "connection-passed",
+    "connection-failed",
+    "connection-ssh",
 ];
 const THEMES: [&str; 2] = ["light", "dark"];
 
@@ -374,4 +381,89 @@ fn the_searching_welcome_scene_lists_only_the_matches() {
     let listed = tree.text_within(tree.by_key("welcome/connections").expect("the matches are listed"));
     assert!(listed.contains("Shop staging") && listed.contains("Local shop"));
     assert!(!listed.contains("Events warehouse") && !listed.contains("Analytics"));
+}
+
+#[test]
+fn the_new_connection_form_opens_on_its_connection_page() {
+    let tree = Tree::read(&render("connection-new", "light").tree);
+    let sheet = tree.by_role("dialog").expect("the form is a sheet");
+    assert_eq!(sheet["name"], "New Connection");
+    for key in [
+        "connection-form/name",
+        "connection-form/url",
+        "connection-form/host",
+        "connection-form/port",
+        "connection-form/password",
+        "connection-form/save",
+        "connection-form/test",
+    ] {
+        assert!(tree.by_key(key).is_some(), "no {key}");
+    }
+}
+
+#[test]
+fn the_edit_form_is_filled_from_the_saved_connection() {
+    let tree = Tree::read(&render("connection-edit", "dark").tree);
+    assert_eq!(
+        tree.by_role("dialog").expect("the form is open")["name"],
+        "Edit “Shop production”"
+    );
+    let url = tree
+        .nodes()
+        .into_iter()
+        .find(|n| n["role"] == "text-input" && n["name"] == "URL")
+        .expect("the URL field is named");
+    assert_eq!(url["value"], "postgres://db.example.com/shop");
+}
+
+#[test]
+fn the_invalid_form_says_what_is_wrong_beside_each_field() {
+    let tree = Tree::read(&render("connection-invalid", "light").tree);
+    for message in [
+        "Give the connection a name.",
+        "A host has no spaces.",
+        "Use a port from 1 to 65535.",
+    ] {
+        assert!(tree.by_text(message).is_some(), "{message} is not shown");
+    }
+}
+
+#[test]
+fn a_test_result_shows_in_the_footer_and_never_the_password() {
+    for (scene, shown) in [
+        ("connection-testing", "Testing the connection…"),
+        ("connection-passed", "Connected to PostgreSQL 17.2"),
+        ("connection-failed", "password authentication failed for user \"app\""),
+    ] {
+        let render = render(scene, "light");
+        let tree = Tree::read(&render.tree);
+        let status = tree.by_key("connection-form/status").expect("the status is drawn");
+        assert!(tree.text_within(status).contains(shown), "{scene}");
+        let dump = std::fs::read_to_string(&render.tree).expect("the tree is written");
+        assert!(!dump.contains("generated-scene-password"), "{scene} shows the password");
+    }
+}
+
+#[test]
+fn the_ssh_page_shows_the_tunnel_once_switched_on() {
+    let tree = Tree::read(&render("connection-ssh", "dark").tree);
+    for key in [
+        "connection-form/ssh",
+        "connection-form/ssh-host",
+        "connection-form/ssh-user",
+        "connection-form/ssh-identity",
+    ] {
+        assert!(tree.by_key(key).is_some(), "no {key}");
+    }
+}
+
+#[test]
+fn a_filled_form_saves_into_the_list() {
+    let tree = play("welcome-empty", "connection-save");
+    assert!(tree.by_role("dialog").is_none(), "the form closed");
+    let listed = tree.text_within(tree.by_key("welcome/connections").expect("the list shows"));
+    assert!(
+        listed.contains("Local shop") && listed.contains("localhost:5432/shop"),
+        "{listed}"
+    );
 }

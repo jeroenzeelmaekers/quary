@@ -1,6 +1,6 @@
 //! The welcome window: the saved connections, grouped and searchable, each a key away from a
 //! window of its own, and the demo database. The store is read and written, and the Keychain
-//! asked, off the UI thread. The form that adds and edits connections plugs in at [`open_form`].
+//! asked, off the UI thread. New and Edit open the connection form over the list.
 
 mod commands;
 pub mod scenes;
@@ -17,15 +17,18 @@ use quary_core::secrets::{SecretKind, SecretVault, Secrets};
 use rune::TextEdit;
 use rune_kit::shell::Reorder;
 
+use crate::connection_form::{ConnectionForm, Spare};
 use crate::keychain::Keychain;
 use crate::prefs;
 use crate::source::Source;
 use crate::state::AppState;
 use crate::windows;
 
+#[cfg(test)]
+pub(crate) use commands::EDIT;
 pub use commands::{COMMANDS, CONNECT, DELETE, FIND, NEW, context_menu};
 #[cfg(test)]
-use commands::{COPY_URL, DUPLICATE, EDIT};
+use commands::{COPY_URL, DUPLICATE};
 pub use view::view;
 
 /// The connection store's file, in the app's folder beside the preferences.
@@ -62,6 +65,12 @@ pub struct Welcome {
     /// `None` until the store has been read from a file, so nothing is written over a file that
     /// was never read.
     pub storage: Option<SharedStorage>,
+    /// The connection form, while it is open.
+    pub form: Option<ConnectionForm>,
+    /// Counts forms ever opened, so each has an id of its own.
+    pub forms_opened: u64,
+    /// What a form control's handler edits once the form has closed under it.
+    pub form_spare: Spare,
     issued: u64,
     written: Arc<Mutex<u64>>,
 }
@@ -84,6 +93,9 @@ impl Welcome {
             reorder: BTreeMap::new(),
             vault: Arc::new(SecretVault::new(saved)),
             storage: None,
+            form: None,
+            forms_opened: 0,
+            form_spare: Spare::default(),
             issued: 0,
             written: Arc::default(),
         }
@@ -96,7 +108,7 @@ impl Welcome {
         }
     }
 
-    fn store_mut(&mut self) -> Option<&mut ConnectionStore> {
+    pub(crate) fn store_mut(&mut self) -> Option<&mut ConnectionStore> {
         match &mut self.saved {
             Saved::Loaded(store) => Some(store),
             Saved::Loading | Saved::Failed(_) => None,
@@ -196,7 +208,7 @@ fn read(storage: &dyn Storage) -> Saved {
 
 /// Runs `work` on a worker thread and hands its result to `done` on the UI thread; in tests,
 /// where no app runs, both run at once in turn.
-fn off_ui<R: Send + 'static>(
+pub(crate) fn off_ui<R: Send + 'static>(
     s: &mut AppState,
     name: &'static str,
     work: impl FnOnce() -> R + Send + 'static,
@@ -235,7 +247,7 @@ fn write_newest(
 }
 
 /// Saves the store, atomically and off the UI thread.
-fn persist(s: &mut AppState) {
+pub(crate) fn persist(s: &mut AppState) {
     let w = &mut s.welcome;
     let (Some(storage), Some(store)) = (w.storage.clone(), w.store().cloned()) else {
         return;
@@ -358,9 +370,10 @@ fn find(s: &mut AppState) {
     s.welcome.search.focus = end;
 }
 
-/// Where the connection form opens, for a new connection (`None`) or to edit one. The form
-/// comes with #20; until then [`NEW`] and [`EDIT`] stay disabled and nothing reaches here.
-pub fn open_form(_s: &mut AppState, _editing: Option<&ConnectionId>) {}
+/// Opens the connection form, for a new connection (`None`) or to edit one.
+pub fn open_form(s: &mut AppState, editing: Option<&ConnectionId>) {
+    crate::connection_form::open(s, editing);
+}
 
 #[cfg(test)]
 mod tests;

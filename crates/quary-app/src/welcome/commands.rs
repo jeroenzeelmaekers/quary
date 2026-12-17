@@ -18,10 +18,6 @@ pub const DUPLICATE: &str = "welcome.duplicate";
 pub const COPY_URL: &str = "welcome.copy_url";
 pub const DELETE: &str = "welcome.delete";
 
-/// Whether the connection form exists yet: it comes with #20, which turns this on and makes
-/// [`super::open_form`] open it.
-const FORM_READY: bool = false;
-
 const CATEGORY: &str = "Connection";
 
 pub const COMMANDS: &[Command] = &[
@@ -30,7 +26,7 @@ pub const COMMANDS: &[Command] = &[
         title: "New Connection…",
         category: "File",
         default_keys: "",
-        enabled: |s| FORM_READY && listed(s),
+        enabled: |s| listed(s) && s.welcome.form.is_none(),
         run: |s, _| super::open_form(s, None),
     },
     Command {
@@ -58,7 +54,7 @@ pub const COMMANDS: &[Command] = &[
         title: "Edit Connection…",
         category: CATEGORY,
         default_keys: "",
-        enabled: |s| FORM_READY && selected(s).is_some(),
+        enabled: |s| selected(s).is_some() && s.welcome.form.is_none(),
         run: |s, _| {
             let id = selected(s);
             super::open_form(s, id.as_ref());

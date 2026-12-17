@@ -111,8 +111,13 @@ the build profiles that every crate shares.
 | `crates/quary-core/src/sql.rs` | SQL text helpers: quoting identifiers, telling queries from other statements |
 | `crates/quary-pg/src/lib.rs` | Postgres access on worker threads: listing tables, streaming results |
 | `crates/quary-app/src/main.rs` | Startup, the command line and the headless scenes |
-| `crates/quary-app/src/state.rs` | The window's state: connecting, opening a table, running and cancelling queries |
-| `crates/quary-app/src/view.rs` | The interface: sidebar, editor, grid, status line and shortcuts |
+| `crates/quary-app/src/state.rs` | The root of the state tree: the open workspaces, and how a handler finds one again |
+| `crates/quary-app/src/view.rs` | The window: the workspace it shows and the shortcuts |
+| `crates/quary-app/src/workspace/` | One open connection: connecting, its tables, its tabs, and the toolbar around the active tab |
+| `crates/quary-app/src/sidebar/` | The list of tables grouped by schema |
+| `crates/quary-app/src/query_tab/` | The tab with the editor, grid and status line: running, cancelling and sorting |
+| `crates/quary-app/src/ui/` | What every view draws with: the icons and shared view helpers |
+| `crates/quary-app/src/source.rs` | Where a workspace's data comes from: opening a connection and running SQL through a driver |
 | `crates/quary-app/src/demo.rs` | The generated data behind `--demo` |
 
 ## License

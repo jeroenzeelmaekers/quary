@@ -42,17 +42,15 @@ enum ListKey {
     ClearSearch,
 }
 
-/// The list's keys, read in the search field: arrows move the selection, Return connects,
-/// Escape clears the search, and the delete command's keys delete once the field is empty, where
-/// they would edit nothing.
+/// The list's keys, read in the search field: plain arrows move the selection (with ⌘ or ⌥
+/// they move the caret), Return connects, Escape clears the search, and the delete command's
+/// keys delete once the field is empty, where they would edit nothing.
 fn list_key(ev: &KeyEvent, searching: bool, delete_keys: bool) -> Option<ListKey> {
     let m = ev.mods;
     let plain = !m.shift && !m.cmd && !m.alt && !m.ctrl;
     match ev.key {
         Key::Up if plain => Some(ListKey::Step(Step::Up)),
         Key::Down if plain => Some(ListKey::Step(Step::Down)),
-        Key::Up if m.cmd || m.alt => Some(ListKey::Step(Step::First)),
-        Key::Down if m.cmd || m.alt => Some(ListKey::Step(Step::Last)),
         Key::Enter if plain => Some(ListKey::Connect),
         Key::Escape if plain && searching => Some(ListKey::ClearSearch),
         _ if delete_keys && !searching => Some(ListKey::Delete),
@@ -435,14 +433,8 @@ mod tests {
             list_key(&key(Key::Down, none), true, false),
             Some(ListKey::Step(Step::Down))
         );
-        assert_eq!(
-            list_key(&key(Key::Up, cmd), false, false),
-            Some(ListKey::Step(Step::First))
-        );
-        assert_eq!(
-            list_key(&key(Key::Down, cmd), false, false),
-            Some(ListKey::Step(Step::Last))
-        );
+        assert_eq!(list_key(&key(Key::Up, cmd), false, false), None);
+        assert_eq!(list_key(&key(Key::Down, cmd), true, false), None);
         assert_eq!(list_key(&key(Key::Enter, none), true, false), Some(ListKey::Connect));
         assert_eq!(list_key(&key(Key::Enter, shift), false, false), None);
         assert_eq!(list_key(&key(Key::Left, none), false, false), None);

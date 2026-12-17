@@ -289,11 +289,32 @@ pub fn connect(s: &mut AppState, id: &ConnectionId) {
     );
 }
 
-/// Deletes a connection and, off the UI thread, its secrets.
+/// Deletes a connection's secrets off the UI thread, then the connection itself. When the
+/// secrets cannot be deleted the connection stays, so deleting it again retries; a secret that
+/// was never stored counts as deleted.
 pub fn delete(s: &mut AppState, id: &ConnectionId) {
+    s.welcome.confirm_delete = None;
+    s.welcome.search.focused = true;
+    if s.welcome.store().and_then(|store| store.connection(id)).is_none() {
+        return;
+    }
+    let vault = Arc::clone(&s.welcome.vault);
+    let (forget, id) = (id.clone(), id.clone());
+    off_ui(
+        s,
+        "quary.welcome.forget",
+        move || vault.forget_connection(&forget),
+        move |s, forgotten| match forgotten {
+            Ok(()) => remove(s, &id),
+            Err(err) => {
+                s.welcome.notice = Some(format!("The connection was kept: {err}. Delete it again to retry."));
+            }
+        },
+    );
+}
+
+fn remove(s: &mut AppState, id: &ConnectionId) {
     let w = &mut s.welcome;
-    w.confirm_delete = None;
-    w.search.focused = true;
     let before = w.reachable();
     let Some(store) = w.store_mut() else { return };
     if store.delete(id).is_err() {
@@ -304,18 +325,6 @@ pub fn delete(s: &mut AppState, id: &ConnectionId) {
     }
     w.reselect();
     persist(s);
-    let vault = Arc::clone(&s.welcome.vault);
-    let id = id.clone();
-    off_ui(
-        s,
-        "quary.welcome.forget",
-        move || vault.forget_connection(&id),
-        |s, forgotten| {
-            if let Err(err) = forgotten {
-                s.welcome.notice = Some(format!("The connection was deleted, but {err}"));
-            }
-        },
-    );
 }
 
 /// Copies a connection, right after it, and selects the copy. Its secrets stay with the

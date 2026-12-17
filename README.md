@@ -51,8 +51,8 @@ a sidebar of tables, a SQL editor with syntax highlighting, the result grid and 
   connection's window stops its queries and closes its sessions; closing the last one brings the
   welcome window back. The menu bar and shortcuts act on the window in front.
 
-Not built yet: adding and editing saved connections, moving them between groups, other databases, editing cells and query
-history.
+Not built yet: adding and editing saved connections, moving them between groups, other
+databases, editing cells and query history.
 
 ## Run
 

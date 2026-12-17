@@ -1,7 +1,7 @@
 use std::sync::Mutex;
 
 use quary_core::connection::{DriverKind, Environment, Password, StorageError};
-use quary_core::secrets::MemorySecrets;
+use quary_core::secrets::{MemorySecrets, SecretOp, SecretsError};
 use rune::Tx;
 
 use super::*;
@@ -279,4 +279,50 @@ fn find_focuses_the_search_and_selects_its_text() {
     assert!(registry::invoke(&mut f.s, FIND, &mut tx()));
     assert!(f.s.welcome.search.focused);
     assert_eq!((f.s.welcome.search.anchor, f.s.welcome.search.focus), (0, 6));
+}
+
+struct Denied;
+
+impl Secrets for Denied {
+    fn get(&self, _: &ConnectionId, _: SecretKind) -> Result<Option<Password>, SecretsError> {
+        Ok(None)
+    }
+
+    fn set(&self, _: &ConnectionId, _: SecretKind, _: &Password) -> Result<(), SecretsError> {
+        Ok(())
+    }
+
+    fn delete(&self, connection: &ConnectionId, kind: SecretKind) -> Result<(), SecretsError> {
+        Err(SecretsError::new(SecretOp::Delete, connection, kind, "access denied"))
+    }
+}
+
+#[test]
+fn a_keychain_that_refuses_keeps_the_connection_so_deleting_can_retry() {
+    let mut f = fixture();
+    let storage = f.storage.clone();
+    f.s.welcome = Welcome::with_secrets(Arc::new(Denied));
+    f.s.welcome.storage = Some(storage);
+    f.s.welcome.loaded(Saved::Loaded(store()));
+    let id = f.s.welcome.reachable()[1].clone();
+    f.s.welcome.select(&id);
+    f.s.welcome.confirm_delete = Some(id.clone());
+    delete(&mut f.s, &id);
+    assert!(f.s.welcome.store().unwrap().connection(&id).is_some());
+    assert_eq!(f.s.welcome.selected, Some(id.clone()));
+    assert!(f.storage.0.lock().unwrap().is_none(), "nothing was saved");
+    let notice = f.s.welcome.notice.clone().expect("the failure is shown");
+    assert!(notice.contains("access denied") && notice.contains("kept"), "{notice}");
+    assert!(registry::is_enabled(&f.s, DELETE), "deleting can be tried again");
+}
+
+#[test]
+fn a_connection_with_no_stored_secrets_deletes_cleanly() {
+    let mut f = fixture();
+    assert!(f.secrets.is_empty());
+    let id = f.ids[0].clone();
+    delete(&mut f.s, &id);
+    assert!(f.s.welcome.store().unwrap().connection(&id).is_none());
+    assert!(f.storage.stored().connection(&id).is_none());
+    assert!(f.s.welcome.notice.is_none());
 }

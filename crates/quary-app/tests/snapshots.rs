@@ -253,6 +253,9 @@ fn the_close_tab_scene_asks_why() {
     assert_eq!(dialog["name"], "Close “Query”?");
     assert_eq!(dialog["description"], "Its SQL has changes that will be lost.");
     assert!(tree.by_key("confirm/close").is_some() && tree.by_key("confirm/cancel").is_some());
+}
+
+#[test]
 fn the_empty_welcome_scene_offers_a_new_connection_and_the_demo() {
     let tree = Tree::read(&render("welcome-empty", "light").tree);
     assert!(tree.by_text("No saved connections yet").is_some());

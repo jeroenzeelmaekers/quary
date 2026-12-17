@@ -1,0 +1,72 @@
+//! What opens native windows over the app's one state, and keeps the menu bar in step with
+//! whichever of them draws.
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use rune::{AppHandle, Chrome, SharedWindowSpec};
+
+use crate::commands::{self, MenuSync};
+use crate::state::AppState;
+use crate::view;
+
+pub const SIZE: (f32, f32) = (1180.0, 720.0);
+pub const MIN_SIZE: (f32, f32) = (720.0, 420.0);
+const WELCOME_SIZE: (f32, f32) = (720.0, 480.0);
+const WELCOME_TITLE: &str = "Welcome to Quary";
+
+pub fn chrome() -> Chrome {
+    Chrome {
+        full_size_content: true,
+        traffic_lights: None,
+        drag_regions: true,
+    }
+}
+
+/// The running app: absent in tests, where no window opens.
+#[derive(Clone)]
+pub struct Host {
+    pub app: AppHandle<AppState>,
+    menu: Arc<Mutex<MenuSync>>,
+}
+
+impl Host {
+    pub fn new(app: AppHandle<AppState>) -> Host {
+        Host {
+            app,
+            menu: Arc::default(),
+        }
+    }
+
+    /// Sets the menu bar again when a command's enabled state changed since it was last set.
+    pub fn sync_menu(&self, s: &AppState) {
+        self.menu
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .sync(s, &self.app);
+    }
+
+    pub fn open_workspace(&self, key: &str, title: &str) {
+        self.app.open_shared_window(self.spec(key, title, SIZE));
+    }
+
+    /// Shows the main window when `key` is it, else opens a window of its own.
+    pub fn open_welcome(&self, key: &str) {
+        if key == super::MAIN {
+            self.app.open();
+        } else {
+            self.app.open_shared_window(self.spec(key, WELCOME_TITLE, WELCOME_SIZE));
+        }
+    }
+
+    fn spec(&self, key: &str, title: &str, size: (f32, f32)) -> SharedWindowSpec<AppState> {
+        let host = self.clone();
+        SharedWindowSpec::new(key, title, size, view::view)
+            .min_size(MIN_SIZE)
+            .chrome(chrome())
+            .srgb_blend(true)
+            .on_key(commands::on_key)
+            .on_focus(super::on_focus)
+            .on_close(super::on_close)
+            .on_frame_drawn(move |rt| host.sync_menu(&rt.state))
+    }
+}

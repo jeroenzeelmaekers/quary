@@ -1,0 +1,229 @@
+//! The app's windows: a welcome window and one window per open workspace, which of them has
+//! focus, and the workspace a key, a button or a menu item acts on.
+
+mod host;
+
+use rune::Tx;
+
+use crate::commands::Command;
+use crate::source::Source;
+use crate::state::AppState;
+use crate::welcome;
+use crate::workspace::WorkspaceId;
+
+pub use host::{Host, MIN_SIZE, SIZE, chrome};
+
+/// Rune's key for the window the app starts with.
+pub const MAIN: &str = "main";
+/// The key of a welcome window opened while the main window shows a workspace.
+const WELCOME: &str = "welcome";
+
+pub const SHOW_WELCOME: &str = "window.welcome";
+pub const CYCLE: &str = "window.cycle";
+
+pub const COMMANDS: &[Command] = &[
+    Command {
+        id: SHOW_WELCOME,
+        title: "Welcome Window",
+        category: "File",
+        default_keys: "mod+n",
+        enabled: |_| true,
+        run: show_welcome,
+    },
+    Command {
+        id: CYCLE,
+        title: "Cycle Through Windows",
+        category: "Window",
+        default_keys: "mod+`",
+        enabled: |s| s.windows.open.len() > 1,
+        run: cycle,
+    },
+];
+
+/// What a window shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Welcome,
+    Workspace(WorkspaceId),
+}
+
+/// The windows on screen, in the order they opened, and the one that last had focus.
+#[derive(Default)]
+pub struct Windows {
+    open: Vec<(String, Role)>,
+    focused: Option<String>,
+}
+
+impl Windows {
+    pub fn role(&self, key: &str) -> Option<Role> {
+        self.open.iter().find(|(k, _)| k == key).map(|(_, role)| *role)
+    }
+
+    pub fn is_open(&self, key: &str) -> bool {
+        self.role(key).is_some()
+    }
+
+    /// Puts the window `key` on screen showing `role`, in place of what it showed before.
+    pub fn opened(&mut self, key: &str, role: Role) {
+        match self.open.iter_mut().find(|(k, _)| k == key) {
+            Some(entry) => entry.1 = role,
+            None => self.open.push((key.to_owned(), role)),
+        }
+    }
+
+    /// Takes the window `key` off screen, and says what it showed.
+    pub fn closed(&mut self, key: &str) -> Option<Role> {
+        let at = self.open.iter().position(|(k, _)| k == key)?;
+        if self.focused.as_deref() == Some(key) {
+            self.focused = None;
+        }
+        Some(self.open.remove(at).1)
+    }
+
+    /// Notes that the window `key` has focus; a key no open window has changes nothing.
+    pub fn focus(&mut self, key: &str) {
+        if self.is_open(key) {
+            self.focused = Some(key.to_owned());
+        }
+    }
+
+    #[cfg(test)]
+    pub fn focused(&self) -> Option<&str> {
+        self.focused.as_deref()
+    }
+
+    /// The workspace commands act on: the focused window's, none when the focused window shows
+    /// none, and before any window took focus the first window's that shows one.
+    pub fn current_workspace(&self) -> Option<WorkspaceId> {
+        let role = match &self.focused {
+            Some(key) => self.role(key),
+            None => self
+                .open
+                .iter()
+                .map(|(_, role)| *role)
+                .find(|r| matches!(r, Role::Workspace(_))),
+        };
+        match role? {
+            Role::Workspace(id) => Some(id),
+            Role::Welcome => None,
+        }
+    }
+
+    pub fn welcome(&self) -> Option<&str> {
+        self.open
+            .iter()
+            .find(|(_, role)| *role == Role::Welcome)
+            .map(|(k, _)| k.as_str())
+    }
+
+    pub fn has_workspace(&self) -> bool {
+        self.open.iter().any(|(_, role)| matches!(role, Role::Workspace(_)))
+    }
+
+    /// The window after the focused one, wrapping round; `None` with fewer than two.
+    pub fn next(&self) -> Option<&str> {
+        if self.open.len() < 2 {
+            return None;
+        }
+        let at = self
+            .focused
+            .as_deref()
+            .and_then(|key| self.open.iter().position(|(k, _)| k == key))
+            .map_or(0, |at| at + 1);
+        self.open.get(at % self.open.len()).map(|(k, _)| k.as_str())
+    }
+}
+
+pub fn workspace_key(id: WorkspaceId) -> String {
+    format!("workspace-{}", id.0)
+}
+
+/// The key of the window a hook or a handler runs in.
+fn key_of(tx: &Tx) -> &str {
+    tx.window_key().unwrap_or(MAIN)
+}
+
+/// Opens a window on a new workspace for `source`, gives it focus and starts connecting.
+pub fn open_workspace(s: &mut AppState, source: Source) -> WorkspaceId {
+    let title = source.name.clone();
+    let id = s.open(source);
+    let key = workspace_key(id);
+    s.windows.opened(&key, Role::Workspace(id));
+    s.windows.focus(&key);
+    if let Some(host) = &s.host {
+        host.open_workspace(&key, &title);
+    }
+    if let Some(w) = s.workspace_mut(id) {
+        w.connect();
+    }
+    id
+}
+
+/// Brings the welcome window forward, opening one when none is on screen: the main window when
+/// it is closed, else a window of its own.
+pub fn show_welcome(s: &mut AppState, tx: &mut Tx) {
+    welcome::load(s);
+    if let Some(key) = s.windows.welcome().map(str::to_owned) {
+        bring(s, &key, tx);
+        return;
+    }
+    let key = if s.windows.is_open(MAIN) { WELCOME } else { MAIN };
+    s.windows.opened(key, Role::Welcome);
+    s.windows.focus(key);
+    if let Some(host) = &s.host {
+        host.open_welcome(key);
+    }
+}
+
+fn bring(s: &mut AppState, key: &str, tx: &mut Tx) {
+    s.windows.focus(key);
+    tx.focus_window(key);
+}
+
+fn cycle(s: &mut AppState, tx: &mut Tx) {
+    if let Some(next) = s.windows.next().map(str::to_owned) {
+        bring(s, &next, tx);
+    }
+}
+
+/// The window `key` closed: its workspace closes too, stopping its runs and letting its
+/// sessions go without waiting, and the welcome window shows once no workspace is left.
+pub fn closed(s: &mut AppState, key: &str, tx: &mut Tx) {
+    let Some(Role::Workspace(id)) = s.windows.closed(key) else {
+        return;
+    };
+    s.close_workspace(id);
+    if !s.windows.has_workspace() && s.windows.welcome().is_none() && !rune::quitting() {
+        show_welcome(s, tx);
+    }
+}
+
+pub fn on_close(s: &mut AppState, tx: &mut Tx) {
+    let key = key_of(tx).to_owned();
+    closed(s, &key, tx);
+}
+
+pub fn on_focus(s: &mut AppState, focused: bool, tx: &mut Tx) {
+    if focused {
+        let key = key_of(tx).to_owned();
+        s.windows.focus(&key);
+    }
+}
+
+/// Notes the window a key or a press came from as focused, so its command acts there.
+pub fn adopt(s: &mut AppState, tx: &Tx) {
+    let key = key_of(tx).to_owned();
+    s.windows.focus(&key);
+}
+
+/// The app opened again from the Dock with no window on screen: the welcome window shows.
+pub fn on_reopen(s: &mut AppState, _visible: bool, tx: &mut Tx) -> bool {
+    if !s.windows.open.is_empty() {
+        return false;
+    }
+    show_welcome(s, tx);
+    true
+}
+
+#[cfg(test)]
+mod tests;

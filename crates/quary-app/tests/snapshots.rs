@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use support::image::{Image, compare};
 use support::tree::Tree;
 
-const SCENES: [&str; 5] = ["demo", "connecting", "unreachable", "failed", "gallery"];
+const SCENES: [&str; 6] = ["demo", "connecting", "unreachable", "failed", "gallery", "welcome"];
 const THEMES: [&str; 2] = ["light", "dark"];
 
 fn references() -> PathBuf {
@@ -131,4 +131,15 @@ fn the_gallery_has_a_section_for_every_token_and_component() {
     }
     assert!(tree.by_key("environment/production").is_some());
     assert!(tree.by_text("NULL").is_some());
+}
+
+#[test]
+fn the_welcome_scene_lists_the_saved_connections_and_the_demo() {
+    let tree = Tree::read(&render("welcome", "light").tree);
+    let connections = tree.by_key("welcome/connections").expect("the connections are listed");
+    let listed = tree.text_within(connections);
+    for name in ["Local shop", "Staging", "Analytics"] {
+        assert!(listed.contains(name), "{name} is not listed");
+    }
+    assert!(tree.by_key("welcome/demo").is_some());
 }

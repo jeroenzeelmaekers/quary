@@ -178,6 +178,28 @@ fn ddl_changes_the_schema_and_queries_do_not() {
 }
 
 #[test]
+fn procedure_calls_and_explained_schema_changes_count() {
+    let pg = Flavor::Postgres;
+    for sql in [
+        "CALL rebuild_partitions()",
+        "EXPLAIN ANALYZE CREATE TABLE t AS SELECT 1",
+        "explain analyse verbose create materialized view m as select 1",
+        "EXPLAIN (ANALYZE, BUFFERS) CREATE TABLE t AS SELECT 1",
+        "EXPLAIN VERBOSE ANALYZE CREATE TABLE t AS SELECT 1",
+    ] {
+        assert!(changes_schema(sql, pg), "{sql}");
+    }
+    for sql in [
+        "EXPLAIN CREATE TABLE t AS SELECT 1",
+        "EXPLAIN ANALYZE SELECT * FROM created",
+        "EXPLAIN (COSTS OFF) CREATE TABLE t AS SELECT 1",
+        "EXPLAIN",
+    ] {
+        assert!(!changes_schema(sql, pg), "{sql}");
+    }
+}
+
+#[test]
 fn each_piece_loads_once_until_it_fails() {
     let mut cache = SchemaCache::default();
     assert!(cache.schemas().is_none());

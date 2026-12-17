@@ -83,7 +83,8 @@ keys and a composite key, the `customer_orders` view, the `order_totals` materia
 `order_total` function, the `orders_touch_updated_at` trigger, tables with quoted and unicode
 names, and `big_table`, whose 100,000 rows the server generates. MySQL and MariaDB have no
 materialized views, so theirs is the table `order_totals_materialized`, filled by the
-`refresh_order_totals` procedure.
+`refresh_order_totals` procedure. Postgres also has the partitioned tables `regions` and
+`region_visits`, each with partitions, the second referencing the first.
 
 Tests get a session from `quary-testkit`: `quary_testkit::pg()` connects to the server in
 `QUARY_TEST_POSTGRES_URL`, or to the compose server when it is unset. When the compose server is

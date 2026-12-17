@@ -62,14 +62,24 @@ WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind IN ('r', 'p', 'f', 'v', 'm
 pub const COLUMNS: &str = "\
 SELECT a.attname::text, format_type(a.atttypid, a.atttypmod), a.attnotnull,
   pg_get_expr(ad.adbin, ad.adrelid, true), a.attidentity::text, a.attgenerated::text,
-  d.description, coalesce(b.oid, t.oid), coalesce(b.typcategory, t.typcategory)::text,
+  d.description, b.oid, b.typcategory::text,
   ARRAY(
     SELECT e.enumlabel::text FROM pg_enum e
-    WHERE e.enumtypid = coalesce(b.oid, t.oid) ORDER BY e.enumsortorder
+    WHERE e.enumtypid = b.oid ORDER BY e.enumsortorder
   )
 FROM pg_attribute a
 JOIN pg_type t ON t.oid = a.atttypid
-LEFT JOIN pg_type b ON t.typtype = 'd' AND b.oid = t.typbasetype
+CROSS JOIN LATERAL (
+  WITH RECURSIVE chain(oid, typtype, typbasetype, depth) AS (
+    SELECT t.oid, t.typtype, t.typbasetype, 0
+    UNION ALL
+    SELECT up.oid, up.typtype, up.typbasetype, chain.depth + 1
+    FROM pg_type up JOIN chain ON up.oid = chain.typbasetype
+    WHERE chain.typtype = 'd'
+  )
+  SELECT chain.oid FROM chain ORDER BY chain.depth DESC LIMIT 1
+) base
+JOIN pg_type b ON b.oid = base.oid
 LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
 LEFT JOIN pg_description d
   ON d.objoid = a.attrelid AND d.classoid = 'pg_class'::regclass AND d.objsubid = a.attnum
@@ -77,7 +87,20 @@ WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped
 ORDER BY a.attnum";
 
 pub const CONSTRAINTS: &str = "\
-SELECT con.conname::text, con.contype::text, con.conrelid = $1, con.confrelid = $1,
+WITH related AS (
+  SELECT con.oid,
+    con.conrelid = $1 AND con.contype IN ('p', 'u', 'f', 'c') AND NOT EXISTS (
+      SELECT 1 FROM pg_constraint parent
+      WHERE parent.oid = con.conparentid AND parent.conrelid = con.conrelid
+    ) AS outgoing,
+    con.confrelid = $1 AND con.contype = 'f' AND NOT EXISTS (
+      SELECT 1 FROM pg_constraint parent
+      WHERE parent.oid = con.conparentid AND parent.confrelid = con.confrelid
+    ) AS incoming
+  FROM pg_constraint con
+  WHERE con.conrelid = $1 OR con.confrelid = $1
+)
+SELECT con.conname::text, con.contype::text, r.outgoing, r.incoming,
   sn.nspname::text, sc.relname::text,
   ARRAY(
     SELECT a.attname::text FROM unnest(con.conkey) WITH ORDINALITY AS k(num, ord)
@@ -89,13 +112,13 @@ SELECT con.conname::text, con.contype::text, con.conrelid = $1, con.confrelid = 
     JOIN pg_attribute a ON a.attrelid = con.confrelid AND a.attnum = k.num ORDER BY k.ord
   ),
   con.confupdtype::text, con.confdeltype::text, pg_get_constraintdef(con.oid, true)
-FROM pg_constraint con
+FROM related r
+JOIN pg_constraint con ON con.oid = r.oid
 JOIN pg_class sc ON sc.oid = con.conrelid
 JOIN pg_namespace sn ON sn.oid = sc.relnamespace
 LEFT JOIN pg_class fc ON fc.oid = con.confrelid
 LEFT JOIN pg_namespace fn ON fn.oid = fc.relnamespace
-WHERE (con.conrelid = $1 AND con.contype IN ('p', 'u', 'f', 'c'))
-   OR (con.confrelid = $1 AND con.contype = 'f' AND con.conparentid = 0)
+WHERE r.outgoing OR r.incoming
 ORDER BY con.conname, sn.nspname, sc.relname";
 
 pub const INDEXES: &str = "\

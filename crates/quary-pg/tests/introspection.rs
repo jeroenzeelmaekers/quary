@@ -419,6 +419,77 @@ fn every_kind_and_comment_in_a_quoted_schema() {
     exec(session, &format!("DROP SCHEMA {schema} CASCADE"));
 }
 
+#[test]
+#[ignore = "needs a Postgres server"]
+fn partitioned_tables_show_each_foreign_key_once() {
+    let Some(mut session) = session() else { return };
+    let session = &mut *session;
+    let key = |table: &str, referenced: &str| ForeignKey {
+        name: "region_visits_region_id_zone_fkey".to_owned(),
+        table: public(table),
+        columns: strings(&["region_id", "zone"]),
+        referenced_table: public(referenced),
+        referenced_columns: strings(&["id", "zone"]),
+        on_update: ReferentialAction::NoAction,
+        on_delete: ReferentialAction::NoAction,
+    };
+    let visits = structure(session, &public("region_visits"));
+    assert_eq!(visits.foreign_keys, [key("region_visits", "regions")]);
+    assert!(visits.referenced_by.is_empty());
+    let visits_2026 = structure(session, &public("region_visits_2026"));
+    assert_eq!(
+        visits_2026.foreign_keys,
+        [key("region_visits_2026", "regions")],
+        "a partition keeps the key it inherits"
+    );
+    let regions = structure(session, &public("regions"));
+    assert!(regions.foreign_keys.is_empty());
+    assert_eq!(regions.referenced_by, [key("region_visits", "regions")]);
+    for partition in ["regions_north", "regions_south"] {
+        let referenced = structure(session, &public(partition));
+        assert!(referenced.foreign_keys.is_empty(), "{partition}");
+        assert_eq!(referenced.referenced_by.len(), 1, "{partition}");
+        let incoming = &referenced.referenced_by[0];
+        assert_eq!(incoming.table, public("region_visits"), "{partition}");
+        assert_eq!(incoming.referenced_table, public(partition));
+        assert_eq!(incoming.columns, strings(&["region_id", "zone"]));
+    }
+    let objects = session.schema_objects(Some("public")).expect("objects");
+    assert_eq!(find(&objects, "regions").kind, ObjectKind::PartitionedTable);
+    assert_eq!(find(&objects, "region_visits").kind, ObjectKind::PartitionedTable);
+    assert_eq!(find(&objects, "region_visits_2026").kind, ObjectKind::Table);
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_domain_over_a_domain_has_its_base_type_class() {
+    let Some(mut session) = session() else { return };
+    let session = &mut *session;
+    let schema = "quary_domain_chain";
+    exec(session, &format!("DROP SCHEMA IF EXISTS {schema} CASCADE"));
+    exec(
+        session,
+        &format!(
+            "CREATE SCHEMA {schema}; \
+             CREATE TYPE {schema}.mood AS ENUM ('low', 'high'); \
+             CREATE DOMAIN {schema}.feeling AS {schema}.mood; \
+             CREATE DOMAIN {schema}.strong_feeling AS {schema}.feeling; \
+             CREATE DOMAIN {schema}.small AS integer; \
+             CREATE DOMAIN {schema}.level AS {schema}.small CHECK (VALUE < 10); \
+             CREATE DOMAIN {schema}.tags AS text[]; \
+             CREATE DOMAIN {schema}.short_tags AS {schema}.tags; \
+             CREATE TABLE {schema}.reading (l {schema}.level, f {schema}.strong_feeling, t {schema}.short_tags)"
+        ),
+    );
+    let reading = structure(session, &ObjectRef::new(Some(schema), "reading"));
+    exec(session, &format!("DROP SCHEMA {schema} CASCADE"));
+    assert_eq!(column(&reading, "l").type_name, format!("{schema}.level"));
+    assert_eq!(column(&reading, "l").type_class, TypeClass::Number);
+    assert_eq!(column(&reading, "f").type_class, TypeClass::Enum);
+    assert_eq!(column(&reading, "f").enum_values, strings(&["low", "high"]));
+    assert_eq!(column(&reading, "t").type_class, TypeClass::Array);
+}
+
 fn find_kind<'a>(objects: &'a [SchemaObject], name: &str) -> &'a SchemaObject {
     objects
         .iter()

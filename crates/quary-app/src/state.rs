@@ -1,22 +1,17 @@
 //! The window's state, and what happens when a table is opened or a query is run.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use quary_core::driver::{Event, ServerInfo};
+use quary_core::error::DbError;
 use quary_core::grid::{self, Grid, SortDir, Status};
-use quary_pg::{self as db, Event, TableRef};
+use quary_core::object::DbObject;
 use rune::{AppHandle, TextEdit};
 use rune_kit::TableState;
 use rune_kit::shell::PaneState;
 
-use crate::demo;
-
-#[derive(Clone)]
-pub enum Source {
-    Postgres(String),
-    Demo,
-}
+use crate::source::{Source, Stop};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Conn {
@@ -31,7 +26,7 @@ pub struct State {
     handle: Option<AppHandle<State>>,
     pub source: Source,
     pub conn: Conn,
-    pub tables: Vec<TableRef>,
+    pub tables: Vec<DbObject>,
     pub selected: Option<usize>,
     pub grid: Grid,
     pub table: TableState,
@@ -39,7 +34,7 @@ pub struct State {
     pub sql: TextEdit,
     /// Counts runs, so events from a run that was replaced are dropped.
     job: u64,
-    cancel: Arc<AtomicBool>,
+    stop: Arc<Stop>,
 }
 
 /// The grid's sort direction for the one the table widget reports.
@@ -67,38 +62,38 @@ impl State {
             sidebar: PaneState::new(240.0).range(160.0, 480.0),
             sql: TextEdit::new(""),
             job: 0,
-            cancel: Arc::default(),
+            stop: Arc::default(),
         }
     }
 
     /// Connects and lists the tables. Runs after the first frame.
     pub fn connect(&mut self) {
         self.conn = Conn::Connecting;
-        match self.source.clone() {
-            Source::Demo => self.connected(Ok(("demo".into(), demo::tables()))),
-            Source::Postgres(url) => {
-                let Some(handle) = self.handle.clone() else { return };
-                self.spawn("quary.connect", move || {
-                    let result = db::list_tables(&url);
-                    handle.update(move |s, _| s.connected(result));
-                });
-            }
+        let source = self.source.clone();
+        if source.immediate {
+            self.connected(source.open());
+            return;
         }
+        let Some(handle) = self.handle.clone() else { return };
+        self.spawn("quary.connect", move || {
+            let result = source.open();
+            handle.update(move |s, _| s.connected(result));
+        });
     }
 
-    fn connected(&mut self, result: Result<(String, Vec<TableRef>), String>) {
+    fn connected(&mut self, result: Result<(ServerInfo, Vec<DbObject>), DbError>) {
         match result {
-            Ok((name, tables)) => {
-                self.conn = Conn::Ready(name);
+            Ok((info, tables)) => {
+                self.conn = Conn::Ready(info.database);
                 self.tables = tables;
             }
-            Err(err) => self.conn = Conn::Failed(err),
+            Err(err) => self.conn = Conn::Failed(err.message),
         }
     }
 
     pub fn open_table(&mut self, index: usize) {
         let Some(table) = self.tables.get(index) else { return };
-        self.sql = TextEdit::new(table.select());
+        self.sql = TextEdit::new(self.source.driver.dialect().select_all(&table.object));
         self.selected = Some(index);
         self.run();
     }
@@ -112,54 +107,47 @@ impl State {
         self.cancel();
         self.grid.begin(Vec::new());
         self.table = table_state();
-        match self.source.clone() {
-            Source::Demo => {
-                let started = Instant::now();
-                let count = self
-                    .selected
-                    .and_then(|i| self.tables.get(i))
-                    .and_then(|t| t.rows)
-                    .unwrap_or(100_000);
-                self.grid.begin(demo::columns());
-                self.grid.push(demo::rows(count));
-                self.grid.status = Status::Done(started.elapsed());
-            }
-            Source::Postgres(url) => {
-                let Some(handle) = self.handle.clone() else { return };
-                let (job, cancel) = (self.job, self.cancel.clone());
-                self.spawn("quary.query", move || {
-                    db::run(&url, &sql, &cancel, &|event| {
-                        handle.update(move |s, _| s.apply(job, event))
-                    });
-                });
-            }
+        let (source, job, stop) = (self.source.clone(), self.job, self.stop.clone());
+        if source.immediate {
+            source.run(&sql, &stop, &mut |update| self.apply(job, update));
+            return;
         }
+        let Some(handle) = self.handle.clone() else { return };
+        self.spawn("quary.query", move || {
+            source.run(&sql, &stop, &mut |update| {
+                handle.update(move |s, _| s.apply(job, update))
+            });
+        });
     }
 
     /// Stops the run in flight, if any, and ignores what it still sends.
     pub fn cancel(&mut self) {
-        self.cancel.store(true, Ordering::Relaxed);
-        self.cancel = Arc::default();
+        self.stop.request();
+        self.stop = Arc::default();
         self.job += 1;
         if self.grid.status == Status::Loading {
             self.grid.status = Status::Cancelled;
         }
     }
 
-    fn apply(&mut self, job: u64, event: Event) {
+    fn apply(&mut self, job: u64, update: Result<Event, DbError>) {
         if job != self.job {
             return;
         }
-        match event {
-            Event::Begin(columns) => self.grid.begin(columns),
-            Event::Rows(rows) => self.grid.push(rows),
-            Event::Finished(status) => {
-                self.grid.status = status;
-                // Rows that arrived after a header click are still in arrival order.
-                if let Some((column, dir)) = self.table.sort().map(|(c, d)| (c.to_owned(), d)) {
-                    self.sort(&column, sort_dir(dir));
-                }
-            }
+        match update {
+            Ok(Event::Begin(columns)) => self.grid.begin(columns),
+            Ok(Event::Rows(rows)) => self.grid.push(rows),
+            Ok(Event::Notice(_)) => {}
+            Ok(Event::Finished(finish)) => self.finish(finish.into()),
+            Err(err) => self.finish(Status::Failed(err.message)),
+        }
+    }
+
+    fn finish(&mut self, status: Status) {
+        self.grid.status = status;
+        // Rows that arrived after a header click are still in arrival order.
+        if let Some((column, dir)) = self.table.sort().map(|(c, d)| (c.to_owned(), d)) {
+            self.sort(&column, sort_dir(dir));
         }
     }
 
@@ -201,21 +189,31 @@ fn duration(d: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use quary_core::driver::Finish;
     use quary_core::grid::{Column, Row};
+    use quary_core::type_class::TypeClass;
 
     fn row(v: &str) -> Row {
         Box::from([Some(Box::from(v))])
     }
 
+    fn begin() -> Result<Event, DbError> {
+        Ok(Event::Begin(vec![Column::new(0, "a", "text", TypeClass::Text)]))
+    }
+
+    fn rows(v: &str) -> Result<Event, DbError> {
+        Ok(Event::Rows(vec![row(v)]))
+    }
+
     #[test]
     fn opening_a_demo_table_fills_the_grid_and_the_editor() {
-        let mut s = State::new(Source::Demo, None);
+        let mut s = State::new(Source::demo(), None);
         s.connect();
         assert_eq!(s.conn, Conn::Ready("demo".into()));
         let lines = s
             .tables
             .iter()
-            .position(|t| t.name == "order_lines")
+            .position(|t| t.object.name == "order_lines")
             .expect("the demo has order_lines");
         s.open_table(lines);
         assert_eq!(s.sql.text, "SELECT * FROM \"public\".\"order_lines\"");
@@ -225,28 +223,88 @@ mod tests {
     }
 
     #[test]
+    fn a_demo_table_shows_as_many_rows_as_it_holds() {
+        let mut s = State::new(Source::demo(), None);
+        s.connect();
+        let products = s
+            .tables
+            .iter()
+            .position(|t| t.object.name == "products")
+            .expect("the demo has products");
+        s.open_table(products);
+        assert_eq!(s.grid.len(), 480);
+        assert!(s.grid.columns[0].is_numeric());
+        assert!(!s.grid.columns[2].is_numeric());
+    }
+
+    #[test]
     fn events_from_a_replaced_run_are_dropped() {
-        let mut s = State::new(Source::Demo, None);
+        let mut s = State::new(Source::demo(), None);
         s.cancel();
         let stale = s.job;
         s.cancel();
-        s.apply(stale, Event::Begin(vec![Column::new(0, "a", "text")]));
+        s.apply(stale, begin());
         assert!(s.grid.columns.is_empty());
-        s.apply(s.job, Event::Begin(vec![Column::new(0, "a", "text")]));
-        s.apply(s.job, Event::Rows(vec![row("x")]));
+        s.apply(s.job, begin());
+        s.apply(s.job, rows("x"));
         assert_eq!(s.grid.len(), 1);
     }
 
     #[test]
     fn a_sort_chosen_while_loading_is_applied_when_the_load_finishes() {
-        let mut s = State::new(Source::Demo, None);
-        s.apply(s.job, Event::Begin(vec![Column::new(0, "a", "text")]));
-        s.apply(s.job, Event::Rows(vec![row("b")]));
+        let mut s = State::new(Source::demo(), None);
+        s.apply(s.job, begin());
+        s.apply(s.job, rows("b"));
         s.table.set_sort("c0", rune_kit::SortDir::Ascending);
         s.sort("c0", SortDir::Ascending);
-        s.apply(s.job, Event::Rows(vec![row("a")]));
+        s.apply(s.job, rows("a"));
         assert_eq!(s.grid.value(1, 0), Some("a"));
-        s.apply(s.job, Event::Finished(Status::Done(Duration::ZERO)));
+        s.apply(s.job, Ok(Event::Finished(Finish::Done(Duration::ZERO))));
         assert_eq!(s.grid.value(0, 0), Some("a"));
+    }
+
+    #[test]
+    fn a_failed_run_shows_the_servers_message() {
+        let mut s = State::new(Source::demo(), None);
+        s.apply(s.job, begin());
+        s.apply(s.job, Err(DbError::new("relation \"order_line\" does not exist")));
+        assert_eq!(s.status_line(), "relation \"order_line\" does not exist");
+    }
+
+    #[test]
+    fn notices_leave_the_grid_alone() {
+        let mut s = State::new(Source::demo(), None);
+        s.apply(s.job, begin());
+        s.apply(s.job, Ok(Event::Notice("table \"t\" does not exist, skipping".into())));
+        assert_eq!(s.grid.status, Status::Loading);
+        assert_eq!(s.grid.columns.len(), 1);
+    }
+
+    /// Needs a server: `QUARY_TEST_POSTGRES_URL=postgres://… cargo test -- --ignored`.
+    #[test]
+    #[ignore = "needs a Postgres server"]
+    fn the_window_connects_and_runs_against_postgres() {
+        let Ok(url) = std::env::var("QUARY_TEST_POSTGRES_URL") else {
+            eprintln!("QUARY_TEST_POSTGRES_URL is not set: skipped");
+            return;
+        };
+        let mut s = State::new(
+            Source {
+                immediate: true,
+                ..Source::postgres(url)
+            },
+            None,
+        );
+        s.connect();
+        assert!(matches!(s.conn, Conn::Ready(_)), "{:?}", s.conn);
+        s.sql = TextEdit::new("SELECT n, n::text AS label FROM generate_series(1, 1200) AS n;");
+        s.run();
+        assert_eq!(s.grid.len(), 1200);
+        assert!(matches!(s.grid.status, Status::Done(_)));
+        assert!(s.grid.columns[0].is_numeric());
+        assert!(!s.grid.columns[1].is_numeric());
+        s.sql = TextEdit::new("SELECT * FROM quary_no_such_table");
+        s.run();
+        assert_eq!(s.status_line(), "relation \"quary_no_such_table\" does not exist");
     }
 }

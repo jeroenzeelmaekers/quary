@@ -88,6 +88,14 @@ cargo clippy --workspace --all-targets
 cargo fmt --all                   # follows rustfmt.toml
 ```
 
+The driver tests that need a server are ignored by default. Point them at a Postgres you can
+write to and ask for them:
+
+```sh
+QUARY_TEST_POSTGRES_URL=postgres://postgres:postgres@localhost:5432/postgres \
+  cargo test --workspace -- --ignored
+```
+
 The code is a Cargo workspace. The root `Cargo.toml` holds the dependency versions, the lints and
 the build profiles that every crate shares.
 

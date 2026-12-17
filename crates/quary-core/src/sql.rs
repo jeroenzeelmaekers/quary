@@ -14,10 +14,6 @@ pub fn returns_rows(sql: &str) -> bool {
     matches!(first.as_str(), "select" | "with" | "values" | "table")
 }
 
-pub fn quote_ident(name: &str) -> String {
-    format!("\"{}\"", name.replace('"', "\"\""))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -32,11 +28,5 @@ mod tests {
         assert!(!returns_rows("select 1; select 2"));
         assert!(!returns_rows("selection"));
         assert!(!returns_rows(""));
-    }
-
-    #[test]
-    fn identifiers_are_quoted_with_embedded_quotes_doubled() {
-        assert_eq!(quote_ident("orders"), "\"orders\"");
-        assert_eq!(quote_ident("we\"ird"), "\"we\"\"ird\"");
     }
 }

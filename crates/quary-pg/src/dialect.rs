@@ -1,0 +1,160 @@
+//! How Postgres spells SQL.
+
+use quary_core::dialect::{self, Dialect};
+use quary_core::type_class::TypeClass;
+
+pub struct PgDialect;
+
+impl Dialect for PgDialect {
+    fn quote_ident(&self, name: &str) -> String {
+        dialect::double_quoted(name)
+    }
+
+    fn literal(&self, value: Option<&str>, class: TypeClass) -> String {
+        let Some(value) = value else {
+            return "NULL".to_owned();
+        };
+        match class {
+            TypeClass::Number if dialect::is_plain_number(value) => value.to_owned(),
+            TypeClass::Bool => match dialect::bool_value(value) {
+                Some(true) => "true".to_owned(),
+                Some(false) => "false".to_owned(),
+                None => string(value),
+            },
+            _ => string(value),
+        }
+    }
+
+    fn limit_offset(&self, limit: u64, offset: u64) -> String {
+        dialect::limit_then_offset(limit, offset)
+    }
+
+    fn placeholder(&self, position: usize) -> String {
+        format!("${position}")
+    }
+}
+
+/// A string constant that reads the same whatever `standard_conforming_strings` is set to: one
+/// holding a backslash is written in the escape form with its backslashes doubled.
+fn string(value: &str) -> String {
+    if value.contains('\\') {
+        format!("E'{}'", value.replace('\\', "\\\\").replace('\'', "''"))
+    } else {
+        dialect::single_quoted(value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use quary_core::object::ObjectRef;
+
+    #[test]
+    fn identifiers_are_quoted_with_embedded_quotes_doubled() {
+        assert_eq!(PgDialect.quote_ident("orders"), "\"orders\"");
+        assert_eq!(PgDialect.quote_ident("we\"ird"), "\"we\"\"ird\"");
+        assert_eq!(PgDialect.quote_ident("select"), "\"select\"");
+        assert_eq!(PgDialect.quote_ident("back\\slash"), "\"back\\slash\"");
+    }
+
+    #[test]
+    fn a_hostile_identifier_cannot_leave_its_quotes() {
+        assert_eq!(
+            PgDialect.quote_ident("t\"; DROP TABLE users; --"),
+            "\"t\"\"; DROP TABLE users; --\""
+        );
+        assert_eq!(PgDialect.quote_ident("\"\""), "\"\"\"\"\"\"");
+        assert_eq!(PgDialect.quote_ident("line\nbreak"), "\"line\nbreak\"");
+    }
+
+    #[test]
+    fn selecting_a_table_quotes_its_schema_and_name() {
+        let lines = ObjectRef::new(Some("public"), "Order Lines");
+        assert_eq!(PgDialect.select_all(&lines), "SELECT * FROM \"public\".\"Order Lines\"");
+        let hostile = ObjectRef::new(Some("a.b"), "c\".\"d");
+        assert_eq!(PgDialect.qualified(&hostile), "\"a.b\".\"c\"\".\"\"d\"");
+    }
+
+    #[test]
+    fn null_numbers_and_booleans_are_written_bare() {
+        assert_eq!(PgDialect.literal(None, TypeClass::Uuid), "NULL");
+        assert_eq!(PgDialect.literal(Some("-12.50"), TypeClass::Number), "-12.50");
+        assert_eq!(PgDialect.literal(Some("1e-7"), TypeClass::Number), "1e-7");
+        assert_eq!(PgDialect.literal(Some("t"), TypeClass::Bool), "true");
+        assert_eq!(PgDialect.literal(Some("f"), TypeClass::Bool), "false");
+    }
+
+    #[test]
+    fn numbers_and_booleans_that_are_not_plain_are_quoted() {
+        assert_eq!(PgDialect.literal(Some("NaN"), TypeClass::Number), "'NaN'");
+        assert_eq!(PgDialect.literal(Some("$1,000.00"), TypeClass::Number), "'$1,000.00'");
+        assert_eq!(
+            PgDialect.literal(Some("1; DROP TABLE users"), TypeClass::Number),
+            "'1; DROP TABLE users'"
+        );
+        assert_eq!(PgDialect.literal(Some("1 --"), TypeClass::Number), "'1 --'");
+        assert_eq!(
+            PgDialect.literal(Some("true; SELECT 1"), TypeClass::Bool),
+            "'true; SELECT 1'"
+        );
+    }
+
+    #[test]
+    fn every_other_class_is_a_quoted_string() {
+        assert_eq!(PgDialect.literal(Some("O'Brien"), TypeClass::Text), "'O''Brien'");
+        assert_eq!(PgDialect.literal(Some("42"), TypeClass::Text), "'42'");
+        assert_eq!(
+            PgDialect.literal(Some("2026-01-02 03:04:05+01"), TypeClass::DateTime),
+            "'2026-01-02 03:04:05+01'"
+        );
+        assert_eq!(
+            PgDialect.literal(Some("{\"a\": \"it's\"}"), TypeClass::Json),
+            "'{\"a\": \"it''s\"}'"
+        );
+        assert_eq!(
+            PgDialect.literal(Some("{a,\"b c\"}"), TypeClass::Array),
+            "'{a,\"b c\"}'"
+        );
+        assert_eq!(
+            PgDialect.literal(Some("6f1c2f0e-8a57-4f0b-9d55-0d6f3a1f2b3c"), TypeClass::Uuid),
+            "'6f1c2f0e-8a57-4f0b-9d55-0d6f3a1f2b3c'"
+        );
+        assert_eq!(PgDialect.literal(Some("happy"), TypeClass::Enum), "'happy'");
+        assert_eq!(PgDialect.literal(Some(""), TypeClass::Other), "''");
+    }
+
+    #[test]
+    fn hostile_text_stays_inside_its_quotes() {
+        assert_eq!(
+            PgDialect.literal(Some("'; DROP TABLE users; --"), TypeClass::Text),
+            "'''; DROP TABLE users; --'"
+        );
+        assert_eq!(
+            PgDialect.literal(Some("$$; SELECT 1; $$"), TypeClass::Text),
+            "'$$; SELECT 1; $$'"
+        );
+        assert_eq!(PgDialect.literal(Some("a\nb"), TypeClass::Text), "'a\nb'");
+    }
+
+    #[test]
+    fn backslashes_cannot_escape_the_closing_quote() {
+        assert_eq!(PgDialect.literal(Some("\\"), TypeClass::Text), "E'\\\\'");
+        assert_eq!(
+            PgDialect.literal(Some("\\'; DROP TABLE users; --"), TypeClass::Text),
+            "E'\\\\''; DROP TABLE users; --'"
+        );
+        assert_eq!(
+            PgDialect.literal(Some("C:\\temp\\new"), TypeClass::Text),
+            "E'C:\\\\temp\\\\new'"
+        );
+        assert_eq!(PgDialect.literal(Some("\\x6869"), TypeClass::Binary), "E'\\\\x6869'");
+    }
+
+    #[test]
+    fn paging_and_parameters_use_the_postgres_forms() {
+        assert_eq!(PgDialect.limit_offset(1000, 0), "LIMIT 1000");
+        assert_eq!(PgDialect.limit_offset(1000, 3000), "LIMIT 1000 OFFSET 3000");
+        assert_eq!(PgDialect.placeholder(1), "$1");
+        assert_eq!(PgDialect.placeholder(12), "$12");
+    }
+}

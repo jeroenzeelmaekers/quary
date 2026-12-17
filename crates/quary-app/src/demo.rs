@@ -1,7 +1,20 @@
-//! Generated data, so the app runs and snapshots without a database (`--demo`).
+//! Generated data behind the driver traits, so the app runs and snapshots without a database
+//! (`--demo`).
 
+use std::time::Instant;
+
+use quary_core::dialect::{AnsiDialect, Dialect};
+use quary_core::driver::{
+    Cancel, ConnectionTarget, Driver, DriverKind, Event, Finish, RunOptions, ServerInfo, Session,
+};
+use quary_core::error::DbError;
 use quary_core::grid::{Column, Row};
-use quary_pg::{Kind, TableRef};
+use quary_core::object::{DbObject, ObjectKind, ObjectRef};
+use quary_core::type_class::TypeClass;
+
+const DATABASE: &str = "demo";
+/// Rows returned for SQL that names none of the demo tables.
+const DEFAULT_ROWS: u64 = 100_000;
 
 const TABLES: [(&str, &str, u64); 5] = [
     ("public", "customers", 2_500),
@@ -11,33 +24,92 @@ const TABLES: [(&str, &str, u64); 5] = [
     ("audit", "events", 60_000),
 ];
 
-pub fn tables() -> Vec<TableRef> {
+pub struct DemoDriver;
+
+impl Driver for DemoDriver {
+    fn kind(&self) -> DriverKind {
+        DriverKind::Demo
+    }
+
+    fn dialect(&self) -> &'static dyn Dialect {
+        &AnsiDialect
+    }
+
+    fn connect(&self, _target: &ConnectionTarget) -> Result<Box<dyn Session>, DbError> {
+        Ok(Box::new(DemoSession))
+    }
+}
+
+struct DemoSession;
+
+impl Session for DemoSession {
+    fn server_info(&mut self) -> Result<ServerInfo, DbError> {
+        Ok(ServerInfo {
+            database: DATABASE.to_owned(),
+            version: String::new(),
+        })
+    }
+
+    fn databases(&mut self) -> Result<Vec<String>, DbError> {
+        Ok(vec![DATABASE.to_owned()])
+    }
+
+    fn objects(&mut self) -> Result<Vec<DbObject>, DbError> {
+        Ok(tables())
+    }
+
+    /// Every statement returns order lines: as many as the table it names holds.
+    fn run(&mut self, sql: &str, _options: &RunOptions, sink: &mut dyn FnMut(Event)) -> Result<(), DbError> {
+        let started = Instant::now();
+        let count = tables()
+            .iter()
+            .find(|t| sql.contains(&AnsiDialect.qualified(&t.object)))
+            .and_then(|t| t.estimated_rows)
+            .unwrap_or(DEFAULT_ROWS);
+        sink(Event::Begin(columns()));
+        sink(Event::Rows(rows(count)));
+        sink(Event::Finished(Finish::Done(started.elapsed())));
+        Ok(())
+    }
+
+    fn canceller(&self) -> Box<dyn Cancel> {
+        Box::new(NothingToCancel)
+    }
+}
+
+/// A demo run finishes before anyone could stop it.
+struct NothingToCancel;
+
+impl Cancel for NothingToCancel {
+    fn cancel(&self) {}
+}
+
+fn tables() -> Vec<DbObject> {
     TABLES
         .iter()
-        .map(|&(schema, name, rows)| TableRef {
-            schema: schema.into(),
-            name: name.into(),
-            kind: Kind::Table,
-            rows: Some(rows),
+        .map(|&(schema, name, rows)| DbObject {
+            object: ObjectRef::new(Some(schema), name),
+            kind: ObjectKind::Table,
+            estimated_rows: Some(rows),
         })
         .collect()
 }
 
-const COLUMNS: [(&str, &str); 14] = [
-    ("id", "int8"),
-    ("order_id", "int8"),
-    ("sku", "text"),
-    ("product", "text"),
-    ("quantity", "int4"),
-    ("unit_price", "numeric"),
-    ("discount", "numeric"),
-    ("currency", "bpchar"),
-    ("status", "text"),
-    ("warehouse", "text"),
-    ("shipped_at", "timestamptz"),
-    ("tracking_code", "text"),
-    ("note", "text"),
-    ("metadata", "jsonb"),
+const COLUMNS: [(&str, &str, TypeClass); 14] = [
+    ("id", "int8", TypeClass::Number),
+    ("order_id", "int8", TypeClass::Number),
+    ("sku", "text", TypeClass::Text),
+    ("product", "text", TypeClass::Text),
+    ("quantity", "int4", TypeClass::Number),
+    ("unit_price", "numeric", TypeClass::Number),
+    ("discount", "numeric", TypeClass::Number),
+    ("currency", "bpchar", TypeClass::Text),
+    ("status", "text", TypeClass::Text),
+    ("warehouse", "text", TypeClass::Text),
+    ("shipped_at", "timestamptz", TypeClass::DateTime),
+    ("tracking_code", "text", TypeClass::Text),
+    ("note", "text", TypeClass::Text),
+    ("metadata", "jsonb", TypeClass::Json),
 ];
 const PRODUCTS: [&str; 8] = [
     "Walnut desk",
@@ -59,16 +131,16 @@ const NOTES: [&str; 4] = [
     "Gift wrap",
 ];
 
-pub fn columns() -> Vec<Column> {
+fn columns() -> Vec<Column> {
     COLUMNS
         .iter()
         .enumerate()
-        .map(|(i, (name, ty))| Column::new(i, name, ty))
+        .map(|(i, &(name, ty, class))| Column::new(i, name, ty, class))
         .collect()
 }
 
 /// The same `count` rows on every run.
-pub fn rows(count: u64) -> Vec<Row> {
+fn rows(count: u64) -> Vec<Row> {
     let mut x: u64 = 0x2545_f491_4f6c_dd1d;
     let mut next = move || {
         x ^= x << 13;
@@ -113,4 +185,80 @@ pub fn rows(count: u64) -> Vec<Row> {
             ])
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(sql: &str) -> Vec<Event> {
+        let mut session = DemoDriver
+            .connect(&ConnectionTarget::default())
+            .expect("the demo always connects");
+        let mut events = Vec::new();
+        session
+            .run(sql, &RunOptions::default(), &mut |event| events.push(event))
+            .expect("the demo never fails");
+        events
+    }
+
+    fn row_count(events: &[Event]) -> usize {
+        events
+            .iter()
+            .map(|event| match event {
+                Event::Rows(rows) => rows.len(),
+                _ => 0,
+            })
+            .sum()
+    }
+
+    #[test]
+    fn the_demo_driver_describes_itself_through_the_trait() {
+        let driver: Box<dyn Driver> = Box::new(DemoDriver);
+        assert_eq!(driver.kind(), DriverKind::Demo);
+        let mut session = driver
+            .connect(&ConnectionTarget::default())
+            .expect("the demo always connects");
+        assert_eq!(session.server_info().map(|info| info.database), Ok("demo".to_owned()));
+        assert_eq!(session.databases(), Ok(vec!["demo".to_owned()]));
+        session.canceller().cancel();
+    }
+
+    #[test]
+    fn the_demo_lists_its_tables_ordered_by_schema_as_inserted() {
+        let mut session = DemoDriver
+            .connect(&ConnectionTarget::default())
+            .expect("the demo always connects");
+        let objects = session.objects().expect("the demo always lists");
+        let names: Vec<&str> = objects.iter().map(|o| o.object.name.as_str()).collect();
+        assert_eq!(names, ["customers", "order_lines", "orders", "products", "events"]);
+        assert!(objects.iter().all(|o| o.kind == ObjectKind::Table));
+        assert_eq!(objects[4].object.schema.as_deref(), Some("audit"));
+        assert_eq!(objects[0].estimated_rows, Some(2_500));
+    }
+
+    #[test]
+    fn selecting_a_demo_table_streams_its_rows_between_begin_and_finished() {
+        let products = ObjectRef::new(Some("public"), "products");
+        let events = run(&DemoDriver.dialect().select_all(&products));
+        assert!(matches!(events.first(), Some(Event::Begin(columns)) if columns.len() == 14));
+        assert!(matches!(events.last(), Some(Event::Finished(Finish::Done(_)))));
+        assert_eq!(row_count(&events), 480);
+    }
+
+    #[test]
+    fn other_sql_returns_the_default_number_of_rows() {
+        assert_eq!(row_count(&run("SELECT now()")), 100_000);
+    }
+
+    #[test]
+    fn demo_columns_carry_their_type_class() {
+        let columns = columns();
+        let class = |name: &str| columns.iter().find(|c| c.name == name).map(|c| c.class);
+        assert_eq!(class("quantity"), Some(TypeClass::Number));
+        assert_eq!(class("sku"), Some(TypeClass::Text));
+        assert_eq!(class("shipped_at"), Some(TypeClass::DateTime));
+        assert_eq!(class("metadata"), Some(TypeClass::Json));
+        assert!(rows(3).iter().all(|row| row.len() == columns.len()));
+    }
 }

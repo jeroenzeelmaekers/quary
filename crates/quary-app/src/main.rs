@@ -9,42 +9,67 @@ mod source;
 mod state;
 mod ui;
 mod view;
+mod welcome;
+mod windows;
 mod workspace;
 
 use std::time::Duration;
 
+use quary_core::connection::{ConnectionConfig, DriverKind};
 use quary_core::grid::Status;
-use rune::{App, AppSpec, Chrome};
+use rune::{App, AppSpec};
 
 use source::Source;
 use state::AppState;
-use workspace::Conn;
+use welcome::Saved;
+use windows::{Host, MAIN, Role};
+use workspace::{Conn, Workspace};
 
 /// The run time the `demo` scene shows, so its snapshot does not change with the machine.
 const SCENE_RUN_TIME: Duration = Duration::from_millis(12);
 
-const DEFAULT_URL: &str = "postgres://postgres:postgres@localhost:5432/postgres";
+/// What the scenes that show a workspace connect to when no `--demo` or `--url` is given.
+const SCENE_URL: &str = "postgres://postgres:postgres@localhost:5432/postgres";
 
-/// `--demo` for generated data, else `--url <url>`, `DATABASE_URL`, or a local default.
-fn source() -> Source {
+/// The workspace the main window opens on: `--demo` for generated data, else `--url <url>` or
+/// `DATABASE_URL`; without any, the main window is the welcome window.
+fn source() -> Option<Source> {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--demo") {
-        return Source::demo();
+        return Some(Source::demo());
     }
     let flag = args
         .iter()
         .position(|a| a == "--url")
         .and_then(|at| args.get(at + 1))
         .cloned();
-    Source::postgres(
-        flag.or_else(|| std::env::var("DATABASE_URL").ok())
-            .unwrap_or_else(|| DEFAULT_URL.to_owned()),
-    )
+    flag.or_else(|| std::env::var("DATABASE_URL").ok())
+        .map(Source::postgres)
+}
+
+/// Shows `source` in the main window, in place of what it showed.
+fn open_in_main(s: &mut AppState, source: Source) {
+    if let Some(Role::Workspace(id)) = s.windows.role(MAIN) {
+        s.close_workspace(id);
+    }
+    let id = s.open(source);
+    s.windows.opened(MAIN, Role::Workspace(id));
+}
+
+/// The workspace the main window shows, opening one on the scenes' server when it shows none.
+fn main_workspace(s: &mut AppState) -> Option<&mut Workspace> {
+    if !matches!(s.windows.role(MAIN), Some(Role::Workspace(_))) {
+        open_in_main(s, Source::postgres(SCENE_URL.to_owned()));
+    }
+    match s.windows.role(MAIN)? {
+        Role::Workspace(id) => s.workspace_mut(id),
+        Role::Welcome => None,
+    }
 }
 
 fn demo(s: &mut AppState) {
-    let Some(w) = s.front_mut() else { return };
-    w.source = Source::demo();
+    open_in_main(s, Source::demo());
+    let Some(w) = main_workspace(s) else { return };
     w.connect();
     let lines = w
         .tables
@@ -59,18 +84,44 @@ fn demo(s: &mut AppState) {
     }
 }
 
+fn connecting(s: &mut AppState) {
+    main_workspace(s);
+}
+
 fn unreachable(s: &mut AppState) {
-    if let Some(w) = s.front_mut() {
+    if let Some(w) = main_workspace(s) {
         w.conn = Conn::Failed("connection refused (os error 61)".into());
     }
 }
 
 fn failed(s: &mut AppState) {
     demo(s);
-    if let Some(q) = s.front_mut().and_then(|w| w.active_query_mut()) {
+    if let Some(q) = main_workspace(s).and_then(|w| w.active_query_mut()) {
         q.grid.begin(Vec::new());
         q.grid.status = Status::Failed("relation \"order_line\" does not exist".into());
     }
+}
+
+fn welcome(s: &mut AppState) {
+    if let Some(Role::Workspace(id)) = s.windows.role(MAIN) {
+        s.close_workspace(id);
+    }
+    s.windows.opened(MAIN, Role::Welcome);
+    let saved = [
+        ("Local shop", "localhost", Some("shop")),
+        ("Staging", "staging.example.com", Some("orders")),
+        ("Analytics", "10.0.0.12", None),
+    ];
+    let list = saved
+        .into_iter()
+        .map(|(name, host, database)| {
+            let mut config = ConnectionConfig::new(name, DriverKind::Postgres);
+            config.host = host.to_owned();
+            config.database = database.map(str::to_owned);
+            config
+        })
+        .collect();
+    s.welcome.saved = Saved::Loaded(list);
 }
 
 fn main() {
@@ -79,41 +130,50 @@ fn main() {
     let spec = AppSpec::<AppState> {
         fonts: faces.files,
         families: faces.families,
-        min_size: Some((720.0, 420.0)),
+        min_size: Some(windows::MIN_SIZE),
         on_key: Some(commands::on_key),
         scenes: &[
             ("demo", demo),
-            ("connecting", |_| {}),
+            ("connecting", connecting),
             ("unreachable", unreachable),
             ("failed", failed),
             ("gallery", |s| s.gallery = true),
+            ("welcome", welcome),
         ],
         ..AppSpec::new(
             "Quary",
-            (1180.0, 720.0),
+            windows::SIZE,
             || unreachable!("the state is built by App::init"),
             view::view,
         )
     };
-    let chrome = Chrome {
-        full_size_content: true,
-        traffic_lights: None,
-        drag_regions: true,
-    };
-    let app = App::new(spec).srgb_blend(true).chrome(chrome).standard_menus();
-    let (handle, ready, menus) = (app.handle(), app.handle(), app.handle());
-    let mut menu = commands::MenuSync::default();
-    let app = app.on_frame_drawn(move |rt| menu.sync(&rt.state, &menus));
+    let app = App::new(spec)
+        .srgb_blend(true)
+        .chrome(windows::chrome())
+        .standard_menus()
+        .keep_running()
+        .on_focus(windows::on_focus)
+        .on_close(windows::on_close)
+        .on_reopen(windows::on_reopen);
+    let (host, ready) = (Host::new(app.handle()), app.handle());
+    let menus = host.clone();
+    let app = app.on_frame_drawn(move |rt| menus.sync_menu(&rt.state));
     let source = source();
     app.init(move || {
-        let mut state = AppState::new(Some(handle));
-        state.open(source);
+        let mut state = AppState::new(Some(host));
+        match source {
+            Some(source) => open_in_main(&mut state, source),
+            None => state.windows.opened(MAIN, Role::Welcome),
+        }
         state
     })
     .on_ready(move |_| {
         ready.update(|s, tx| {
             tx.instant();
-            if let Some(w) = s.front_mut() {
+            welcome::load(s);
+            if let Some(Role::Workspace(id)) = s.windows.role(MAIN)
+                && let Some(w) = s.workspace_mut(id)
+            {
                 w.connect();
             }
         })

@@ -13,8 +13,8 @@ Quary lists a database's tables and views, opens any of them in a single click, 
 you write in its editor. Results show up in a grid that stays responsive with hundreds of
 thousands of rows.
 
-The interface is drawn on the GPU with Metal. The window has a sidebar of tables, a SQL editor
-with syntax highlighting, the result grid and a status line.
+The interface is drawn on the GPU with Metal. Each connection opens in a window of its own, with
+a sidebar of tables, a SQL editor with syntax highlighting, the result grid and a status line.
 
 ## Features
 
@@ -36,8 +36,13 @@ with syntax highlighting, the result grid and a status line.
   and see `NULL` shown apart from empty text. Values are shown as the text the server sends.
 - **Status line**: row and column counts, how long the query took, and the server's error
   message when a query fails.
+- **Windows**: a welcome window lists the saved connections and opens the demo database, and
+  every connection opened from it gets a window of its own, with its own sessions. Closing a
+  connection's window stops its queries and closes its sessions; closing the last one brings the
+  welcome window back. The menu bar and shortcuts act on the window in front.
 
-Not built yet: saved connections, other databases, editing cells and query history.
+Not built yet: adding and editing saved connections, other databases, editing cells and query
+history.
 
 ## Run
 
@@ -52,14 +57,17 @@ cargo run --release -- --demo     # generated data, no database needed
 
 ## Connecting
 
-Quary picks the first of these that is set:
+Quary opens a window on the first of these that is set:
 
 | Source | Example |
 | --- | --- |
 | `--demo` | Generated tables (`customers`, `orders`, `order_lines`, …) instead of a database |
 | `--url <url>` | `--url postgres://user:password@host:5432/db` |
 | `DATABASE_URL` | `DATABASE_URL=postgres://… cargo run` |
-| Default | `postgres://postgres:postgres@localhost:5432/postgres` |
+
+With none of them, it opens the welcome window. That lists the saved connections in
+`~/Library/Application Support/Quary/connections.json` and opens the demo database. Nothing in the
+app adds a connection there yet, and a saved connection connects without its password.
 
 The URL is a standard
 [libpq connection URI](https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING-URIS).
@@ -87,8 +95,11 @@ Example: `postgres://app@db.example.com/app?sslmode=verify-full&sslrootcert=/etc
 | <kbd>⌘</kbd> <kbd>↩</kbd> · <kbd>⌘</kbd> <kbd>R</kbd> | Run the SQL in the editor |
 | <kbd>⌘</kbd> <kbd>.</kbd> | Stop the query that is running |
 | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>S</kbd> · <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>B</kbd> | Show or hide the sidebar |
+| <kbd>⌘</kbd> <kbd>N</kbd> | Show the welcome window |
+| <kbd>⌘</kbd> <kbd>`</kbd> | Move to the next window |
 
-The same actions are in the menu bar: Run and Stop under Query, Toggle Sidebar under View.
+The same actions are in the menu bar: Welcome Window under File, Run and Stop under Query, Toggle
+Sidebar under View, and Cycle Through Windows under Window. Each acts on the window in front.
 
 ## Development
 
@@ -139,8 +150,10 @@ the build profiles that every crate shares.
 | `crates/quary-pg/src/lib.rs` | Postgres access on worker threads: listing tables, streaming results |
 | `crates/quary-pg/src/tls.rs` | TLS through rustls: the certificate checks each `sslmode` asks for, and handshake errors |
 | `crates/quary-app/src/main.rs` | Startup, the command line and the headless scenes |
-| `crates/quary-app/src/state.rs` | The root of the state tree: the open workspaces, and how a handler finds one again |
-| `crates/quary-app/src/view.rs` | The window: the workspace it shows |
+| `crates/quary-app/src/state.rs` | The root of the state tree: the open workspaces, the windows, and how a handler finds one again |
+| `crates/quary-app/src/view.rs` | A window: the workspace it shows, or the welcome screen |
+| `crates/quary-app/src/windows/` | The welcome window and one window per workspace: opening, closing, focus and the workspace commands act on |
+| `crates/quary-app/src/welcome/` | The welcome window: the saved connections and the demo database |
 | `crates/quary-app/src/commands/` | The command registry, the keymap from shortcuts to commands, and the menu bar built from both |
 | `crates/quary-app/src/workspace/` | One open connection: connecting, its tables, its tabs, and the toolbar around the active tab |
 | `crates/quary-app/src/sidebar/` | The list of tables grouped by schema |

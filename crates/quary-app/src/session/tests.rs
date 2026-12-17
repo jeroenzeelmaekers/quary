@@ -93,6 +93,7 @@ fn source(driver: &Arc<Flaky>) -> Source {
     Source {
         driver: driver.clone(),
         target: ConnectionTarget::default(),
+        name: "Flaky".to_owned(),
     }
 }
 

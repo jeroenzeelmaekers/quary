@@ -7,7 +7,7 @@ mod menu;
 use rune::{KeyEvent, Tx};
 
 use crate::state::AppState;
-use crate::{query_tab, sidebar};
+use crate::{query_tab, sidebar, windows};
 
 pub use keymap::Keymap;
 pub use menu::MenuSync;
@@ -28,7 +28,7 @@ pub struct Command {
 }
 
 /// Every feature's commands, in menu order. A new command is one entry in its feature's list.
-const REGISTRY: &[&[Command]] = &[sidebar::COMMANDS, query_tab::COMMANDS];
+const REGISTRY: &[&[Command]] = &[windows::COMMANDS, sidebar::COMMANDS, query_tab::COMMANDS];
 
 pub fn all() -> impl Iterator<Item = &'static Command> {
     REGISTRY.iter().flat_map(|commands| commands.iter())
@@ -53,6 +53,12 @@ pub fn invoke(s: &mut AppState, id: &str, tx: &mut Tx) -> bool {
     }
 }
 
+/// Runs the command `id` for the window a press or a key came from, which takes focus first.
+pub fn press(s: &mut AppState, id: &str, tx: &mut Tx) -> bool {
+    windows::adopt(s, tx);
+    invoke(s, id, tx)
+}
+
 /// The shortcut text of the command `id`, for a button or a tooltip: `"⌘↩"`, or `""` unbound.
 pub fn shortcut(s: &AppState, id: &str) -> String {
     s.keymap.label(id)
@@ -62,7 +68,7 @@ pub fn shortcut(s: &AppState, id: &str) -> String {
 /// disabled command leaves the key to the menu bar and the window.
 pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     match s.keymap.command_for(|chord| chord.matches_tx(ev, tx)) {
-        Some(id) => invoke(s, id, tx),
+        Some(id) => press(s, id, tx),
         None => false,
     }
 }
@@ -77,10 +83,7 @@ mod tests {
 
     fn demo() -> AppState {
         let mut s = AppState::new(None);
-        s.open(Source::demo());
-        if let Some(w) = s.front_mut() {
-            w.connect();
-        }
+        windows::open_workspace(&mut s, Source::demo());
         s
     }
 
@@ -122,29 +125,29 @@ mod tests {
     }
 
     #[test]
-    fn running_works_on_the_front_workspace_and_its_active_tab() {
+    fn running_works_on_the_focused_workspace_and_its_active_tab() {
         let mut s = demo();
         let sql = "SELECT * FROM \"public\".\"products\"";
-        if let Some(q) = s.front_mut().and_then(|w| w.active_query_mut()) {
+        if let Some(q) = s.current_mut().and_then(|w| w.active_query_mut()) {
             q.sql = rune::TextEdit::new(sql);
         }
         assert!(invoke(&mut s, query_tab::RUN, &mut Tx::default()));
-        let rows = s.front().and_then(|w| w.active_query()).map(|q| q.grid.len());
+        let rows = s.current().and_then(|w| w.active_query()).map(|q| q.grid.len());
         assert_eq!(rows, Some(480));
     }
 
     #[test]
-    fn toggling_the_sidebar_reaches_the_front_workspace() {
+    fn toggling_the_sidebar_reaches_the_focused_workspace() {
         let mut s = demo();
-        let before = s.front().map(|w| w.sidebar.pane);
+        let before = s.current().map(|w| w.sidebar.pane);
         assert!(invoke(&mut s, sidebar::TOGGLE, &mut Tx::default()));
-        assert_ne!(s.front().map(|w| w.sidebar.pane), before);
+        assert_ne!(s.current().map(|w| w.sidebar.pane), before);
     }
 
     #[test]
     fn stopping_is_enabled_only_while_a_query_runs() {
         let mut s = demo();
-        if let Some(w) = s.front_mut() {
+        if let Some(w) = s.current_mut() {
             w.conn = Conn::Ready("demo".into());
             if let Some(q) = w.active_query_mut() {
                 q.grid.begin(Vec::new());

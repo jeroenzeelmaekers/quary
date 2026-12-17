@@ -174,7 +174,7 @@ pub fn view(s: &AppState, w: &Workspace, q: &QueryTab, at: TabAt, t: &Theme) -> 
         .placeholder("SELECT …")
         .on_edit_opt(move |s: &mut AppState| s.query_mut(at).map(|q| &mut q.sql))
         .on_submit(|s: &mut AppState, tx: &mut Tx| {
-            commands::invoke(s, super::RUN, tx);
+            commands::press(s, super::RUN, tx);
         })
         .build(&t.kit)
         .key("sql")

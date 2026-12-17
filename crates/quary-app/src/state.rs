@@ -1,39 +1,45 @@
-//! The root of the state tree: the open workspaces, and the way from a handler back to one of them.
+//! The root of the state tree: the open workspaces, the windows that show them, and the way from
+//! a handler back to one of them.
 
-use rune::AppHandle;
 use rune_kit::TableState;
 use rune_kit::shell::PaneState;
 
 use crate::commands::Keymap;
 use crate::query_tab::QueryTab;
 use crate::source::Source;
+use crate::welcome::Welcome;
+use crate::windows::{Host, Windows};
 use crate::workspace::{Tab, TabAt, Workspace, WorkspaceId};
 
 pub struct AppState {
-    /// `None` in tests, where nothing runs off the UI thread.
-    handle: Option<AppHandle<AppState>>,
+    /// `None` in tests, where no window opens and nothing runs off the UI thread.
+    pub host: Option<Host>,
     pub workspaces: Vec<Workspace>,
     /// Counts workspaces ever opened, so an id is never used twice.
     next_workspace: u64,
+    pub windows: Windows,
+    pub welcome: Welcome,
     pub detached: Detached,
     pub keymap: Keymap,
     /// Shows the component gallery in place of the workspace: only the `gallery` scene sets it.
     pub gallery: bool,
 }
 
-/// Where a pane or table handler writes once its workspace or tab has closed: the lenses Rune's
-/// `SplitView` and `Table` take cannot decline.
+/// Where a pane or table handler writes once its workspace or tab has closed, as one queued in a
+/// window that has since closed can: the lenses Rune's `SplitView` and `Table` take cannot decline.
 pub struct Detached {
     pub pane: PaneState,
     pub table: TableState,
 }
 
 impl AppState {
-    pub fn new(handle: Option<AppHandle<AppState>>) -> AppState {
+    pub fn new(host: Option<Host>) -> AppState {
         AppState {
-            handle,
+            host,
             workspaces: Vec::new(),
             next_workspace: 0,
+            windows: Windows::default(),
+            welcome: Welcome::default(),
             detached: Detached {
                 pane: PaneState::new(0.0),
                 table: TableState::new(),
@@ -43,21 +49,28 @@ impl AppState {
         }
     }
 
-    /// Adds a workspace for `source`, not yet connected.
+    /// Adds a workspace for `source`, not yet connected and in no window.
     pub fn open(&mut self, source: Source) -> WorkspaceId {
         let id = WorkspaceId(self.next_workspace);
         self.next_workspace += 1;
-        self.workspaces.push(Workspace::new(id, source, self.handle.clone()));
+        let handle = self.host.as_ref().map(|host| host.app.clone());
+        self.workspaces.push(Workspace::new(id, source, handle));
         id
     }
 
-    /// The workspace the window shows.
-    pub fn front(&self) -> Option<&Workspace> {
-        self.workspaces.first()
+    /// Drops the workspace `id`: its runs in flight are asked to stop and its sessions close on
+    /// their own threads, so nothing here waits for the server.
+    pub fn close_workspace(&mut self, id: WorkspaceId) {
+        self.workspaces.retain(|w| w.id != id);
     }
 
-    pub fn front_mut(&mut self) -> Option<&mut Workspace> {
-        self.workspaces.first_mut()
+    /// The workspace of the focused window, which commands act on.
+    pub fn current(&self) -> Option<&Workspace> {
+        self.workspace(self.windows.current_workspace()?)
+    }
+
+    pub fn current_mut(&mut self) -> Option<&mut Workspace> {
+        self.workspace_mut(self.windows.current_workspace()?)
     }
 
     pub fn workspace(&self, id: WorkspaceId) -> Option<&Workspace> {
@@ -94,11 +107,11 @@ mod tests {
     fn a_workspace_id_is_not_used_again_after_its_workspace_closed() {
         let mut s = AppState::new(None);
         let first = s.open(Source::demo());
-        s.workspaces.clear();
+        s.close_workspace(first);
         let second = s.open(Source::demo());
         assert_ne!(first, second);
         assert!(s.workspace(first).is_none());
-        assert_eq!(s.front().map(|w| w.id), Some(second));
+        assert_eq!(s.workspaces.iter().map(|w| w.id).collect::<Vec<_>>(), [second]);
     }
 
     #[test]

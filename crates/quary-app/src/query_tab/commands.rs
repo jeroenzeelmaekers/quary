@@ -14,9 +14,9 @@ pub const COMMANDS: &[Command] = &[
         title: "Run",
         category: "Query",
         default_keys: "mod+enter, mod+r",
-        enabled: |s| s.front().is_some_and(|w| w.active_query().is_some()),
+        enabled: |s| s.current().is_some_and(|w| w.active_query().is_some()),
         run: |s, _| {
-            if let Some(w) = s.front_mut() {
+            if let Some(w) = s.current_mut() {
                 w.run_active();
             }
         },
@@ -28,7 +28,7 @@ pub const COMMANDS: &[Command] = &[
         default_keys: "mod+period",
         enabled: running,
         run: |s, _| {
-            if let Some(w) = s.front_mut() {
+            if let Some(w) = s.current_mut() {
                 w.cancel_active();
             }
         },
@@ -36,7 +36,7 @@ pub const COMMANDS: &[Command] = &[
 ];
 
 fn running(s: &AppState) -> bool {
-    s.front()
+    s.current()
         .and_then(|w| w.active_query())
         .is_some_and(|q| q.grid.status == Status::Loading)
 }

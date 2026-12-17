@@ -17,9 +17,9 @@ pub const COMMANDS: &[Command] = &[Command {
     title: "Toggle Sidebar",
     category: "View",
     default_keys: "ctrl+mod+s, mod+shift+b",
-    enabled: |s| s.front().is_some(),
+    enabled: |s| s.current().is_some(),
     run: |s, _| {
-        if let Some(w) = s.front_mut() {
+        if let Some(w) = s.current_mut() {
             w.sidebar.pane.toggle();
         }
     },

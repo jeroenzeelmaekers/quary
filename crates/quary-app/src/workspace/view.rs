@@ -31,7 +31,7 @@ fn command_button(s: &AppState, id: &'static str, k: &rune_kit::Kit) -> El {
         .control_size(ControlSize::Regular)
         .disabled(!commands::is_enabled(s, id))
         .on_press(move |s: &mut AppState, tx: &mut Tx| {
-            commands::invoke(s, id, tx);
+            commands::press(s, id, tx);
         });
     if !shortcut.is_empty() {
         button = button.shortcut(shortcut);

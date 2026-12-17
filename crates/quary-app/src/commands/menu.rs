@@ -62,7 +62,7 @@ mod tests {
     #[test]
     fn every_command_has_a_menu_item_under_its_category() {
         let mut s = AppState::new(None);
-        s.open(Source::demo());
+        crate::windows::open_workspace(&mut s, Source::demo());
         let items = items(&s);
         assert_eq!(items.len(), super::super::all().count());
         let run = items

@@ -10,7 +10,9 @@ issue builds on. An issue may refine a decision; it should not silently contradi
 One crate, about 1,200 lines. It connects to Postgres from a URL on the command line, over TLS by default,
 lists tables and views, streams `SELECT` results through a server-side cursor into a virtualized
 grid, sorts in memory, and runs other statements as written. Each tab keeps its connection open,
-with a real cancel and reconnects. There are no saved connections, tabs, editing, structure views, or other databases.
+with a real cancel and reconnects. Each connection opens in a window of its own; without a URL the app
+opens a welcome window listing the saved connections, which nothing adds yet. There are no tabs,
+editing, structure views, or other databases.
 
 ## Product principles
 

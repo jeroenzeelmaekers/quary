@@ -13,7 +13,8 @@ use quary_core::error::DbError;
 use quary_core::grid::{Column, Row};
 use quary_core::object::{DbObject, ObjectKind, ObjectRef};
 use quary_core::schema::{SchemaInfo, SchemaObject, TableStructure};
-use quary_core::sql::returns_rows;
+use quary_core::split::Flavor;
+use quary_core::sql::is_cursor_query;
 use quary_core::type_class::TypeClass;
 
 use crate::introspect;
@@ -87,8 +88,10 @@ impl PgSession {
     }
 
     /// A query: read through a server-side cursor so a large result arrives in batches and the
-    /// values come back as the text the server would print. The read-only transaction that holds
-    /// the cursor ends with the run, so the session can run again.
+    /// values come back as the text the server would print. The transaction that holds the cursor
+    /// commits with the run, as the statement would on its own, so `FOR UPDATE` and volatile
+    /// functions such as `nextval()` work; it is read-only only when the run repeats one a dropped
+    /// connection cut short, so a repeat can never change data twice.
     fn stream(&mut self, sql: &str, options: &RunOptions, sink: &mut dyn FnMut(Event)) -> Result<Finish, DbError> {
         let started = Instant::now();
         let statement = self.client()?.prepare(sql).map_err(describe)?;
@@ -99,9 +102,10 @@ impl PgSession {
             .map(|(i, c)| Column::new(i, c.name(), c.type_().name(), type_class(c.type_())))
             .collect();
         sink(Event::Begin(columns));
-        self.client()?.batch_execute("BEGIN READ ONLY").map_err(describe)?;
+        let begin = if options.read_only { "BEGIN READ ONLY" } else { "BEGIN" };
+        self.client()?.batch_execute(begin).map_err(describe)?;
         let fetched = self.fetch_through_cursor(sql, options, sink, started);
-        let closed = self.client()?.batch_execute("ROLLBACK").map_err(describe);
+        let closed = self.client()?.batch_execute("COMMIT").map_err(describe);
         let finish = fetched?;
         closed?;
         Ok(finish)
@@ -118,18 +122,28 @@ impl PgSession {
             .batch_execute(&format!("DECLARE quary_rows NO SCROLL CURSOR FOR {sql}"))
             .map_err(describe)?;
         let mut size = options.first_batch.max(1);
+        let mut left = options.row_cap;
         loop {
             if self.runs.state().cancelled {
                 return Ok(Finish::Cancelled);
             }
-            let batch: Vec<Row> = self
-                .query(&format!("FETCH {size} FROM quary_rows"))?
+            let wanted = left.map_or(size, |left| size.min(left.saturating_add(1)));
+            let mut batch: Vec<Row> = self
+                .query(&format!("FETCH {wanted} FROM quary_rows"))?
                 .iter()
                 .map(text_row)
                 .collect();
-            let last = batch.len() < size;
+            let capped = left.is_some_and(|left| batch.len() > left);
+            if let Some(left) = left.as_mut() {
+                batch.truncate(*left);
+                *left -= batch.len();
+            }
+            let last = batch.len() < wanted;
             if !batch.is_empty() {
                 sink(Event::Rows(batch));
+            }
+            if capped {
+                return Ok(Finish::Capped(started.elapsed()));
             }
             if last {
                 return Ok(Finish::Done(started.elapsed()));
@@ -139,7 +153,7 @@ impl PgSession {
     }
 
     /// Anything else (DML, DDL, several statements): run it as is and show the last result.
-    fn execute(&mut self, sql: &str, sink: &mut dyn FnMut(Event)) -> Result<Finish, DbError> {
+    fn execute(&mut self, sql: &str, options: &RunOptions, sink: &mut dyn FnMut(Event)) -> Result<Finish, DbError> {
         let started = Instant::now();
         let mut changed = 0;
         let mut batch: Vec<Row> = Vec::new();
@@ -165,10 +179,18 @@ impl PgSession {
             return Ok(Finish::Changed(changed, started.elapsed()));
         };
         sink(Event::Begin(columns));
+        let capped = options.row_cap.is_some_and(|cap| batch.len() > cap);
+        if let Some(cap) = options.row_cap {
+            batch.truncate(cap);
+        }
         if !batch.is_empty() {
             sink(Event::Rows(batch));
         }
-        Ok(Finish::Done(started.elapsed()))
+        Ok(if capped {
+            Finish::Capped(started.elapsed())
+        } else {
+            Finish::Done(started.elapsed())
+        })
     }
 }
 
@@ -231,10 +253,10 @@ impl Session for PgSession {
         let sql = sql.trim().trim_end_matches(';').trim_end();
         let token = self.client()?.cancel_token();
         self.runs.start(token, self.connector.clone());
-        let finish = if returns_rows(sql) {
+        let finish = if is_cursor_query(sql, Flavor::Postgres) {
             self.stream(sql, options, sink)
         } else {
-            self.execute(sql, sink)
+            self.execute(sql, options, sink)
         };
         let cancelled = self.runs.end();
         if cancelled {

@@ -11,8 +11,11 @@ use std::path::PathBuf;
 use support::image::{Image, compare};
 use support::tree::Tree;
 
-const SCENES: [&str; 11] = [
+const SCENES: [&str; 14] = [
     "demo",
+    "query",
+    "running",
+    "capped",
     "tabs",
     "tab-overflow",
     "close-tab",
@@ -158,6 +161,45 @@ fn the_failed_scene_says_why_the_query_failed() {
     assert!(tree.by_text("The query failed").is_some());
     let detail = tree.by_key("detail").expect("the error detail is drawn");
     assert!(tree.text_within(detail).contains("does not exist"));
+}
+
+/// The text of the status line under the results.
+fn status_line(tree: &Tree) -> String {
+    let status = tree.by_key("status").expect("the status line is drawn");
+    tree.text_within(status)
+}
+
+#[test]
+fn the_query_scene_shows_the_rows_of_the_statement_under_the_caret() {
+    let tree = Tree::read(&render("query", "light").tree);
+    assert!(status_line(&tree).starts_with("480 rows · 14 columns · 12 ms"));
+    assert!(tree.by_text("NULL").is_some());
+    assert!(tree.by_key("capped").is_none());
+}
+
+#[test]
+fn the_running_scene_offers_stop_in_place_of_run() {
+    let tree = Tree::read(&render("running", "dark").tree);
+    assert!(status_line(&tree).starts_with("Running…"));
+    assert!(tree.by_key("stop").is_some());
+    assert!(tree.by_key("run").is_none());
+}
+
+#[test]
+fn the_capped_scene_says_only_the_first_rows_are_shown() {
+    let tree = Tree::read(&render("capped", "light").tree);
+    let notice = tree.by_key("capped").expect("the row cap notice is drawn");
+    assert!(tree.text_within(notice).contains("first 1,000 rows"));
+    assert!(status_line(&tree).starts_with("First 1,000 rows"));
+}
+
+#[test]
+fn typing_a_script_and_pressing_run_runs_the_statement_under_the_caret() {
+    let tree = play("demo", "run-statement");
+    let (names, selected) = tabs(&tree);
+    assert_eq!(names, ["order_lines", "Query"]);
+    assert_eq!(selected.as_deref(), Some("Query"));
+    assert!(status_line(&tree).starts_with("480 rows · 14 columns"));
 }
 
 #[test]

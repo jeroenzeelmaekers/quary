@@ -118,6 +118,11 @@ pub struct RunOptions {
     pub first_batch: usize,
     /// Rows in every later batch.
     pub batch: usize,
+    /// The most rows a result set sends before the run stops reading it; `None` reads them all.
+    pub row_cap: Option<usize>,
+    /// Run in a read-only transaction where the driver holds one, for a run repeated on a new
+    /// connection that must not change data a second time.
+    pub read_only: bool,
 }
 
 impl Default for RunOptions {
@@ -125,6 +130,8 @@ impl Default for RunOptions {
         RunOptions {
             first_batch: 500,
             batch: 10_000,
+            row_cap: None,
+            read_only: false,
         }
     }
 }
@@ -144,6 +151,8 @@ pub enum Event {
 pub enum Finish {
     /// Every row arrived.
     Done(Duration),
+    /// The row cap was reached with rows still unread, which the run left on the server.
+    Capped(Duration),
     /// A statement that returns no rows: how many it changed.
     Changed(u64, Duration),
     Cancelled,

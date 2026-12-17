@@ -1,4 +1,4 @@
-use super::rows::{Shape, returns_rows};
+use super::rows::{Shape, modifies_data, returns_rows};
 use super::rules::Rules;
 use super::scan::{self, Scan};
 use super::word::{Word, classify};
@@ -39,6 +39,7 @@ impl Draft {
                 returning: false,
                 into: false,
                 assigns: false,
+                writes_in_with: false,
             },
         }
     }
@@ -98,6 +99,9 @@ impl Draft {
             self.in_create_modifiers = word == Word::Create;
         } else if self.parens == 0 {
             self.top_level_word(word, rules);
+        }
+        if self.shape.first == Word::With && matches!(word, Word::Insert | Word::Update | Word::Delete | Word::Merge) {
+            self.shape.writes_in_with = true;
         }
         self.follows_value_sign = false;
         if self.has_body {
@@ -160,6 +164,7 @@ impl Draft {
                 range: start..draft.end,
                 keyword: draft.keyword.0..draft.keyword.1,
                 returns_rows: returns_rows(&draft.shape, flavor),
+                modifies_data: modifies_data(&draft.shape, flavor),
                 unterminated: draft.unterminated,
             });
         }

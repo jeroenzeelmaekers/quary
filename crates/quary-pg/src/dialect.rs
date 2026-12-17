@@ -1,11 +1,16 @@
 //! How Postgres spells SQL.
 
 use quary_core::dialect::{self, Dialect};
+use quary_core::split::Flavor;
 use quary_core::type_class::TypeClass;
 
 pub struct PgDialect;
 
 impl Dialect for PgDialect {
+    fn flavor(&self) -> Flavor {
+        Flavor::Postgres
+    }
+
     fn quote_ident(&self, name: &str) -> String {
         dialect::double_quoted(name)
     }

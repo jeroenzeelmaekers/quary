@@ -10,6 +10,7 @@ use quary_core::driver::ServerInfo;
 use quary_core::error::DbError;
 use quary_core::object::DbObject;
 use quary_core::session::Health;
+use quary_core::split::RunScope;
 use rune::{AppHandle, TextEdit};
 use rune_kit::shell::TabDragState;
 
@@ -184,12 +185,18 @@ impl Workspace {
         query.mark_saved();
         tab.title = object.name.clone();
         self.sidebar.selected = Some(object);
-        self.run(id);
+        self.run(id, RunScope::All);
     }
 
-    /// Runs the SQL of the tab `id` on its own session, replacing whatever its grid shows.
-    pub fn run(&mut self, id: TabId) {
-        let Some(job) = self.tab_mut(id).and_then(Tab::as_query_mut).and_then(|q| q.start(id)) else {
+    /// Runs what `scope` takes from the SQL of the tab `id` on the tab's own session, replacing
+    /// whatever its grid shows.
+    pub fn run(&mut self, id: TabId, scope: RunScope) {
+        let flavor = self.source.driver.dialect().flavor();
+        let Some(job) = self
+            .tab_mut(id)
+            .and_then(Tab::as_query_mut)
+            .and_then(|q| q.start(id, scope, flavor))
+        else {
             return;
         };
         if let Err(err) = self.sessions.run(job)
@@ -200,9 +207,9 @@ impl Workspace {
         self.drain();
     }
 
-    pub fn run_active(&mut self) {
+    pub fn run_active(&mut self, scope: RunScope) {
         if let Some(id) = self.active_tab {
-            self.run(id);
+            self.run(id, scope);
         }
     }
 
@@ -266,7 +273,7 @@ mod tests {
         let first = w.active_tab.expect("a workspace opens with a tab");
         open(&mut w, "products");
         let second = w.open_query_tab();
-        w.run(second);
+        w.run(second, RunScope::All);
         assert_eq!(w.sessions.tab_count(), 1);
         w.close_tab(first);
         assert_eq!(w.sessions.tab_count(), 0);
@@ -352,7 +359,7 @@ mod tests {
         let first = w.active_tab.expect("a workspace opens with a tab");
         let second = w.open_query_tab();
         w.cancel_active();
-        w.run_active();
+        w.run_active(RunScope::All);
         let loaded = |id| w.tab(id).and_then(Tab::as_query).map(|q| q.grid.len());
         assert_eq!(loaded(first), Some(480));
         assert_eq!(loaded(second), Some(0));
@@ -371,7 +378,7 @@ mod tests {
         assert!(matches!(w.conn, Conn::Ready(_)), "{:?}", w.conn);
         let mut run = |sql: &str| {
             w.active_query_mut().expect("a workspace opens with a query tab").sql = TextEdit::new(sql);
-            w.run_active();
+            w.run_active(RunScope::All);
         };
         run("SELECT n, n::text AS label FROM generate_series(1, 1200) AS n;");
         let q = query(&w);
@@ -381,7 +388,7 @@ mod tests {
         assert!(!q.grid.columns[1].is_numeric());
         let mut run = |sql: &str| {
             w.active_query_mut().expect("a workspace opens with a query tab").sql = TextEdit::new(sql);
-            w.run_active();
+            w.run_active(RunScope::All);
         };
         run("SELECT * FROM quary_no_such_table");
         assert_eq!(

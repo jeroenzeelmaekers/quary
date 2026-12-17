@@ -21,15 +21,23 @@ a sidebar of tables, a SQL editor with syntax highlighting, the result grid and 
 - **Tables and views**: the sidebar lists every table, partitioned table, view and materialized
   view outside `pg_catalog` and `information_schema`, grouped by schema, with the planner's row
   estimate next to each (`2.5k`, `1.2M`). Clicking one runs `SELECT * FROM` it.
-- **Streaming results**: a single `SELECT`, `WITH`, `VALUES` or `TABLE` query is read through a
-  server-side cursor in a read-only transaction. The first 500 rows come back right away so the
-  grid fills quickly, and the rest follow in batches of 10,000.
+- **Editor**: SQL with syntax highlighting and line numbers. ⌘↩ runs the selection, or the
+  statement under the caret when nothing is selected; the statement splitter finds it, so
+  semicolons in strings, comments and dollar quotes don't end it. ⇧⌘↩ runs the whole script, and
+  Run Selection in the Query menu runs only the selection. The statement that is running is marked
+  in the editor.
+- **Streaming results**: a single `SELECT`, `WITH`, `VALUES` or `TABLE` query that changes no data
+  is read through a server-side cursor in a transaction that commits when the run ends, so
+  `FOR UPDATE` and functions such as `nextval()` behave as they would on their own. The first 500
+  rows come back right away so the grid fills quickly, and the rest follow in batches of 10,000.
+- **Row cap**: a result set stops at 100,000 rows. The rest stays unread on the server, and a
+  notice above the grid says the grid shows only the first rows.
 - **Stop**: sends the server a cancel request, which stops the statement it is running (a query or
   a script), and keeps the rows that have already loaded. The tab's next run opens a new connection,
   so a late cancel can never reach it. Running a new query replaces the one in flight.
 - **Sessions**: each tab keeps its own connection open between runs, beside one for the sidebar.
-  When a connection drops, Quary opens a new one after 0.25 s, 1 s and 4 s, runs the query again if
-  it was a single query, and shows the connection as lost once every try has failed.
+  When a connection drops, Quary opens a new one after 0.25 s, 1 s and 4 s, runs the query again,
+  read-only, if it was a single query, and shows the connection as lost once every try has failed.
 - **Other statements**: `INSERT`, `UPDATE`, DDL, or several statements at once run as written.
   The status line shows how many rows changed, or the last result if there was one.
 - **Grid**: sort by clicking a column header (numbers sort as numbers), select cells,
@@ -103,7 +111,8 @@ Example: `postgres://app@db.example.com/app?sslmode=verify-full&sslrootcert=/etc
 
 | Key | Does |
 | --- | --- |
-| <kbd>⌘</kbd> <kbd>↩</kbd> · <kbd>⌘</kbd> <kbd>R</kbd> | Run the SQL in the editor |
+| <kbd>⌘</kbd> <kbd>↩</kbd> · <kbd>⌘</kbd> <kbd>R</kbd> | Run the selection, or the statement under the caret |
+| <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>↩</kbd> | Run every statement in the editor |
 | <kbd>⌘</kbd> <kbd>.</kbd> | Stop the query that is running |
 | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>S</kbd> · <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>B</kbd> | Show or hide the sidebar |
 | <kbd>⌘</kbd> <kbd>T</kbd> | Open a new query tab |
@@ -181,7 +190,7 @@ the build profiles that every crate shares.
 | `crates/quary-app/src/commands/` | The command registry, the keymap from shortcuts to commands, and the menu bar built from both |
 | `crates/quary-app/src/workspace/` | One open connection: connecting, its tables, its tabs and their commands, the tab strip, and the toolbar around the active tab |
 | `crates/quary-app/src/sidebar/` | The list of tables grouped by schema |
-| `crates/quary-app/src/query_tab/` | The tab with the editor, grid and status line: running, cancelling and sorting |
+| `crates/quary-app/src/query_tab/` | The tab with the editor, grid and status line: what each run command sends, the run's state machine, cancelling and sorting |
 | `crates/quary-app/src/ui/` | What every view draws with: the design tokens, icons, shared view helpers, the component gallery and the fonts scenes render with |
 | `crates/quary-app/snapshots/` | The reference PNG of every headless scene, in light and dark |
 | `crates/quary-app/tests/snapshots.rs` | Renders every scene and compares it with its reference, and replays the input scripts in `tests/scripts/` |

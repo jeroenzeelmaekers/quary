@@ -57,8 +57,8 @@ impl Session for FlakySession {
         Ok(Vec::new())
     }
 
-    /// Answers with the number of the connection it ran on.
-    fn run(&mut self, _sql: &str, _options: &RunOptions, sink: &mut dyn FnMut(Event)) -> Result<(), DbError> {
+    /// Answers with the number of the connection it ran on, marked when it ran read-only.
+    fn run(&mut self, _sql: &str, options: &RunOptions, sink: &mut dyn FnMut(Event)) -> Result<(), DbError> {
         if self.closed || self.drop_next.swap(false, Ordering::Relaxed) {
             self.closed = true;
             return Err(DbError::new("connection closed"));
@@ -69,7 +69,11 @@ impl Session for FlakySession {
             "int8",
             TypeClass::Number,
         )]));
-        sink(Event::Rows(vec![Box::from([Some(self.connection.to_string().into())])]));
+        let mut answer = self.connection.to_string();
+        if options.read_only {
+            answer.push_str(" read-only");
+        }
+        sink(Event::Rows(vec![Box::from([Some(answer.into())])]));
         sink(Event::Finished(Finish::Done(Duration::ZERO)));
         Ok(())
     }
@@ -107,6 +111,7 @@ fn job(tab: u64, n: u64, sql: &str) -> RunJob {
         job: n,
         sql: sql.to_owned(),
         stop: Arc::default(),
+        row_cap: None,
     }
 }
 
@@ -173,7 +178,7 @@ fn metadata_and_every_tab_have_sessions_of_their_own() {
 }
 
 #[test]
-fn a_dropped_connection_reconnects_and_runs_the_query_again() {
+fn a_dropped_connection_reconnects_and_runs_the_query_again_read_only() {
     let driver = Arc::new(Flaky::default());
     let mut sessions = in_place(&driver);
     sessions.run(job(1, 0, "SELECT 1")).expect("runs in place");
@@ -181,8 +186,10 @@ fn a_dropped_connection_reconnects_and_runs_the_query_again() {
     driver.drop_next.store(true, Ordering::Relaxed);
     sessions.run(job(1, 1, "SELECT 1")).expect("runs in place");
     let reports = sessions.drain();
-    assert_eq!(outcome(&reports, 1), (vec!["2".to_owned()], Some(Ok(()))));
+    assert_eq!(outcome(&reports, 1), (vec!["2 read-only".to_owned()], Some(Ok(()))));
     assert_eq!(healths(&reports), [Health::Reconnecting, Health::Connected]);
+    sessions.run(job(1, 2, "SELECT 1")).expect("runs in place");
+    assert_eq!(outcome(&sessions.drain(), 2), (vec!["2".to_owned()], Some(Ok(()))));
 }
 
 #[test]

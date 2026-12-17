@@ -15,9 +15,12 @@ mod workspace;
 
 use std::time::Duration;
 
+use quary_core::error::DbError;
 use quary_core::grid::Status;
+use quary_core::split::{Flavor, RunScope};
 use rune::{App, AppSpec, TextEdit};
 
+use session::RunUpdate;
 use source::Source;
 use state::AppState;
 use windows::{Host, MAIN, Role};
@@ -75,11 +78,7 @@ fn demo(s: &mut AppState) {
         .position(|t| t.object.name == "order_lines")
         .unwrap_or(0);
     w.open_table(lines);
-    if let Some(q) = w.active_query_mut()
-        && let Status::Done(took) = &mut q.grid.status
-    {
-        *took = SCENE_RUN_TIME;
-    }
+    freeze_run_time(w);
 }
 
 /// The demo with four tabs: a table, an edited query, a running one and an empty one.
@@ -91,11 +90,11 @@ fn tabs(s: &mut AppState) {
     if let Some(q) = w.active_query_mut() {
         q.sql = TextEdit::new("SELECT status, count(*) FROM orders GROUP BY status");
     }
-    w.open_query_tab();
+    let running = w.open_query_tab();
     if let Some(q) = w.active_query_mut() {
         q.sql = TextEdit::new("SELECT * FROM events");
         q.mark_saved();
-        q.grid.begin(Vec::new());
+        q.start(running, RunScope::All, Flavor::Postgres);
     }
     w.open_query_tab();
     if let Some(table) = table {
@@ -125,6 +124,60 @@ fn close_tab(s: &mut AppState) {
     }
 }
 
+/// A three-statement script, with the caret in the second statement.
+const SCRIPT: &str = "SELECT count(*) FROM \"public\".\"orders\";\n\n\
+SELECT * FROM \"public\".\"products\"\nWHERE note IS NULL;\n\n\
+SELECT * FROM \"public\".\"customers\";";
+
+/// Where the caret stands in [`SCRIPT`]: inside its second statement.
+const SCRIPT_CARET: usize = 50;
+
+/// A query tab whose editor holds [`SCRIPT`] with the caret in its second statement.
+fn script(s: &mut AppState) -> Option<&mut Workspace> {
+    demo(s);
+    let w = main_workspace(s)?;
+    w.open_query_tab();
+    let q = w.active_query_mut()?;
+    q.sql = TextEdit::new(SCRIPT);
+    q.sql.set_caret(SCRIPT_CARET);
+    Some(w)
+}
+
+/// The statement under the caret ran: its rows, with the NULLs it holds.
+fn query(s: &mut AppState) {
+    let Some(w) = script(s) else { return };
+    w.run_active(RunScope::Current);
+    freeze_run_time(w);
+}
+
+/// The statement under the caret is running, marked in the editor.
+fn running(s: &mut AppState) {
+    let Some(w) = script(s) else { return };
+    let Some(id) = w.active_tab else { return };
+    if let Some(q) = w.active_query_mut() {
+        q.start(id, RunScope::Current, Flavor::Postgres);
+    }
+}
+
+/// The row cap stopped reading a result set.
+fn capped(s: &mut AppState) {
+    let Some(w) = script(s) else { return };
+    if let Some(q) = w.active_query_mut() {
+        q.row_cap = 1_000;
+        q.sql.set_caret(SCRIPT.len());
+    }
+    w.run_active(RunScope::Current);
+    freeze_run_time(w);
+}
+
+fn freeze_run_time(w: &mut Workspace) {
+    if let Some(q) = w.active_query_mut()
+        && let Status::Done(took) | Status::Capped(took) = &mut q.grid.status
+    {
+        *took = SCENE_RUN_TIME;
+    }
+}
+
 fn connecting(s: &mut AppState) {
     main_workspace(s);
 }
@@ -137,9 +190,14 @@ fn unreachable(s: &mut AppState) {
 
 fn failed(s: &mut AppState) {
     demo(s);
-    if let Some(q) = main_workspace(s).and_then(|w| w.active_query_mut()) {
-        q.grid.begin(Vec::new());
-        q.grid.status = Status::Failed("relation \"order_line\" does not exist".into());
+    let Some(w) = main_workspace(s) else { return };
+    let Some(id) = w.active_tab else { return };
+    let error = DbError::new("relation \"order_line\" does not exist");
+    let Some(q) = w.active_query_mut() else { return };
+    q.sql = TextEdit::new("SELECT * FROM order_line");
+    q.mark_saved();
+    if let Some(job) = q.start(id, RunScope::All, Flavor::Postgres) {
+        q.apply(job.job, RunUpdate::Ended(Err(error)));
     }
 }
 
@@ -159,6 +217,9 @@ fn main() {
             ("connecting", connecting),
             ("unreachable", unreachable),
             ("failed", failed),
+            ("query", query),
+            ("running", running),
+            ("capped", capped),
             ("gallery", |s| s.gallery = true),
             ("welcome", welcome::scenes::welcome),
             ("welcome-empty", welcome::scenes::empty),

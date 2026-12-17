@@ -27,6 +27,8 @@ pub struct RunJob {
     pub job: u64,
     pub sql: String,
     pub stop: Arc<Stop>,
+    /// The most rows a result set sends; `None` sends them all.
+    pub row_cap: Option<usize>,
 }
 
 pub struct Runner {
@@ -36,6 +38,8 @@ pub struct Runner {
     seq: Seq,
     state: State,
     session: Option<Box<dyn Session>>,
+    /// The job in hand already ran once, on a connection that dropped under it.
+    repeating: bool,
 }
 
 impl Runner {
@@ -47,11 +51,13 @@ impl Runner {
             seq: Seq::default(),
             state: State::Idle,
             session: None,
+            repeating: false,
         }
     }
 
     /// Takes `job` from start to end: connecting, reconnecting and reporting on the way.
     pub fn handle(&mut self, job: &Job) {
+        self.repeating = false;
         let mut events = VecDeque::from([Event::Job]);
         while let Some(event) = events.pop_front() {
             for effect in step(&mut self.seq, &mut self.state, event) {
@@ -87,7 +93,11 @@ impl Runner {
                     Event::Due { attempt }
                 }
             }),
-            Effect::Run => Some(self.run(job)),
+            Effect::Run => {
+                let ran = self.run(job);
+                self.repeating = true;
+                Some(ran)
+            }
             Effect::Fail(err) => {
                 self.fail(job, err);
                 None
@@ -128,7 +138,12 @@ impl Runner {
                 };
                 let mut sent = false;
                 run.stop.arm(session.canceller());
-                let result = session.run(&run.sql, &RunOptions::default(), &mut |event| {
+                let options = RunOptions {
+                    row_cap: run.row_cap,
+                    read_only: self.repeating,
+                    ..RunOptions::default()
+                };
+                let result = session.run(&run.sql, &options, &mut |event| {
                     sent = true;
                     send(RunUpdate::Event(event));
                 });
@@ -136,7 +151,7 @@ impl Runner {
                 match result {
                     Err(err) if session.is_closed() => Event::Dropped {
                         err,
-                        repeatable: !sent && repeatable(&run.sql),
+                        repeatable: !sent && repeatable(&run.sql, self.source.driver.dialect().flavor()),
                     },
                     result => {
                         send(RunUpdate::Ended(result));

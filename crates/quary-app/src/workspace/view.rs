@@ -1,12 +1,12 @@
 //! A workspace's window: the sidebar beside the tab strip and the active tab, under a toolbar that
 //! runs or stops it.
 
-use quary_core::grid::Status;
 use rune::{Cx, El, Tx, col};
 use rune_kit::shell::{SplitView, Toolbar};
 use rune_kit::{Button, ButtonVariant, ControlSize};
 
 use crate::commands;
+use crate::query_tab::QueryTab;
 use crate::state::AppState;
 use crate::ui::{self, Theme};
 use crate::{query_tab, sidebar};
@@ -59,7 +59,7 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
         .child(ui::rule(&t))
         .child(pane);
     let title = tab.map_or("", |t| t.title.as_str());
-    let loading = w.active_query().is_some_and(|q| q.grid.status == Status::Loading);
+    let loading = w.active_query().is_some_and(QueryTab::is_running);
     let (command, key) = if loading {
         (query_tab::STOP, "stop")
     } else {

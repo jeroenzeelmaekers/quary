@@ -1,17 +1,19 @@
 //! SQL text helpers shared by the drivers and the app.
 
-/// Whether `sql` is one statement a cursor can be declared for.
-pub fn returns_rows(sql: &str) -> bool {
-    let sql = sql.trim().trim_end_matches(';');
-    if sql.contains(';') {
+use crate::split::{Flavor, split};
+
+/// Whether `sql` is one query a cursor can be declared for: a `SELECT`, `WITH`, `VALUES` or
+/// `TABLE` that returns rows and changes no data, not even through a `WITH` query.
+pub fn is_cursor_query(sql: &str, flavor: Flavor) -> bool {
+    let statements = split(sql, flavor);
+    let [statement] = statements.as_slice() else {
         return false;
-    }
-    let first = sql
-        .split(|c: char| !c.is_ascii_alphabetic())
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    matches!(first.as_str(), "select" | "with" | "values" | "table")
+    };
+    let keyword = statement.first_keyword(sql).map(str::to_ascii_lowercase);
+    statement.returns_rows
+        && !statement.modifies_data
+        && !statement.unterminated
+        && matches!(keyword.as_deref(), Some("select" | "with" | "values" | "table"))
 }
 
 #[cfg(test)]
@@ -19,14 +21,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_single_queries_go_through_a_cursor() {
-        assert!(returns_rows("select 1"));
-        assert!(returns_rows("  WITH t AS (SELECT 1) SELECT * FROM t;"));
-        assert!(returns_rows("VALUES (1), (2)"));
-        assert!(returns_rows("table orders"));
-        assert!(!returns_rows("update orders set total = 0"));
-        assert!(!returns_rows("select 1; select 2"));
-        assert!(!returns_rows("selection"));
-        assert!(!returns_rows(""));
+    fn only_single_queries_that_change_nothing_go_through_a_cursor() {
+        let pg = |sql| is_cursor_query(sql, Flavor::Postgres);
+        assert!(pg("select 1"));
+        assert!(pg("  WITH t AS (SELECT 1) SELECT * FROM t;"));
+        assert!(pg("VALUES (1), (2)"));
+        assert!(pg("table orders"));
+        assert!(pg("(select 1) union (select 2)"));
+        assert!(pg("select 1; -- done"));
+        assert!(pg("select $$;$$"));
+        assert!(!pg("update orders set total = 0"));
+        assert!(!pg("select 1; select 2"));
+        assert!(!pg("selection"));
+        assert!(!pg(""));
+        assert!(!pg("show search_path"));
+        assert!(!pg("explain select 1"));
+        assert!(!pg("insert into t values (1) returning id"));
+        assert!(!pg("select * into backup from t"));
+        assert!(!pg("select 'open"));
+    }
+
+    #[test]
+    fn a_with_query_that_changes_data_is_not_read_through_a_cursor() {
+        let sql = "WITH x AS (INSERT INTO t VALUES (1) RETURNING *) SELECT * FROM x";
+        assert!(!is_cursor_query(sql, Flavor::Postgres));
     }
 }

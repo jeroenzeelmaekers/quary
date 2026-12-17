@@ -63,17 +63,23 @@ impl Session for DemoSession {
         Ok(tables())
     }
 
-    /// Every statement returns order lines: as many as the table it names holds.
-    fn run(&mut self, sql: &str, _options: &RunOptions, sink: &mut dyn FnMut(Event)) -> Result<(), DbError> {
+    /// Every statement returns order lines: as many as the table it names holds, up to the cap.
+    fn run(&mut self, sql: &str, options: &RunOptions, sink: &mut dyn FnMut(Event)) -> Result<(), DbError> {
         let started = Instant::now();
         let count = tables()
             .iter()
             .find(|t| sql.contains(&AnsiDialect.qualified(&t.object)))
             .and_then(|t| t.estimated_rows)
             .unwrap_or(DEFAULT_ROWS);
+        let cap = options.row_cap.map_or(u64::MAX, |cap| cap as u64);
         sink(Event::Begin(columns()));
-        sink(Event::Rows(rows(count)));
-        sink(Event::Finished(Finish::Done(started.elapsed())));
+        sink(Event::Rows(rows(count.min(cap))));
+        let took = started.elapsed();
+        sink(Event::Finished(if count > cap {
+            Finish::Capped(took)
+        } else {
+            Finish::Done(took)
+        }));
         Ok(())
     }
 
@@ -196,15 +202,19 @@ fn rows(count: u64) -> Vec<Row> {
 mod tests {
     use super::*;
 
-    fn run(sql: &str) -> Vec<Event> {
+    fn run_with(sql: &str, options: &RunOptions) -> Vec<Event> {
         let mut session = DemoDriver
             .connect(&ConnectionTarget::default())
             .expect("the demo always connects");
         let mut events = Vec::new();
         session
-            .run(sql, &RunOptions::default(), &mut |event| events.push(event))
+            .run(sql, options, &mut |event| events.push(event))
             .expect("the demo never fails");
         events
+    }
+
+    fn run(sql: &str) -> Vec<Event> {
+        run_with(sql, &RunOptions::default())
     }
 
     fn row_count(events: &[Event]) -> usize {
@@ -255,6 +265,21 @@ mod tests {
     #[test]
     fn other_sql_returns_the_default_number_of_rows() {
         assert_eq!(row_count(&run("SELECT now()")), 100_000);
+    }
+
+    #[test]
+    fn the_row_cap_cuts_a_demo_result_short_and_says_so() {
+        let options = RunOptions {
+            row_cap: Some(480),
+            ..RunOptions::default()
+        };
+        let run = |sql: &str| run_with(sql, &options);
+        let capped = run("SELECT now()");
+        assert_eq!(row_count(&capped), 480);
+        assert!(matches!(capped.last(), Some(Event::Finished(Finish::Capped(_)))));
+        let exact = run("SELECT * FROM \"public\".\"products\"");
+        assert_eq!(row_count(&exact), 480);
+        assert!(matches!(exact.last(), Some(Event::Finished(Finish::Done(_)))));
     }
 
     #[test]

@@ -85,7 +85,8 @@ mod tests {
 
     use super::*;
     use crate::source::Source;
-    use crate::workspace::Conn;
+    use crate::workspace::{Conn, TabId};
+    use quary_core::split::{Flavor, RunScope};
 
     fn demo() -> AppState {
         let mut s = AppState::new(None);
@@ -143,6 +144,31 @@ mod tests {
     }
 
     #[test]
+    fn each_run_command_sends_its_part_of_the_script() {
+        let mut s = demo();
+        let script = "SELECT 1;\nSELECT * FROM \"public\".\"products\";\nSELECT 3;";
+        let rows = |s: &AppState| s.current().and_then(|w| w.active_query()).map(|q| q.grid.len());
+        let edit = |s: &mut AppState, caret: usize, selected: usize| {
+            if let Some(q) = s.current_mut().and_then(|w| w.active_query_mut()) {
+                q.sql = rune::TextEdit::new(script);
+                q.sql.set_selection(caret, caret + selected);
+            }
+        };
+        edit(&mut s, 12, 0);
+        assert!(!is_enabled(&s, query_tab::RUN_SELECTION));
+        assert!(invoke(&mut s, query_tab::RUN, &mut Tx::default()));
+        assert_eq!(rows(&s), Some(480));
+        edit(&mut s, 0, 0);
+        assert!(invoke(&mut s, query_tab::RUN, &mut Tx::default()));
+        assert_eq!(rows(&s), Some(100_000));
+        edit(&mut s, 10, 34);
+        assert!(invoke(&mut s, query_tab::RUN_SELECTION, &mut Tx::default()));
+        assert_eq!(rows(&s), Some(480));
+        assert!(invoke(&mut s, query_tab::RUN_ALL, &mut Tx::default()));
+        assert_eq!(rows(&s), Some(480));
+    }
+
+    #[test]
     fn toggling_the_sidebar_reaches_the_focused_workspace() {
         let mut s = demo();
         let before = s.current().map(|w| w.sidebar.pane);
@@ -156,7 +182,8 @@ mod tests {
         if let Some(w) = s.current_mut() {
             w.conn = Conn::Ready("demo".into());
             if let Some(q) = w.active_query_mut() {
-                q.grid.begin(Vec::new());
+                q.sql = rune::TextEdit::new("SELECT 1");
+                q.start(TabId(0), RunScope::All, Flavor::Postgres);
             }
         }
         assert!(is_enabled(&s, query_tab::STOP));
@@ -170,6 +197,7 @@ mod tests {
         if cfg!(target_os = "macos") {
             assert_eq!(shortcut(&s, query_tab::RUN), "⌘↩");
             assert_eq!(shortcut(&s, query_tab::STOP), "⌘.");
+            assert_eq!(shortcut(&s, query_tab::RUN_ALL), "⇧⌘↩");
         }
         assert_eq!(shortcut(&s, "query.nothing"), "");
     }

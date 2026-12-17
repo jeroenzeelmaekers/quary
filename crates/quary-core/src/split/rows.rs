@@ -7,6 +7,7 @@ pub(super) struct Shape {
     pub returning: bool,
     pub into: bool,
     pub assigns: bool,
+    pub writes_in_with: bool,
 }
 
 pub(super) fn returns_rows(shape: &Shape, flavor: Flavor) -> bool {
@@ -32,4 +33,11 @@ pub(super) fn returns_rows(shape: &Shape, flavor: Flavor) -> bool {
         Word::Merge => shape.returning && (postgres || flavor == Flavor::Generic),
         _ => false,
     }
+}
+
+pub(super) fn modifies_data(shape: &Shape, flavor: Flavor) -> bool {
+    let replaces = matches!(flavor, Flavor::MySql | Flavor::Sqlite);
+    shape.writes_in_with
+        || matches!(shape.first, Word::Insert | Word::Update | Word::Delete | Word::Merge)
+        || (replaces && shape.first == Word::Replace)
 }

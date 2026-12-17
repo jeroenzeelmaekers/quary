@@ -2,9 +2,14 @@
 //! written by a [`Dialect`], never by hand.
 
 use crate::object::ObjectRef;
+use crate::split::Flavor;
 use crate::type_class::TypeClass;
 
 pub trait Dialect: Send + Sync {
+    /// How the statement splitter reads this dialect's scripts.
+    fn flavor(&self) -> Flavor {
+        Flavor::Generic
+    }
     fn quote_ident(&self, name: &str) -> String;
 
     /// A value as the server printed it, or `None` for `NULL`, written as a literal for a

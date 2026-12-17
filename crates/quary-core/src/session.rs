@@ -8,7 +8,8 @@ use std::time::Instant;
 
 use crate::driver::Cancel;
 use crate::error::DbError;
-use crate::sql::returns_rows;
+use crate::split::Flavor;
+use crate::sql::is_cursor_query;
 
 /// How a session's connection is doing, as the window shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,8 +38,8 @@ pub fn reconnect_delay(tries: u32) -> Option<Duration> {
 
 /// Whether `sql`, which failed because its connection dropped before it sent anything back, can
 /// run again on a new connection: only a single query, which changes nothing.
-pub fn repeatable(sql: &str) -> bool {
-    returns_rows(sql)
+pub fn repeatable(sql: &str, flavor: Flavor) -> bool {
+    is_cursor_query(sql, flavor)
 }
 
 /// Stops one run, whether it comes before or after the run's session is reached: the session's
@@ -181,8 +182,8 @@ mod tests {
 
     #[test]
     fn only_a_single_query_is_repeated_on_a_new_connection() {
-        assert!(repeatable("SELECT pg_backend_pid()"));
-        assert!(!repeatable("UPDATE t SET a = 1"));
-        assert!(!repeatable("SELECT 1; DELETE FROM t"));
+        assert!(repeatable("SELECT pg_backend_pid()", Flavor::Postgres));
+        assert!(!repeatable("UPDATE t SET a = 1", Flavor::Postgres));
+        assert!(!repeatable("SELECT 1; DELETE FROM t", Flavor::Postgres));
     }
 }

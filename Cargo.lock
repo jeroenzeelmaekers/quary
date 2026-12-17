@@ -2139,6 +2139,15 @@ version = "0.1.0"
 dependencies = [
  "postgres",
  "quary-core",
+ "quary-testkit",
+]
+
+[[package]]
+name = "quary-testkit"
+version = "0.1.0"
+dependencies = [
+ "quary-core",
+ "quary-pg",
 ]
 
 [[package]]

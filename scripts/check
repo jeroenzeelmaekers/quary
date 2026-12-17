@@ -3,6 +3,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 profile="${QUARY_CHECK_PROFILE:-dev}"
 all_steps=(fmt size paths clippy test audit)
+postgres_newest_url=postgres://quary:quary@127.0.0.1:55432/quary
+postgres_oldest_url=postgres://quary:quary@127.0.0.1:55433/quary
 steps=("$@")
 [ ${#steps[@]} -gt 0 ] || steps=("${all_steps[@]}")
 
@@ -24,6 +26,14 @@ for s in "${steps[@]}"; do
         echo "cargo-audit isn't installed here; skipped (CI runs it)"
       fi
       ;;
-    *) echo "unknown step: $s (${all_steps[*]})" >&2; exit 2 ;;
+    integration)
+      step integration
+      docker compose up -d --wait
+      for url in "$postgres_newest_url" "$postgres_oldest_url"; do
+        QUARY_TEST_POSTGRES_URL="$url" QUARY_TEST_POSTGRES_OLDEST_URL="$postgres_oldest_url" \
+          cargo test --workspace --locked --profile "$profile" -- --ignored
+      done
+      ;;
+    *) echo "unknown step: $s (${all_steps[*]} integration)" >&2; exit 2 ;;
   esac
 done

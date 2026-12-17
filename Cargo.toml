@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/quary-core", "crates/quary-pg", "crates/quary-app"]
+members = ["crates/quary-core", "crates/quary-pg", "crates/quary-app", "crates/quary-testkit"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,6 +11,7 @@ publish = false
 [workspace.dependencies]
 quary-core = { path = "crates/quary-core" }
 quary-pg = { path = "crates/quary-pg" }
+quary-testkit = { path = "crates/quary-testkit" }
 # Rune's defaults also build video and audio playback, a spell checker, PDF and image decoders
 # and a bundled font, none of which a database client draws with.
 rune = { git = "https://github.com/anomalyco/rune", rev = "e585972d7211cd58ad181eb60e5f99ffbe04283a", default-features = false, features = ["accessibility", "metal-backend", "png", "svg"] }

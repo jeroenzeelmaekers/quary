@@ -1,9 +1,9 @@
 //! `TableQuery` against a real server: every operator on a table with a column of each type
-//! class, checked by the rows that come back. Ignored by default and skipped when no server is
-//! named: `QUARY_TEST_POSTGRES_URL=postgres://… cargo test -p quary-pg -- --ignored`.
+//! class, checked by the rows that come back. Ignored by default and skipped when the fixture server
+//! is absent: `docker compose up -d --wait && cargo test -p quary-pg -- --ignored`.
 
 use quary_core::dialect::Dialect;
-use quary_core::driver::{ConnectionTarget, Driver, Event, RunOptions, Session};
+use quary_core::driver::{Driver, Event, RunOptions, Session};
 use quary_core::error::DbError;
 use quary_core::grid::{Row, SortDir};
 use quary_core::object::ObjectRef;
@@ -17,15 +17,7 @@ const HOSTILE_COLUMN: &str = "we\"ird -- col";
 const KEY_ONE: &str = "6f1c2f0e-8a57-4f0b-9d55-0d6f3a1f2b3c";
 
 fn session() -> Option<Box<dyn Session>> {
-    let Ok(url) = std::env::var("QUARY_TEST_POSTGRES_URL") else {
-        eprintln!("QUARY_TEST_POSTGRES_URL is not set: skipped");
-        return None;
-    };
-    let driver: Box<dyn Driver> = Box::new(PgDriver);
-    match driver.connect(&ConnectionTarget::new(url)) {
-        Ok(session) => Some(session),
-        Err(err) => panic!("the test server refused the connection: {err}"),
-    }
+    quary_testkit::pg()
 }
 
 fn dialect() -> &'static dyn Dialect {
@@ -300,7 +292,7 @@ fn every_operator_returns_the_rows_it_describes_under_both_string_settings() {
             "{op:?} has no case"
         );
     }
-    for conforming in ["on", "off"] {
+    for conforming in quary_testkit::pg_string_settings(&mut *session) {
         run(
             &mut *session,
             &format!("SET standard_conforming_strings = {conforming}"),
@@ -335,7 +327,7 @@ fn every_operator_returns_the_rows_it_describes_under_both_string_settings() {
 fn filters_combine_sort_and_page_on_the_server() {
     let Some(mut session) = session() else { return };
     let fixture = Fixture::create(&mut *session, "quary table query paging");
-    for conforming in ["on", "off"] {
+    for conforming in quary_testkit::pg_string_settings(&mut *session) {
         run(
             &mut *session,
             &format!("SET standard_conforming_strings = {conforming}"),
@@ -442,7 +434,7 @@ fn values_a_column_cannot_hold_fail_in_the_builder_or_on_the_server_never_silent
             "{column} = {value:?}"
         );
     }
-    for conforming in ["on", "off"] {
+    for conforming in quary_testkit::pg_string_settings(&mut *session) {
         run(
             &mut *session,
             &format!("SET standard_conforming_strings = {conforming}"),

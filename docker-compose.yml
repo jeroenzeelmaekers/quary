@@ -1,0 +1,76 @@
+name: quary-fixtures
+
+services:
+  postgres:
+    image: postgres:19-alpine
+    environment:
+      POSTGRES_USER: quary
+      POSTGRES_PASSWORD: quary
+      POSTGRES_DB: quary
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - ./fixtures/postgres:/docker-entrypoint-initdb.d:ro
+    tmpfs:
+      - /var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "--host=127.0.0.1", "--username=quary", "--dbname=quary"]
+      interval: 2s
+      timeout: 5s
+      retries: 90
+
+  postgres-oldest:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_USER: quary
+      POSTGRES_PASSWORD: quary
+      POSTGRES_DB: quary
+    ports:
+      - "127.0.0.1:55433:5432"
+    volumes:
+      - ./fixtures/postgres:/docker-entrypoint-initdb.d:ro
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "--host=127.0.0.1", "--username=quary", "--dbname=quary"]
+      interval: 2s
+      timeout: 5s
+      retries: 90
+
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: quary
+      MYSQL_USER: quary
+      MYSQL_PASSWORD: quary
+      MYSQL_DATABASE: quary
+    ports:
+      - "127.0.0.1:53306:3306"
+    volumes:
+      - ./fixtures/mysql:/docker-entrypoint-initdb.d:ro
+    tmpfs:
+      - /var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "--host=127.0.0.1", "--user=quary", "--password=quary"]
+      interval: 2s
+      timeout: 5s
+      retries: 90
+
+  mariadb:
+    image: mariadb:11.8
+    environment:
+      MARIADB_ROOT_PASSWORD: quary
+      MARIADB_USER: quary
+      MARIADB_PASSWORD: quary
+      MARIADB_DATABASE: quary
+    ports:
+      - "127.0.0.1:53307:3306"
+    volumes:
+      - ./fixtures/mariadb:/docker-entrypoint-initdb.d:ro
+    tmpfs:
+      - /var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mariadb-admin", "ping", "--host=127.0.0.1", "--user=quary", "--password=quary"]
+      interval: 2s
+      timeout: 5s
+      retries: 90

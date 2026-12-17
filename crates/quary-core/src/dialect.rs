@@ -17,6 +17,18 @@ pub trait Dialect: Send + Sync {
     /// The placeholder for the bound parameter at `position`, counted from 1.
     fn placeholder(&self, position: usize) -> String;
 
+    /// `expr`, a column of `class`, as text a `LIKE` pattern can be matched against.
+    fn as_text(&self, expr: &str, class: TypeClass) -> String;
+
+    /// `expr`, a column of `class` whose server type is `type_name`, in the form `=`, `<`, `IN`,
+    /// `BETWEEN` and `ORDER BY` accept next to a [`literal`](Dialect::literal) of that class:
+    /// unchanged unless the database cannot compare the type as it is.
+    fn comparable(&self, expr: &str, class: TypeClass, type_name: &str) -> String;
+
+    /// The predicate that `text` matches the `LIKE` pattern `pattern` whatever the case of
+    /// either, as far as the database can. Both are finished SQL; an `ESCAPE` clause may follow.
+    fn like_ignoring_case(&self, text: &str, pattern: &str) -> String;
+
     fn qualified(&self, object: &ObjectRef) -> String {
         match &object.schema {
             Some(schema) => format!("{}.{}", self.quote_ident(schema), self.quote_ident(&object.name)),
@@ -59,6 +71,21 @@ impl Dialect for AnsiDialect {
 
     fn placeholder(&self, _position: usize) -> String {
         "?".to_owned()
+    }
+
+    fn as_text(&self, expr: &str, class: TypeClass) -> String {
+        match class {
+            TypeClass::Text => expr.to_owned(),
+            _ => format!("CAST({expr} AS VARCHAR)"),
+        }
+    }
+
+    fn comparable(&self, expr: &str, _class: TypeClass, _type_name: &str) -> String {
+        expr.to_owned()
+    }
+
+    fn like_ignoring_case(&self, text: &str, pattern: &str) -> String {
+        format!("LOWER({text}) LIKE LOWER({pattern})")
     }
 }
 
@@ -196,5 +223,27 @@ mod tests {
         assert_eq!(AnsiDialect.limit_offset(1000, 2000), "LIMIT 1000 OFFSET 2000");
         assert_eq!(AnsiDialect.placeholder(1), "?");
         assert_eq!(AnsiDialect.placeholder(12), "?");
+    }
+
+    #[test]
+    fn only_columns_that_are_not_text_are_cast_to_match_a_pattern() {
+        assert_eq!(AnsiDialect.as_text("\"name\"", TypeClass::Text), "\"name\"");
+        assert_eq!(
+            AnsiDialect.as_text("\"id\"", TypeClass::Number),
+            "CAST(\"id\" AS VARCHAR)"
+        );
+        assert_eq!(
+            AnsiDialect.as_text("\"doc\"", TypeClass::Json),
+            "CAST(\"doc\" AS VARCHAR)"
+        );
+    }
+
+    #[test]
+    fn standard_sql_compares_every_column_as_it_is_and_folds_case_with_lower() {
+        assert_eq!(AnsiDialect.comparable("\"doc\"", TypeClass::Json, "json"), "\"doc\"");
+        assert_eq!(
+            AnsiDialect.like_ignoring_case("\"name\"", "'%a%'"),
+            "LOWER(\"name\") LIKE LOWER('%a%')"
+        );
     }
 }

@@ -32,6 +32,27 @@ impl Dialect for PgDialect {
     fn placeholder(&self, position: usize) -> String {
         format!("${position}")
     }
+
+    fn as_text(&self, expr: &str, class: TypeClass) -> String {
+        match class {
+            TypeClass::Text => expr.to_owned(),
+            _ => format!("CAST({expr} AS text)"),
+        }
+    }
+
+    /// `json` has no comparison operators and `money` none against a number, so they are
+    /// compared as `jsonb` and `numeric`.
+    fn comparable(&self, expr: &str, class: TypeClass, type_name: &str) -> String {
+        match (class, type_name) {
+            (TypeClass::Json, _) => format!("CAST({expr} AS jsonb)"),
+            (TypeClass::Number, "money") => format!("CAST({expr} AS numeric)"),
+            _ => expr.to_owned(),
+        }
+    }
+
+    fn like_ignoring_case(&self, text: &str, pattern: &str) -> String {
+        format!("{text} ILIKE {pattern}")
+    }
 }
 
 /// A string constant that reads the same whatever `standard_conforming_strings` is set to: one
@@ -156,5 +177,42 @@ mod tests {
         assert_eq!(PgDialect.limit_offset(1000, 3000), "LIMIT 1000 OFFSET 3000");
         assert_eq!(PgDialect.placeholder(1), "$1");
         assert_eq!(PgDialect.placeholder(12), "$12");
+    }
+
+    #[test]
+    fn only_columns_that_are_not_text_are_cast_to_match_a_pattern() {
+        assert_eq!(PgDialect.as_text("\"name\"", TypeClass::Text), "\"name\"");
+        assert_eq!(PgDialect.as_text("\"key\"", TypeClass::Uuid), "CAST(\"key\" AS text)");
+        assert_eq!(
+            PgDialect.as_text("\"tags\"", TypeClass::Array),
+            "CAST(\"tags\" AS text)"
+        );
+    }
+
+    #[test]
+    fn json_and_money_are_compared_as_types_that_have_the_operators() {
+        assert_eq!(
+            PgDialect.comparable("\"doc\"", TypeClass::Json, "json"),
+            "CAST(\"doc\" AS jsonb)"
+        );
+        assert_eq!(
+            PgDialect.comparable("\"doc\"", TypeClass::Json, "jsonb"),
+            "CAST(\"doc\" AS jsonb)"
+        );
+        assert_eq!(
+            PgDialect.comparable("\"price\"", TypeClass::Number, "money"),
+            "CAST(\"price\" AS numeric)"
+        );
+        assert_eq!(PgDialect.comparable("\"id\"", TypeClass::Number, "int4"), "\"id\"");
+        assert_eq!(PgDialect.comparable("\"key\"", TypeClass::Uuid, "uuid"), "\"key\"");
+        assert_eq!(PgDialect.comparable("\"mood\"", TypeClass::Enum, "money"), "\"mood\"");
+    }
+
+    #[test]
+    fn matching_without_case_is_ilike() {
+        assert_eq!(
+            PgDialect.like_ignoring_case("\"name\"", "'%a%'"),
+            "\"name\" ILIKE '%a%'"
+        );
     }
 }

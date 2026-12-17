@@ -5,7 +5,7 @@
 
 use std::ops::Range;
 
-use quary_core::driver::{Event, Finish, RunOptions, Session};
+use quary_core::driver::{Event, Finish, RunOptions, Session, Transaction};
 use quary_core::error::DbError;
 use quary_core::script::{OnError, run_script, script_error_offset};
 use quary_core::split::{Flavor, split};
@@ -17,6 +17,7 @@ struct Ran {
     finish: Option<Finish>,
     notices: Vec<String>,
     failure: Option<DbError>,
+    transaction: Option<Transaction>,
 }
 
 fn statements(sql: &str) -> Vec<Range<usize>> {
@@ -43,6 +44,7 @@ fn run(session: &mut dyn Session, sql: &str, on_error: OnError, options: &RunOpt
                 Event::Finished(finish) => last.finish = Some(finish),
                 Event::Notice(notice) => last.notices.push(notice),
                 Event::Failed(err) => last.failure = Some(err),
+                Event::Transaction(transaction) => last.transaction = Some(transaction),
                 Event::Begin(_) | Event::Statement(_) => {}
             }
         },
@@ -133,6 +135,31 @@ fn a_position_after_leading_text_counts_from_the_statement(session: &mut dyn Ses
     assert_eq!(&sql[at..], "nope");
 }
 
+fn a_commit_of_a_failed_transaction_reports_the_rollback(session: &mut dyn Session) {
+    let script = "BEGIN;\n\
+CREATE TEMPORARY TABLE quary_failed (id int);\n\
+SELECT nope;\n\
+COMMIT;\n\
+SELECT count(*) FROM pg_class WHERE relname = 'quary_failed';\n\
+BEGIN;\n\
+SELECT 1;";
+    let ran = run(session, script, OnError::Continue, &RunOptions::default());
+    let states: Vec<_> = ran.iter().map(|r| r.transaction).collect();
+    let open = Some(Transaction::Open);
+    let idle = Some(Transaction::Idle);
+    assert_eq!(
+        states,
+        [open, open, Some(Transaction::Failed), idle, idle, open, open],
+        "{ran:?}"
+    );
+    assert!(ran[2].failure.is_some());
+    assert!(matches!(ran[3].finish, Some(Finish::RolledBack(_))), "{ran:?}");
+    assert_eq!(ran[4].rows, 1);
+    let ran = run(session, "COMMIT", OnError::Stop, &RunOptions::default());
+    assert!(matches!(ran[0].finish, Some(Finish::Changed(0, _))), "{ran:?}");
+    assert_eq!(ran[0].transaction, idle);
+}
+
 fn on_every_major(test: fn(&mut dyn Session)) {
     for mut session in [quary_testkit::pg(), quary_testkit::pg_oldest()].into_iter().flatten() {
         test(&mut *session);
@@ -155,4 +182,10 @@ fn a_query_in_a_transaction_the_script_began_does_not_commit_it() {
 #[ignore = "needs a Postgres server"]
 fn an_error_position_counts_from_the_text_the_statement_was_given_as() {
     on_every_major(a_position_after_leading_text_counts_from_the_statement);
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_commit_the_server_turned_into_a_rollback_says_so() {
+    on_every_major(a_commit_of_a_failed_transaction_reports_the_rollback);
 }

@@ -217,6 +217,43 @@ fn writes_count_rows_affected_and_ddl_reads_ok() {
 }
 
 #[test]
+fn a_commit_the_server_rolled_back_reads_as_a_rollback() {
+    let mut t = holding("BEGIN;\nSELECT nope;\nCOMMIT;");
+    t.toggle_continue_on_error();
+    let job = start(&mut t, RunScope::All).job;
+    t.apply(job, statement(0));
+    t.apply(job, event(Event::Transaction(Transaction::Open)));
+    t.apply(job, finished(Finish::Changed(0, Duration::ZERO)));
+    t.apply(job, statement(1));
+    t.apply(job, event(Event::Transaction(Transaction::Failed)));
+    t.apply(job, failed(DbError::new("column \"nope\" does not exist")));
+    assert_eq!(t.transaction_label(), Some("Transaction failed: roll back to go on"));
+    t.apply(job, statement(2));
+    t.apply(job, event(Event::Transaction(Transaction::Idle)));
+    t.apply(job, finished(Finish::RolledBack(Duration::from_millis(1))));
+    t.apply(job, ended());
+    assert_eq!(outcomes(&t)[2], Outcome::RolledBack(Duration::from_millis(1)));
+    assert_eq!(t.transaction_label(), None);
+}
+
+#[test]
+fn an_open_transaction_is_shown_until_it_ends_or_its_connection_goes() {
+    let mut t = holding("BEGIN");
+    let job = start(&mut t, RunScope::All).job;
+    t.apply(job, statement(0));
+    t.apply(job, event(Event::Transaction(Transaction::Open)));
+    t.apply(job, ended());
+    assert_eq!(t.transaction_label(), Some("Transaction open"));
+    let job = start(&mut t, RunScope::All).job;
+    t.apply(job, RunUpdate::Ended(Err(DbError::new("connection closed"))));
+    assert_eq!(t.transaction_label(), None);
+    let job = start(&mut t, RunScope::All).job;
+    t.apply(job, event(Event::Transaction(Transaction::Open)));
+    t.cancel();
+    assert_eq!(t.transaction_label(), None);
+}
+
+#[test]
 fn notices_belong_to_the_statement_that_raised_them() {
     let mut t = holding("DROP TABLE IF EXISTS t;\nSELECT 1;");
     let job = start(&mut t, RunScope::All).job;

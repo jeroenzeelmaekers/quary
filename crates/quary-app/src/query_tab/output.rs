@@ -37,6 +37,8 @@ pub enum Outcome {
     Affected(u64, Duration),
     /// It ran and has nothing to count, as DDL does.
     Ok(Duration),
+    /// A `COMMIT` of a failed transaction: the server rolled the transaction back.
+    RolledBack(Duration),
     Failed(Failure),
     Cancelled,
     /// It never ran: a statement before it failed, or the run was stopped.
@@ -192,6 +194,7 @@ impl Output {
         let Some(statement) = self.current_mut() else { return };
         statement.outcome = match (finish, rows) {
             (Finish::Cancelled, _) => Outcome::Cancelled,
+            (Finish::RolledBack(took), _) => Outcome::RolledBack(took),
             (Finish::Done(took), Some(rows)) => Outcome::Rows {
                 rows,
                 capped: false,

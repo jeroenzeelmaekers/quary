@@ -83,7 +83,9 @@ pub trait Session: Send {                // one live connection
   (`quary_core::script`), which adds `Statement(index)` before each statement's events and
   `Failed(error)` for a statement that fails, and stops there or goes on as the run asked. Error
   positions count characters in the statement as it was given, and map back into the editor
-  through the splitter's spans.
+  through the splitter's spans. A driver that can tell sends `Transaction(state)` after each
+  statement (idle, open or failed), and finishes a `COMMIT` of a failed transaction as
+  `RolledBack`, since the server rolls it back.
 - **Values stay text** as the server prints them (`Option<Box<str>>`), which is what keeps large
   grids cheap. Each column carries a `TypeClass` (number, text, bool, date-time, json, binary,
   uuid, enum, array, other) plus the server's type name, and that drives alignment, rendering,

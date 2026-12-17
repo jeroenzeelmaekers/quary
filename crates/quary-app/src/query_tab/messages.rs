@@ -25,6 +25,7 @@ pub fn outcome_line(outcome: &Outcome) -> String {
         }
         Outcome::Affected(n, took) => format!("{} affected · {}", count(*n, "row"), duration(*took)),
         Outcome::Ok(took) => format!("OK · {}", duration(*took)),
+        Outcome::RolledBack(took) => format!("ROLLBACK · {}: the transaction had failed", duration(*took)),
         Outcome::Failed(failure) => failure.error.message.clone(),
         Outcome::Cancelled => "Cancelled".into(),
         Outcome::Skipped => "Not run".into(),
@@ -54,6 +55,7 @@ fn icon(outcome: &Outcome) -> Icon {
         Outcome::Running => Icon::Run,
         Outcome::Rows { .. } | Outcome::Affected(..) | Outcome::Ok(_) => Icon::Commit,
         Outcome::Failed(_) => Icon::Error,
+        Outcome::RolledBack(_) => Icon::Warning,
         Outcome::Cancelled => Icon::Stop,
     }
 }
@@ -161,6 +163,10 @@ mod tests {
         assert_eq!(outcome_line(&Outcome::Affected(1, ms)), "1 row affected · 4 ms");
         assert_eq!(outcome_line(&Outcome::Ok(ms)), "OK · 4 ms");
         assert_eq!(outcome_line(&Outcome::Skipped), "Not run");
+        assert_eq!(
+            outcome_line(&Outcome::RolledBack(ms)),
+            "ROLLBACK · 4 ms: the transaction had failed"
+        );
         let failure = Failure {
             error: DbError::new("division by zero"),
             at: None,

@@ -40,7 +40,7 @@ fn run_with(session: &mut dyn Session, sql: &str, options: &RunOptions) -> Resul
             outcome.batches += 1;
             outcome.rows.extend(rows);
         }
-        Event::Notice(_) | Event::Statement(_) | Event::Failed(_) => {}
+        Event::Notice(_) | Event::Statement(_) | Event::Failed(_) | Event::Transaction(_) => {}
         Event::Finished(finish) => outcome.finishes.push(finish),
     })?;
     Ok(outcome)

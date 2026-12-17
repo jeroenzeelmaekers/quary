@@ -3,9 +3,10 @@
 
 use std::ops::Range;
 
+use quary_core::driver::Transaction;
 use quary_core::grid;
 use rune::{Color, Cx, El, KeyEvent, LineFill, TextHighlight, Tx, col, row, text};
-use rune_kit::CodeEditor;
+use rune_kit::{Badge, BadgeVariant, CodeEditor};
 
 use crate::commands;
 use crate::state::AppState;
@@ -154,11 +155,27 @@ fn status_bar(w: &Workspace, q: &QueryTab, t: &Theme) -> El {
                 .truncate(),
         )
         .child(
-            text(connection)
-                .key("connection")
-                .font(t.ty.secondary)
-                .color(t.faint_text),
+            row()
+                .gap(t.space.md)
+                .center_y()
+                .children(transaction_badge(q, t))
+                .child(
+                    text(connection)
+                        .key("connection")
+                        .font(t.ty.secondary)
+                        .color(t.faint_text),
+                ),
         )
+}
+
+/// Says that the tab's session holds a transaction open, or a failed one, until it ends.
+fn transaction_badge(q: &QueryTab, t: &Theme) -> Option<El> {
+    let label = q.transaction_label()?;
+    let variant = match q.transaction {
+        Transaction::Failed => BadgeVariant::Danger,
+        _ => BadgeVariant::Warning,
+    };
+    Some(Badge::new(label).variant(variant).build(&t.kit).key("transaction"))
 }
 
 /// The pane of the query tab `q`, which `at` finds again from a handler.

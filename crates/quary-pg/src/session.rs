@@ -8,12 +8,12 @@ use postgres::{CancelToken, Client, Config, SimpleQueryMessage, SimpleQueryRow};
 use quary_core::connection::TlsSettings;
 use tokio_postgres_rustls::MakeRustlsConnect;
 
-use quary_core::driver::{Cancel, ConnectionTarget, Event, Finish, RunOptions, ServerInfo, Session};
+use quary_core::driver::{Cancel, ConnectionTarget, Event, Finish, RunOptions, ServerInfo, Session, Transaction};
 use quary_core::error::{DbError, InternalPosition};
 use quary_core::grid::{Column, Row};
 use quary_core::object::{DbObject, ObjectKind, ObjectRef};
 use quary_core::schema::{SchemaInfo, SchemaObject, TableStructure};
-use quary_core::split::Flavor;
+use quary_core::split::{Flavor, split};
 use quary_core::sql::is_cursor_query;
 use quary_core::type_class::TypeClass;
 
@@ -44,6 +44,8 @@ pub struct PgSession {
     client: Option<Client>,
     runs: Arc<Runs>,
     notices: Notices,
+    /// Where the transaction stood after the last statement run, on the open connection.
+    transaction: Transaction,
 }
 
 impl PgSession {
@@ -67,6 +69,7 @@ impl PgSession {
             client: None,
             runs: Arc::default(),
             notices,
+            transaction: Transaction::Idle,
         };
         session.client()?;
         Ok(session)
@@ -83,7 +86,11 @@ impl PgSession {
     fn client(&mut self) -> Result<&mut Client, DbError> {
         let client = match self.client.take() {
             Some(client) => client,
-            None => self.open()?,
+            None => {
+                let client = self.open()?;
+                self.transaction = Transaction::Idle;
+                client
+            }
         };
         Ok(self.client.insert(client))
     }
@@ -118,6 +125,19 @@ impl PgSession {
         let finish = fetched?;
         closed?;
         Ok(finish)
+    }
+
+    /// Where the transaction stands now: a failed one refuses even this query. `None` when the
+    /// server could not be asked.
+    fn transaction(&mut self) -> Option<Transaction> {
+        match self.in_transaction() {
+            Ok(true) => Some(Transaction::Open),
+            Ok(false) => Some(Transaction::Idle),
+            Err(err) if err.sqlstate.as_deref() == Some(SqlState::IN_FAILED_SQL_TRANSACTION.code()) => {
+                Some(Transaction::Failed)
+            }
+            Err(_) => None,
+        }
     }
 
     /// Whether a transaction the script began is open, which a query's cursor joins instead of
@@ -272,6 +292,7 @@ impl Session for PgSession {
         let sql = sql.trim().trim_end_matches(';').trim_end();
         self.notices.clear();
         let token = self.client()?.cancel_token();
+        let rolls_back = self.transaction == Transaction::Failed && is_commit(sql);
         self.runs.start(token, self.connector.clone());
         let finish = if is_cursor_query(sql, Flavor::Postgres) {
             self.stream(sql, options, sink)
@@ -281,6 +302,9 @@ impl Session for PgSession {
         let cancelled = self.runs.end();
         if cancelled {
             self.client = None;
+        } else if let Some(transaction) = self.transaction() {
+            self.transaction = transaction;
+            sink(Event::Transaction(transaction));
         }
         self.notices.send(sink);
         let finish = match finish {
@@ -288,6 +312,7 @@ impl Session for PgSession {
                 Finish::Cancelled
             }
             Err(err) => return Err(unshifted(err, skipped)),
+            Ok(Finish::Changed(_, took)) if rolls_back => Finish::RolledBack(took),
             Ok(finish) => finish,
         };
         sink(Event::Finished(finish));
@@ -358,6 +383,14 @@ impl Cancel for PgCancel {
             .name("quary.pg.cancel".into())
             .spawn(move || token.cancel_query(connector));
     }
+}
+
+/// Whether `sql` ends the transaction with a commit, which the server turns into a rollback
+/// when the transaction failed.
+fn is_commit(sql: &str) -> bool {
+    let statements = split(sql, Flavor::Postgres);
+    let keyword = statements.first().and_then(|statement| statement.first_keyword(sql));
+    keyword.is_some_and(|word| word.eq_ignore_ascii_case("commit") || word.eq_ignore_ascii_case("end"))
 }
 
 const DECLARE: &str = "DECLARE quary_rows NO SCROLL CURSOR FOR ";
@@ -449,4 +482,29 @@ fn rows(messages: Vec<SimpleQueryMessage>) -> Vec<SimpleQueryRow> {
 
 fn text_row(r: &SimpleQueryRow) -> Row {
     (0..r.len()).map(|i| r.get(i).map(Box::from)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_commit_is_told_from_other_statements_by_its_first_keyword() {
+        for sql in ["COMMIT", "commit work", "END", "  -- done\nEnd transaction"] {
+            assert!(is_commit(sql), "{sql}");
+        }
+        for sql in ["ROLLBACK", "SELECT 'commit'", "COMMENT ON TABLE t IS 'x'", ""] {
+            assert!(!is_commit(sql), "{sql}");
+        }
+    }
+
+    #[test]
+    fn a_position_counts_from_the_text_the_statement_was_given_as() {
+        let at = |position| DbError {
+            position: Some(position),
+            ..DbError::new("syntax error")
+        };
+        assert_eq!(shifted(at(45), DECLARE).position, Some(5));
+        assert_eq!(unshifted(at(5), "  \n ").position, Some(9));
+    }
 }

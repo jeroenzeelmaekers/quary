@@ -220,7 +220,9 @@ fn freeze_run_time(w: &mut Workspace) {
         *took = SCENE_RUN_TIME;
     }
     for statement in &mut q.output.statements {
-        if let Outcome::Rows { took, .. } | Outcome::Affected(_, took) | Outcome::Ok(took) = &mut statement.outcome {
+        if let Outcome::Rows { took, .. } | Outcome::Affected(_, took) | Outcome::Ok(took) | Outcome::RolledBack(took) =
+            &mut statement.outcome
+        {
             *took = SCENE_RUN_TIME;
         }
     }
@@ -284,6 +286,7 @@ fn main() {
             ("results", |s| script_run(s, query_tab::scenes::results)),
             ("messages", |s| script_run(s, query_tab::scenes::messages)),
             ("error-position", |s| script_run(s, query_tab::scenes::error_position)),
+            ("transaction", |s| script_run(s, query_tab::scenes::transaction)),
             ("gallery", |s| s.gallery = true),
             ("welcome", welcome::scenes::welcome),
             ("welcome-empty", welcome::scenes::empty),

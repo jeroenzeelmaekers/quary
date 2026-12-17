@@ -131,7 +131,7 @@ pub fn rows(session: &mut dyn Session, sql: &str) -> Vec<Row> {
     let outcome = session.run(sql, &RunOptions::default(), &mut |event| match event {
         Event::Begin(_) => rows.clear(),
         Event::Rows(batch) => rows.extend(batch),
-        Event::Notice(_) | Event::Finished(_) | Event::Statement(_) | Event::Failed(_) => {}
+        Event::Notice(_) | Event::Finished(_) | Event::Statement(_) | Event::Failed(_) | Event::Transaction(_) => {}
     });
     if let Err(err) = outcome {
         panic!("{sql} failed: {err}");

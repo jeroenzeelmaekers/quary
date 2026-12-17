@@ -13,7 +13,7 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
-use quary_core::driver::Event;
+use quary_core::driver::{Event, Transaction};
 use quary_core::error::DbError;
 use quary_core::grid::{self, Grid, SortDir, Status};
 use quary_core::prefs::Settings;
@@ -50,6 +50,8 @@ pub struct QueryTab {
     pub row_cap: usize,
     /// Whether a run goes on after a statement fails.
     pub on_error: OnError,
+    /// Where the transaction of the tab's session stood after its last statement.
+    pub transaction: Transaction,
 }
 
 /// The grid's sort direction for the one the table widget reports.
@@ -71,6 +73,7 @@ impl Default for QueryTab {
             output: Output::default(),
             row_cap: Settings::QUERY_ROW_CAP as usize,
             on_error: OnError::default(),
+            transaction: Transaction::Idle,
         }
     }
 }
@@ -156,6 +159,15 @@ impl QueryTab {
         };
     }
 
+    /// What the status line says of a transaction the runs left open, until it ends.
+    pub fn transaction_label(&self) -> Option<&'static str> {
+        match self.transaction {
+            Transaction::Idle => None,
+            Transaction::Open => Some("Transaction open"),
+            Transaction::Failed => Some("Transaction failed: roll back to go on"),
+        }
+    }
+
     /// Whether the editor has a selection to run.
     pub fn has_selection(&self) -> bool {
         let (from, to) = self.sql.range();
@@ -203,8 +215,10 @@ impl QueryTab {
         }
     }
 
+    /// A stopped run's connection is dropped, and its transaction with it.
     fn cancel_in_flight(&mut self) {
         self.stop.request();
+        self.transaction = Transaction::Idle;
         self.output.cancel();
     }
 
@@ -222,7 +236,11 @@ impl QueryTab {
             RunUpdate::Event(Event::Notice(notice)) => self.output.notice(notice),
             RunUpdate::Event(Event::Finished(finish)) => self.output.finished(finish),
             RunUpdate::Event(Event::Failed(err)) => self.output.failed(err),
+            RunUpdate::Event(Event::Transaction(transaction)) => self.transaction = transaction,
             RunUpdate::Ended(ended) => {
+                if ended.is_err() {
+                    self.transaction = Transaction::Idle;
+                }
                 run::step(&mut self.seq, &mut self.phase, run::Event::Returned { attempt });
                 self.output.ended(ended);
             }

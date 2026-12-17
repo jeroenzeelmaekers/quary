@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use support::image::{Image, compare};
 use support::tree::Tree;
 
-const SCENES: [&str; 29] = [
+const SCENES: [&str; 30] = [
     "demo",
     "sidebar",
     "sidebar-loading",
@@ -24,6 +24,7 @@ const SCENES: [&str; 29] = [
     "results",
     "messages",
     "error-position",
+    "transaction",
     "tabs",
     "tab-overflow",
     "close-tab",
@@ -275,6 +276,16 @@ fn the_messages_scene_lists_every_statement_with_its_notice_and_failure() {
         assert!(listed.contains(text), "{text} is not listed");
     }
     assert!(tree.by_key("jump-to-error").is_some());
+}
+
+#[test]
+fn the_transaction_scene_says_the_commit_rolled_back_and_a_transaction_is_open() {
+    let tree = Tree::read(&render("transaction", "light").tree);
+    let listed = tree.text_within(tree.by_key("messages").expect("the messages are shown"));
+    assert!(listed.contains("ROLLBACK · 1 ms: the transaction had failed"));
+    let badge = tree.by_key("transaction").expect("the open transaction is shown");
+    assert!(tree.text_within(badge).contains("Transaction open"));
+    assert!(tree.by_key("transaction").is_some());
 }
 
 #[test]

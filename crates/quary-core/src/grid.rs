@@ -75,6 +75,7 @@ impl From<Finish> for Status {
             Finish::Done(took) => Status::Done(took),
             Finish::Capped(took) => Status::Capped(took),
             Finish::Changed(rows, took) => Status::Changed(rows, took),
+            Finish::RolledBack(took) => Status::Changed(0, took),
             Finish::Cancelled => Status::Cancelled,
         }
     }

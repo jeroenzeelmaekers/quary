@@ -60,7 +60,9 @@ a sidebar of tables, a SQL editor with syntax highlighting, the result grid and 
   Jump to Error (⇧⌘E) puts the caret there.
 - **Transactions**: statements of a script share the tab's connection, so `BEGIN` … `COMMIT`
   spans them, and a query inside the script's transaction reads through its cursor without
-  ending it.
+  ending it. A "Transaction open" badge in the status line shows a transaction a run left open
+  until a `COMMIT` or `ROLLBACK` ends it, and a `COMMIT` of a failed transaction reads as
+  ROLLBACK in Messages, as the server rolled it back.
 - **Grid**: sort by clicking a column header (numbers sort as numbers), select cells,
   and see `NULL` shown apart from empty text. Values are shown as the text the server sends.
 - **Status line**: row and column counts, how long the query took, and the server's error

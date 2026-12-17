@@ -4,9 +4,10 @@
 
 use std::time::Duration;
 
-use quary_core::driver::{Event, Finish};
+use quary_core::driver::{Event, Finish, Transaction};
 use quary_core::error::DbError;
 use quary_core::grid::{Column, Row};
+use quary_core::script::OnError;
 use quary_core::split::{Flavor, RunScope};
 use quary_core::type_class::TypeClass;
 use rune::TextEdit;
@@ -146,6 +147,55 @@ SELECT 1;";
     q.jump_to_error();
 }
 
+/// A script that goes on after a failure: its `COMMIT` of the failed transaction rolled back,
+/// and the transaction it began after that is still open.
+const TRANSACTION: &str = "BEGIN;\n\
+INSERT INTO orders (customer_id, status) VALUES (7, 'pending');\n\
+SELECT nope FROM orders;\n\
+COMMIT;\n\
+BEGIN;\n\
+UPDATE orders SET status = 'packed' WHERE customer_id = 7;";
+
+pub fn transaction(w: &mut Workspace) {
+    let tab = w.open_query_tab();
+    let Some(q) = w.active_query_mut() else { return };
+    q.sql = TextEdit::new(TRANSACTION);
+    q.mark_saved();
+    q.on_error = OnError::Continue;
+    let Some(job) = q.start(tab, RunScope::All, Flavor::Postgres) else {
+        return;
+    };
+    let missing = DbError {
+        position: Some(8),
+        sqlstate: Some("42703".into()),
+        ..DbError::new("column \"nope\" does not exist")
+    };
+    let replies = [
+        Event::Statement(0),
+        Event::Transaction(Transaction::Open),
+        Event::Finished(Finish::Changed(0, ms(1))),
+        Event::Statement(1),
+        Event::Transaction(Transaction::Open),
+        Event::Finished(Finish::Changed(1, ms(2))),
+        Event::Statement(2),
+        Event::Transaction(Transaction::Failed),
+        Event::Failed(missing),
+        Event::Statement(3),
+        Event::Transaction(Transaction::Idle),
+        Event::Finished(Finish::RolledBack(ms(1))),
+        Event::Statement(4),
+        Event::Transaction(Transaction::Open),
+        Event::Finished(Finish::Changed(0, ms(1))),
+        Event::Statement(5),
+        Event::Transaction(Transaction::Open),
+        Event::Finished(Finish::Changed(3, ms(2))),
+    ];
+    for event in replies {
+        q.apply(job.job, RunUpdate::Event(event));
+    }
+    q.apply(job.job, RunUpdate::Ended(Ok(())));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -179,6 +229,16 @@ mod tests {
         let at = at.expect("the server gave a position");
         assert!(SCRIPT[at..].starts_with("order_line;"));
         assert_eq!(q.output.shown(), Shown::Messages);
+    }
+
+    #[test]
+    fn the_transaction_scene_shows_the_rollback_and_the_transaction_left_open() {
+        let mut w = workspace();
+        transaction(&mut w);
+        let q = w.active_query().expect("the scene opened a query tab");
+        assert!(matches!(q.output.statements[3].outcome, Outcome::RolledBack(_)));
+        assert!(matches!(q.output.statements[5].outcome, Outcome::Affected(3, _)));
+        assert_eq!(q.transaction_label(), Some("Transaction open"));
     }
 
     #[test]

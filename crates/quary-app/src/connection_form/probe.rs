@@ -3,7 +3,6 @@
 
 use quary_core::connection::{ConnectionConfig, Password};
 use quary_core::error::DbError;
-use quary_core::ssh::Tunnel;
 use rune::machine::{Attempt, Effects, Seq};
 
 use crate::source::Source;
@@ -80,21 +79,8 @@ pub fn run(config: &ConnectionConfig, password: Option<&Password>) -> Result<Str
             config.driver.label()
         ));
     }
-    let mut target = config.clone();
-    let _tunnel = match &config.ssh {
-        Some(ssh) => {
-            let port = config.effective_port().unwrap_or_default();
-            let tunnel = Tunnel::open(ssh, &config.host, port).map_err(|err| err.to_string())?;
-            let endpoint = tunnel.endpoint();
-            target.host = endpoint.socket_dir.to_string_lossy().into_owned();
-            target.port = Some(endpoint.port);
-            target.ssh = None;
-            Some(tunnel)
-        }
-        None => None,
-    };
-    let source = Source::saved(&target, password).ok_or_else(|| "Quary has no driver for it.".to_owned())?;
-    let mut session = source.driver.connect(&source.target).map_err(explain)?;
+    let source = Source::saved(config, password).ok_or_else(|| "Quary has no driver for it.".to_owned())?;
+    let mut session = source.connect().map_err(explain)?;
     let info = session.server_info().map_err(explain)?;
     Ok(info.version)
 }

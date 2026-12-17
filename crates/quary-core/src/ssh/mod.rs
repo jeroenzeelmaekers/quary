@@ -7,10 +7,12 @@
 mod args;
 mod error;
 mod log;
+mod shared;
 mod socket_dir;
 mod tunnel;
 
 pub use args::{Forward, MAX_SOCKET_PATH, ssh_arguments};
 pub use error::{SettingField, TunnelError, classify_stderr};
+pub use shared::SharedTunnel;
 pub use socket_dir::SocketDir;
 pub use tunnel::{Tunnel, TunnelEndpoint, TunnelOptions};

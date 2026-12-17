@@ -128,7 +128,8 @@ fn connecting_reads_the_password_from_the_vault_and_opens_a_window() {
     assert!(registry::invoke(&mut f.s, CONNECT, &mut tx()));
     let w = f.s.workspaces.last().expect("a workspace opened");
     assert_eq!(w.source.name, "Orders");
-    assert!(w.source.target.as_str().contains("generated-secret"));
+    let target = w.source.target().expect("a connection without ssh connects directly");
+    assert!(target.as_str().contains("generated-secret"));
     assert!(f.storage.stored().connection(&f.ids[1]).unwrap().last_used_at.is_some());
 }
 

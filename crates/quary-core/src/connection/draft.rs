@@ -6,8 +6,12 @@ use std::path::PathBuf;
 
 use super::config::{ConnectionConfig, Environment, SafeMode, SshSettings, TlsMode};
 use super::id::GroupId;
-use super::url::{Password, UrlError, format_connection_url, parse_connection_url};
+use super::url::{Password, UrlError, UrlPart, format_connection_url, parse_connection_url};
 use crate::driver::DriverKind;
+
+const KEY_PASSPHRASE_REFUSED: &str = "sslpassword is a passphrase for an encrypted client key, which Quary \
+     cannot read yet; decrypt the key with `openssl pkey -in client.key -out client-plain.key`, point sslkey \
+     at it and remove sslpassword";
 
 /// Where a driver keeps its database: a name on a server, or a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -385,9 +389,18 @@ impl ConnectionDraft {
 
     /// Fills the connection fields from a URL, keeping the name, colour, environment, group,
     /// safe mode and tunnel. A name is taken from the URL only while the draft has none. The
-    /// password the URL held comes back for the secure field.
+    /// password the URL held comes back for the secure field. A client key passphrase
+    /// (`sslpassword`) is refused: the TLS stack reads only unencrypted keys, so Quary would
+    /// have to drop it silently.
     pub fn apply_url(&mut self, url: &str) -> Result<Option<Password>, UrlError> {
         let parsed = parse_connection_url(url)?;
+        if parsed.client_key_passphrase.is_some() {
+            return Err(UrlError {
+                part: UrlPart::Options,
+                offset: url.find("sslpassword="),
+                message: KEY_PASSPHRASE_REFUSED.to_owned(),
+            });
+        }
         let config = parsed.config;
         let keep = self.clone();
         let mut filled = ConnectionDraft::from_config(&config);

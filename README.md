@@ -61,7 +61,10 @@ a sidebar of tables, a SQL editor with syntax highlighting, the result grid and 
   environment tag. Type to filter, move with the arrow keys, press <kbd>↩</kbd> or double-click to
   connect, and right-click to connect, duplicate, copy its URL or delete it. Drag a connection to
   reorder it within its group. A connection's password is read from the Keychain when it connects
-  and deleted from it with the connection.
+  and deleted from it with the connection. A connection with an SSH tunnel opens the tunnel before
+  its sessions connect and connects only through it: if the tunnel fails, the window shows why and
+  never falls back to the database host. The tunnel restarts when ssh dies and stops when the
+  window closes.
 - **The connection form**: New Connection and Edit Connection open a sheet with the name and kind,
   a URL that fills the fields as it is pasted (and follows them as they change), host, port, user,
   password and database; colour, environment, group and safe mode; the TLS mode with CA,
@@ -69,7 +72,8 @@ a sidebar of tables, a SQL editor with syntax highlighting, the result grid and 
   Test Connection connects on a worker, through the tunnel when there is one, and shows the server
   version or the error; Stop drops a test still running. The password goes only to the Keychain,
   or with "Don't save in the Keychain" stays in memory until Quary quits. A password in a pasted
-  URL moves to the password field and out of the URL. Cancel drops the edits; closing the sheet
+  URL moves to the password field and out of the URL. A URL with `sslpassword` is refused: Quary
+  reads only unencrypted client keys, so decrypt the key and drop the passphrase. Cancel drops the edits; closing the sheet
   with edits asks first.
 - **Windows**: a welcome window lists the saved connections and opens the demo database, and
   every connection opened from it gets a window of its own, with its own sessions. Closing a

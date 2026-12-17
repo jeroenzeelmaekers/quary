@@ -1,27 +1,48 @@
-//! Where a workspace's data comes from: a driver and the target it connects to. The workspace's
-//! sessions open their connections from it.
+//! Where a workspace's data comes from: a driver and the way its sessions reach the database,
+//! straight to a target or through the connection's SSH tunnel.
 
 use std::sync::Arc;
 
-use quary_core::connection::{ConnectionConfig, DriverKind, Password, format_connection_url, parse_connection_url};
-use quary_core::driver::{ConnectionTarget, Driver};
+use quary_core::connection::{
+    ConnectPlan, ConnectionConfig, DriverKind, Password, format_connection_url, parse_connection_url,
+};
+use quary_core::driver::{ConnectionTarget, Driver, Session};
+use quary_core::error::DbError;
+use quary_core::ssh::{SharedTunnel, TunnelOptions};
 
 use crate::demo::DemoDriver;
 
 #[derive(Clone)]
 pub struct Source {
     pub driver: Arc<dyn Driver>,
-    pub target: ConnectionTarget,
+    route: Route,
     /// What the window showing it is called.
     pub name: String,
 }
 
+#[derive(Clone)]
+enum Route {
+    Direct(ConnectionTarget),
+    Tunnel(Arc<Tunnelled>),
+}
+
+/// A saved connection behind its tunnel, shared by every session of the workspace.
+struct Tunnelled {
+    tunnel: SharedTunnel,
+    plan: ConnectPlan,
+    password: Option<Password>,
+}
+
 impl Source {
     pub fn demo() -> Source {
+        Source::direct(Arc::new(DemoDriver), ConnectionTarget::default(), "Demo")
+    }
+
+    pub fn direct(driver: Arc<dyn Driver>, target: ConnectionTarget, name: &str) -> Source {
         Source {
-            driver: Arc::new(DemoDriver),
-            target: ConnectionTarget::default(),
-            name: "Demo".to_owned(),
+            driver,
+            route: Route::Direct(target),
+            name: name.to_owned(),
         }
     }
 
@@ -32,19 +53,46 @@ impl Source {
             .and_then(|parsed| parsed.config.database.or(Some(parsed.config.host)))
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| "Postgres".to_owned());
-        Source {
-            driver: Arc::new(quary_pg::PgDriver),
-            target: ConnectionTarget::new(url),
-            name,
-        }
+        Source::direct(Arc::new(quary_pg::PgDriver), ConnectionTarget::new(url), &name)
     }
 
     /// A saved connection with the password read from the Keychain, if it has one; `None` for a
-    /// database Quary has no driver for.
+    /// database Quary has no driver for. One with SSH connects only through its tunnel, which
+    /// the first session to connect opens.
     pub fn saved(config: &ConnectionConfig, password: Option<&Password>) -> Option<Source> {
-        (config.driver == DriverKind::Postgres).then(|| Source {
+        Source::saved_with(config, password, TunnelOptions::default())
+    }
+
+    /// [`Source::saved`] with the tunnel run as `options` say.
+    pub fn saved_with(
+        config: &ConnectionConfig,
+        password: Option<&Password>,
+        options: TunnelOptions,
+    ) -> Option<Source> {
+        if !Source::supports(config) {
+            return None;
+        }
+        let driver: Arc<dyn Driver> = Arc::new(quary_pg::PgDriver);
+        let plan = ConnectPlan::of(config);
+        let route = match &plan {
+            ConnectPlan::Direct(config) => {
+                Route::Direct(ConnectionTarget::new(format_connection_url(config, password)))
+            }
+            ConnectPlan::Tunnel {
+                ssh,
+                remote_host,
+                remote_port,
+                ..
+            } => Route::Tunnel(Arc::new(Tunnelled {
+                tunnel: SharedTunnel::new(ssh.clone(), remote_host.clone(), *remote_port, options),
+                plan: plan.clone(),
+                password: password.cloned(),
+            })),
+        };
+        Some(Source {
+            driver,
+            route,
             name: config.name.clone(),
-            ..Source::postgres(format_connection_url(config, password))
         })
     }
 
@@ -52,34 +100,53 @@ impl Source {
     pub fn supports(config: &ConnectionConfig) -> bool {
         config.driver == DriverKind::Postgres
     }
+
+    /// Opens a session, through the tunnel when there is one, opening or restarting it first.
+    /// Blocks: call it off the UI thread.
+    pub fn connect(&self) -> Result<Box<dyn Session>, DbError> {
+        match &self.route {
+            Route::Direct(target) => self.driver.connect(target),
+            Route::Tunnel(tunnelled) => {
+                let endpoint = tunnelled
+                    .tunnel
+                    .endpoint()
+                    .map_err(|err| DbError::new(err.to_string()))?;
+                let config = tunnelled
+                    .plan
+                    .through(Some(&endpoint))
+                    .ok_or_else(|| DbError::new("the SSH tunnel has no socket to connect to"))?;
+                let target = ConnectionTarget::new(format_connection_url(&config, tunnelled.password.as_ref()));
+                self.driver.connect(&target)
+            }
+        }
+    }
+
+    /// The target a direct source connects to; `None` behind a tunnel.
+    #[cfg(test)]
+    pub fn target(&self) -> Option<&ConnectionTarget> {
+        match &self.route {
+            Route::Direct(target) => Some(target),
+            Route::Tunnel(_) => None,
+        }
+    }
+
+    /// The process id of the tunnel's ssh while it runs.
+    #[cfg(test)]
+    pub fn tunnel_pid(&self) -> Option<u32> {
+        match &self.route {
+            Route::Direct(_) => None,
+            Route::Tunnel(tunnelled) => tunnelled.tunnel.pid(),
+        }
+    }
+
+    /// Stops the tunnel, if there is one, for good: its workspace closed.
+    pub fn close(&self) {
+        if let Route::Tunnel(tunnelled) = &self.route {
+            tunnelled.tunnel.close();
+        }
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_url_names_its_window_after_the_database_else_the_host() {
-        assert_eq!(Source::postgres("postgres://localhost:5432/shop".into()).name, "shop");
-        assert_eq!(Source::postgres("postgres://db.example/".into()).name, "db.example");
-        assert_eq!(Source::postgres("not a url".into()).name, "Postgres");
-    }
-
-    #[test]
-    fn a_saved_connection_keeps_its_name_and_takes_the_password_it_is_given() {
-        let mut config = ConnectionConfig::new("Local shop", DriverKind::Postgres);
-        config.host = "localhost".into();
-        config.user = Some("app".into());
-        config.database = Some("shop".into());
-        let source = Source::saved(&config, None).expect("postgres has a driver");
-        assert_eq!(source.name, "Local shop");
-        assert_eq!(source.target.as_str(), format_connection_url(&config, None));
-        let password = Password::new("generated-test-password");
-        let with = Source::saved(&config, Some(&password)).expect("postgres has a driver");
-        assert_eq!(with.target.as_str(), format_connection_url(&config, Some(&password)));
-        assert!(with.target.as_str().contains("generated-test-password"));
-        let sqlite = ConnectionConfig::new("Mail", DriverKind::Sqlite);
-        assert!(Source::saved(&sqlite, None).is_none());
-        assert!(!Source::supports(&sqlite) && Source::supports(&config));
-    }
-}
+#[path = "source_tests.rs"]
+mod tests;

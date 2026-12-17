@@ -50,6 +50,8 @@ pub enum TunnelError {
     Exited(String),
     /// The system `ssh` could not be started or watched.
     Spawn(String),
+    /// The tunnel was closed for good, as its workspace closed.
+    Closed,
 }
 
 impl fmt::Display for TunnelError {
@@ -80,6 +82,7 @@ impl fmt::Display for TunnelError {
             TunnelError::Exited(message) if message.is_empty() => f.write_str("ssh exited without a message."),
             TunnelError::Exited(message) => write!(f, "ssh failed: {message}"),
             TunnelError::Spawn(message) => write!(f, "Could not start ssh: {message}"),
+            TunnelError::Closed => f.write_str("The SSH tunnel was closed."),
         }
     }
 }
@@ -232,6 +235,7 @@ mod tests {
                 TunnelError::Spawn("No such file".into()),
                 "Could not start ssh: No such file",
             ),
+            (TunnelError::Closed, "The SSH tunnel was closed."),
         ];
         for (error, expected) in cases {
             assert_eq!(error.to_string(), expected);

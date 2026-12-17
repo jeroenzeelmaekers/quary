@@ -142,3 +142,11 @@ finds the server and the files through `QUARY_TEST_POSTGRES_TLS_URL` and
 `QUARY_TEST_POSTGRES_TLS_CERTS`, or the compose defaults, which connect to `localhost` through
 `hostaddr=127.0.0.1` so the certificate's name matches while the port stays on IPv4 loopback.
 `scripts/check integration` names both, so a TLS fixture that fails to start fails CI.
+
+The SSH tunnel tests need an sshd that can reach a Postgres fixture; neither compose nor CI starts
+one. Name it with `QUARY_TEST_SSH_CONFIG` (an ssh config with the key, user, port and a throwaway
+`UserKnownHostsFile`), `QUARY_TEST_SSH_HOST` (the host alias in it) and `QUARY_TEST_SSH_DB` (the
+database's `host:port` as the sshd sees it), then run the ignored tests in
+`crates/quary-core/tests/ssh_tunnel.rs`, `crates/quary-testkit/tests/ssh_tunnel.rs` and
+`crates/quary-app/src/source_tests.rs`, which opens a saved connection through the tunnel as the
+welcome window does. Without the variables they skip.

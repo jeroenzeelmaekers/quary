@@ -6,6 +6,7 @@ mod draft;
 mod id;
 mod list;
 mod percent;
+mod plan;
 mod storage;
 mod store;
 mod tls;
@@ -19,6 +20,7 @@ pub use config::{
 pub use draft::{ConnectionDraft, DatabaseField, DriverFields, Problem, TextField, is_socket_host};
 pub use id::{ConnectionId, GroupId, InvalidId, Timestamp};
 pub use list::{ConnectionFilter, ListSection, Step, after_removing, keep, reachable, sections, step};
+pub use plan::ConnectPlan;
 pub use storage::{FileStorage, Storage, StorageError};
 pub use store::{ConnectionStore, Migration, Schema, StoreError};
 pub use tls::CertificateCheck;

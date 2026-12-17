@@ -11,8 +11,9 @@ One crate, about 1,200 lines. It connects to Postgres from a URL on the command 
 lists tables and views, streams `SELECT` results through a server-side cursor into a virtualized
 grid, sorts in memory, and runs other statements as written. Each tab keeps its connection open,
 with a real cancel and reconnects. Each connection opens in a window of its own; without a URL the app
-opens a welcome window listing the saved connections, which nothing adds yet. There are no tabs,
-editing, structure views, or other databases.
+opens a welcome window listing the saved connections, which nothing adds yet. A window holds query
+tabs, each with its own session; there are no table tabs, editing, structure views, or other
+databases.
 
 ## Product principles
 

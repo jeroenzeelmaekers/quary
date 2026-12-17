@@ -1,0 +1,7 @@
+[
+  {"t": 0.10, "type": "key", "name": "Tab", "ctrl": true},
+  {"t": 0.40, "type": "key", "name": "w", "cmd": true},
+  {"t": 0.80, "type": "tap", "key": "confirm/cancel"},
+  {"t": 1.20, "type": "key", "name": "w", "cmd": true},
+  {"t": 1.60, "type": "tap", "key": "confirm/close"}
+]

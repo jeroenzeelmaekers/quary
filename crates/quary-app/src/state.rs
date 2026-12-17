@@ -2,7 +2,7 @@
 //! a handler back to one of them.
 
 use rune_kit::TableState;
-use rune_kit::shell::PaneState;
+use rune_kit::shell::{PaneState, TabDragState};
 
 use crate::commands::Keymap;
 use crate::query_tab::QueryTab;
@@ -30,6 +30,7 @@ pub struct AppState {
 pub struct Detached {
     pub pane: PaneState,
     pub table: TableState,
+    pub tab_drag: TabDragState,
 }
 
 impl AppState {
@@ -43,6 +44,7 @@ impl AppState {
             detached: Detached {
                 pane: PaneState::new(0.0),
                 table: TableState::new(),
+                tab_drag: TabDragState::new(),
             },
             keymap: Keymap::default(),
             gallery: false,

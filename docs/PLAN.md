@@ -1,0 +1,184 @@
+# Quary plan
+
+Quary is a native macOS database client written in Rust and drawn with
+[Rune](https://github.com/anomalyco/rune). The reference for scope and feel is TablePlus: fast to
+open, keyboard first, edits staged and committed on purpose. This file holds the decisions every
+issue builds on. An issue may refine a decision; it should not silently contradict one.
+
+## Where we are
+
+One crate, about 1,200 lines. It connects to Postgres without TLS from a URL on the command line,
+lists tables and views, streams `SELECT` results through a server-side cursor into a virtualized
+grid, sorts in memory, and runs other statements as written. It opens a new connection for every
+query. There are no saved connections, tabs, editing, structure views, or other databases.
+
+## Product principles
+
+1. **Native Mac feel.** System font, standard shortcuts, native menus, light and dark, sidebar and
+   toolbar that behave like a Mac app's. When TablePlus and the macOS HIG disagree, follow the HIG.
+2. **Fast.** A window in under 200 ms, first rows of a table in under 100 ms on a local server, 60+
+   fps scrolling with a million rows loaded. Nothing blocks the UI thread.
+3. **Safe by default.** Table edits are staged, shown, and committed in one transaction. Production
+   connections are visibly different and ask before writing.
+4. **Keyboard first.** Every action is a command with a shortcut, reachable from the menu bar and
+   the command palette.
+5. **Honest data.** `NULL`, empty text and defaults are told apart. Values are never silently
+   truncated or reformatted on write.
+
+## Architecture
+
+### Workspace layout
+
+Milestone 0 turns the crate into a Cargo workspace so agents can work without colliding and the
+layers cannot leak:
+
+| Crate | Holds | May depend on |
+| --- | --- | --- |
+| `crates/quary-core` | Domain, no UI and no drivers: driver traits, values and type classes, schema model, table query builder, SQL dialects, change set and SQL generation, statement splitter, connection config and store, export formats | std, serde |
+| `crates/quary-pg` | Postgres driver | core, `postgres`, rustls |
+| `crates/quary-sqlite` | SQLite driver | core, `rusqlite` (bundled) |
+| `crates/quary-mysql` | MySQL and MariaDB driver | core, `mysql` |
+| `crates/quary-app` | The binary: Rune UI, state, commands, design system | core, drivers, rune, rune-kit |
+
+Rules: `quary-core` never depends on Rune or a driver crate. Driver crates never depend on Rune.
+Anything that can be tested without a window or a server lives in `quary-core` with unit tests.
+
+### Drivers
+
+Drivers are blocking and run on worker threads, as today. No async runtime in the app.
+
+```rust
+pub trait Driver {                       // one per database kind
+    fn kind(&self) -> DriverKind;
+    fn dialect(&self) -> &'static dyn Dialect;
+    fn connect(&self, cfg: &ConnectionConfig, secrets: &Secrets) -> Result<Box<dyn Session>, DbError>;
+}
+pub trait Session: Send {                // one live connection
+    fn server_info(&mut self) -> Result<ServerInfo, DbError>;
+    fn databases(&mut self) -> Result<Vec<String>, DbError>;
+    fn objects(&mut self) -> Result<Vec<DbObject>, DbError>;          // tables, views, functions…
+    fn table_structure(&mut self, t: &ObjectRef) -> Result<TableStructure, DbError>;
+    fn run(&mut self, sql: &str, opts: RunOptions, sink: &mut dyn FnMut(Event)) -> Result<(), DbError>;
+    fn canceller(&self) -> Box<dyn Cancel>;                           // usable from another thread
+}
+```
+
+- A **workspace** owns a small set of sessions for one saved connection: one for metadata, one per
+  tab that is running something. Sessions are reused, kept alive, and reconnected on failure.
+- **Cancel** is real: Postgres cancel request, `sqlite3_interrupt`, `KILL QUERY`.
+- `Event` stays a stream (`Begin(columns)`, `Rows`, `Notice`, `Finished(status)`), and a script can
+  produce several result sets.
+- **Values stay text** as the server prints them (`Option<Box<str>>`), which is what keeps large
+  grids cheap. Each column carries a `TypeClass` (number, text, bool, date-time, json, binary,
+  uuid, enum, array, other) plus the server's type name, and that drives alignment, rendering,
+  editors and how a literal is written back.
+- A `Dialect` owns identifier quoting, literals and casts, `LIMIT`/`OFFSET`, and DDL text. Shared
+  SQL generation takes a `&dyn Dialect`; nothing outside a dialect concatenates quotes by hand.
+
+### Table browsing and queries
+
+- A **table tab** shows `SELECT … FROM t WHERE <filters> ORDER BY <sort> LIMIT <page> OFFSET …`
+  built by `TableQuery` in core. Filter and sort run on the server. Pages default to 1,000 rows
+  (a setting) with previous/next in the bottom bar.
+- A **query tab** streams results as today, each statement to its own result set, with a row cap
+  setting and Stop.
+
+### Editing: the change set
+
+Edits never run on keystroke. `ChangeSet` in core records cell updates, inserted rows, deleted rows
+and structure changes for one table tab. The grid paints them (modified, inserted, deleted), ⌘S
+commits them in one transaction, ⇧⌘⌫ discards them, and ⇧⌘P previews the SQL. Rows are addressed
+by primary key, else a unique not-null key, else a driver row id (`ctid`, `rowid`). A table with
+none of these is read-only. `ChangeSet -> Vec<Statement>` is a pure function per dialect and the
+most heavily unit-tested code in the project.
+
+### Connections and secrets
+
+- Saved connections live in `~/Library/Application Support/Quary/connections.json`, versioned,
+  with groups, a colour, and an environment tag (local, development, staging, production).
+- Passwords and passphrases live only in the macOS Keychain, keyed by connection id.
+- TLS through rustls with the platform verifier; `sslmode`-style choices (disable, prefer, require,
+  verify-ca, verify-full) and optional CA and client certificate files.
+- SSH tunnels by running the system `ssh -N -L` as a child process, so `~/.ssh/config`, agents and
+  hardware keys work unchanged. Password auth over SSH comes later.
+
+### App structure
+
+```
+App
+├─ Welcome window: connection list, groups, search, new/edit form
+└─ Workspace window (one per open connection)
+   ├─ Toolbar: connection pill, database/schema switcher, commit/discard, run, panes
+   ├─ Sidebar: object tree with search, pinned and recent
+   ├─ Tab strip: Table · Query · Structure tabs
+   ├─ Content: filter bar + grid, or editor + results, or structure
+   ├─ Right panel: row detail
+   ├─ Console: log of every statement Quary ran
+   └─ Bottom bar: Data/Structure switch, counts, pagination, timing
+```
+
+- State is a tree (`AppState → Workspace → Tab`) and each feature owns its state, keys and commands
+  in its own module under `quary-app/src/`. No feature adds loose fields to the root state.
+- Every user action is a **command** in one registry: id, title, default shortcut, enabled check,
+  handler. The menu bar, context menus, toolbar buttons, the command palette and the shortcuts
+  setting all read that registry.
+- Behaviour with phases (connecting, running, editing a cell) is an explicit state machine
+  (`rune::machine`), following Rune's own rule.
+
+### Design system
+
+`quary-app/src/ui/` wraps `rune-kit` so features never style from scratch:
+
+- **Tokens** on top of `Kit::neutral`: accent, change-state colours (modified, inserted, deleted),
+  environment colours, type-class colours for cells, grid density (compact 22 pt, regular 26 pt),
+  spacing and radius scales. Light and dark, following the system.
+- **Icons**: one set of 16 pt stroked icons for object kinds, actions and type classes.
+- **Components**: data cell renderers, cell editors, filter row, pill and tag, empty state, form
+  row and section, sheet, bottom bar, console line, tab strip, inspector panel, key hint.
+- **Gallery**: every component and every screen has a headless scene (`--scene <name>`), rendered
+  to PNG in CI and compared with a committed snapshot. This is how an agent checks its own UI work.
+
+### Testing
+
+- Unit tests in `quary-core` for everything pure.
+- Driver integration tests against servers from `docker-compose.yml` (Postgres, MySQL, MariaDB)
+  with one shared fixture schema; SQLite uses a temp file. They run in CI and are skipped locally
+  when the server is absent.
+- Headless scenes with PNG snapshots and element-tree assertions for UI.
+- A `perf` example that loads a million rows and fails on a frame-time regression.
+
+## Milestones
+
+| # | Milestone | Outcome |
+| --- | --- | --- |
+| M0 | Foundations | Workspace, driver traits, persistent sessions, commands, design tokens, CI. Lands first, mostly in order. |
+| M1 | Connect | Saved connections with Keychain, TLS and SSH, a welcome window, a window per connection. |
+| M2 | Browse | Tabs, object tree, paged table view with server-side filter and sort, row detail, copy. |
+| M3 | Edit | Staged cell and row edits with commit, discard, preview and safe mode. |
+| M4 | Query | Multi-statement editor with autocomplete, history, favourites, several results, explain. |
+| M5 | Structure | View and edit columns, indexes, keys and triggers; create, rename and drop objects. |
+| M6 | More databases | SQLite, MySQL and MariaDB, then DuckDB and others. |
+| M7 | Import and export | CSV, JSON and SQL out; CSV in; dump and restore. |
+| M8 | Mac polish and ship | Menus, settings, shortcuts, accessibility, bundle, signing, updates. |
+
+After M0, milestones M1 to M5 run in parallel; M6 can start as soon as the driver traits land.
+`v0.2` is M0 to M3 on Postgres. `v1.0` is M0 to M8 with Postgres, SQLite and MySQL.
+
+## Not planned yet
+
+Redis and other non-relational stores, user and role management, process list, metrics dashboards,
+ER diagrams, an AI assistant, sync between Macs, plugins, Windows and Linux builds. Each is open
+to a later proposal.
+
+## How issues are written
+
+Every issue states its context, scope, what is out of scope, acceptance criteria, and the issues
+it depends on. Labels: `area:*` for the part of the app, `size:S|M|L` for effort, and
+`agent-ready` when an agent can start with no open question, or `needs-decision` when a person
+must choose first. Each also has one type label, the one its pull request will get: `enhancement`,
+`maintenance`, `documentation`, `performance` or `accessibility`.
+
+An agent takes an `agent-ready` issue whose dependencies are closed and works on a branch named
+`type/short-topic`. `main` is protected: every change arrives as a squash-merged pull request whose
+title is a Conventional Commit (`type(scope): summary`, at most 72 characters, lower case,
+imperative, no full stop) and whose body says `Closes #<issue>`.

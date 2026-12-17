@@ -424,17 +424,6 @@ fn option_label(key: &str) -> String {
     }
 }
 
-fn parse_tls_mode(value: &str) -> Option<TlsMode> {
-    match value.to_ascii_lowercase().replace('_', "-").as_str() {
-        "disable" | "disabled" => Some(TlsMode::Disable),
-        "allow" | "prefer" | "preferred" => Some(TlsMode::Prefer),
-        "require" | "required" => Some(TlsMode::Require),
-        "verify-ca" => Some(TlsMode::VerifyCa),
-        "verify-full" | "verify-identity" => Some(TlsMode::VerifyFull),
-        _ => None,
-    }
-}
-
 fn apply_options(parsed: &mut ParsedUrl, query: &str, at: usize) -> Result<(), UrlError> {
     let is_server = parsed.config.driver != DriverKind::Sqlite;
     let is_postgres = parsed.config.driver == DriverKind::Postgres;
@@ -463,7 +452,7 @@ fn apply_options(parsed: &mut ParsedUrl, query: &str, at: usize) -> Result<(), U
         let canonical = canonical_option(&key);
         let tls = &mut parsed.config.tls;
         match canonical.as_str() {
-            "sslmode" if is_server => match parse_tls_mode(&value) {
+            "sslmode" if is_server => match TlsMode::parse(&value) {
                 Some(mode) => explicit_mode = Some(mode),
                 None => {
                     return fail(

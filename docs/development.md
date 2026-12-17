@@ -33,7 +33,7 @@ in a workflow, so it runs the same locally and in CI.
 | `clippy` | `cargo clippy --workspace --all-targets` with warnings as errors |
 | `test` | `cargo test --workspace` |
 | `audit` | `cargo audit`; outside the Nix shell it is skipped when `cargo-audit` isn't installed (`cargo install cargo-audit`) |
-| `integration` | Not run by default. `docker compose up -d --wait`, then `cargo test --workspace -- --ignored` once against each Postgres fixture; off macOS it leaves out `quary-app`, which needs the Keychain |
+| `integration` | Not run by default. `scripts/tls-fixture` and `docker compose --profile tls up -d --wait`, then `cargo test --workspace -- --ignored` once against each Postgres fixture; off macOS it leaves out `quary-app`, which needs the Keychain |
 
 `.github/workflows/ci.yml` runs the same steps on every pull request and push to `main`, as
 parallel jobs:
@@ -73,6 +73,7 @@ doesn't use, each with user, password and database `quary`:
 | `postgres-oldest` | oldest supported Postgres | 55433 | `QUARY_TEST_POSTGRES_OLDEST_URL` |
 | `mysql` | MySQL LTS | 53306 | `QUARY_TEST_MYSQL_URL` |
 | `mariadb` | MariaDB LTS | 53307 | `QUARY_TEST_MARIADB_URL` |
+| `postgres-tls` | Postgres 17 with TLS, under the `tls` profile | 55434 | `QUARY_TEST_POSTGRES_TLS_URL`, `QUARY_TEST_POSTGRES_TLS_CERTS` |
 
 Each loads `fixtures/<dialect>/` on start and keeps its data in memory, so a restart starts from
 the fixture again. A fixture that fails to load stops its server, and `docker compose up --wait`
@@ -91,3 +92,14 @@ the variable that refuses fails the test, so CI can't pass by skipping. `scripts
 starts the servers and runs the ignored tests once against each Postgres major; the CI job
 `driver integration tests` runs that step on Linux, where `quary-app` doesn't build (it uses the
 macOS Keychain), so its one server test runs only locally on a Mac. Stop the servers with `docker compose down`.
+
+The TLS tests in `crates/quary-pg/tests/tls.rs` use `postgres-tls`. It starts only with
+`--profile tls`, after `scripts/tls-fixture` has written a throwaway CA's `ca.pem`, a `server.pem`
+for `localhost` and a `client.pem` and `client.key` for the role `quary_cert` into
+`target/tls-fixture`; the CA's key is deleted and every certificate expires in a week. Its
+`pg_hba.conf` and roles are in `fixtures/postgres-tls/`: `quary_cert` logs in only with the
+client certificate, and `quary` with its password, with or without TLS. `quary_testkit::tls::pg_tls()`
+finds the server and the files through `QUARY_TEST_POSTGRES_TLS_URL` and
+`QUARY_TEST_POSTGRES_TLS_CERTS`, or the compose defaults, which connect to `localhost` through
+`hostaddr=127.0.0.1` so the certificate's name matches while the port stays on IPv4 loopback.
+`scripts/check integration` names both, so a TLS fixture that fails to start fails CI.

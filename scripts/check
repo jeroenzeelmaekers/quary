@@ -5,6 +5,7 @@ profile="${QUARY_CHECK_PROFILE:-dev}"
 all_steps=(fmt size paths clippy test audit)
 postgres_newest_url=postgres://quary:quary@127.0.0.1:55432/quary
 postgres_oldest_url=postgres://quary:quary@127.0.0.1:55433/quary
+postgres_tls_url="postgres://quary:quary@localhost:55434/quary?hostaddr=127.0.0.1"
 steps=("$@")
 [ ${#steps[@]} -gt 0 ] || steps=("${all_steps[@]}")
 
@@ -28,11 +29,13 @@ for s in "${steps[@]}"; do
       ;;
     integration)
       step integration
-      docker compose up -d --wait
+      scripts/tls-fixture
+      docker compose --profile tls up -d --wait
       packages=(--workspace)
       [ "$(uname -s)" = Darwin ] || packages+=(--exclude quary-app)
       for url in "$postgres_newest_url" "$postgres_oldest_url"; do
         QUARY_TEST_POSTGRES_URL="$url" QUARY_TEST_POSTGRES_OLDEST_URL="$postgres_oldest_url" \
+          QUARY_TEST_POSTGRES_TLS_URL="$postgres_tls_url" QUARY_TEST_POSTGRES_TLS_CERTS="$PWD/target/tls-fixture" \
           cargo test "${packages[@]}" --locked --profile "$profile" -- --ignored
       done
       ;;

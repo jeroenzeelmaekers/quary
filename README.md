@@ -1,6 +1,6 @@
 <h1 align="center">Quary</h1>
 
-<p align="center">A native Postgres client for macOS, written in Rust on <a href="https://github.com/anomalyco/rune">Rune</a>.</p>
+<p align="center">A native Postgres client for macOS, written in Rust.</p>
 
 <p align="center">
   <a href="#run">Run</a> ·
@@ -13,7 +13,7 @@ Quary lists a database's tables and views, opens any of them in a single click, 
 you write in its editor. Results show up in a grid that stays responsive with hundreds of
 thousands of rows.
 
-Rune draws the interface on the GPU with Metal. The window has a sidebar of tables, a SQL editor
+The interface is drawn on the GPU with Metal. The window has a sidebar of tables, a SQL editor
 with syntax highlighting, the result grid and a status line.
 
 > [!NOTE]
@@ -42,8 +42,8 @@ Not built yet: TLS, saved connections, other databases, editing cells and query 
 ## Run
 
 Quary needs macOS on Apple silicon. There is no packaged release yet, so build it from source.
-[Development](#development) covers the toolchain. The first build compiles Rune and takes a few
-minutes.
+[Development](#development) covers the toolchain. The first build compiles every dependency and
+takes a few minutes.
 
 ```sh
 cargo run --release -- --url postgres://user:password@localhost:5432/mydb
@@ -73,7 +73,7 @@ The URL is a standard
 
 ## Development
 
-Quary uses Rust 1.99.1, the version Rune pins. `rust-toolchain.toml` sets it, and you can get it
+Quary uses Rust 1.99.1. `rust-toolchain.toml` sets it, and you can get it
 either way:
 
 - **Nix**: `flake.nix` provides a dev shell with that toolchain, rust-analyzer and cargo-audit.

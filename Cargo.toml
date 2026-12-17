@@ -2,7 +2,7 @@
 name = "quary"
 version = "0.1.0"
 edition = "2024"
-description = "A native database client built with Rust and Rune"
+description = "A native database client built with Rust"
 license = "MIT"
 publish = false
 

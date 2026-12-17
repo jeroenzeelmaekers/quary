@@ -15,7 +15,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use quary_core::prefs::{
-    self as documents, ConnectionState, Debounce, Document, FileStorage, Origin, Settings, Storage, UiState,
+    self as documents, ConnectionState, Debounce, Document, FileStorage, Origin, Settings, Storage, StorageError,
+    UiState,
 };
 
 const FOLDER: &str = "Quary";
@@ -112,6 +113,13 @@ impl<T> Kept<T> {
         }
         self.unsaved.clear();
         self.origin.may_save()
+    }
+
+    fn wrote(&mut self, written: Result<(), StorageError>, now: Instant) {
+        self.save_error = written.err().map(|error| error.to_string());
+        if self.save_error.is_some() && !self.unsaved.is_pending() {
+            self.unsaved.touch(now);
+        }
     }
 
     fn problems(&self, file: &str) -> Vec<String> {
@@ -338,10 +346,10 @@ impl Prefs {
             let ui_state = ui_state.map(|bytes| files.ui_state.write(&bytes));
             let mut state = self.state();
             if let Some(written) = settings {
-                state.settings.save_error = written.err().map(|error| error.to_string());
+                state.settings.wrote(written, now);
             }
             if let Some(written) = ui_state {
-                state.ui_state.save_error = written.err().map(|error| error.to_string());
+                state.ui_state.wrote(written, now);
             }
             on_loaded
         };

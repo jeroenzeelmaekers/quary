@@ -451,20 +451,45 @@ impl Storage for Locked {
     }
 }
 
-struct Full;
+struct Full {
+    failures: AtomicUsize,
+    kept: MemoryStorage,
+}
 
 impl Storage for Full {
     fn read(&self) -> Result<Option<Vec<u8>>, StorageError> {
-        Ok(None)
+        self.kept.read()
     }
 
-    fn write(&self, _: &[u8]) -> Result<(), StorageError> {
-        Err(StorageError::new("write", "settings.json", "no space left on device"))
+    fn write(&self, bytes: &[u8]) -> Result<(), StorageError> {
+        let failing = self
+            .failures
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1))
+            .is_ok();
+        if failing {
+            return Err(StorageError::new("write", "settings.json", "no space left on device"));
+        }
+        self.kept.write(bytes)
     }
 
     fn set_aside(&self) -> Result<String, StorageError> {
-        Ok(String::new())
+        self.kept.set_aside()
     }
+}
+
+fn full_for(failures: usize) -> (Arc<Manual>, Arc<Full>, Prefs) {
+    let runtime = Manual::new();
+    let settings = Arc::new(Full {
+        failures: AtomicUsize::new(failures),
+        kept: MemoryStorage::new(),
+    });
+    let prefs = Prefs::start(
+        Some(Files::new(Box::new(settings.clone()), Box::new(MemoryStorage::new()))),
+        Box::new(runtime.clone()),
+        Box::new(|| {}),
+    );
+    runtime.run_spawned();
+    (runtime, settings, prefs)
 }
 
 #[test]
@@ -492,14 +517,8 @@ fn a_file_that_cannot_be_read_is_never_written_over() {
 }
 
 #[test]
-fn a_failed_write_is_reported_and_not_retried_on_a_timer() {
-    let runtime = Manual::new();
-    let prefs = Prefs::start(
-        Some(Files::new(Box::new(Full), Box::new(MemoryStorage::new()))),
-        Box::new(runtime.clone()),
-        Box::new(|| {}),
-    );
-    runtime.run_spawned();
+fn a_failed_write_stays_unsaved_and_is_retried_on_the_next_timer() {
+    let (runtime, settings, prefs) = full_for(2);
 
     prefs.update(|settings| settings.appearance = Appearance::Dark);
     runtime.advance(500);
@@ -508,8 +527,36 @@ fn a_failed_write_is_reported_and_not_retried_on_a_timer() {
         prefs.problems(),
         ["could not write settings.json: no space left on device"]
     );
-    assert_eq!(runtime.timers(), 0);
     assert_eq!(prefs.get().appearance, Appearance::Dark);
+    assert_eq!(runtime.timers(), 1);
+
+    runtime.advance(499);
+    assert_eq!(settings.failures.load(Ordering::SeqCst), 1);
+    runtime.advance(1);
+    assert_eq!(settings.failures.load(Ordering::SeqCst), 0);
+    assert_eq!(settings.kept.writes(), 0);
+    assert_eq!(prefs.problems().len(), 1);
+
+    runtime.advance(500);
+    assert_eq!(settings.kept.writes(), 1);
+    assert!(prefs.problems().is_empty());
+    assert_eq!(runtime.timers(), 0);
+    let stored = documents::decode::<Settings>(&settings.kept.read().unwrap().unwrap()).unwrap();
+    assert_eq!(stored.value.appearance, Appearance::Dark);
+}
+
+#[test]
+fn a_failed_write_is_retried_by_flush() {
+    let (_runtime, settings, prefs) = full_for(1);
+
+    prefs.update(|settings| settings.appearance = Appearance::Dark);
+    prefs.flush();
+    assert_eq!(settings.kept.writes(), 0);
+    assert_eq!(prefs.problems().len(), 1);
+
+    prefs.flush();
+    assert_eq!(settings.kept.writes(), 1);
+    assert!(prefs.problems().is_empty());
 }
 
 #[test]

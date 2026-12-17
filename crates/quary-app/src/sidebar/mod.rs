@@ -21,9 +21,9 @@ use crate::state::AppState;
 use crate::ui::theme::SIZE;
 use crate::workspace::WorkspaceId;
 
-pub use commands::COMMANDS;
 #[cfg(test)]
 pub use commands::TOGGLE;
+pub use commands::{COMMANDS, menu_key};
 pub use outline::Node;
 pub use view::view;
 
@@ -61,6 +61,13 @@ impl Default for Sidebar {
 }
 
 impl Sidebar {
+    /// Takes the context menu away at once rather than fading it: a menu still fading out while
+    /// its command swaps the tab beside it trips Rune's layout.
+    pub fn close_menu(&mut self, tx: &mut Tx) {
+        tx.instant();
+        self.menu = None;
+    }
+
     /// Builds the tree again from what `cache` holds, keeping the open nodes, the row the
     /// cursor is on and the filter.
     pub fn rebuild(&mut self, cache: &SchemaCache) {

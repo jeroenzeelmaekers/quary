@@ -125,7 +125,7 @@ Example: `postgres://app@db.example.com/app?sslmode=verify-full&sslrootcert=/etc
 | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>S</kbd> · <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>B</kbd> | Show or hide the sidebar |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>F</kbd> | Filter the sidebar's objects |
 | <kbd>↑</kbd> <kbd>↓</kbd> · <kbd>←</kbd> <kbd>→</kbd> · <kbd>↩</kbd> | In the sidebar: move, close or open a schema or group, open a table or view |
-| <kbd>⌘</kbd> <kbd>R</kbd> (sidebar focused) | Read the schema under the cursor again |
+| <kbd>⌘</kbd> <kbd>R</kbd> (sidebar, its filter or a row's menu focused) | Read the schema under the cursor again |
 | <kbd>⌘</kbd> <kbd>T</kbd> | Open a new query tab |
 | <kbd>⌘</kbd> <kbd>W</kbd> | Close the tab, and the window with its last tab |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>T</kbd> | Reopen the tab closed last |

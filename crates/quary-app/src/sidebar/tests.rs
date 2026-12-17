@@ -436,3 +436,51 @@ fn five_thousand_tables_draw_only_the_rows_on_screen_and_scroll_quickly() {
     eprintln!("5,000 tables: filtering and drawing took {filtered:?}");
     assert!(filtered < Duration::from_secs(1), "filtering took {filtered:?}");
 }
+
+#[test]
+fn command_r_over_a_row_s_menu_refreshes_the_row_and_never_runs_the_query() {
+    let mut s = AppState::new(None);
+    windows::open_workspace(&mut s, Source::demo());
+    let failed = quary_core::grid::Status::Failed("boom".into());
+    if let Some(w) = s.current_mut() {
+        w.connect();
+        store(
+            &mut w.catalog,
+            "public",
+            vec![object("public", "stale", ObjectKind::Table)],
+        );
+        w.sidebar.rebuild(&w.catalog);
+        w.sidebar.tree.select("table/public.stale");
+        w.sidebar.menu = Some(("table/public.stale".into(), rune::PointerPress { x: 0.0, y: 0.0 }));
+        if let Some(q) = w.active_query_mut() {
+            q.grid.status = failed.clone();
+        }
+    }
+    let cmd = |key| KeyEvent {
+        key,
+        mods: Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    };
+    assert!(crate::commands::on_key(
+        &mut s,
+        &cmd(Key::Command('r')),
+        &mut Tx::default()
+    ));
+    let w = s.current().expect("the workspace is open");
+    assert!(w.sidebar.menu.is_none(), "the menu closed");
+    assert!(
+        visible(w).contains(&"table/public.orders".to_owned()),
+        "public was read again"
+    );
+    assert_eq!(w.active_query().map(|q| q.grid.status.clone()), Some(failed));
+
+    if let Some(w) = s.current_mut() {
+        w.sidebar.menu = Some(("table/public.orders".into(), rune::PointerPress { x: 0.0, y: 0.0 }));
+    }
+    assert!(crate::commands::on_key(&mut s, &cmd(Key::Enter), &mut Tx::default()));
+    let w = s.current().expect("the workspace is open");
+    assert!(w.sidebar.menu.is_some(), "an editor's key behind the menu does nothing");
+    assert!(!w.active().is_some_and(|t| t.is_running()));
+}

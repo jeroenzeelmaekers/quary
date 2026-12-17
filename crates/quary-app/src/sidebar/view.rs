@@ -1,7 +1,7 @@
 //! The sidebar as drawn: the filter field over the object tree, its rows, and the context menu
 //! of the row it was asked on.
 
-use rune::{Chord, El, KeyEvent, Keybind, Tx, col, el, text};
+use rune::{El, KeyEvent, Keybind, Tx, col, el, text};
 use rune_kit::shell;
 use rune_kit::{MenuItem, Spinner, State, TextInput, Tree, TreeItem, TreeRow, TreeStyle, context_menu};
 
@@ -11,13 +11,9 @@ use crate::ui::Theme;
 use crate::ui::icons::Icon;
 use crate::workspace::{Conn, Workspace, WorkspaceId};
 
-use super::commands::{REFRESH, menu_for};
+use super::commands::{REFRESH, REFRESH_KEYS, menu_for, refresh_keys};
 use super::outline::compact;
 use super::{FILTER, Node, TREE, tree, tree_mut};
-
-/// The keys that refresh the row under the cursor while the sidebar has focus, where the query's
-/// Run would otherwise take them.
-const REFRESH_KEYS: &str = "mod+r";
 
 pub fn view(s: &AppState, w: &Workspace, t: &Theme, layer: &mut Vec<El>) -> El {
     let id = w.id;
@@ -53,15 +49,11 @@ pub fn view(s: &AppState, w: &Workspace, t: &Theme, layer: &mut Vec<El>) -> El {
         .header(filter)
         .body(body)
         .build(k)
-        .chain_on_key(move |s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
+        .chain_on_key_preview(move |s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
             refresh_keys(ev, tx) && commands::press(s, REFRESH, tx)
         });
     let anchor = menu(s, w, t, layer);
     sidebar.child(anchor)
-}
-
-fn refresh_keys(ev: &KeyEvent, tx: &Tx) -> bool {
-    Chord::parse(REFRESH_KEYS).is_ok_and(|chord| chord.matches_tx(ev, tx))
 }
 
 fn body(s: &AppState, w: &Workspace, t: &Theme) -> El {
@@ -149,7 +141,11 @@ fn menu(s: &AppState, w: &Workspace, t: &Theme, layer: &mut Vec<El>) -> El {
         el().key("sidebar-menu-anchor"),
         node.and(open.map(|(_, point)| *point)),
     )
-    .on_close_tx(move |s: &mut AppState, tx: &mut Tx| close_menu(s, id, tx));
+    .on_close_tx(move |s: &mut AppState, tx: &mut Tx| {
+        if let Some(w) = s.workspace_mut(id) {
+            w.sidebar.close_menu(tx);
+        }
+    });
     for entry in node.map(menu_for).unwrap_or_default() {
         menu = match entry {
             Some(command) => menu.item(item(s, id, command)),
@@ -164,7 +160,9 @@ fn item(s: &AppState, id: WorkspaceId, command: &'static str) -> MenuItem {
     let mut item = MenuItem::new(title)
         .key(format!("sidebar-menu/{command}"))
         .on_select_tx(move |s: &mut AppState, tx: &mut Tx| {
-            close_menu(s, id, tx);
+            if let Some(w) = s.workspace_mut(id) {
+                w.sidebar.close_menu(tx);
+            }
             commands::press(s, command, tx);
         });
     let shortcut = if command == REFRESH {
@@ -182,13 +180,4 @@ fn item(s: &AppState, id: WorkspaceId, command: &'static str) -> MenuItem {
         item = item.state(State::Disabled);
     }
     item
-}
-
-/// Takes the menu away at once rather than fading it: a menu still fading out while its command
-/// swaps the tab beside it trips Rune's layout.
-fn close_menu(s: &mut AppState, id: WorkspaceId, tx: &mut Tx) {
-    tx.instant();
-    if let Some(w) = s.workspace_mut(id) {
-        w.sidebar.menu = None;
-    }
 }

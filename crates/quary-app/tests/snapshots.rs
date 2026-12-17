@@ -208,6 +208,17 @@ fn a_row_s_context_menu_opens_the_table_in_a_new_tab() {
 }
 
 #[test]
+fn command_r_over_a_row_s_menu_closes_it_and_never_runs_the_query() {
+    let tree = play("failed", "sidebar-menu-refresh");
+    assert!(tree.by_key("sidebar-menu/sidebar.refresh").is_none(), "the menu closed");
+    assert!(
+        tree.by_text("The query failed").is_some(),
+        "the query did not run again"
+    );
+    assert!(tree.by_key("table/public.orders").is_some());
+}
+
+#[test]
 fn the_failed_scene_says_why_the_query_failed() {
     let tree = Tree::read(&render("failed", "dark").tree);
     assert!(tree.by_text("The query failed").is_some());

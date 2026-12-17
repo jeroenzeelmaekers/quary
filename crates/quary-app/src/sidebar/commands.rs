@@ -1,7 +1,9 @@
 //! What the sidebar can be asked to do, by its keys, the menu bar or a row's context menu: each
 //! acts on the row the tree's cursor is on in the focused workspace.
 
-use crate::commands::Command;
+use rune::{Chord, KeyEvent, Tx};
+
+use crate::commands::{self, Command};
 use crate::state::AppState;
 use crate::workspace::{Conn, Workspace};
 use quary_core::schema::SchemaObject;
@@ -16,6 +18,27 @@ pub const COPY_QUALIFIED: &str = "sidebar.copy_qualified_name";
 pub const COPY_SELECT: &str = "sidebar.copy_select";
 pub const REFRESH: &str = "sidebar.refresh";
 pub const REFRESH_ALL: &str = "sidebar.refresh_all";
+
+/// The keys that refresh the row under the cursor while the sidebar or its context menu has
+/// focus, where the query's Run would otherwise take them.
+pub const REFRESH_KEYS: &str = "mod+r";
+
+pub fn refresh_keys(ev: &KeyEvent, tx: &Tx) -> bool {
+    Chord::parse(REFRESH_KEYS).is_ok_and(|chord| chord.matches_tx(ev, tx))
+}
+
+/// A key no control in the open context menu took, in the focused workspace: [`REFRESH_KEYS`]
+/// refresh the menu's row and close the menu (`Some(true)`). `Some(false)` says the menu is open
+/// and the key is still free; `None` that no menu is open.
+pub fn menu_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> Option<bool> {
+    let w = s.current_mut().filter(|w| w.sidebar.menu.is_some())?;
+    if !refresh_keys(ev, tx) {
+        return Some(false);
+    }
+    w.sidebar.close_menu(tx);
+    commands::invoke(s, REFRESH, tx);
+    Some(true)
+}
 
 pub const COMMANDS: &[Command] = &[
     Command {

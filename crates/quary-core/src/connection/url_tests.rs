@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use super::*;
-use crate::connection::TlsSettings;
+use crate::connection::{ConnectionId, Timestamp, TlsSettings};
 
 fn parse(input: &str) -> ParsedUrl {
     parse_connection_url(input).unwrap_or_else(|error| panic!("{input}: {error}"))
@@ -1108,108 +1108,218 @@ fn only_real_paths_are_taken_as_sqlite_files_without_a_scheme() {
     }
 }
 
-fn shares_four_characters(text: &str, secret: &str) -> bool {
+const FIXED_LEAK_PASSWORDS: [&str; 35] = [
+    "99999/x",
+    "99999?x",
+    "12345",
+    "Zq9!Xk7W",
+    "Zq9/Xk7W",
+    "Zq9?Xk7W",
+    "Zq9@Xk7W",
+    "Zq9:Xk7W",
+    "Zq9#Xk7W",
+    "Zq9%Xk7W",
+    "Zq9%zzXk7W",
+    "Zq9,Xk7W",
+    "Zq9[Xk7W",
+    "Zq9]Xk7W",
+    "[Zq9Xk7W]",
+    "Zq9&Xk7W",
+    "Zq9=Xk7W",
+    "Zq9 Xk7W",
+    "Zq9://Xk7W",
+    "/Zq9Xk7W",
+    "Zq9Xk7W/",
+    "?Zq9Xk7W",
+    "Zq9Xk7W?",
+    "@Zq9Xk7W",
+    "Zq9Xk7W@",
+    ":Zq9Xk7W",
+    "Zq9Xk7W:",
+    "Zq9.db",
+    "Zq9/7654/Xk7W?Jv4G@Pm2T",
+    "70000/Zq9Xk7W",
+    "70000?Zq9Xk7W",
+    "Zq9Xk7W/70000",
+    "密码Zq9Xk7W",
+    "Zq9;Xk7W",
+    "Zq9\\Xk7W",
+];
+
+const LEAK_TEMPLATES: [&str; 20] = [
+    "postgres://admin:{p}@db.example.com/app",
+    "postgres://admin:{p}@db.example.com:5432/app?sslmode=require",
+    "postgresql://admin:{p}@[::1]:5432/app",
+    "postgres://:{p}@db.example.com",
+    "postgres://admin:{p}@db.example.com/app?sslmode=nope",
+    "postgres://admin:{p}@db.example.com:port/app",
+    "postgres://admin:{p}@a.example,b.example/app",
+    "postgres://admin:{p}@[db.example.com/app",
+    "mysql://root:{p}@db.example.com/app",
+    "mariadb://root:{p}@db.example.com:3306/app?charset=utf8mb4",
+    "postgres://db.example.com/app?password={p}",
+    "postgres://db.example.com/app?sslkey=client.key&sslpassword={p}",
+    "mysql://db.example.com/app?password={p}",
+    "mongodb://admin:{p}@db.example.com/app",
+    "admin:{p}@db.example.com/app",
+    "admin:{p}@db.example.com/app.db",
+    "admin:{p}@db.example.com:5432/app.sqlite",
+    "postgres:admin:{p}@db.example.com/app",
+    "sqlite:app.db?key={p}",
+    "sqlite:app.db?password={p}",
+];
+
+fn leaked_fragment(text: &str, secret: &str) -> Option<String> {
     let characters: Vec<char> = secret.chars().collect();
     characters
         .windows(4)
-        .any(|window| text.contains(&window.iter().collect::<String>()))
+        .map(|window| window.iter().collect::<String>())
+        .find(|fragment| text.contains(fragment.as_str()))
 }
 
-#[test]
-fn no_part_of_a_password_leaks_however_the_url_is_mangled() {
-    let passwords = [
-        "99999/x",
-        "99999?x",
-        "12345",
-        "Zq9!Xk7W",
-        "Zq9/Xk7W",
-        "Zq9?Xk7W",
-        "Zq9@Xk7W",
-        "Zq9:Xk7W",
-        "Zq9#Xk7W",
-        "Zq9%Xk7W",
-        "Zq9%zzXk7W",
-        "Zq9,Xk7W",
-        "Zq9[Xk7W",
-        "Zq9]Xk7W",
-        "[Zq9Xk7W]",
-        "Zq9&Xk7W",
-        "Zq9=Xk7W",
-        "Zq9 Xk7W",
-        "Zq9://Xk7W",
-        "/Zq9Xk7W",
-        "Zq9Xk7W/",
-        "?Zq9Xk7W",
-        "Zq9Xk7W?",
-        "@Zq9Xk7W",
-        "Zq9Xk7W@",
-        ":Zq9Xk7W",
-        "Zq9Xk7W:",
-        "Zq9.db",
-        "Zq9/7654/Xk7W?Jv4G@Pm2T",
-        "70000/Zq9Xk7W",
-        "70000?Zq9Xk7W",
-        "Zq9Xk7W/70000",
-        "密码Zq9Xk7W",
-        "Zq9;Xk7W",
-        "Zq9\\Xk7W",
-    ];
-    let templates = [
-        "postgres://admin:{p}@db.example.com/app",
-        "postgres://admin:{p}@db.example.com:5432/app?sslmode=require",
-        "postgresql://admin:{p}@[::1]:5432/app",
-        "postgres://:{p}@db.example.com",
-        "postgres://admin:{p}@db.example.com/app?sslmode=nope",
-        "postgres://admin:{p}@db.example.com:port/app",
-        "postgres://admin:{p}@a.example,b.example/app",
-        "postgres://admin:{p}@[db.example.com/app",
-        "mysql://root:{p}@db.example.com/app",
-        "mariadb://root:{p}@db.example.com:3306/app?charset=utf8mb4",
-        "postgres://db.example.com/app?password={p}",
-        "postgres://db.example.com/app?sslkey=client.key&sslpassword={p}",
-        "mysql://db.example.com/app?password={p}",
-        "mongodb://admin:{p}@db.example.com/app",
-        "admin:{p}@db.example.com/app",
-        "admin:{p}@db.example.com/app.db",
-        "admin:{p}@db.example.com:5432/app.sqlite",
-        "postgres:admin:{p}@db.example.com/app",
-        "sqlite:app.db?key={p}",
-        "sqlite:app.db?password={p}",
-    ];
-    let mut parsed_count = 0;
-    let mut refused_count = 0;
-    for password in passwords {
-        for template in templates {
-            let input = template.replace("{p}", password);
-            match parse_connection_url(&input) {
-                Err(error) => {
-                    refused_count += 1;
-                    for shown in [error.to_string(), format!("{error:?}")] {
-                        assert!(!shares_four_characters(&shown, password), "{input}: {shown}");
-                    }
+/// The id and creation time are generated, not read from the URL, so a random UUID or clock
+/// reading can contain four characters of a digit-heavy password by chance: seed-free runs once
+/// flagged `mysql://db.example.com/app?password=70000/Zq9Xk7W` because its fresh id was
+/// `47044352-6e99-44bf-ae80-6470000c23cb`. They are masked before looking for a leak.
+fn without_generated_parts(shown: &str, config: &ConnectionConfig) -> String {
+    shown
+        .replace(config.id.as_str(), "<generated id>")
+        .replace(&config.created_at.unix_millis().to_string(), "<created at>")
+}
+
+fn assert_hidden(seed: Option<u64>, input: &str, password: &str, shown: &str) {
+    if let Some(fragment) = leaked_fragment(shown, password) {
+        panic!("seed {seed:?}: {fragment:?} of the password {password:?} leaked from {input}\n{shown}");
+    }
+}
+
+struct LeakRun {
+    parsed: usize,
+    refused: usize,
+}
+
+fn assert_no_password_leaks(seed: Option<u64>, password: &str) -> LeakRun {
+    let mut run = LeakRun { parsed: 0, refused: 0 };
+    for template in LEAK_TEMPLATES {
+        let input = template.replace("{p}", password);
+        match parse_connection_url(&input) {
+            Err(error) => {
+                run.refused += 1;
+                for shown in [error.to_string(), format!("{error:?}")] {
+                    assert_hidden(seed, &input, password, &shown);
                 }
-                Ok(parsed) => {
-                    parsed_count += 1;
-                    let secrets = [&parsed.password, &parsed.client_key_passphrase];
-                    assert!(
-                        secrets
-                            .iter()
-                            .any(|secret| secret.as_ref().map(Password::expose) == Some(password)),
-                        "{input} lost its password"
-                    );
-                    for shown in [
-                        format!("{parsed:?}"),
-                        serde_json::to_string(&parsed.config).unwrap(),
-                        format_connection_url(&parsed.config, None),
-                    ] {
-                        assert!(!shares_four_characters(&shown, password), "{input}: {shown}");
-                    }
+            }
+            Ok(parsed) => {
+                run.parsed += 1;
+                let secrets = [&parsed.password, &parsed.client_key_passphrase];
+                assert!(
+                    secrets
+                        .iter()
+                        .any(|secret| secret.as_ref().map(Password::expose) == Some(password)),
+                    "seed {seed:?}: {input} lost its password"
+                );
+                for shown in [
+                    format!("{parsed:?}"),
+                    serde_json::to_string(&parsed.config).unwrap(),
+                    format_connection_url(&parsed.config, None),
+                ] {
+                    assert_hidden(seed, &input, password, &without_generated_parts(&shown, &parsed.config));
                 }
             }
         }
     }
-    assert!(parsed_count > 100, "{parsed_count}");
-    assert!(refused_count > 100, "{refused_count}");
+    run
+}
+
+fn splitmix64(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut mixed = *state;
+    mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    mixed ^ (mixed >> 31)
+}
+
+fn pick<'a>(state: &mut u64, choices: &[&'a str]) -> &'a str {
+    let index = usize::try_from(splitmix64(state) % choices.len() as u64).unwrap();
+    choices[index]
+}
+
+/// Every other piece is a capital that no URL template, error message or `Debug` output
+/// contains, and no other piece is longer than three characters, so every four-character
+/// fragment holds one: finding a fragment in the output can only mean the password leaked.
+/// There is no `&`: in a query it rightly splits the value into another option, so the
+/// password would not be lost or leaked but read differently; the fixed passwords cover it.
+fn seeded_password(seed: u64) -> String {
+    const MARKERS: [&str; 6] = ["Z", "Q", "K", "W", "J", "V"];
+    const PIECES: [&str; 31] = [
+        "/", "?", "@", ":", "#", "%zz", "[", "]", "=", " ", "://", ".", ",", ";", "\\", "密", "0", "1", "4", "7", "9",
+        "00", "99", "a", "e", "x", "db", "q", "-", "_", "~",
+    ];
+    let mut state = seed;
+    let pairs = 2 + splitmix64(&mut state) % 6;
+    let mut password = String::new();
+    for _ in 0..pairs {
+        password.push_str(pick(&mut state, &MARKERS));
+        password.push_str(pick(&mut state, &PIECES));
+    }
+    password.push_str(pick(&mut state, &MARKERS));
+    password
+}
+
+fn leak_seeds() -> std::ops::Range<u64> {
+    let read = |name: &str, default: u64| {
+        std::env::var(name).ok().map_or(default, |value| {
+            value.parse().unwrap_or_else(|_| panic!("{name}={value}"))
+        })
+    };
+    let first = read("QUARY_URL_LEAK_FIRST_SEED", 0);
+    first..first + read("QUARY_URL_LEAK_SEEDS", 500)
+}
+
+#[test]
+fn no_part_of_a_password_leaks_however_the_url_is_mangled() {
+    let mut parsed = 0;
+    let mut refused = 0;
+    for password in FIXED_LEAK_PASSWORDS {
+        let run = assert_no_password_leaks(None, password);
+        parsed += run.parsed;
+        refused += run.refused;
+    }
+    assert!(parsed > 100, "{parsed}");
+    assert!(refused > 100, "{refused}");
+}
+
+#[test]
+fn no_part_of_a_seeded_random_password_leaks_however_the_url_is_mangled() {
+    let mut parsed = 0;
+    let mut refused = 0;
+    for seed in leak_seeds() {
+        let run = assert_no_password_leaks(Some(seed), &seeded_password(seed));
+        parsed += run.parsed;
+        refused += run.refused;
+    }
+    assert!(parsed > 0, "{parsed}");
+    assert!(refused > 0, "{refused}");
+}
+
+#[test]
+fn seeded_passwords_repeat_for_a_seed_and_differ_between_seeds() {
+    assert_eq!(seeded_password(7), seeded_password(7));
+    assert_ne!(seeded_password(7), seeded_password(8));
+}
+
+#[test]
+fn a_generated_id_that_happens_to_hold_a_password_fragment_is_not_a_leak() {
+    let password = "70000/Zq9Xk7W";
+    let mut parsed = parse(&format!("mysql://db.example.com/app?password={password}"));
+    parsed.config.id = ConnectionId::parse("47044352-6e99-44bf-ae80-6470000c23cb").unwrap();
+    parsed.config.created_at = Timestamp::from_unix_millis(1_797_524_473_655);
+    let shown = format!("{parsed:?}");
+    assert_eq!(leaked_fragment(&shown, password).as_deref(), Some("7000"));
+    assert_eq!(
+        leaked_fragment(&without_generated_parts(&shown, &parsed.config), password),
+        None
+    );
 }
 
 #[test]

@@ -1,7 +1,8 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use quary_core::connection::{ConnectionStore, Environment, Storage, StorageError, TlsMode};
-use quary_core::secrets::{MemorySecrets, Secrets};
+use quary_core::secrets::{MemorySecrets, SecretOp, Secrets, SecretsError};
 use rune::Tx;
 
 use super::commands::{CANCEL, SAVE, STOP_TEST, TEST};
@@ -37,15 +38,39 @@ impl Storage for Held {
     }
 }
 
+/// A Keychain stand-in that can refuse to delete.
+#[derive(Default)]
+struct Keychain {
+    held: MemorySecrets,
+    refuse_delete: AtomicBool,
+}
+
+impl Secrets for Keychain {
+    fn get(&self, connection: &ConnectionId, kind: SecretKind) -> Result<Option<Password>, SecretsError> {
+        self.held.get(connection, kind)
+    }
+
+    fn set(&self, connection: &ConnectionId, kind: SecretKind, secret: &Password) -> Result<(), SecretsError> {
+        self.held.set(connection, kind, secret)
+    }
+
+    fn delete(&self, connection: &ConnectionId, kind: SecretKind) -> Result<(), SecretsError> {
+        match self.refuse_delete.load(Ordering::Relaxed) {
+            true => Err(SecretsError::new(SecretOp::Delete, connection, kind, "denied")),
+            false => self.held.delete(connection, kind),
+        }
+    }
+}
+
 struct Fixture {
     s: AppState,
     storage: Arc<Held>,
-    secrets: Arc<MemorySecrets>,
+    secrets: Arc<Keychain>,
     saved: ConnectionId,
 }
 
 fn fixture() -> Fixture {
-    let secrets = Arc::new(MemorySecrets::new());
+    let secrets = Arc::new(Keychain::default());
     let mut s = AppState::new(None);
     s.welcome = Welcome::with_secrets(secrets.clone());
     s.windows.opened(MAIN, Role::Welcome);
@@ -353,4 +378,138 @@ fn every_field_belongs_to_a_page() {
         .map(|p| p.label())
         .collect();
     assert_eq!(labels, ["Connection", "Details", "TLS", "SSH"]);
+}
+
+fn session_password(f: &Fixture, id: &ConnectionId) -> Option<String> {
+    let kept = f.s.welcome.vault.get(id, SecretKind::DatabasePassword).unwrap();
+    kept.map(|p| p.expose().to_owned())
+}
+
+fn keep_for_session(f: &mut Fixture) -> ConnectionId {
+    let id = f.saved.clone();
+    f.s.welcome
+        .vault
+        .remember(
+            &id,
+            SecretKind::DatabasePassword,
+            &Password::new(SECRET),
+            Persistence::NeverSave,
+        )
+        .unwrap();
+    id
+}
+
+#[test]
+fn the_keychain_box_opens_as_the_password_is_kept() {
+    let mut f = fixture();
+    let id = f.saved.clone();
+    f.secrets
+        .set(&id, SecretKind::DatabasePassword, &Password::new(SECRET))
+        .unwrap();
+    open(&mut f.s, Some(&id));
+    assert!(!form(&f.s).never_save && !form(&f.s).is_dirty());
+    discard(&mut f.s);
+
+    let id = keep_for_session(&mut f);
+    open(&mut f.s, Some(&id));
+    assert!(form(&f.s).never_save && !form(&f.s).is_dirty());
+}
+
+#[test]
+fn ticking_the_keychain_box_is_an_edit_that_asks_before_closing() {
+    let mut f = fixture();
+    let id = f.saved.clone();
+    open(&mut f.s, Some(&id));
+    with_form(&mut f.s, ConnectionForm::toggle_never_save);
+    assert!(form(&f.s).is_dirty());
+    request_close(&mut f.s);
+    assert!(form(&f.s).confirm_discard);
+    with_form(&mut f.s, |form| form.confirm_discard = false);
+    with_form(&mut f.s, ConnectionForm::toggle_never_save);
+    assert!(!form(&f.s).is_dirty());
+    request_close(&mut f.s);
+    assert!(f.s.welcome.form.is_none());
+}
+
+#[test]
+fn ticking_the_box_and_saving_moves_the_saved_password_to_the_session() {
+    let mut f = fixture();
+    let id = f.saved.clone();
+    f.secrets
+        .set(&id, SecretKind::DatabasePassword, &Password::new(SECRET))
+        .unwrap();
+    open(&mut f.s, Some(&id));
+    with_form(&mut f.s, ConnectionForm::toggle_never_save);
+    save(&mut f.s, false);
+    assert!(f.s.welcome.form.is_none());
+    assert_eq!(saved_password(&f, &id), None);
+    assert_eq!(session_password(&f, &id).as_deref(), Some(SECRET));
+    open(&mut f.s, Some(&id));
+    assert!(form(&f.s).never_save);
+}
+
+#[test]
+fn unticking_the_box_saves_the_session_password_in_the_keychain() {
+    let mut f = fixture();
+    let id = keep_for_session(&mut f);
+    open(&mut f.s, Some(&id));
+    with_form(&mut f.s, ConnectionForm::toggle_never_save);
+    save(&mut f.s, false);
+    assert!(f.s.welcome.form.is_none());
+    assert_eq!(saved_password(&f, &id).as_deref(), Some(SECRET));
+    assert!(!f.s.welcome.vault.in_session(&id, SecretKind::DatabasePassword));
+}
+
+#[test]
+fn unticking_the_box_without_a_session_password_asks_for_one() {
+    let mut f = fixture();
+    let id = keep_for_session(&mut f);
+    open(&mut f.s, Some(&id));
+    f.s.welcome.vault.forget(&id, SecretKind::DatabasePassword).unwrap();
+    with_form(&mut f.s, ConnectionForm::toggle_never_save);
+    save(&mut f.s, false);
+    assert_eq!(form(&f.s).notice.as_deref(), Some(NEEDS_PASSWORD));
+    assert!(form(&f.s).password.focused);
+    type_in(&mut f.s, Edit::Password, SECRET);
+    save(&mut f.s, false);
+    assert!(f.s.welcome.form.is_none());
+    assert_eq!(saved_password(&f, &id).as_deref(), Some(SECRET));
+}
+
+#[test]
+fn a_keychain_that_refuses_the_delete_changes_nothing_and_says_why() {
+    let mut f = fixture();
+    let id = f.saved.clone();
+    f.secrets
+        .set(&id, SecretKind::DatabasePassword, &Password::new(SECRET))
+        .unwrap();
+    f.secrets.refuse_delete.store(true, Ordering::Relaxed);
+    open(&mut f.s, Some(&id));
+    type_in(&mut f.s, Edit::Field(TextField::Name), "Orders replica");
+    with_form(&mut f.s, ConnectionForm::toggle_never_save);
+    save(&mut f.s, false);
+    let notice = form(&f.s).notice.clone().unwrap_or_default();
+    assert!(notice.contains("denied") && !notice.contains(SECRET), "{notice}");
+    assert!(form(&f.s).is_dirty());
+    assert_eq!(saved_password(&f, &id).as_deref(), Some(SECRET));
+    assert!(!f.s.welcome.vault.in_session(&id, SecretKind::DatabasePassword));
+    let stored = f.s.welcome.store().and_then(|store| store.connection(&id)).cloned();
+    assert_eq!(stored.map(|c| c.name).as_deref(), Some("Orders"));
+}
+
+#[test]
+fn a_new_password_kept_for_the_session_leaves_the_keychain_one_when_its_delete_is_refused() {
+    let mut f = fixture();
+    let id = f.saved.clone();
+    f.secrets
+        .set(&id, SecretKind::DatabasePassword, &Password::new(SECRET))
+        .unwrap();
+    f.secrets.refuse_delete.store(true, Ordering::Relaxed);
+    open(&mut f.s, Some(&id));
+    type_in(&mut f.s, Edit::Password, "after");
+    with_form(&mut f.s, ConnectionForm::toggle_never_save);
+    save(&mut f.s, false);
+    let notice = f.s.welcome.notice.clone().unwrap_or_default();
+    assert!(notice.contains("denied") && !notice.contains("after"), "{notice}");
+    assert_eq!(session_password(&f, &id).as_deref(), Some(SECRET));
 }

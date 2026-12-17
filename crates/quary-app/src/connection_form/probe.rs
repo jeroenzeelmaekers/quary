@@ -131,14 +131,14 @@ mod tests {
     }
 
     #[test]
-    fn a_stopped_test_ignores_its_late_answer_and_a_new_one_starts_fresh() {
+    fn a_stopped_test_never_reports_its_late_success_and_a_new_one_starts_fresh() {
         let (mut seq, mut state) = (Seq::default(), State::Idle);
         let first = started(&mut seq, &mut state);
         step(&mut seq, &mut state, Event::Stop);
         assert_eq!(state, State::Idle);
         let late = Event::Answered {
             attempt: first,
-            result: Err("refused".into()),
+            result: Ok("PostgreSQL 17.2".into()),
         };
         step(&mut seq, &mut state, late.clone());
         assert_eq!(state, State::Idle);

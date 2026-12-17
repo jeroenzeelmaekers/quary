@@ -357,7 +357,7 @@ fn password(form: &ConnectionForm, t: &Theme) -> El {
         .key(key("password"));
     let never = Checkbox::new(form.never_save)
         .label("Don't save in the Keychain")
-        .on_toggle(|s: &mut AppState| with_form(s, |form| form.never_save = !form.never_save))
+        .on_toggle(|s: &mut AppState| with_form(s, ConnectionForm::toggle_never_save))
         .build(&t.kit)
         .key(key("never-save"));
     Field::new()

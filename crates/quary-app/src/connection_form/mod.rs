@@ -23,13 +23,23 @@ pub use commands::COMMANDS;
 pub use probe::State as Test;
 pub use view::view;
 
-/// What the form's password field says about the saved password.
+/// What saving does to the password: keep it, replace or remove it from the field, or move
+/// it unchanged to where the "Don't save in the Keychain" box now says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SecretChange {
     Keep,
     Replace,
     Remove,
+    Move(Persistence),
 }
+
+/// Why the password could not move, which leaves it where it was.
+enum MoveRefused {
+    NoPassword,
+    Store(String),
+}
+
+const NEEDS_PASSWORD: &str = "Type the password to save it in the Keychain.";
 
 /// A page of the form.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -122,6 +132,8 @@ pub struct ConnectionForm {
     /// the saved password as it is.
     pub password_touched: bool,
     pub never_save: bool,
+    /// Whether the password was kept for the session only when the form opened.
+    opened_never_save: bool,
     /// Whether the field problems show: from the first save or test on.
     pub checked: bool,
     pub pickers: Pickers,
@@ -149,6 +161,7 @@ impl ConnectionForm {
             password: TextEdit::default().secure(),
             password_touched: false,
             never_save: false,
+            opened_never_save: false,
             checked: false,
             pickers: Pickers::default(),
             pane: Pane::default(),
@@ -203,7 +216,20 @@ impl ConnectionForm {
 
     /// Whether anything differs from what the form opened with.
     pub fn is_dirty(&self) -> bool {
-        self.draft != self.original || self.password_touched
+        self.draft != self.original || self.password_touched || self.never_save != self.opened_never_save
+    }
+
+    /// Opens the "Don't save in the Keychain" box as the password is kept now.
+    fn kept_for_session(mut self, never_save: bool) -> ConnectionForm {
+        self.never_save = never_save;
+        self.opened_never_save = never_save;
+        self
+    }
+
+    /// Ticks or unticks the "Don't save in the Keychain" box.
+    pub fn toggle_never_save(&mut self) {
+        self.never_save = !self.never_save;
+        self.notice = None;
     }
 
     /// The message beside `field`, once problems show.
@@ -354,6 +380,9 @@ impl ConnectionForm {
 
     fn secret_change(&self) -> SecretChange {
         match (self.password_touched, self.password.text.is_empty()) {
+            (false, _) if self.editing && self.never_save != self.opened_never_save => {
+                SecretChange::Move(self.persistence())
+            }
             (false, _) => SecretChange::Keep,
             (true, false) => SecretChange::Replace,
             (true, true) if self.editing => SecretChange::Remove,
@@ -416,8 +445,10 @@ pub fn open(s: &mut AppState, editing: Option<&ConnectionId>) {
         None => ConnectionDraft::new(DriverKind::Postgres),
     };
     s.welcome.search.focused = false;
+    let never_save = editing.is_some_and(|id| s.welcome.vault.in_session(id, SecretKind::DatabasePassword));
     s.welcome.forms_opened += 1;
-    s.welcome.form = Some(ConnectionForm::new(draft, editing.is_some(), s.welcome.forms_opened));
+    let form = ConnectionForm::new(draft, editing.is_some(), s.welcome.forms_opened);
+    s.welcome.form = Some(form.kept_for_session(never_save));
 }
 
 /// Closes the form and drops its edits.
@@ -461,8 +492,8 @@ pub fn test(s: &mut AppState) {
     }
     let Ok(config) = form.draft.to_config() else { return };
     let password = match form.secret_change() {
-        SecretChange::Keep if form.editing => TestPassword::Saved(vault, config.id.clone()),
-        SecretChange::Keep | SecretChange::Remove => TestPassword::Typed(None),
+        SecretChange::Keep | SecretChange::Move(_) if form.editing => TestPassword::Saved(vault, config.id.clone()),
+        SecretChange::Keep | SecretChange::Move(_) | SecretChange::Remove => TestPassword::Typed(None),
         SecretChange::Replace => TestPassword::Typed(Some(Password::new(form.password.text.clone()))),
     };
     let (probe, generation) = (form.probe, form.generation);
@@ -491,12 +522,53 @@ pub fn stop_test(s: &mut AppState) {
 }
 
 /// Saves the form to the store and its password to the Keychain, then closes it; with
-/// `connect`, opens a window on the connection once its password is stored.
+/// `connect`, opens a window on the connection once its password is stored. A password that
+/// only moves between the Keychain and the session moves first, and a refused move keeps the
+/// form open with nothing changed.
 pub fn save(s: &mut AppState, connect: bool) {
     let Some(form) = form_mut(s) else { return };
     if !form.check() {
         return;
     }
+    let SecretChange::Move(to) = form.secret_change() else {
+        return store(s, connect);
+    };
+    let (id, generation) = (form.draft.id().clone(), form.generation);
+    let vault = Arc::clone(&s.welcome.vault);
+    welcome::off_ui(
+        s,
+        "quary.form.move-secret",
+        move || {
+            let kind = SecretKind::DatabasePassword;
+            if to == Persistence::Save && !vault.in_session(&id, kind) {
+                return Err(MoveRefused::NoPassword);
+            }
+            vault
+                .move_to(&id, kind, to)
+                .map_err(|err| MoveRefused::Store(err.to_string()))
+        },
+        move |s, moved| {
+            let Some(form) = form_mut(s).filter(|form| form.generation == generation) else {
+                return;
+            };
+            match moved {
+                Ok(()) => {
+                    form.opened_never_save = form.never_save;
+                    store(s, connect);
+                }
+                Err(MoveRefused::NoPassword) => {
+                    form.notice = Some(NEEDS_PASSWORD.into());
+                    form.pane = Pane::Connection;
+                    form.password.focused = true;
+                }
+                Err(MoveRefused::Store(err)) => form.notice = Some(err),
+            }
+        },
+    );
+}
+
+fn store(s: &mut AppState, connect: bool) {
+    let Some(form) = form_mut(s) else { return };
     let Ok(config) = form.draft.to_config() else { return };
     let (editing, change, persistence) = (form.editing, form.secret_change(), form.persistence());
     let password = Password::new(form.password.text.clone());
@@ -522,7 +594,7 @@ pub fn save(s: &mut AppState, connect: bool) {
         s,
         "quary.form.secret",
         move || match change {
-            SecretChange::Keep => Ok(()),
+            SecretChange::Keep | SecretChange::Move(_) => Ok(()),
             SecretChange::Replace => vault.remember(&key, SecretKind::DatabasePassword, &password, persistence),
             SecretChange::Remove => vault.forget(&key, SecretKind::DatabasePassword),
         },

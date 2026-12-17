@@ -2,13 +2,13 @@
 
 use std::borrow::Cow;
 
+use quary_core::grid::{self, Status};
+use quary_pg::Kind;
 use rune::{Align, Color, Cx, El, Icon, KeyEvent, Tx, col, el, row, text};
 use rune_kit::shell::{self, Sidebar, SidebarRow, SidebarSection, SplitView, Toolbar};
 use rune_kit::{Button, ButtonVariant, Cell, CodeEditor, ControlSize, Kit, Table, TableColumn};
 
-use crate::db::Kind;
-use crate::grid::{self, Status};
-use crate::state::{Conn, State};
+use crate::state::{Conn, State, sort_dir};
 
 static TABLE: Icon = Icon {
     name: "quary-table",
@@ -138,7 +138,7 @@ fn results(s: &State, k: &Kit) -> El {
                 Some(v) => Cell::text(grid::display(v)),
             }
         })
-        .on_sort(|s: &mut State, column, dir, _| s.sort(column, dir))
+        .on_sort(|s: &mut State, column, dir, _| s.sort(column, sort_dir(dir)))
         .build(s, k)
         .grow(1.0)
         .min_h(0.0)

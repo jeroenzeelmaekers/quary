@@ -4,8 +4,6 @@
 use std::cmp::Ordering;
 use std::time::Duration;
 
-use rune_kit::SortDir;
-
 /// One value as text, or `None` for SQL `NULL`.
 pub type Value = Option<Box<str>>;
 pub type Row = Box<[Value]>;
@@ -38,6 +36,22 @@ pub fn is_numeric(ty: &str) -> bool {
         ty,
         "int2" | "int4" | "int8" | "float4" | "float8" | "numeric" | "oid" | "money"
     )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SortDir {
+    Ascending,
+    Descending,
+}
+
+impl SortDir {
+    /// Applies the direction to an ascending comparison.
+    pub fn apply(self, ordering: Ordering) -> Ordering {
+        match self {
+            SortDir::Ascending => ordering,
+            SortDir::Descending => ordering.reverse(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -102,6 +116,10 @@ impl Grid {
 
     pub fn len(&self) -> usize {
         self.order.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.order.is_empty()
     }
 
     /// The stable number of the row displayed at position `i` (its arrival index).
@@ -195,6 +213,15 @@ mod tests {
 
     fn column(g: &Grid, c: usize) -> Vec<Option<&str>> {
         (0..g.len()).map(|i| g.value(i, c)).collect()
+    }
+
+    #[test]
+    fn a_grid_is_empty_until_rows_arrive() {
+        let mut g = Grid::default();
+        g.begin(vec![Column::new(0, "id", "int4")]);
+        assert!(g.is_empty());
+        g.push(vec![row(&[Some("1")])]);
+        assert!(!g.is_empty());
     }
 
     #[test]

@@ -1,17 +1,29 @@
-[package]
-name = "quary"
+[workspace]
+resolver = "3"
+members = ["crates/quary-core", "crates/quary-pg", "crates/quary-app"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
-description = "A native database client built with Rust"
 license = "MIT"
 publish = false
 
-[dependencies]
+[workspace.dependencies]
+quary-core = { path = "crates/quary-core" }
+quary-pg = { path = "crates/quary-pg" }
 # Rune's defaults also build video and audio playback, a spell checker, PDF and image decoders
 # and a bundled font, none of which a database client draws with.
 rune = { git = "https://github.com/anomalyco/rune", rev = "e585972d7211cd58ad181eb60e5f99ffbe04283a", default-features = false, features = ["accessibility", "metal-backend", "png", "svg"] }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "e585972d7211cd58ad181eb60e5f99ffbe04283a", default-features = false, features = ["syntax", "code-editor"] }
 postgres = "0.19"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+expect_used = "deny"
+unwrap_used = "deny"
 
 # Cargo does not inherit a git dependency's patches: these mirror Rune's root Cargo.toml at the same rev.
 [patch.crates-io]

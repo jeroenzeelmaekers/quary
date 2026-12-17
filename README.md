@@ -83,19 +83,29 @@ either way:
 - **rustup**: installs the toolchain with clippy and rustfmt the first time cargo runs here.
 
 ```sh
-cargo test                        # unit tests, no database needed
-cargo clippy --all-targets
+cargo test --workspace            # unit tests, no database needed
+cargo clippy --workspace --all-targets
 cargo fmt --all                   # follows rustfmt.toml
 ```
 
+The code is a Cargo workspace. The root `Cargo.toml` holds the dependency versions, the lints and
+the build profiles that every crate shares.
+
+| Crate | What it holds |
+| --- | --- |
+| `crates/quary-core` | The domain, with no interface and no database driver |
+| `crates/quary-pg` | The Postgres driver |
+| `crates/quary-app` | The `quary` binary: the interface and its state |
+
 | File | What it holds |
 | --- | --- |
-| `src/main.rs` | Startup, the command line and the headless scenes |
-| `src/state.rs` | The window's state: connecting, opening a table, running and cancelling queries |
-| `src/db.rs` | Postgres access on worker threads: listing tables, streaming results |
-| `src/grid.rs` | The result set: columns, rows, sorting and column widths |
-| `src/view.rs` | The interface: sidebar, editor, grid, status line and shortcuts |
-| `src/demo.rs` | The generated data behind `--demo` |
+| `crates/quary-core/src/grid.rs` | The result set: columns, rows, sorting and column widths |
+| `crates/quary-core/src/sql.rs` | SQL text helpers: quoting identifiers, telling queries from other statements |
+| `crates/quary-pg/src/lib.rs` | Postgres access on worker threads: listing tables, streaming results |
+| `crates/quary-app/src/main.rs` | Startup, the command line and the headless scenes |
+| `crates/quary-app/src/state.rs` | The window's state: connecting, opening a table, running and cancelling queries |
+| `crates/quary-app/src/view.rs` | The interface: sidebar, editor, grid, status line and shortcuts |
+| `crates/quary-app/src/demo.rs` | The generated data behind `--demo` |
 
 ## License
 

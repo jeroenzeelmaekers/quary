@@ -4,6 +4,7 @@
 
 mod args;
 mod error;
+mod log;
 mod port;
 mod tunnel;
 

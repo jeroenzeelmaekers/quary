@@ -32,7 +32,7 @@ pub fn ssh_arguments(
     let remote_port = checked_port(SettingField::RemotePort, forward.remote_port)?;
     let remote_host = forward_host(forward.remote_host)?;
 
-    let mut args: Vec<OsString> = vec!["-N".into()];
+    let mut args: Vec<OsString> = vec!["-N".into(), "-v".into()];
     for option in [
         "BatchMode=yes".to_string(),
         "ExitOnForwardFailure=yes".to_string(),
@@ -158,8 +158,9 @@ mod tests {
         args.iter().map(|a| a.to_string_lossy().into_owned()).collect()
     }
 
-    const FIXED: [&str; 11] = [
+    const FIXED: [&str; 12] = [
         "-N",
+        "-v",
         "-o",
         "BatchMode=yes",
         "-o",

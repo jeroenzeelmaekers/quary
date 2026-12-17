@@ -6,12 +6,13 @@
 
 use std::fs;
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::panic;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -19,6 +20,8 @@ use quary_core::connection::SshSettings;
 use quary_core::ssh::{Tunnel, TunnelError, TunnelOptions};
 
 const LIFELINE_DIR: &str = "QUARY_TEST_TUNNEL_LIFELINE_DIR";
+const STAND_IN_PORT: &str = "QUARY_TEST_STAND_IN_PORT";
+const STAND_IN_REFUSES: &str = "QUARY_TEST_STAND_IN_REFUSES";
 
 fn must<T, E: std::fmt::Debug>(result: Result<T, E>, what: &str) -> T {
     match result {
@@ -72,8 +75,15 @@ fn fake_ssh(dir: &Path, body: &str) -> TunnelOptions {
     }
 }
 
+/// A stand-in that binds the `-L` port the way ssh does, by running [`stand_in_listener`].
 fn listening_ssh(dir: &Path) -> TunnelOptions {
+    stand_in(dir, "")
+}
+
+fn stand_in(dir: &Path, extra_env: &str) -> TunnelOptions {
     let shown = dir.display();
+    let exe = must(std::env::current_exe(), "find the test binary");
+    let exe = exe.display();
     fake_ssh(
         dir,
         &format!(
@@ -81,7 +91,7 @@ fn listening_ssh(dir: &Path) -> TunnelOptions {
 port=${{spec#127.0.0.1:}}; port=${{port%%:*}}
 sleep 600 & echo $! > "{shown}/grandchild.pid"
 echo $$ > "{shown}/ssh.pid"
-exec /usr/bin/nc -lk 127.0.0.1 "$port""#
+{STAND_IN_PORT}=$port {extra_env} exec '{exe}' --ignored --exact stand_in_listener --nocapture -q"#
         ),
     )
 }
@@ -225,7 +235,7 @@ fn a_port_taken_before_ssh_binds_it_is_retried_on_another() {
 fn a_tunnel_that_never_listens_times_out_and_is_stopped() {
     let dir = scratch_dir();
     let mut options = fake_ssh(&dir, &format!("echo $$ > '{}/ssh.pid'; exec sleep 600", dir.display()));
-    options.ready_timeout = Duration::from_millis(300);
+    options.ready_timeout = Duration::from_secs(2);
     let outcome = Tunnel::open_with(&settings(), "db", 5432, options);
     assert_eq!(outcome.unwrap_err(), TunnelError::TimedOut);
     assert_gone(&[pid_in(&dir, "ssh.pid")]);
@@ -262,6 +272,100 @@ fn no_ssh_outlives_a_killed_parent() {
     helper.kill().unwrap();
     helper.wait().unwrap();
     assert_gone(&pids);
+}
+
+#[test]
+#[ignore = "run by the stand-in ssh"]
+fn stand_in_listener() {
+    let Some(port) = std::env::var(STAND_IN_PORT)
+        .ok()
+        .and_then(|port| port.parse::<u16>().ok())
+    else {
+        return;
+    };
+    let refuses = std::env::var_os(STAND_IN_REFUSES).is_some();
+    let listener = match TcpListener::bind(("127.0.0.1", port)) {
+        Ok(listener) => listener,
+        Err(_) => {
+            eprintln!("bind [127.0.0.1]:{port}: Address already in use");
+            std::process::exit(255);
+        }
+    };
+    eprintln!("debug1: Local forwarding listening on 127.0.0.1 port {port}.");
+    let mut held = Vec::new();
+    for stream in listener.incoming() {
+        if refuses {
+            eprintln!("channel 2: open failed: administratively prohibited: open failed");
+        } else {
+            held.push(stream);
+        }
+    }
+}
+
+#[test]
+fn a_refused_forward_is_reported() {
+    let dir = scratch_dir();
+    let options = stand_in(&dir, &format!("{STAND_IN_REFUSES}=1"));
+    let outcome = Tunnel::open_with(&settings(), "db", 5432, options);
+    assert_eq!(outcome.unwrap_err(), TunnelError::ForwardRefused);
+}
+
+#[test]
+fn a_port_that_accepts_before_ssh_listens_is_not_ready() {
+    let dir = scratch_dir();
+    let mut tunnel = Tunnel::open_with(&settings(), "db", 5432, listening_ssh(&dir)).unwrap();
+    let port = tunnel.local_port();
+    Command::new("/bin/kill")
+        .args(["-KILL", &tunnel.pid().to_string()])
+        .status()
+        .unwrap();
+    while tunnel.is_running() {
+        thread::sleep(Duration::from_millis(20));
+    }
+    let _squatter = TcpListener::bind(("127.0.0.1", port)).unwrap();
+    let new_port = tunnel.restart().unwrap();
+    assert_ne!(new_port, port);
+    assert!(tunnel.is_running());
+}
+
+#[test]
+fn concurrent_spawns_never_make_a_tunnel_look_ready() {
+    let stop = Arc::new(AtomicBool::new(false));
+    let spawners: Vec<_> = (0..4)
+        .map(|_| {
+            let stop = Arc::clone(&stop);
+            thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    let _ = Command::new("/bin/sleep").arg("0").status();
+                }
+            })
+        })
+        .collect();
+    let dir = scratch_dir();
+    let refused = fake_ssh(
+        &dir,
+        "echo 'deploy@bastion: Permission denied (publickey).' >&2; exit 255",
+    );
+    for _ in 0..30 {
+        let outcome = Tunnel::open_with(&settings(), "db", 5432, refused.clone());
+        assert_eq!(outcome.unwrap_err(), TunnelError::PermissionDenied);
+    }
+    let silent_dir = scratch_dir();
+    let mut silent = fake_ssh(&silent_dir, "exec sleep 600");
+    silent.ready_timeout = Duration::from_millis(150);
+    for _ in 0..5 {
+        let outcome = Tunnel::open_with(&settings(), "db", 5432, silent.clone());
+        assert_eq!(outcome.unwrap_err(), TunnelError::TimedOut);
+    }
+    for _ in 0..5 {
+        let listening_dir = scratch_dir();
+        let tunnel = Tunnel::open_with(&settings(), "db", 5432, listening_ssh(&listening_dir)).unwrap();
+        TcpStream::connect(("127.0.0.1", tunnel.local_port())).unwrap();
+    }
+    stop.store(true, Ordering::Relaxed);
+    for spawner in spawners {
+        spawner.join().unwrap();
+    }
 }
 
 #[test]
@@ -440,4 +544,12 @@ fn a_real_server_reports_auth_and_host_key_failures() {
         server.options(&strict),
     );
     assert_eq!(outcome.unwrap_err(), TunnelError::HostKeyUnknown);
+}
+
+#[test]
+#[ignore = "needs an sshd and a Postgres server"]
+fn a_real_forward_to_a_closed_port_is_refused() {
+    let Some(server) = real_server() else { return };
+    let outcome = Tunnel::open_with(&server.settings(), &server.db_host, 1, server.options(&server.config));
+    assert_eq!(outcome.unwrap_err(), TunnelError::ForwardRefused);
 }

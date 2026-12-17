@@ -42,6 +42,8 @@ pub enum TunnelError {
     PermissionDenied,
     PortInUse,
     ConnectionRefused,
+    /// The SSH server would not open the forward to the database host and port.
+    ForwardRefused,
     HostNotFound,
     TimedOut,
     /// ssh exited for a reason not listed above; holds what it wrote to stderr.
@@ -66,6 +68,10 @@ impl fmt::Display for TunnelError {
                  and that the key is loaded in the SSH agent.",
             ),
             TunnelError::PortInUse => f.write_str("The local port for the SSH tunnel is already in use."),
+            TunnelError::ForwardRefused => f.write_str(
+                "The SSH server could not forward to the database. Check the database host and port as \
+                 seen from the SSH host, and that the server allows TCP forwarding.",
+            ),
             TunnelError::ConnectionRefused => {
                 f.write_str("The SSH server refused the connection. Check the SSH host and port.")
             }
@@ -102,6 +108,8 @@ pub fn classify_stderr(stderr: &str) -> TunnelError {
         TunnelError::PortInUse
     } else if has(&["permission denied", "too many authentication failures"]) {
         TunnelError::PermissionDenied
+    } else if has(&["open failed", "administratively prohibited"]) {
+        TunnelError::ForwardRefused
     } else if has(&["connection refused"]) {
         TunnelError::ConnectionRefused
     } else if has(&[
@@ -166,6 +174,14 @@ mod tests {
             (
                 "ssh: connect to host bastion port 22: Connection refused\n",
                 TunnelError::ConnectionRefused,
+            ),
+            (
+                "channel 2: open failed: administratively prohibited: open failed\n",
+                TunnelError::ForwardRefused,
+            ),
+            (
+                "channel 2: open failed: connect failed: Connection refused\n",
+                TunnelError::ForwardRefused,
             ),
             (
                 "ssh: connect to host 10.255.0.1 port 22: Operation timed out\n",

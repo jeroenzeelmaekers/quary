@@ -7,7 +7,7 @@
 //! server's banner never counts as the tunnel being ready.
 
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::panic;
@@ -19,11 +19,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use quary_core::connection::SshSettings;
-use quary_core::ssh::{Tunnel, TunnelError, TunnelOptions};
+use quary_core::ssh::{SharedTunnel, Tunnel, TunnelError, TunnelOptions};
 
 const LIFELINE_DIR: &str = "QUARY_TEST_TUNNEL_LIFELINE_DIR";
 const STAND_IN_SOCKET: &str = "QUARY_TEST_STAND_IN_SOCKET";
-const STAND_IN_REFUSES: &str = "QUARY_TEST_STAND_IN_REFUSES";
+const STAND_IN_REFUSES_AFTER: &str = "QUARY_TEST_STAND_IN_REFUSES_AFTER";
 const PATIENCE: Duration = Duration::from_secs(30);
 
 fn must<T, E: std::fmt::Debug>(result: Result<T, E>, what: &str) -> T {
@@ -287,10 +287,67 @@ fn a_missing_ssh_is_an_error() {
 #[test]
 fn a_refused_forward_is_reported() {
     let dir = scratch_dir();
-    let mut options = stand_in(&dir, &format!("{STAND_IN_REFUSES}=1"));
+    let mut options = stand_in(&dir, &format!("{STAND_IN_REFUSES_AFTER}=0"));
     options.refusal_wait = PATIENCE;
     let outcome = Tunnel::open_with(&settings(), "db", 5432, options);
     assert_eq!(outcome.unwrap_err(), TunnelError::ForwardRefused);
+}
+
+fn shared(options: TunnelOptions) -> SharedTunnel {
+    SharedTunnel::new(settings(), "db".into(), 5432, options)
+}
+
+fn wait_for_an_answer(socket: &Path) -> io::Result<()> {
+    let mut stream = UnixStream::connect(socket)?;
+    stream.set_read_timeout(Some(PATIENCE))?;
+    stream.read_exact(&mut [0u8; 1])
+}
+
+#[test]
+fn a_forward_refused_once_the_tunnel_is_up_is_reported_on_first_use() {
+    let dir = scratch_dir();
+    let mut options = stand_in(&dir, &format!("{STAND_IN_REFUSES_AFTER}=1"));
+    let ready = Tunnel::open_with(&settings(), "db", 5432, options.clone());
+    assert!(ready.is_ok(), "only the readiness connection is accepted: {ready:?}");
+    drop(ready);
+    options.refusal_wait = Duration::from_secs(3);
+    let tunnel = shared(options);
+    for _ in 0..2 {
+        let outcome = tunnel.connect(|endpoint| wait_for_an_answer(&endpoint.socket_path));
+        assert_eq!(outcome.unwrap_err(), TunnelError::ForwardRefused);
+    }
+    assert!(tunnel.pid().is_some_and(alive), "a refused forward leaves ssh running");
+}
+
+#[test]
+fn a_connect_that_fails_without_a_refusal_keeps_its_own_error() {
+    let dir = scratch_dir();
+    let tunnel = shared(listening_ssh(&dir));
+    let outcome: Result<(), &str> = tunnel.connect(|_| Err("wrong password")).unwrap();
+    assert_eq!(outcome, Err("wrong password"));
+    assert_eq!(tunnel.connect(|_| Ok::<_, ()>(7)), Ok(Ok(7)));
+}
+
+#[test]
+fn closing_while_the_tunnel_opens_stops_ssh_at_once() {
+    let dir = scratch_dir();
+    let mut options = fake_ssh(
+        &dir,
+        &format!(
+            "sleep 600 & echo $! > '{0}/grandchild.pid'; echo $$ > '{0}/ssh.pid'; exec sleep 600",
+            dir.display()
+        ),
+    );
+    options.ready_timeout = Duration::from_secs(300);
+    let tunnel = shared(options);
+    thread::scope(|scope| {
+        let opening = scope.spawn(|| tunnel.connect(|_| Ok::<(), ()>(())));
+        let pids = [pid_in(&dir, "ssh.pid"), pid_in(&dir, "grandchild.pid")];
+        tunnel.close();
+        assert_gone(&pids);
+        assert_eq!(opening.join().unwrap(), Err(TunnelError::Closed));
+    });
+    assert_eq!(tunnel.connect(|_| Ok::<(), ()>(())), Err(TunnelError::Closed));
 }
 
 #[test]
@@ -334,7 +391,7 @@ fn concurrent_spawns_never_make_a_tunnel_look_ready() {
 }
 
 #[test]
-fn no_ssh_outlives_a_killed_parent() {
+fn no_ssh_outlives_a_killed_parent_and_the_next_tunnel_sweeps_its_directory() {
     let dir = scratch_dir();
     let mut helper = Command::new(std::env::current_exe().unwrap())
         .args(["--ignored", "--exact", "lifeline_helper", "--nocapture"])
@@ -356,19 +413,30 @@ fn no_ssh_outlives_a_killed_parent() {
         thread::sleep(Duration::from_millis(20));
     }
     assert!(pids.iter().all(|&pid| alive(pid)));
+    let left = PathBuf::from(fs::read_to_string(&ready).unwrap());
+    assert!(left.is_dir());
     helper.kill().unwrap();
     helper.wait().unwrap();
     assert_gone(&pids);
+    let next_dir = scratch_dir();
+    let _next = Tunnel::open_with(&settings(), "db", 5432, listening_ssh(&next_dir)).unwrap();
+    let deadline = Instant::now() + PATIENCE;
+    while left.exists() {
+        assert!(Instant::now() < deadline, "{} was not swept", left.display());
+        thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[test]
-#[ignore = "run by no_ssh_outlives_a_killed_parent"]
+#[ignore = "run by no_ssh_outlives_a_killed_parent_and_the_next_tunnel_sweeps_its_directory"]
 fn lifeline_helper() {
     let Some(dir) = std::env::var_os(LIFELINE_DIR).map(PathBuf::from) else {
         return;
     };
-    let _tunnel = Tunnel::open_with(&settings(), "db", 5432, listening_ssh(&dir)).unwrap();
-    fs::write(dir.join("ready"), "").unwrap();
+    let tunnel = Tunnel::open_with(&settings(), "db", 5432, listening_ssh(&dir)).unwrap();
+    let written = dir.join("ready.new");
+    fs::write(&written, tunnel.endpoint().socket_dir.to_str().unwrap()).unwrap();
+    fs::rename(&written, dir.join("ready")).unwrap();
     thread::sleep(Duration::from_secs(120));
 }
 
@@ -378,7 +446,10 @@ fn stand_in_listener() {
     let Some(socket) = std::env::var_os(STAND_IN_SOCKET).map(PathBuf::from) else {
         return;
     };
-    let refuses = std::env::var_os(STAND_IN_REFUSES).is_some();
+    let accepted = std::env::var(STAND_IN_REFUSES_AFTER)
+        .ok()
+        .and_then(|count| count.parse().ok())
+        .unwrap_or(usize::MAX);
     let _ = fs::remove_file(&socket);
     let listener = match UnixListener::bind(&socket) {
         Ok(listener) => listener,
@@ -389,10 +460,10 @@ fn stand_in_listener() {
     };
     let mut held = Vec::new();
     for stream in listener.incoming() {
-        if refuses {
-            eprintln!("channel 2: open failed: administratively prohibited: open failed");
-        } else {
+        if held.len() < accepted {
             held.push(stream);
+        } else {
+            eprintln!("channel 2: open failed: administratively prohibited: open failed");
         }
     }
 }
@@ -440,13 +511,34 @@ impl RealServer {
     }
 
     fn open(&self) -> Result<Tunnel, TunnelError> {
-        Tunnel::open_with(
-            &self.settings(),
-            &self.db_host,
-            self.db_port,
-            self.options(&self.config),
-        )
+        self.open_to(&self.settings(), self.db_port, &self.config)
     }
+
+    /// Opens a tunnel, waiting out the time sshd's `PerSourcePenalties` drops every connection
+    /// from an address after a few failed logins, which these tests make on purpose.
+    fn open_to(&self, settings: &SshSettings, port: u16, config: &Path) -> Result<Tunnel, TunnelError> {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let outcome = Tunnel::open_with(settings, &self.db_host, port, self.options(config));
+            match &outcome {
+                Err(TunnelError::Exited(message)) if dropped_by_sshd(message) && Instant::now() < deadline => {
+                    thread::sleep(Duration::from_secs(1));
+                }
+                _ => return outcome,
+            }
+        }
+    }
+}
+
+fn dropped_by_sshd(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
+    [
+        "connection reset by",
+        "connection closed by",
+        "not allowed at this time",
+    ]
+    .iter()
+    .any(|sign| message.contains(sign))
 }
 
 fn postgres_answers(socket: &Path) -> bool {
@@ -496,13 +588,7 @@ fn a_real_tunnel_through_a_jump_host_stops_with_its_proxy() {
         jump_host: Some(server.host.clone()),
         ..SshSettings::default()
     };
-    let tunnel = Tunnel::open_with(
-        &through_jump,
-        &server.db_host,
-        server.db_port,
-        server.options(&server.config),
-    )
-    .unwrap();
+    let tunnel = server.open_to(&through_jump, server.db_port, &server.config).unwrap();
     assert!(postgres_answers(tunnel.socket_path()));
     let group = process_group(tunnel.pid());
     assert!(
@@ -536,30 +622,12 @@ fn a_real_server_reports_auth_and_host_key_failures() {
         user: Some("nobody-here".into()),
         ..server.settings()
     };
-    let started = Instant::now();
-    let outcome = Tunnel::open_with(
-        &wrong_user,
-        &server.db_host,
-        server.db_port,
-        server.options(&server.config),
-    );
+    let outcome = server.open_to(&wrong_user, server.db_port, &server.config);
     assert_eq!(
         outcome.unwrap_err(),
         TunnelError::PermissionDenied,
         "the server's banner claims a listening forward, which must not count"
     );
-    assert!(started.elapsed() < Duration::from_secs(15));
-    let wrong_user = SshSettings {
-        user: Some("nobody-here".into()),
-        ..server.settings()
-    };
-    let outcome = Tunnel::open_with(
-        &wrong_user,
-        &server.db_host,
-        server.db_port,
-        server.options(&server.config),
-    );
-    assert_eq!(outcome.unwrap_err(), TunnelError::PermissionDenied);
 
     let dir = scratch_dir();
     let strict = dir.join("config");
@@ -572,12 +640,7 @@ fn a_real_server_reports_auth_and_host_key_failures() {
         ),
     )
     .unwrap();
-    let outcome = Tunnel::open_with(
-        &server.settings(),
-        &server.db_host,
-        server.db_port,
-        server.options(&strict),
-    );
+    let outcome = server.open_to(&server.settings(), server.db_port, &strict);
     assert_eq!(outcome.unwrap_err(), TunnelError::HostKeyUnknown);
 }
 
@@ -585,6 +648,6 @@ fn a_real_server_reports_auth_and_host_key_failures() {
 #[ignore = "needs an sshd and a Postgres server"]
 fn a_real_forward_to_a_closed_port_is_refused() {
     let Some(server) = real_server() else { return };
-    let outcome = Tunnel::open_with(&server.settings(), &server.db_host, 1, server.options(&server.config));
+    let outcome = server.open_to(&server.settings(), 1, &server.config);
     assert_eq!(outcome.unwrap_err(), TunnelError::ForwardRefused);
 }

@@ -126,7 +126,8 @@ most heavily unit-tested code in the project.
   name, so with the public roots anyone holding a publicly signed certificate could pose as the
   server. Only `verify-full` uses the macOS trust store, where libpq asks for `sslrootcert=system`.
 - SSH tunnels by running the system `ssh -N -L` as a child process, so `~/.ssh/config`, agents and
-  hardware keys work unchanged. Password auth over SSH comes later.
+  hardware keys work unchanged. Password auth over SSH comes later. The tunnel's socket lives in a
+  private temporary folder that its process holds a lock on; a free lock marks a folder to sweep.
 
 ### Preferences and interface state
 

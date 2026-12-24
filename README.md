@@ -62,6 +62,16 @@ the result grid and a status line.
 - **Sessions**: each tab keeps its own connection open between runs, beside one for the sidebar.
   When a connection drops, Quary opens a new one after 0.25 s, 1 s and 4 s, runs the query again,
   read-only, if it was a single query, and shows the connection as lost once every try has failed.
+  Work whose new connection drops too fails with the reason instead of repeating again. A run asked
+  for on a connection found dead after another one dropped waits for the new connection and runs
+  once, whatever it does; Stop ends the wait. Nothing repeats or waits when its tab had a
+  transaction open, since that is gone with the connection.
+- **Connection states**: a window opens at once and shows what it waits for: the SSH tunnel, the
+  server, then the schema, with Cancel, which also ends the tunnel. When it cannot connect it shows
+  the error and a hint on what to try, with Retry and Edit Connection. Edit Connection opens the
+  form of a saved connection, and saving it connects the same window again under the tabs it has. A
+  connection that drops later shows a banner over the tabs, which keep their SQL and rows, and offers
+  Reconnect once every try has failed.
 - **Result tabs**: each statement that returns rows gets a result tab of its own under the editor,
   with its own row cap notice and time in the status line. Pin a result tab with the pin button or
   Pin Result in the Query menu, and the next run keeps it.
@@ -280,6 +290,7 @@ the build profiles that every crate shares.
 | `crates/quary-core/src/connection/form.rs` | What the form asks for each kind of database: its fields, defaults and examples |
 | `crates/quary-core/src/capabilities.rs` | What a database supports, which decides what the interface offers |
 | `crates/quary-app/src/commands/` | The command registry, the keymap from shortcuts to commands, and the menu bar built from both |
+| `crates/quary-app/src/workspace/connection/` | How a window's connection stands: its state machine, page, banner and commands |
 | `crates/quary-app/src/workspace/` | One open connection: connecting, its tables, its tabs and their commands, the tab strip, and the toolbar around the active tab |
 | `crates/quary-app/src/sidebar/` | The object tree: its outline of the catalog, filter, context menu and commands |
 | `crates/quary-core/src/script.rs` | Running a script one statement at a time, and mapping a server's error position into it |

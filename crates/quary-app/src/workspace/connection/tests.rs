@@ -187,7 +187,7 @@ fn a_failure_fills_an_empty_window_and_is_a_banner_over_a_written_query() {
 
     let (keys, texts) = drawn(scenes::failed, "SELECT 1");
     assert!(has(&keys, "connection-banner") && !has(&keys, "connection-page"));
-    assert!(has(&keys, RETRY) && has(&keys, "editor"));
+    assert!(has(&keys, RETRY) && has(&keys, "sql"));
     assert!(has(&texts, "Connection refused"));
 
     let (keys, texts) = drawn(scenes::tunnel, "");

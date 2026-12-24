@@ -91,6 +91,11 @@ pub trait Session: Send {                // one live connection
   across partitions).
 - A **workspace** owns a small set of sessions for one saved connection: one for metadata, one per
   tab that is running something. Sessions are reused, kept alive, and reconnected on failure.
+- A window's connection is one state machine (`workspace/connection/`): opening in stages (tunnel,
+  server, schema), ready, reconnecting, lost, failed or cancelled. A job repeats on a new connection
+  once at most, and never outside the transaction it was asked for in. A part of the catalog that
+  failed to load waits for a refresh. Retry keeps the sessions that still work; a changed connection
+  replaces them all, so it is refused while a tab holds a transaction open.
 - **Cancel** is real: Postgres cancel request, `sqlite3_interrupt`, `KILL QUERY`.
 - `Event` stays a stream (`Begin(columns)`, `Rows`, `Notice`, `Finished(status)`), and a script can
   produce several result sets. A script runs one statement at a time on its tab's session

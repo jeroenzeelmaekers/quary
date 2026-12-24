@@ -47,6 +47,7 @@ pub struct Tokens<'a> {
     sql: &'a str,
     rules: Rules,
     at: usize,
+    escapes: Escapes,
 }
 
 /// The tokens of `sql` in order, comments included and whitespace left out: what the splitter
@@ -57,6 +58,7 @@ pub fn tokens(sql: &str, syntax: impl Into<Syntax>) -> Tokens<'_> {
         sql,
         rules: Rules::of(syntax.into()),
         at: 0,
+        escapes: Escapes::default(),
     }
 }
 
@@ -66,15 +68,48 @@ impl Iterator for Tokens<'_> {
     fn next(&mut self) -> Option<Token> {
         let bytes = self.sql.as_bytes();
         let start = scan::skip_space(bytes, self.at);
+        self.escapes.skip(&bytes[self.at..start]);
         self.at = start;
         let first = *bytes.get(start)?;
-        let lexeme = lex(bytes, start, first, &self.rules, None);
+        let lexeme = lex(bytes, start, first, &self.rules, None, self.escapes);
+        self.escapes.pass(first, lexeme.kind);
         self.at = lexeme.end;
         Some(Token {
             kind: lexeme.kind,
             range: start..lexeme.end,
             closed: lexeme.closed,
         })
+    }
+}
+
+/// Whether the next string goes on where an `E'…'` ended. Postgres joins strings with only
+/// whitespace, a line end and `--` comments between them, and reads backslashes in each part the
+/// way the first one does.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Escapes {
+    follows_escape_string: bool,
+    line_ended: bool,
+}
+
+impl Escapes {
+    pub fn skip(&mut self, space: &[u8]) {
+        if self.follows_escape_string {
+            self.line_ended |= space.iter().any(|byte| matches!(byte, b'\n' | b'\r'));
+        }
+    }
+
+    pub fn pass(&mut self, first: u8, kind: TokenKind) {
+        if kind == TokenKind::Comment && first == b'-' {
+            return;
+        }
+        *self = Escapes {
+            follows_escape_string: kind == TokenKind::String && (matches!(first, b'e' | b'E') || self.go_on_in(first)),
+            line_ended: false,
+        };
+    }
+
+    fn go_on_in(self, first: u8) -> bool {
+        self.follows_escape_string && self.line_ended && first == b'\''
     }
 }
 
@@ -108,12 +143,19 @@ fn is_executable_comment(bytes: &[u8], start: usize) -> bool {
     body.starts_with(b"!") || body.starts_with(b"M!")
 }
 
-pub(super) fn lex(bytes: &[u8], at: usize, first: u8, rules: &Rules, delimiter: Option<&Delimiter>) -> Lexeme {
+pub(super) fn lex(
+    bytes: &[u8],
+    at: usize,
+    first: u8,
+    rules: &Rules,
+    delimiter: Option<&Delimiter>,
+    escapes: Escapes,
+) -> Lexeme {
     let next = bytes.get(at + 1).copied();
     match first {
         b'\'' => Lexeme::scanned(
             TokenKind::String,
-            scan::quoted(bytes, at, b'\'', rules.backslash_escapes),
+            scan::quoted(bytes, at, b'\'', rules.backslash_escapes || escapes.go_on_in(first)),
         ),
         b'"' if rules.double_quoted_strings => Lexeme::scanned(
             TokenKind::String,
@@ -126,7 +168,8 @@ pub(super) fn lex(bytes: &[u8], at: usize, first: u8, rules: &Rules, delimiter: 
         b'-' if next == Some(b'-')
             && (!rules.dashes_need_space || bytes.get(at + 2).is_none_or(|&after| after <= b' ')) =>
         {
-            Lexeme::plain(TokenKind::Comment, scan::line_end(bytes, at))
+            let end = scan::line_comment(bytes, at, rules.comments_end_at_return);
+            Lexeme::plain(TokenKind::Comment, end)
         }
         b'#' if rules.hash_comments => Lexeme::plain(TokenKind::Comment, scan::line_end(bytes, at)),
         b'/' if next == Some(b'*') => {

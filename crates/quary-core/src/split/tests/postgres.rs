@@ -6,6 +6,23 @@ const CASES: &Splits = &[
     ("select E'a\\';b'; select 2", &["select E'a\\';b'", "select 2"]),
     ("select e'\\\\'; select 2", &["select e'\\\\'", "select 2"]),
     ("select E'it''s;'; select 2", &["select E'it''s;'", "select 2"]),
+    (
+        "select E'a'\n'x\\'; y'; select 2",
+        &["select E'a'\n'x\\'; y'", "select 2"],
+    ),
+    (
+        "select e'a' -- b\r\n -- c\n 'b'\r'x\\'; y'; select 2",
+        &["select e'a' -- b\r\n -- c\n 'b'\r'x\\'; y'", "select 2"],
+    ),
+    ("select 'a'\n'x\\'; select 2", &["select 'a'\n'x\\'", "select 2"]),
+    ("select E'a' 'x\\'; select 2", &["select E'a' 'x\\'", "select 2"]),
+    ("select E'a', \n'x\\'; select 2", &["select E'a', \n'x\\'", "select 2"]),
+    (
+        "select E'a' /* b */\n'x\\'; select 2",
+        &["select E'a' /* b */\n'x\\'", "select 2"],
+    ),
+    ("select E'a';\n'x\\'; select 2", &["select E'a'", "'x\\'", "select 2"]),
+    ("select 1 -- a; b\r; select 2", &["select 1", "select 2"]),
     ("select E 'a\\'; select 2", &["select E 'a\\'", "select 2"]),
     ("select fee'a\\'; select 2", &["select fee'a\\'", "select 2"]),
     (

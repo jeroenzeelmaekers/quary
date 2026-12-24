@@ -312,6 +312,12 @@ impl ConnectionDraft {
             report(TextField::Database, "Choose the database file.");
         }
         if fields.tls {
+            if self.tls_mode.needs_ca_file() && self.ca_cert.trim().is_empty() {
+                report(
+                    TextField::CaCert,
+                    "Verify CA needs the CA certificate to check against.",
+                );
+            }
             match (self.client_cert.trim().is_empty(), self.client_key.trim().is_empty()) {
                 (false, true) => report(TextField::ClientKey, "A client certificate needs its key."),
                 (true, false) => report(TextField::ClientCert, "A client key needs its certificate."),

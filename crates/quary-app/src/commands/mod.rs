@@ -7,7 +7,7 @@ mod menu;
 use rune::{KeyEvent, Tx};
 
 use crate::state::AppState;
-use crate::{connection_form, diagnostics, query_tab, sidebar, table_tab, welcome, windows, workspace};
+use crate::{connection_form, diagnostics, help, query_tab, sidebar, table_tab, welcome, windows, workspace};
 
 pub use keymap::Keymap;
 pub use menu::MenuSync;
@@ -27,7 +27,8 @@ pub struct Command {
     pub run: fn(&mut AppState, &mut Tx),
 }
 
-/// Every feature's commands, in menu order. A new command is one entry in its feature's list.
+/// Every feature's commands. A new command is one entry in its feature's list, and one in the
+/// menu bar's groups when it belongs beside others.
 const REGISTRY: &[&[Command]] = &[
     windows::COMMANDS,
     workspace::COMMANDS,
@@ -36,6 +37,7 @@ const REGISTRY: &[&[Command]] = &[
     sidebar::COMMANDS,
     query_tab::COMMANDS,
     table_tab::COMMANDS,
+    help::COMMANDS,
     diagnostics::COMMANDS,
 ];
 

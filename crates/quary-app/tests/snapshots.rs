@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use support::image::{Image, compare};
 use support::tree::{Node, Tree};
 
-const SCENES: [&str; 58] = [
+const SCENES: [&str; 64] = [
     "demo",
     "table",
     "table-loading",
@@ -50,6 +50,12 @@ const SCENES: [&str; 58] = [
     "close-tab",
     "close-window",
     "quit",
+    "close-tab-transaction",
+    "close-window-transactions",
+    "committing",
+    "not-committed",
+    "disconnect",
+    "disconnect-unconfirmed",
     "connecting",
     "from-url",
     "unreachable",
@@ -766,6 +772,70 @@ fn closing_the_window_or_quitting_asks_about_every_tab_that_would_lose_something
         );
         assert!(!listed.contains("order_lines"), "{listed}");
     }
+}
+
+fn transaction_badge(tree: &Tree) -> String {
+    let badge = tree.by_key("transaction").expect("a transaction is open");
+    tree.text_within(badge)
+}
+
+/// Every script begins a transaction in a new tab. Each question names it and offers to commit.
+#[test]
+fn closing_a_tab_the_window_or_quitting_asks_about_an_open_transaction() {
+    let tab = play("demo", "transaction-close-tab");
+    let dialog = tab.by_role("dialog").expect("the question is asked");
+    assert_eq!(dialog["name"], "Close “Query”?");
+    let why = dialog["description"].as_str().unwrap_or_default();
+    assert!(why.contains("Its transaction is open"), "{why}");
+    assert!(tab.by_key("confirm/commit").is_some());
+    for script in ["transaction-close-window", "transaction-quit"] {
+        let tree = play("demo", script);
+        let (_, listed) = asked(&tree);
+        assert!(listed.contains("Transaction open"), "{script}: {listed}");
+        assert!(tree.by_key("confirm/commit").is_some(), "{script}");
+    }
+}
+
+#[test]
+fn committing_from_the_question_closes_the_tab_and_cancelling_keeps_its_transaction() {
+    let kept = play("demo", "transaction-cancel");
+    assert_eq!(tabs(&kept).0, ["order_lines", "Query"]);
+    assert!(kept.by_role("dialog").is_none());
+    assert_eq!(transaction_badge(&kept), "Transaction open");
+    let committed = play("demo", "transaction-commit");
+    assert_eq!(tabs(&committed).0, ["order_lines"]);
+    assert!(committed.by_role("dialog").is_none());
+}
+
+#[test]
+fn a_stop_the_server_does_not_answer_asks_before_it_disconnects() {
+    let tree = scene_tree("disconnect", "light");
+    let dialog = tree.by_role("dialog").expect("the question is asked");
+    assert_eq!(dialog["name"], "Disconnect “Query”?");
+    let kept = play("disconnect", "transaction-keep-waiting");
+    assert!(kept.by_role("dialog").is_none());
+    assert_eq!(transaction_badge(&kept), "Transaction open");
+    assert!(kept.by_text("Stopping…").is_some());
+}
+
+#[test]
+fn a_transaction_that_cannot_be_committed_is_not_offered_for_it() {
+    let tree = scene_tree("close-window-transactions", "light");
+    let (_, listed) = asked(&tree);
+    for line in [
+        "Transaction open",
+        "Transaction failed, can only be rolled back",
+        "Query running · Its open transaction is rolled back",
+        "Unsaved SQL",
+    ] {
+        assert!(listed.contains(line), "{line}: {listed}");
+    }
+    let refused = scene_tree("not-committed", "light");
+    let (title, listed) = asked(&refused);
+    assert_eq!(title, "Nothing was closed");
+    assert!(listed.contains("Not committed:"), "{listed}");
+    assert!(listed.contains("Commit not confirmed:"), "{listed}");
+    assert!(refused.by_key("confirm/close").is_none() && refused.by_key("confirm/commit").is_none());
 }
 
 #[test]

@@ -97,6 +97,13 @@ the result grid and a status line.
 - **Stop**: sends the server a cancel request, which stops the statement it is running (a query or
   a script), and keeps the rows that have already loaded. The tab's next run opens a new connection,
   so a late cancel can never reach it. Running a new query replaces the one in flight.
+  Inside an open transaction Stop keeps the connection, so the transaction stays, and Postgres marks
+  it as failed, which the status line shows. There Run is unavailable until the query in flight has
+  ended, since replacing it would fail the transaction: the status line says to stop it first.
+  When the server does not answer, Stop again sends the request again and offers to disconnect:
+  Quary then asks the server, over a second connection, to end the first one, which rolls back. When
+  the server does not confirm that within 2.5 seconds, the status line says that the transaction may
+  still be open.
 - **Sessions**: each tab keeps its own connection open between runs, beside one for the sidebar.
   When a connection drops, Quary opens a new one after 0.25 s, 1 s and 4 s, runs the query again,
   read-only, if it was a single query, and shows the connection as lost once every try has failed.
@@ -116,7 +123,20 @@ the result grid and a status line.
   spans them, and a query inside the script's transaction reads through its cursor without
   ending it. A "Transaction open" badge in the status line shows a transaction a run left open
   until a `COMMIT` or `ROLLBACK` ends it, and a `COMMIT` of a failed transaction reads as
-  ROLLBACK in Messages, as the server rolled it back.
+  ROLLBACK in Messages, as the server rolled it back. Closing a tab or a window, or quitting,
+  asks about every open transaction first: Commit, Roll Back and Close (or Quit), or Cancel, which
+  <kbd>↩</kbd> and <kbd>esc</kbd> press too. When what would be lost changes while it asks, it shows
+  that and ignores the buttons for a moment, so a click never answers a question it was not meant
+  for. Commit closes only once the server has confirmed every commit; when one is refused, or its
+  connection drops so that nobody knows, everything stays open and the dialog says which of the two
+  it was. Stop Waiting ends the wait for a server that does not answer. A transaction that failed or
+  whose query still runs can only be rolled back, and while a script runs that commits it, closing
+  leaves unknown whether it was saved. When its connection is lost under a run, the tab says that
+  the transaction is gone and the run is not repeated. Closing asks the server to end a query that
+  still runs, with its transaction: an SSH tunnel stays open until it has answered, and quitting
+  waits up to 3 seconds. When it does not answer, that is only noted in the log. Logging out or
+  shutting down is stopped while Quary asks; do it again after you answer. A forced shutdown, Force
+  Quit or a crash cannot ask: the server then rolls the transaction back.
 - **Grid**: sort a query's result by clicking a column header (numbers sort as numbers), and see
   `NULL`, empty text and values told apart. JSON is shown on one line, a boolean as `true` or
   `false`, and a binary value as its size and first bytes. A long value is cut short with `…`. A
@@ -136,18 +156,21 @@ the result grid and a status line.
 - **Tabs**: each window holds query and table tabs, each with its own connection, and each query
   tab with its own SQL and results, so a query keeps streaming into a tab that is not in front. A
   dot marks a tab whose SQL changed since it was opened, and a spinner one whose query or page is
-  loading; closing a query tab with either asks first, and closing a tab stops what it runs.
+  loading; closing a query tab with either or with an open transaction asks first, and closing a
+  tab stops what it runs.
   Closing the window or quitting asks once, listing every such tab. Drag a tab to reorder it, and
   reopen the last ones closed. Closing the last tab closes the window.
 - **Saved connections**: the welcome window lists them by group, each with its database, host and
   environment tag. Type to filter, move with the arrow keys, press <kbd>↩</kbd> or double-click to
   connect, and right-click to connect, duplicate, copy its URL or delete it. Drag a connection to
   reorder it within its group. A connection's password is read from the Keychain when it connects
-  and deleted from it with the connection. A connection with an SSH tunnel opens the tunnel before
-  its sessions connect and connects only through it: if the tunnel fails, the window shows why and
-  never falls back to the database host. The tunnel restarts when ssh dies and stops when the
-  window closes. A database the SSH server refuses to reach is named as the reason, and opening a
-  tunnel removes the private socket folders a killed Quary left behind.
+  and deleted from it with the connection. When a server asks for a password and none could be sent,
+  the window says so, and whether the connection has none or the Keychain refused it. Quary does not
+  read `~/.pgpass` or `PGPASSWORD`. A connection with an SSH tunnel opens the tunnel before its
+  sessions connect and connects only through it: if the tunnel fails, the window shows why and never
+  falls back to the database host. The tunnel restarts when ssh dies and stops when the window
+  closes. A database the SSH server refuses to reach is named as the reason, and opening a tunnel
+  removes the private socket folders a killed Quary left behind.
 - **The connection form**: New Connection and Edit Connection open a sheet with the name and kind,
   a URL that fills the fields as it is pasted (and follows them as they change), host, port, user,
   password and database; colour, environment, group and safe mode; the TLS mode with CA,
@@ -181,6 +204,8 @@ the result grid and a status line.
   middle when they are long and with a `?` for characters that hide or turn text around. Of an
   address and an SSH tunnel it always shows the whole host and port. A name is
   saved as the file has it, with a space for a line break.
+- **The demo database**: generated tables to look around in without a server. It returns sample rows
+  and does not run SQL, which the Messages tab says once for every run.
 - **Windows**: a welcome window lists the saved connections and opens the demo database, and
   every connection opened from it gets a window of its own, with its own sessions. Closing a
   connection's window stops its queries and closes its sessions, after asking when that would lose
@@ -273,7 +298,7 @@ Example: `postgres://app@db.example.com/app?sslmode=verify-full&sslrootcert=/etc
 | --- | --- |
 | <kbd>⌘</kbd> <kbd>↩</kbd> · <kbd>⌘</kbd> <kbd>R</kbd> | Run the selection, or the statement under the caret |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>↩</kbd> | Run every statement in the editor |
-| <kbd>⌘</kbd> <kbd>.</kbd> | Stop the query that is running |
+| <kbd>⌘</kbd> <kbd>.</kbd> | Stop the query that is running; again, inside a transaction the server does not answer for, disconnect |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>E</kbd> | Put the caret where the last run failed |
 | <kbd>⌃</kbd> <kbd>⌥</kbd> <kbd>F</kbd> | Format the selection, or the whole editor |
 | <kbd>⌘</kbd> <kbd>[</kbd> · <kbd>⌘</kbd> <kbd>]</kbd> | In a table tab: show the previous or the next page |
@@ -368,7 +393,7 @@ the build profiles that every crate shares.
 | `crates/quary-core` | The domain, with no interface and no database driver |
 | `crates/quary-pg` | The Postgres driver |
 | `crates/quary-app` | The `quary` binary: the interface and its state |
-| `crates/quary-testkit` | Test-only helpers that open sessions on the fixture servers |
+| `crates/quary-testkit` | Test-only helpers that open sessions on the fixture servers, and the conformance suite every driver has to pass ([docs/drivers.md](docs/drivers.md)) |
 
 | File | What it holds |
 | --- | --- |

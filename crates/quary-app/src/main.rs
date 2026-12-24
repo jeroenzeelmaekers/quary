@@ -219,8 +219,8 @@ fn quit(s: &mut AppState) {
             q.sql = TextEdit::new("SELECT * FROM products");
         }
     }
-    if let Some(w) = main_workspace(s) {
-        w.ask_to_quit();
+    if let Some(id) = main_workspace(s).map(|w| w.id) {
+        workspace::ask_to_quit(s, id);
     }
 }
 
@@ -373,21 +373,26 @@ fn open_prefs(app: AppHandle<AppState>, files: Option<Files>) -> Prefs {
     )
 }
 
-/// Writes everything that is not written yet. Each kind of file holds a clone of `waiting` until
-/// it is done, so the last one dropped says all are.
+/// Ends what still runs on the servers and writes everything that is not written yet. Each request
+/// and each kind of file holds a clone of `waiting` until it is done, so the last one dropped says
+/// all are.
 fn flush_all<T: Clone + Send + 'static>(s: &mut AppState, waiting: T) {
+    for workspace in &mut s.workspaces {
+        workspace.end_runs();
+    }
+    s.farewells.hold(waiting.clone());
     let prefs = waiting.clone();
     s.prefs.flush_then(move || drop(prefs));
     welcome::flush_then(s, move || drop(waiting));
 }
 
-/// The app quits, and waits for the files.
+/// The app quits, and waits for the servers and the files.
 fn on_quit(s: &mut AppState, cleanup: QuitCleanup, _: &mut Tx) {
     flush_all(s, Arc::new(cleanup));
 }
 
 /// A logout, restart or shutdown, for which [`on_quit`] is not called and the app ends as soon as
-/// this returns: the same, waiting for the files here, and not for long.
+/// this returns: the same, waiting here, and not for long.
 fn on_session_end(s: &mut AppState, _: &mut Tx) {
     if rune::session_ending() {
         let (waiting, done) = mpsc::channel::<()>();
@@ -478,6 +483,18 @@ fn main() {
             ("close-tab", close_tab),
             ("close-window", close_window),
             ("quit", quit),
+            ("close-tab-transaction", |s| {
+                script_run(s, workspace::scenes::close_transaction)
+            }),
+            ("close-window-transactions", |s| {
+                script_run(s, workspace::scenes::close_transactions)
+            }),
+            ("committing", |s| script_run(s, workspace::scenes::committing)),
+            ("not-committed", |s| script_run(s, workspace::scenes::not_committed)),
+            ("disconnect", |s| script_run(s, workspace::scenes::disconnect)),
+            ("disconnect-unconfirmed", |s| {
+                script_run(s, workspace::scenes::unconfirmed)
+            }),
             ("sidebar", sidebar),
             ("sidebar-loading", sidebar_loading),
             ("sidebar-filtered", sidebar_filtered),

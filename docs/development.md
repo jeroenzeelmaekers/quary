@@ -147,7 +147,8 @@ from Rune input scripts in `crates/quary-app/tests/scripts/` (`--script <file> -
 and the test asserts on the tree it ends with: `tab-keys.json` opens, switches, closes and reopens
 tabs from the keyboard, `run-statement.json` types a three-statement script, moves the caret
 into the second statement and runs it with ⌘↩, `close-window-*.json` and `quit-*.json` send the
-close button's and the system's quit request (`close_request`, `quit_request`), and `table-paging.json` opens a table from the
+close button's and the system's quit request (`close_request`, `quit_request`), `transaction-*.json`
+begin a transaction and close the tab, the window or the app over it, and `table-paging.json` opens a table from the
 sidebar and pages forward and back with ⌘], the next-page button and ⌘[. The scripts `structure-data`,
 `structure-scroll` and `structure-return` scroll a table tab's data and structure and switch between
 them with ⌃⌘] and ⌃⌘[; the three `structure-cursor-*` scripts check that the page follows the cursor.
@@ -210,6 +211,10 @@ starts the servers and runs the ignored tests once against each Postgres major; 
 `driver integration tests` runs that step on Linux, where `quary-app` doesn't build (it uses the
 macOS Keychain), so its server tests run only locally on a Mac. Stop servers you started by hand with
 `docker compose --profile tls down`; without the profile, `postgres-tls` keeps running.
+
+`crates/quary-pg/tests/conformance.rs` runs the conformance suite every driver has to pass and prints which
+cases it skipped, also when it passes. [Adding a driver](drivers.md) describes the suite. A check that
+any database should pass belongs there; the other files in `crates/quary-pg/tests/` are for Postgres alone.
 
 The TLS tests in `crates/quary-pg/tests/tls.rs` use `postgres-tls`. It starts only with
 `--profile tls`, after `scripts/tls-fixture` has written a throwaway CA's `ca.pem`, a `server.pem`

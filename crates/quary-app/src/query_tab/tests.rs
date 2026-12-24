@@ -250,8 +250,183 @@ fn an_open_transaction_is_shown_until_it_ends_or_its_connection_goes() {
     assert_eq!(t.transaction_label(), None);
     let job = start(&mut t, RunScope::All).job;
     t.apply(job, event(Event::Transaction(Transaction::Open)));
-    t.cancel();
+    t.let_go();
     assert_eq!(t.transaction_label(), None);
+    t.apply(job, event(Event::Transaction(Transaction::Open)));
+    assert_eq!(t.transaction_label(), None, "the session it came from is gone");
+}
+
+/// A tab whose run began a transaction and is still going, and the run.
+fn in_transaction() -> (QueryTab, RunJob) {
+    let mut t = holding("BEGIN;\nSELECT 1;");
+    let job = start(&mut t, RunScope::All);
+    t.apply(job.job, statement(0));
+    t.apply(job.job, event(Event::Transaction(Transaction::Open)));
+    t.apply(job.job, finished(Finish::Changed(0, Duration::ZERO)));
+    t.apply(job.job, statement(1));
+    (t, job)
+}
+
+#[test]
+fn a_stop_inside_a_transaction_waits_for_the_server_and_shows_how_it_left_it() {
+    let (mut t, job) = in_transaction();
+    assert!(t.start(TAB, RunScope::All, Flavor::Postgres).is_none());
+    assert!(!job.stop.is_requested(), "a new run does not fail the transaction");
+    t.cancel();
+    assert!(job.stop.is_requested() && t.is_stopping());
+    assert_eq!(t.status_line(), "Stopping…");
+    assert_eq!(t.transaction_label(), Some("Transaction open"));
+    t.apply(job.job, event(Event::Transaction(Transaction::Failed)));
+    t.apply(job.job, finished(Finish::Cancelled));
+    t.apply(job.job, ended());
+    assert!(!t.is_running() && t.can_start());
+    assert_eq!(t.transaction, Transaction::Failed);
+    assert_eq!(outcomes(&t)[1], Outcome::Cancelled);
+}
+
+#[test]
+fn a_transaction_a_stopped_run_had_just_begun_still_shows() {
+    let (mut t, job) = running();
+    t.cancel();
+    assert!(!t.is_running());
+    t.apply(job, event(Event::Transaction(Transaction::Open)));
+    assert_eq!(t.transaction_label(), Some("Transaction open"));
+}
+
+#[test]
+fn a_lost_connection_says_that_the_transaction_is_gone() {
+    let (mut t, job) = in_transaction();
+    t.apply(job.job, RunUpdate::Ended(Err(DbError::new("connection closed"))));
+    assert_eq!(t.transaction, Transaction::Idle);
+    assert!(t.status_line().contains("The open transaction is gone"));
+}
+
+#[test]
+fn a_run_refused_inside_a_transaction_says_why() {
+    let (mut t, job) = in_transaction();
+    assert!(!t.can_start());
+    assert!(
+        t.why_not_run()
+            .is_some_and(|why| why.contains("stop it to run another"))
+    );
+    assert_eq!(
+        t.transaction_label(),
+        Some("Transaction open: stop the query to run another")
+    );
+    t.cancel();
+    assert_eq!(t.why_not_run(), Some("The stopped query has not ended yet."));
+    t.apply(job.job, ended());
+    assert_eq!(t.why_not_run(), None);
+    assert_eq!(t.transaction_label(), Some("Transaction open"));
+}
+
+/// A tab whose script began a transaction, and is running the statement after that.
+fn in_script(script: &str) -> (QueryTab, u64) {
+    let mut t = holding(script);
+    let job = start(&mut t, RunScope::All).job;
+    t.apply(job, statement(0));
+    t.apply(job, event(Event::Transaction(Transaction::Open)));
+    t.apply(job, finished(Finish::Changed(0, Duration::ZERO)));
+    t.apply(job, statement(1));
+    (t, job)
+}
+
+#[test]
+fn a_script_that_commits_leaves_open_whether_it_saves_from_the_moment_it_can() {
+    for script in ["BEGIN;\nCOMMIT;", "BEGIN;\nEND;", "BEGIN;\nPREPARE TRANSACTION 'a';"] {
+        let (t, _) = in_script(script);
+        assert!(t.is_saving() && t.may_save(), "{script}");
+        assert!(!t.ends_with_the_tab(), "{script}");
+    }
+    let (mut t, job) = in_script("BEGIN;\nUPDATE t SET a = 1;\nCOMMIT;\nSELECT 1;");
+    assert!(!t.is_saving() && t.may_save() && t.ends_with_the_tab());
+    t.apply(job, statement(2));
+    t.apply(job, event(Event::Transaction(Transaction::Idle)));
+    t.apply(job, statement(3));
+    assert!(!t.may_save(), "the server answered the commit");
+    let (t, _) = in_script("BEGIN;\nUPDATE t SET a = 1;\nROLLBACK;");
+    assert!(!t.may_save() && t.ends_with_the_tab());
+}
+
+#[test]
+fn a_script_stopped_before_its_commit_no_longer_saves() {
+    let (mut t, _) = in_script("BEGIN;\nUPDATE t SET a = 1;\nCOMMIT;");
+    assert!(t.may_save() && t.ends_with_the_tab());
+    t.cancel();
+    assert!(!t.may_save() && t.ends_with_the_tab(), "the commit is never sent");
+    let (mut t, _) = in_script("BEGIN;\nCOMMIT;");
+    t.cancel();
+    assert!(t.may_save() && !t.ends_with_the_tab(), "it may have been sent");
+}
+
+#[test]
+fn an_unknown_commit_reads_before_an_unknown_disconnect() {
+    let (mut t, _) = in_script("BEGIN;\nCOMMIT;");
+    let asked = t.disconnect();
+    assert!(t.disconnected(asked, Disconnected::Unconfirmed));
+    assert!(
+        t.status_line().starts_with("Commit not confirmed"),
+        "{}",
+        t.status_line()
+    );
+    assert_eq!(t.transaction_label(), Some("Transaction may still be open"));
+}
+
+#[test]
+fn a_disconnect_nobody_confirmed_does_not_speak_for_the_run_after_it() {
+    let (mut t, _) = in_script("BEGIN;\nUPDATE t SET a = 1;");
+    let asked = t.disconnect();
+    let job = start(&mut t, RunScope::All).job;
+    assert!(t.disconnected(asked, Disconnected::Unconfirmed));
+    assert_eq!(t.transaction_label(), Some("Transaction may still be open"));
+    assert_eq!(t.status_line(), "Running…");
+    t.apply(job, ended());
+    assert!(!t.is_parting_unconfirmed(), "{}", t.status_line());
+}
+
+#[test]
+fn a_connection_lost_under_the_user_s_commit_promises_nothing() {
+    let (mut t, job) = in_script("BEGIN;\nCOMMIT;");
+    t.apply(job, RunUpdate::Ended(Err(DbError::new("connection closed"))));
+    assert!(t.status_line().contains("unknown whether the transaction was saved"));
+    let (mut t, _) = in_script("BEGIN;\nCOMMIT;");
+    t.let_go();
+    assert!(matches!(t.commit_outcome(), Some(Err(ApplyError::Unconfirmed(_)))));
+    let (mut t, _) = in_script("BEGIN;\nUPDATE t SET a = 1;");
+    t.let_go();
+    assert_eq!(t.commit_outcome(), None);
+}
+
+#[test]
+fn only_an_open_transaction_with_nothing_in_flight_is_committed() {
+    let (mut t, job) = in_transaction();
+    assert!(t.start_commit(TAB).is_none());
+    t.apply(job.job, ended());
+    let commit = t.start_commit(TAB).expect("the transaction is open");
+    assert!(t.is_committing() && !t.can_start());
+    assert_eq!(t.status_line(), "Committing…");
+    t.committed(job.job, Ok(()));
+    assert!(t.is_committing(), "an answer to another job changes nothing");
+    t.apply(commit.job, event(Event::Transaction(Transaction::Idle)));
+    t.committed(commit.job, Ok(()));
+    assert_eq!(t.commit_outcome(), Some(&Ok(())));
+    assert_eq!(t.status_line(), "Committed");
+    assert!(t.start_commit(TAB).is_none());
+}
+
+#[test]
+fn a_commit_that_failed_reads_apart_from_one_that_was_never_answered() {
+    let error = || Box::new(DbError::new("deferred"));
+    let refused = commit_line(&Err(ApplyError::NotCommitted(error())));
+    assert_eq!(refused, "Not committed: deferred");
+    let unknown = commit_line(&Err(ApplyError::Unconfirmed(error())));
+    assert!(unknown.starts_with("Commit not confirmed: "), "{unknown}");
+    let (mut t, job) = in_transaction();
+    t.apply(job.job, ended());
+    t.start_commit(TAB);
+    t.let_go();
+    assert!(!t.is_running() && t.commit_failed());
+    assert!(matches!(t.commit_outcome(), Some(Err(ApplyError::Unconfirmed(_)))));
 }
 
 #[test]

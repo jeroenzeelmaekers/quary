@@ -62,8 +62,9 @@ pub fn is_enabled(s: &AppState, id: &str) -> bool {
     find(id).is_some_and(|c| (c.enabled)(s))
 }
 
-/// Why the database cannot do what the command `id` asks, for the tooltip of its disabled
-/// button; `None` when it can, whether or not the command is enabled now.
+/// Why what the command `id` asks cannot be done, for the tooltip of its disabled button: the
+/// database has no way to, or a transaction is in its way. `None` when nothing is, whether or not
+/// the command is enabled now.
 pub fn missing(s: &AppState, id: &str) -> Option<String> {
     connection_form::missing(s, id)
         .or_else(|| query_tab::missing(s, id))
@@ -373,7 +374,7 @@ mod tests {
             "transfer.import",
         ];
         let overlays: [fn(&mut Workspace); 3] = [
-            |w| w.confirm = Some(workspace::Question::Window),
+            |w| w.ask(workspace::Question::Window),
             |w| w.sidebar.menu = Some(("schema/public".into(), rune::PointerPress { x: 0.0, y: 0.0 })),
             |w| {
                 w.open_table(0);

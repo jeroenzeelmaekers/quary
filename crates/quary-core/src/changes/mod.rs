@@ -81,7 +81,7 @@ use crate::schema::TableStructure;
 
 use staged::Touched;
 
-pub use apply::{ApplyError, apply};
+pub use apply::{ApplyError, apply, commit_open};
 pub use error::ChangeError;
 pub use staged::{Counts, InsertId, NewValue, Place, ReadRow, RowRef, RowState, Staged};
 pub use statements::{Change, Statement};

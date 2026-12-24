@@ -348,3 +348,30 @@ fn a_command_waits_while_the_grid_s_menu_is_open_and_a_dismissed_menu_stays_away
     screen.draw();
     assert!(!screen.draws_menu(), "the menu does not open by itself");
 }
+
+#[test]
+fn the_wheel_scrolls_the_editor_or_the_grid_whichever_the_pointer_is_over() {
+    let mut screen = Screen::with(500);
+    screen.rt.update(|s, _| {
+        let q = s.current_mut().and_then(|w| w.active_query_mut());
+        q.expect("a query tab is active").sql = TextEdit::new("SELECT 1;\n".repeat(60));
+    });
+    screen.draw();
+    let editor = |screen: &Screen| {
+        let elements = screen.rt.elements();
+        let body = elements.iter().find(|e| e.path.ends_with("sql/scroll/body"));
+        body.expect("the editor is drawn").rect
+    };
+    let rows = |screen: &Screen| screen.rt.scroll_offset_f64(&screen.viewport()).map(|(_, y)| y);
+    let [x, top, _, _] = editor(&screen);
+    screen.rt.wheel_xy(x + 100.0, top + 40.0, 0.0, -100.0);
+    screen.settle();
+    assert!((editor(&screen)[1] - (top - 100.0)).abs() < 1.0);
+    assert_eq!(rows(&screen), Some(0.0));
+
+    let [x, y, width, height] = screen.rect("viewport");
+    screen.rt.wheel_xy(x + width / 2.0, y + height / 2.0, 0.0, -150.0);
+    screen.settle();
+    assert!((editor(&screen)[1] - (top - 100.0)).abs() < 1.0);
+    assert!(rows(&screen).is_some_and(|y| (y - 150.0).abs() < 1.0));
+}

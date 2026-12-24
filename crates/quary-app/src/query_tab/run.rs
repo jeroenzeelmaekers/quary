@@ -1,5 +1,7 @@
 //! A query tab's run: idle until one starts, running one statement after another until it
-//! returns or is stopped. A run started while another is in flight stops the one before it.
+//! returns or is stopped. A run started while another is in flight stops the one before it. A
+//! stopped run whose session holds a transaction stays in flight until the session answers, and so
+//! does a commit: nothing else starts meanwhile.
 
 use std::ops::Range;
 
@@ -15,6 +17,16 @@ pub enum Phase {
         ran: Range<usize>,
         statement: Option<usize>,
     },
+    /// The run was asked to stop, and the session that holds its transaction has not returned.
+    Stopping {
+        attempt: Attempt,
+        ran: Range<usize>,
+        statement: Option<usize>,
+    },
+    /// The session was asked to commit its transaction and has not answered.
+    Committing {
+        attempt: Attempt,
+    },
     /// The last run returned, failed or was stopped.
     Ended {
         ran: Range<usize>,
@@ -26,7 +38,14 @@ pub enum Event {
     Start {
         ran: Range<usize>,
     },
-    Stop,
+    /// Stop the run in flight, and wait for it to return when its session holds a transaction. Once
+    /// more asks again, since the first request may not have arrived.
+    Stop {
+        in_transaction: bool,
+    },
+    Commit,
+    /// The session is gone, with whatever it was doing.
+    LetGo,
     /// The run `attempt` started its statement `index`.
     Statement {
         attempt: Attempt,
@@ -42,6 +61,10 @@ pub enum Event {
 pub enum Effect {
     /// Ask the run in flight to stop, and drop whatever it still sends.
     Cancel,
+    /// Ask the run in flight to stop, and take what it still sends.
+    Interrupt,
+    /// Ask the tab's session to commit, as `attempt`.
+    Commit { attempt: Attempt },
     /// Send the run to the tab's session as `attempt`.
     Submit { attempt: Attempt },
 }
@@ -50,15 +73,17 @@ impl Phase {
     /// The attempt in flight, whose reports the tab takes.
     pub fn running(&self) -> Option<Attempt> {
         match self {
-            Phase::Running { attempt, .. } => Some(*attempt),
-            _ => None,
+            Phase::Running { attempt, .. } | Phase::Stopping { attempt, .. } | Phase::Committing { attempt } => {
+                Some(*attempt)
+            }
+            Phase::Idle | Phase::Ended { .. } => None,
         }
     }
 
     /// The bytes of the editor's SQL the run in flight was sent.
     pub fn running_range(&self) -> Option<&Range<usize>> {
         match self {
-            Phase::Running { ran, .. } => Some(ran),
+            Phase::Running { ran, .. } | Phase::Stopping { ran, .. } => Some(ran),
             _ => None,
         }
     }
@@ -66,7 +91,7 @@ impl Phase {
     /// The statement the run in flight is running.
     pub fn running_statement(&self) -> Option<usize> {
         match self {
-            Phase::Running { statement, .. } => *statement,
+            Phase::Running { statement, .. } | Phase::Stopping { statement, .. } => *statement,
             _ => None,
         }
     }
@@ -83,7 +108,7 @@ pub fn step(seq: &mut Seq, phase: &mut Phase, event: Event) -> Effects<Effect> {
             };
             Effects::two(Effect::Cancel, Effect::Submit { attempt })
         }
-        (_, Event::Start { ran }) => {
+        (Phase::Idle | Phase::Ended { .. }, Event::Start { ran }) => {
             let attempt = seq.next();
             *phase = Phase::Running {
                 attempt,
@@ -92,7 +117,28 @@ pub fn step(seq: &mut Seq, phase: &mut Phase, event: Event) -> Effects<Effect> {
             };
             Effects::one(Effect::Submit { attempt })
         }
-        (Phase::Running { ran, .. }, Event::Stop) => {
+        (Phase::Idle | Phase::Ended { .. }, Event::Commit) => {
+            let attempt = seq.next();
+            *phase = Phase::Committing { attempt };
+            Effects::one(Effect::Commit { attempt })
+        }
+        (
+            Phase::Running {
+                attempt,
+                ran,
+                statement,
+            },
+            Event::Stop { in_transaction: true },
+        ) => {
+            *phase = Phase::Stopping {
+                attempt: *attempt,
+                ran: ran.clone(),
+                statement: *statement,
+            };
+            Effects::one(Effect::Interrupt)
+        }
+        (Phase::Stopping { .. }, Event::Stop { .. }) => Effects::one(Effect::Interrupt),
+        (Phase::Running { ran, .. }, Event::Stop { .. }) => {
             *phase = Phase::Ended { ran: ran.clone() };
             Effects::one(Effect::Cancel)
         }
@@ -104,8 +150,31 @@ pub fn step(seq: &mut Seq, phase: &mut Phase, event: Event) -> Effects<Effect> {
             };
             Effects::none()
         }
-        (Phase::Running { attempt, ran, .. }, Event::Returned { attempt: a }) if *attempt == a => {
+        (Phase::Stopping { attempt, ran, .. }, Event::Statement { attempt: a, index }) if *attempt == a => {
+            *phase = Phase::Stopping {
+                attempt: a,
+                ran: ran.clone(),
+                statement: Some(index),
+            };
+            Effects::none()
+        }
+        (
+            Phase::Running { attempt, ran, .. } | Phase::Stopping { attempt, ran, .. },
+            Event::Returned { attempt: a },
+        ) if *attempt == a => {
             *phase = Phase::Ended { ran: ran.clone() };
+            Effects::none()
+        }
+        (Phase::Committing { attempt }, Event::Returned { attempt: a }) if *attempt == a => {
+            *phase = Phase::Idle;
+            Effects::none()
+        }
+        (Phase::Running { ran, .. } | Phase::Stopping { ran, .. }, Event::LetGo) => {
+            *phase = Phase::Ended { ran: ran.clone() };
+            Effects::one(Effect::Cancel)
+        }
+        (Phase::Committing { .. }, Event::LetGo) => {
+            *phase = Phase::Idle;
             Effects::none()
         }
         _ => Effects::none(),
@@ -115,6 +184,8 @@ pub fn step(seq: &mut Seq, phase: &mut Phase, event: Event) -> Effects<Effect> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const STOP: Event = Event::Stop { in_transaction: false };
 
     struct Machine {
         seq: Seq,
@@ -168,10 +239,10 @@ mod tests {
         let mut m = Machine::new();
         m.step(Event::Start { ran: 0..8 });
         let attempt = m.attempt();
-        assert_eq!(m.step(Event::Stop), [Effect::Cancel]);
+        assert_eq!(m.step(STOP), [Effect::Cancel]);
         assert_eq!(m.phase, Phase::Ended { ran: 0..8 });
         assert_eq!(m.step(Event::Returned { attempt }), []);
-        assert_eq!(m.step(Event::Stop), []);
+        assert_eq!(m.step(STOP), []);
         assert_eq!(m.phase, Phase::Ended { ran: 0..8 });
     }
 
@@ -205,8 +276,49 @@ mod tests {
         m.step(Event::Start { ran: 0..8 });
         let first = m.attempt();
         m.step(Event::Returned { attempt: first });
-        assert_eq!(m.step(Event::Stop), []);
+        assert_eq!(m.step(STOP), []);
         m.step(Event::Start { ran: 0..8 });
         assert_ne!(m.attempt(), first);
+    }
+
+    #[test]
+    fn a_run_stopped_inside_a_transaction_stays_in_flight_until_it_returns() {
+        let mut m = Machine::new();
+        m.step(Event::Start { ran: 0..8 });
+        let attempt = m.attempt();
+        assert_eq!(m.step(Event::Stop { in_transaction: true }), [Effect::Interrupt]);
+        assert_eq!(m.attempt(), attempt);
+        assert_eq!(m.step(Event::Start { ran: 0..8 }), []);
+        assert_eq!(m.step(Event::Commit), []);
+        assert_eq!(m.step(Event::Stop { in_transaction: true }), [Effect::Interrupt]);
+        assert_eq!(m.step(Event::Returned { attempt }), []);
+        assert_eq!(m.phase, Phase::Ended { ran: 0..8 });
+    }
+
+    #[test]
+    fn a_commit_waits_for_its_answer_and_nothing_starts_meanwhile() {
+        let mut m = Machine::new();
+        let effects = m.step(Event::Commit);
+        let attempt = m.attempt();
+        assert_eq!(effects, [Effect::Commit { attempt }]);
+        assert_eq!(m.step(Event::Start { ran: 0..8 }), []);
+        assert_eq!(m.step(STOP), []);
+        assert_eq!(m.step(Event::Commit), []);
+        assert_eq!(m.attempt(), attempt);
+        m.step(Event::Returned { attempt });
+        assert_eq!(m.phase, Phase::Idle);
+    }
+
+    #[test]
+    fn letting_the_session_go_ends_whatever_it_was_doing() {
+        let mut m = Machine::new();
+        assert_eq!(m.step(Event::LetGo), []);
+        m.step(Event::Commit);
+        assert_eq!(m.step(Event::LetGo), []);
+        assert_eq!(m.phase, Phase::Idle);
+        m.step(Event::Start { ran: 0..8 });
+        m.step(Event::Stop { in_transaction: true });
+        assert_eq!(m.step(Event::LetGo), [Effect::Cancel]);
+        assert_eq!(m.phase, Phase::Ended { ran: 0..8 });
     }
 }

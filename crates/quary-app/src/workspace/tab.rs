@@ -1,5 +1,6 @@
 //! One tab of a workspace: what every kind of tab has, around the state of its own kind.
 
+use quary_core::driver::Transaction;
 use rune::Icon;
 use rune_kit::glyphs;
 
@@ -104,11 +105,31 @@ impl Tab {
         let TabKind::Query(query) = &self.kind else {
             return Vec::new();
         };
-        let risks = [(query.is_dirty(), Risk::Unsaved), (query.is_running(), Risk::Running)];
+        let mut risks = Vec::new();
+        if query.is_dirty() {
+            risks.push(Risk::Unsaved);
+        }
+        if query.is_committing() {
+            risks.push(Risk::Committing);
+            return risks;
+        }
+        if query.is_running() {
+            risks.push(Risk::Running);
+        }
+        match query.transaction {
+            Transaction::Idle => {}
+            Transaction::Failed => risks.push(Risk::Failed),
+            Transaction::Open if query.may_save() => risks.push(Risk::Saving),
+            Transaction::Open if query.is_running() => risks.push(Risk::Held),
+            Transaction::Open => risks.push(Risk::Open),
+        }
         risks
-            .into_iter()
-            .filter_map(|(holds, risk)| holds.then_some(risk))
-            .collect()
+    }
+
+    /// Whether its query in flight has to end when it closes, with the transaction it holds, which
+    /// the server only does when its connection ends.
+    pub fn ends_with_the_tab(&self) -> bool {
+        self.as_query().is_some_and(QueryTab::ends_with_the_tab)
     }
 
     /// Closing it asks first, since it would lose something.
@@ -159,5 +180,41 @@ mod tests {
         assert!(!tab.is_dirty() && tab.is_running());
         assert_eq!(tab.risks(), [Risk::Running]);
         assert!(tab.asks_before_closing());
+    }
+
+    #[test]
+    fn a_transaction_is_offered_for_commit_only_while_it_can_be_committed() {
+        let mut tab = Tab::query(TabId(0));
+        let q = tab.as_query_mut().expect("it is a query tab");
+        q.sql = TextEdit::new("SELECT 1");
+        q.mark_saved();
+        let mut risks = |transaction, act: fn(&mut QueryTab)| {
+            if let Some(q) = tab.as_query_mut() {
+                q.transaction = transaction;
+                act(q);
+            }
+            tab.risks()
+        };
+        assert_eq!(risks(Transaction::Open, |_| {}), [Risk::Open]);
+        assert_eq!(risks(Transaction::Failed, |_| {}), [Risk::Failed]);
+        let run: fn(&mut QueryTab) = |q| {
+            q.start(TabId(0), RunScope::All, Flavor::Postgres);
+        };
+        assert_eq!(risks(Transaction::Open, run), [Risk::Running, Risk::Held]);
+        assert_eq!(risks(Transaction::Failed, |_| {}), [Risk::Running, Risk::Failed]);
+        let script: fn(&mut QueryTab) = |q| {
+            q.let_go();
+            q.transaction = Transaction::Open;
+            q.sql = TextEdit::new("COMMIT");
+            q.mark_saved();
+            q.start(TabId(0), RunScope::All, Flavor::Postgres);
+        };
+        assert_eq!(risks(Transaction::Open, script), [Risk::Running, Risk::Saving]);
+        let commit: fn(&mut QueryTab) = |q| {
+            q.let_go();
+            q.transaction = Transaction::Open;
+            q.start_commit(TabId(0));
+        };
+        assert_eq!(risks(Transaction::Open, commit), [Risk::Committing]);
     }
 }

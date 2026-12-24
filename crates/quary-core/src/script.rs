@@ -31,6 +31,7 @@ pub fn run_script(
     stopped: &dyn Fn() -> bool,
     sink: &mut dyn FnMut(Event),
 ) -> Result<(), DbError> {
+    session.begin_script();
     for (index, range) in statements.iter().enumerate() {
         if stopped() {
             break;
@@ -102,6 +103,8 @@ mod tests {
     /// cancelled, `notice…` sends a notice, and anything else returns one row.
     #[derive(Default)]
     struct Scripted {
+        /// How many statements had run at each start of a script.
+        begun: Vec<usize>,
         ran: Vec<String>,
         closed: bool,
     }
@@ -117,6 +120,10 @@ mod tests {
 
         fn objects(&mut self) -> Result<Vec<DbObject>, DbError> {
             Ok(Vec::new())
+        }
+
+        fn begin_script(&mut self) {
+            self.begun.push(self.ran.len());
         }
 
         fn run(&mut self, sql: &str, _: &RunOptions, sink: &mut dyn FnMut(Event)) -> Result<(), DbError> {
@@ -200,6 +207,7 @@ mod tests {
         let (session, events, result) = run("one;\n notice two ;\nthree", OnError::Stop);
         assert_eq!(result, Ok(()));
         assert_eq!(session.ran, ["one", "notice two", "three"]);
+        assert_eq!(session.begun, [0], "the session hears of the script once, before it");
         assert_eq!(statements(&events), [0, 1, 2]);
         assert_eq!(events[0], Event::Statement(0));
         assert!(events.contains(&Event::Notice("notice two".into())));

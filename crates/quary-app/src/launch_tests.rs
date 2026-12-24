@@ -2,13 +2,20 @@
 //! writes before it ends.
 
 use std::path::PathBuf;
+use std::sync::mpsc::Receiver;
+use std::time::Instant;
 
 use quary_core::connection::ConnectionStore;
+use quary_core::driver::{DISCONNECT_LIMIT, Disconnected};
 use quary_core::storage::{MemoryStorage, Storage, StorageError};
 use rune::{Env, QuitCleanupStatus, QuitReason, Runtime};
 
 use super::*;
+use crate::session::Report;
+use crate::session::fake::Server;
 use crate::welcome::Saved;
+use crate::workspace::Workspace;
+use crate::workspace::disconnect_tests::{silent, wait_before_commit, wait_in_transaction};
 
 struct Folder(PathBuf);
 
@@ -115,4 +122,44 @@ fn ending_the_app_waits_for_the_connections_being_written() {
         assert_eq!(storage.0.writes(), 1);
         assert_eq!(ConnectionStore::load(storage.as_ref()), Ok(store));
     }
+}
+
+type Waits = fn(&mut Workspace, &Arc<Server>) -> Receiver<Report>;
+
+/// The app with a statement waiting inside a transaction on `server`, as `waits` leaves it.
+fn waiting_on(server: &Arc<Server>, waits: Waits) -> Runtime<AppState> {
+    let mut rt = launch(None);
+    let id = rt.state.open(server.source());
+    let w = rt.state.workspace_mut(id).expect("it was just opened");
+    waits(w, server);
+    rt
+}
+
+#[test]
+fn quitting_waits_until_the_server_was_told_to_end_a_transaction() {
+    assert!(DISCONNECT_LIMIT < QUIT_WAIT, "what is not confirmed is logged first");
+    for waits in [wait_in_transaction as Waits, wait_before_commit] {
+        let server = silent();
+        let mut rt = waiting_on(&server, waits);
+        rt.request_quit(QuitReason::User);
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(5));
+            rt.frame(0.001);
+        }
+        assert_eq!(rt.quit_cleanup_status(), QuitCleanupStatus::Waiting);
+        server.answer_disconnects(Disconnected::Ended);
+        wait(&mut rt, |rt| rt.quit_cleanup_status() != QuitCleanupStatus::Waiting);
+        assert_eq!(rt.quit_cleanup_status(), QuitCleanupStatus::Completed);
+    }
+}
+
+#[test]
+fn a_logout_waits_only_briefly_for_a_server_that_does_not_answer() {
+    let server = silent();
+    let mut rt = waiting_on(&server, wait_in_transaction);
+    let asked = Instant::now();
+    rt.request_quit(QuitReason::SessionEnd);
+    let took = asked.elapsed();
+    assert_eq!(server.state().unanswered.len(), 1);
+    assert!(took >= SESSION_END_WAIT && took < SESSION_END_WAIT * 4, "{took:?}");
 }

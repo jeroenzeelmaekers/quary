@@ -97,7 +97,17 @@ pub fn error_token(sql: &str, at: usize) -> Range<usize> {
     at..at + word.max(first)
 }
 
-/// The failed statement's mark in the editor, and the place the server pointed at in it.
+/// The key of the mark at the place [`QueryTab::jump_to_error`] puts the caret.
+const ERROR_PLACE: &str = "error-place";
+
+/// Scrolls the editor to the failure. The editor does so by itself only when it gains focus or
+/// takes a key, and a command from the menu bar may do neither.
+pub fn reveal_error(tx: &mut Tx) {
+    tx.scroll_center_highlight_unless_visible_in_instant("sql", "input", ERROR_PLACE);
+}
+
+/// The failed statement's mark in the editor, and the place the server pointed at in it. Without
+/// such a place an unseen mark stands at the statement's start, for [`reveal_error`] to find.
 fn error_marks(q: &QueryTab, t: &Theme) -> (Option<LineFill>, Vec<TextHighlight>) {
     let Some((statement, at)) = q.error_mark() else {
         return (None, Vec::new());
@@ -106,14 +116,15 @@ fn error_marks(q: &QueryTab, t: &Theme) -> (Option<LineFill>, Vec<TextHighlight>
     let fill = LineFill::new(statement.start, statement.end)
         .bg(Color { a: 0.10, ..danger })
         .left_bar(2.0, danger);
-    let marks = at.map_or_else(Vec::new, |at| {
-        let token = error_token(&q.sql.text, at);
-        let mut marks = vec![TextHighlight::caret(at, danger)];
-        if !token.is_empty() {
-            marks.insert(0, TextHighlight::new(token, Color { a: 0.28, ..danger }));
-        }
-        marks
-    });
+    let Some(at) = at else {
+        let start = TextHighlight::caret(statement.start, Color::TRANSPARENT);
+        return (Some(fill), vec![start.key(ERROR_PLACE)]);
+    };
+    let token = error_token(&q.sql.text, at);
+    let mut marks = vec![TextHighlight::caret(at, danger).key(ERROR_PLACE)];
+    if !token.is_empty() {
+        marks.insert(0, TextHighlight::new(token, Color { a: 0.28, ..danger }));
+    }
     (Some(fill), marks)
 }
 
@@ -127,6 +138,8 @@ fn editor_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 fn status_bar(w: &Workspace, q: &QueryTab, t: &Theme) -> El {
     let failed = match q.grid() {
+        _ if q.is_parting_unconfirmed() => true,
+        _ if q.commit_outcome().is_some() => q.commit_failed(),
         Some(grid) => matches!(grid.status, grid::Status::Failed(_)),
         None => q.output.has_failure(),
     };
@@ -192,6 +205,7 @@ pub fn view(
         .language("sql")
         .label("SQL")
         .placeholder("SELECT …")
+        .height(t.size.editor)
         .reveal_caret_on_focus(true)
         .on_edit_opt(move |s: &mut AppState| s.query_mut(at).map(|q| &mut q.sql))
         .on_key(editor_key);

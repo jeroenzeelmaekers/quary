@@ -106,18 +106,17 @@ impl Source {
     pub fn connect(&self) -> Result<Box<dyn Session>, DbError> {
         match &self.route {
             Route::Direct(target) => self.driver.connect(target),
-            Route::Tunnel(tunnelled) => {
-                let endpoint = tunnelled
-                    .tunnel
-                    .endpoint()
-                    .map_err(|err| DbError::new(err.to_string()))?;
-                let config = tunnelled
-                    .plan
-                    .through(Some(&endpoint))
-                    .ok_or_else(|| DbError::new("the SSH tunnel has no socket to connect to"))?;
-                let target = ConnectionTarget::new(format_connection_url(&config, tunnelled.password.as_ref()));
-                self.driver.connect(&target)
-            }
+            Route::Tunnel(tunnelled) => tunnelled
+                .tunnel
+                .connect(|endpoint| {
+                    let config = tunnelled
+                        .plan
+                        .through(Some(endpoint))
+                        .ok_or_else(|| DbError::new("the SSH tunnel has no socket to connect to"))?;
+                    let target = ConnectionTarget::new(format_connection_url(&config, tunnelled.password.as_ref()));
+                    self.driver.connect(&target)
+                })
+                .map_err(|err| DbError::new(err.to_string()))?,
         }
     }
 

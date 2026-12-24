@@ -5,7 +5,7 @@ use std::os::unix::fs::FileTypeExt;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 use super::args::{Forward, ssh_arguments};
 use super::error::{TunnelError, classify_stderr};
 use super::log::SshLog;
-use super::socket_dir::SocketDir;
+use super::socket_dir::{SOCKET_PREFIX, SocketDir};
+use super::stop::{Lifeline, StopSwitch};
 use crate::connection::SshSettings;
 
 /// Runs ssh in its own process group and gives it a lifeline: a watcher in the same group reads the
@@ -38,7 +39,7 @@ pub struct TunnelOptions {
     /// How long to wait for ssh to listen on the tunnel's socket.
     pub ready_timeout: Duration,
     /// How long the readiness connection waits for ssh to close it, which it does when the server
-    /// refuses the forward.
+    /// refuses the forward, and how long a failed connect waits for ssh to say so.
     pub refusal_wait: Duration,
 }
 
@@ -78,6 +79,7 @@ pub struct Tunnel {
     socket_path: PathBuf,
     process: SshProcess,
     dir: SocketDir,
+    stop: Arc<StopSwitch>,
 }
 
 impl Tunnel {
@@ -92,10 +94,21 @@ impl Tunnel {
         remote_port: u16,
         options: TunnelOptions,
     ) -> Result<Tunnel, TunnelError> {
-        let socket_name = format!(".s.PGSQL.{remote_port}");
+        Tunnel::open_on(settings, remote_host, remote_port, options, Arc::default())
+    }
+
+    /// [`Tunnel::open_with`], stopped by `stop` from the moment ssh starts.
+    pub(super) fn open_on(
+        settings: &SshSettings,
+        remote_host: &str,
+        remote_port: u16,
+        options: TunnelOptions,
+        stop: Arc<StopSwitch>,
+    ) -> Result<Tunnel, TunnelError> {
+        let socket_name = format!("{SOCKET_PREFIX}{remote_port}");
         let dir = SocketDir::create(&socket_name).map_err(|err| TunnelError::Spawn(err.to_string()))?;
         let socket_path = dir.path().join(socket_name);
-        let process = start(settings, remote_host, remote_port, &options, &socket_path)?;
+        let process = start(settings, remote_host, remote_port, &options, &socket_path, &stop)?;
         Ok(Tunnel {
             settings: settings.clone(),
             remote_host: remote_host.to_string(),
@@ -104,6 +117,7 @@ impl Tunnel {
             socket_path,
             process,
             dir,
+            stop,
         })
     }
 
@@ -146,8 +160,36 @@ impl Tunnel {
             self.remote_port,
             &self.options,
             &self.socket_path,
+            &self.stop,
         )?;
         Ok(())
+    }
+
+    /// Notices the forwards the server refuses from now on.
+    pub(super) fn refusals(&self) -> Refusals {
+        let log = Arc::clone(&self.process.log);
+        let seen = lock(&log).refused_forwards();
+        Refusals { log, seen }
+    }
+}
+
+/// The refused forwards ssh reports after a point in time.
+#[derive(Debug)]
+pub(super) struct Refusals {
+    log: Arc<Mutex<SshLog>>,
+    seen: usize,
+}
+
+impl Refusals {
+    pub(super) fn arrive_within(&self, wait: Duration) -> bool {
+        let deadline = Instant::now() + wait;
+        while lock(&self.log).refused_forwards() <= self.seen {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(POLL_INTERVAL);
+        }
+        true
     }
 }
 
@@ -157,6 +199,7 @@ fn start(
     remote_port: u16,
     options: &TunnelOptions,
     socket_path: &Path,
+    stop: &StopSwitch,
 ) -> Result<SshProcess, TunnelError> {
     let forward = Forward {
         local_socket: socket_path,
@@ -164,15 +207,15 @@ fn start(
         remote_port,
     };
     let args = ssh_arguments(settings, &forward, options.config_file.as_deref())?;
-    let mut process = SshProcess::spawn(options, args)?;
-    process.wait_until_ready(socket_path, options)?;
+    let mut process = SshProcess::spawn(options, args, stop)?;
+    process.wait_until_ready(socket_path, options, stop)?;
     Ok(process)
 }
 
 #[derive(Debug)]
 struct SshProcess {
     child: Child,
-    lifeline: Option<ChildStdin>,
+    lifeline: Lifeline,
     log: Arc<Mutex<SshLog>>,
     log_done: Receiver<()>,
 }
@@ -184,7 +227,7 @@ enum Probe {
 }
 
 impl SshProcess {
-    fn spawn(options: &TunnelOptions, args: Vec<OsString>) -> Result<SshProcess, TunnelError> {
+    fn spawn(options: &TunnelOptions, args: Vec<OsString>, stop: &StopSwitch) -> Result<SshProcess, TunnelError> {
         if !options.program.is_file() {
             return Err(TunnelError::Spawn(format!(
                 "{} does not exist",
@@ -203,7 +246,8 @@ impl SshProcess {
             .process_group(0)
             .spawn()
             .map_err(|err| TunnelError::Spawn(err.to_string()))?;
-        let lifeline = child.stdin.take();
+        let lifeline = Lifeline::new(child.stdin.take());
+        stop.connect(&lifeline);
         let log = Arc::new(Mutex::new(SshLog::default()));
         let (done, log_done) = mpsc::channel();
         if let Some(pipe) = child.stderr.take() {
@@ -227,34 +271,39 @@ impl SshProcess {
     }
 
     /// Ready once ssh is running and its socket, in a directory only this user can write, accepts.
-    fn wait_until_ready(&mut self, socket_path: &Path, options: &TunnelOptions) -> Result<(), TunnelError> {
+    fn wait_until_ready(
+        &mut self,
+        socket_path: &Path,
+        options: &TunnelOptions,
+        stop: &StopSwitch,
+    ) -> Result<(), TunnelError> {
         let deadline = Instant::now() + options.ready_timeout;
         loop {
+            if stop.is_stopped() {
+                return Err(TunnelError::Closed);
+            }
             if let Some(failure) = self.exit_error() {
                 return Err(failure);
             }
             if is_socket(socket_path) {
                 match probe(socket_path, options.refusal_wait) {
                     Probe::Open => return Ok(()),
-                    Probe::ClosedAtOnce => return self.forward_outcome(options.refusal_wait),
+                    Probe::ClosedAtOnce => {
+                        let refusals = Refusals {
+                            log: Arc::clone(&self.log),
+                            seen: 0,
+                        };
+                        return if refusals.arrive_within(options.refusal_wait) {
+                            Err(TunnelError::ForwardRefused)
+                        } else {
+                            Ok(())
+                        };
+                    }
                     Probe::Refused => {}
                 }
             }
             if Instant::now() >= deadline {
                 return Err(TunnelError::TimedOut);
-            }
-            thread::sleep(POLL_INTERVAL);
-        }
-    }
-
-    fn forward_outcome(&self, refusal_wait: Duration) -> Result<(), TunnelError> {
-        let deadline = Instant::now() + refusal_wait;
-        loop {
-            if classify_stderr(lock(&self.log).text()) == TunnelError::ForwardRefused {
-                return Err(TunnelError::ForwardRefused);
-            }
-            if Instant::now() >= deadline {
-                return Ok(());
             }
             thread::sleep(POLL_INTERVAL);
         }
@@ -272,7 +321,7 @@ impl SshProcess {
     }
 
     fn stop(&mut self) {
-        drop(self.lifeline.take());
+        self.lifeline.cut();
         let _ = self.child.kill();
         let _ = self.child.wait();
     }

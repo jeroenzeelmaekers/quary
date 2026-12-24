@@ -20,7 +20,7 @@ use quary_core::history::LEFT_OUT;
 use quary_core::prefs::Settings;
 use quary_core::script::OnError;
 use quary_core::session::Stop;
-use quary_core::split::{Flavor, RunScope, run_range, split};
+use quary_core::split::{Flavor, RunScope, Statement, run_range, split};
 use rune::TextEdit;
 use rune::machine::Seq;
 
@@ -33,6 +33,7 @@ pub use commands::{RUN_ALL, RUN_SELECTION};
 pub use output::{Outcome, Output, Shown};
 pub use view::view;
 
+use output::Failure;
 use run::{Effect, Phase};
 
 /// What a query tab is called until it opens a table.
@@ -178,13 +179,16 @@ impl QueryTab {
     /// Starts a run of what `scope` takes from the editor, read as `flavor`, one statement at a
     /// time, replacing the result sets that are not pinned, and returns the job for the tab
     /// `tab`'s session; `None` when there is nothing to run, or when the history left a password
-    /// out of it: then the messages say so.
+    /// out of it: then the messages say so, and the run in flight goes on.
     pub fn start(&mut self, tab: TabId, scope: RunScope, flavor: Flavor) -> Option<RunJob> {
         let (from, to) = self.sql.range();
         let ran = run_range(&self.sql.text, flavor, scope, from..to)?;
         let sql = self.sql.text.get(ran.clone())?.to_owned();
         let statements = split(&sql, flavor);
         let base = ran.start;
+        if self.refuse_left_out(&sql, base, &statements) {
+            return None;
+        }
         let mut job = None;
         for effect in run::step(&mut self.seq, &mut self.phase, run::Event::Start { ran }) {
             match effect {
@@ -205,15 +209,24 @@ impl QueryTab {
                 }
             }
         }
-        if sql.contains(LEFT_OUT) {
-            let transaction = self.transaction;
-            self.never_ran(DbError::new(format!(
-                "Not run: the history leaves passwords out. Replace {LEFT_OUT} with the password and run it again."
-            )));
-            self.transaction = transaction;
-            return None;
-        }
         job
+    }
+
+    /// Shows the first of `statements` that holds what the history put in the place of a password,
+    /// if one does, and leaves the run in flight and its results alone.
+    fn refuse_left_out(&mut self, sql: &str, base: usize, statements: &[Statement]) -> bool {
+        let found = statements.iter().enumerate().find_map(|(index, statement)| {
+            let text = sql.get(statement.range.clone())?;
+            Some((index, text, base + statement.range.start, text.find(LEFT_OUT)?))
+        });
+        let Some((index, text, start, at)) = found else {
+            return false;
+        };
+        let error = DbError::new(format!(
+            "Not run: the history left something out here, usually a password. Replace {LEFT_OUT} with what stood there and run it again."
+        ));
+        self.output.refuse(index, text, start, Failure { error, at: Some(at) });
+        true
     }
 
     /// Stops the run in flight, if any, and ignores what it still sends.
@@ -266,14 +279,10 @@ impl QueryTab {
 
     /// Shows that the thread a job needed could not be started.
     pub fn worker_failed(&mut self, err: impl Display) {
-        self.never_ran(DbError::new(format!("could not start a worker thread: {err}")));
-    }
-
-    /// Shows why the run just started never reached the server.
-    fn never_ran(&mut self, error: DbError) {
         let attempt = self.phase.running();
         self.cancel();
         if attempt.is_some() {
+            let error = DbError::new(format!("could not start a worker thread: {err}"));
             self.output.ended(Err(error));
         }
     }
@@ -291,7 +300,7 @@ impl QueryTab {
     }
 
     fn messages_line(&self) -> String {
-        if let Some((_, failure)) = self.output.failures().next() {
+        if let Some(failure) = self.output.first_failure() {
             return failure.error.message.clone();
         }
         if self.is_running() {

@@ -90,11 +90,15 @@ the result grid and a status line.
   4 MB, in a file only you can read, until you delete them or the connection; statements over 256 KB
   are left out. Passwords are left out: `[password-left-out-by-quary]` stands
   in their place, in the server's error too, and Quary refuses to run a statement that still has it
-  until you type the password again. That covers the statements that set a password (`CREATE USER`,
-  `ALTER ROLE`, `IDENTIFIED BY`, `SET PASSWORD`, …), secret options of servers and user mappings,
-  and connection strings in quotes. A value for a column of your own, such as
-  `WHERE password = '…'` or `INSERT INTO users (password) …`, is data and is kept, and so is a
-  password you give a function such as `crypt` or put together from pieces.
+  until you replace it. That covers the statements that set a password (`CREATE USER`, `ALTER ROLE`,
+  `IDENTIFIED BY`, `SET PASSWORD`, …), secret options of servers and user mappings, settings named
+  like a secret (`SET app.api_key = '…'`), SQLCipher keys, and connection strings in quotes and
+  comments. When a statement about a password has a typo or an open quote, more than the password
+  can be left out. The server's whole error is left out when it may hold a part of the password; a
+  very short password does that to nearly every error. A value for a column of your own, such as
+  `WHERE password = '…'` or `INSERT INTO users (password) …`, is data and is kept, and so are a
+  password you give a function such as `crypt` or `set_config`, one put together from pieces, and a
+  lone `password=…` in a comment or a string.
   The demo and connections opened from a URL keep their history in memory until the window closes.
 - **Grid**: sort by clicking a column header (numbers sort as numbers), select cells,
   and see `NULL` shown apart from empty text. Values are shown as the text the server sends.

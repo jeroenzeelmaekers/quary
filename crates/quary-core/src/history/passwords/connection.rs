@@ -1,26 +1,65 @@
-//! The passwords in connection strings: `key=value` pairs and URLs.
+//! The passwords in connection strings: `key=value` pairs and URLs. A `password=…` on its own is
+//! more often about a column, so what else is there has to say that it is a connection string.
 
 use std::ops::Range;
 
 use crate::connection::percent;
+use crate::split::pieces::is_blank;
 
 use super::{Hit, LEFT_OUT, is_secret};
 
-pub(super) fn find(text: &str) -> Vec<Hit> {
-    let mut found = Vec::new();
-    pairs(text, &mut found);
-    urls(text, &mut found);
-    found.retain(|range| !range.is_empty());
+/// How sure the SQL around a text makes it that the text is a connection string.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Trust {
+    Nothing,
+    /// It is one if it starts with a `key=value`, such as an argument of `dblink`.
+    IfItStartsAsOne,
+    Certain,
+}
+
+/// The keys that make a `password=…` beside them part of a connection string.
+const CONNECTION_KEYS: [&str; 11] = [
+    "host", "hostaddr", "user", "username", "uid", "dbname", "database", "port", "server", "service", "sslmode",
+];
+
+/// Variables that are a password on their own, and never a column.
+const VARIABLES: [&str; 2] = ["pgpassword", "mysql_pwd"];
+
+/// The schemes of databases and queues, whose URLs are connection strings.
+const SCHEMES: [&str; 16] = [
+    "postgres",
+    "postgresql",
+    "mysql",
+    "mariadb",
+    "redis",
+    "rediss",
+    "mongodb",
+    "mongodb+srv",
+    "sqlserver",
+    "mssql",
+    "oracle",
+    "clickhouse",
+    "amqp",
+    "amqps",
+    "file",
+    "sqlite",
+];
+
+const QUOTES: [char; 3] = ['\'', '"', '`'];
+
+pub(super) fn find(text: &str, trust: Trust) -> Vec<Hit> {
+    let urls = urls(text, trust);
+    let pairs = pairs(text, trust, &urls.connections);
     let hit = |range: Range<usize>| Hit {
-        mark: LEFT_OUT.to_owned(),
-        passwords: variants(&text[range.clone()]),
         range,
+        mark: LEFT_OUT.to_owned(),
+        passwords: Vec::new(),
     };
-    found.into_iter().map(hit).collect()
+    urls.passwords.into_iter().chain(pairs).map(hit).collect()
 }
 
 /// What the server may call the password `value` was typed as.
-fn variants(value: &str) -> Vec<String> {
+pub(super) fn variants(value: &str) -> Vec<String> {
     let bare = value.trim_matches(['\'', '"', '{', '}']);
     let unescaped = bare.replace("\\'", "'").replace("\\\\", "\\");
     let decoded = percent::decode(bare).ok();
@@ -30,85 +69,177 @@ fn variants(value: &str) -> Vec<String> {
         .collect()
 }
 
-fn pairs(text: &str, found: &mut Vec<Range<usize>>) {
+fn is_one_of(name: &str, names: &[&str]) -> bool {
+    names.iter().any(|known| known.eq_ignore_ascii_case(name))
+}
+
+/// The passwords of `key=value` pairs. Every value is read once, so the work stays in proportion
+/// to the text.
+fn pairs(text: &str, trust: Trust, connections: &[Range<usize>]) -> Vec<Range<usize>> {
+    let is_name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
+    let is_file = text
+        .trim_start()
+        .get(..5)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:"));
+    let mut connections = connections.iter().peekable();
+    let mut values = Values::default();
+    let mut found = Vec::new();
+    let mut waiting = Vec::new();
+    let (mut read, mut last_end) = (0, 0);
+    let (mut is_connection, mut is_first) = (false, true);
     for (at, _) in text.match_indices('=') {
-        let before = text[..at].trim_end();
-        let is_name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
-        let lead = before.trim_end_matches(is_name);
-        let name = &before[lead.len()..];
-        let lead = lead.chars().next_back();
-        let in_url = matches!(lead, Some('?' | '&'));
-        if !is_secret(name) || (name.eq_ignore_ascii_case("key") && !in_url) {
+        if at < read {
             continue;
         }
-        let value = text[at + 1..].trim_start();
-        let len = match value.chars().next() {
-            Some(quote @ ('\'' | '"')) => enclosed(value, quote),
-            Some('{') => enclosed(value, '}'),
-            _ => unquoted(value, in_url, lead == Some(';')),
+        let before = text[read..at].trim_end_matches(is_blank);
+        let start = read + before.trim_end_matches(is_name).len();
+        let name = &text[start..read + before.len()];
+        if name.is_empty() {
+            read = at + 1;
+            continue;
+        }
+        let lead = text[..start].chars().next_back();
+        let in_url = matches!(lead, Some('?' | '&'));
+        let gap = text.get(last_end..start).unwrap_or_default();
+        let is_beside = gap.chars().all(|c| is_blank(c) || matches!(c, ';' | '&'));
+        if is_first || !is_beside {
+            is_connection = trust == Trust::Certain || (trust != Trust::Nothing && is_beside);
+            waiting.clear();
+        }
+        is_first = false;
+        while connections.next_if(|url| url.end <= start).is_some() {}
+        let in_connection = in_url && (is_file || connections.peek().is_some_and(|url| url.start <= start));
+
+        let value = text.len() - text[at + 1..].trim_start_matches(is_blank).len();
+        let is_password = is_secret(name) || (is_file && in_url && name.eq_ignore_ascii_case("key"));
+        let end = match is_password {
+            true => values.password_end(text, value, in_url, lead == Some(';')),
+            false => values.other_end(text, value),
         };
-        let start = text.len() - value.len();
-        if !value[..len].chars().all(|c| c == '%') {
-            found.push(start..start + len);
+        last_end = end.max(at + 1);
+        let is_quoted = text[value..].starts_with(['\'', '"', '{']);
+        read = if is_password || is_quoted { last_end } else { at + 1 };
+        if is_one_of(name, &CONNECTION_KEYS) {
+            is_connection = true;
+            found.append(&mut waiting);
         }
+        if is_password && end > value && !is_placeholder(&text[value..end]) {
+            let is_certain = is_connection || in_connection || is_one_of(name, &VARIABLES);
+            let list = if is_certain { &mut found } else { &mut waiting };
+            list.push(value..end);
+        }
+    }
+    found
+}
+
+/// Whether `value` stands for one that is filled in later, as in `format('password=%s', …)`.
+fn is_placeholder(value: &str) -> bool {
+    let number = value.strip_prefix('$').unwrap_or_default();
+    matches!(value, "?" | "%s" | "%L" | "%I")
+        || value.chars().all(|c| c == '%')
+        || (!number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+/// Finds where values end, and remembers the quotes that nothing closes any more.
+#[derive(Default)]
+struct Values {
+    never_closed: Vec<char>,
+}
+
+impl Values {
+    /// The end of the value at `start` when it is in quotes or braces that close.
+    fn enclosed_end(&mut self, text: &str, start: usize) -> Option<usize> {
+        let closing = match text[start..].chars().next()? {
+            quote @ ('\'' | '"') => quote,
+            '{' => '}',
+            _ => return None,
+        };
+        if self.never_closed.contains(&closing) {
+            return None;
+        }
+        let mut escaped = false;
+        for (at, c) in text[start..].char_indices().skip(1) {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                c if c == closing => return Some(start + at + 1),
+                _ => {}
+            }
+        }
+        self.never_closed.push(closing);
+        None
+    }
+
+    /// Where the password at `start` ends: the end of `text` when its quote stays open.
+    fn password_end(&mut self, text: &str, start: usize, in_url: bool, after_semicolon: bool) -> usize {
+        if text[start..].starts_with(['\'', '"', '{']) {
+            return self.enclosed_end(text, start).unwrap_or(text.len());
+        }
+        let mut escaped = false;
+        for (at, c) in text[start..].char_indices() {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '&' if in_url => return start + at,
+                ';' if after_semicolon => return start + at,
+                c if is_blank(c) => return start + at,
+                _ => {}
+            }
+        }
+        text.len()
+    }
+
+    /// Where any other value ends: before whatever can be the start of another pair.
+    fn other_end(&mut self, text: &str, start: usize) -> usize {
+        let ends = |c: char| is_blank(c) || matches!(c, '=' | '?' | '&' | ';' | ',' | '(' | ')' | '\'' | '"');
+        self.enclosed_end(text, start)
+            .unwrap_or_else(|| text[start..].find(ends).map_or(text.len(), |at| start + at))
     }
 }
 
-/// The length of a value that starts with a quote, up to and with `closing`.
-fn enclosed(value: &str, closing: char) -> usize {
-    let mut escaped = false;
-    for (at, c) in value.char_indices().skip(1) {
-        match c {
-            _ if escaped => escaped = false,
-            '\\' => escaped = true,
-            c if c == closing => return at + 1,
-            _ => {}
-        }
-    }
-    value.len()
+#[derive(Default)]
+struct Urls {
+    passwords: Vec<Range<usize>>,
+    /// The URLs of a database or with a user, whose parameters can be passwords too.
+    connections: Vec<Range<usize>>,
 }
 
-fn unquoted(value: &str, in_url: bool, after_semicolon: bool) -> usize {
-    let mut escaped = false;
-    for (at, c) in value.char_indices() {
-        match c {
-            _ if escaped => escaped = false,
-            '\\' => escaped = true,
-            '&' if in_url => return at,
-            ';' if after_semicolon => return at,
-            c if c.is_whitespace() => return at,
-            _ => {}
-        }
-    }
-    value.len()
-}
-
-/// What follows the user's `:` up to the last `@`, since a password that was not encoded can hold
-/// any character. Without an `@` it is what follows a host's `:` unless that is a port.
-fn urls(text: &str, found: &mut Vec<Range<usize>>) {
+/// The passwords before the `@` of a URL's authority. The password of a database's URL that was not
+/// encoded can hold a `/` or an `@` itself, so there it goes up to the last `@`.
+fn urls(text: &str, trust: Trust) -> Urls {
+    let mut found = Urls::default();
     for (at, separator) in text.match_indices("://") {
         let start = at + separator.len();
         let rest = &text[start..];
         let rest = &rest[..rest.find(separator).unwrap_or(rest.len())];
-        let url = rest.split(char::is_whitespace).next().unwrap_or_default();
-        if let Some(end) = url.rfind('@') {
-            if let Some(colon) = url[..end].find(':') {
-                found.push(start + colon + 1..start + end);
-            }
-            continue;
-        }
-        let authority = url.split(['/', '?', '#', '\'', '"']).next().unwrap_or_default();
-        let is_host = |host: &str| {
-            let port = host.rsplit_once(':').map_or("", |(_, port)| port);
-            host.starts_with('[') || port.bytes().all(|byte| byte.is_ascii_digit())
+        let url = rest.split(is_blank).next().unwrap_or_default();
+        let ends = |c: char| matches!(c, '/' | '?' | '#') || QUOTES.contains(&c);
+        let authority = url.split(ends).next().unwrap_or_default();
+        let in_scheme = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-');
+        let scheme = &text[text[..at].trim_end_matches(in_scheme).len()..at];
+        let is_database = is_one_of(scheme, &SCHEMES);
+        let user_end = match authority.rfind('@') {
+            Some(end) if is_database && !url[end..].contains(QUOTES) => url.rfind('@'),
+            Some(end) => Some(end),
+            None if authority.split(',').all(is_host) => None,
+            None if is_database && url.contains('@') => url.rfind('@'),
+            None => (trust != Trust::Nothing).then_some(url.len()),
         };
-        if authority.split(',').all(is_host) {
-            continue;
+        if let Some(end) = user_end
+            && let Some(colon) = url[..end].find(':')
+            && colon + 1 < end
+        {
+            found.passwords.push(start + colon + 1..start + end);
         }
-        if let Some(colon) = authority.find(':') {
-            let line = rest.lines().next().unwrap_or_default();
-            let end = line.rfind('@').unwrap_or(url.len());
-            found.push(start + colon + 1..start + end);
+        if is_database || authority.contains('@') {
+            found.connections.push(start..start + url.len());
         }
     }
+    found
+}
+
+/// Whether `text` is a host with or without a port, rather than a user and a password.
+fn is_host(text: &str) -> bool {
+    let port = text.rsplit_once(':').map_or("", |(_, port)| port);
+    text.starts_with('[') || port.bytes().all(|byte| byte.is_ascii_digit())
 }

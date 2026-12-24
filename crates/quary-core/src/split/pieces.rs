@@ -68,9 +68,9 @@ pub(crate) fn pieces(sql: &str, flavor: Flavor) -> Vec<Piece> {
     let rules = Rules::of(flavor.into());
     let mut pieces = Vec::new();
     let mut at = 0;
-    while let Some(&byte) = bytes.get(at) {
-        if scan::is_space(byte) {
-            at += 1;
+    while let Some(first) = sql.get(at..).and_then(|rest| rest.chars().next()) {
+        if is_blank(first) {
+            at += first.len_utf8();
             continue;
         }
         if rules.executable_comments
@@ -79,14 +79,21 @@ pub(crate) fn pieces(sql: &str, flavor: Flavor) -> Vec<Piece> {
             at = inside;
             continue;
         }
-        let piece = piece(bytes, at, byte, &rules);
+        let piece = piece(sql, at, &rules);
         at = piece.range.end;
         pieces.push(piece);
     }
     pieces
 }
 
-fn piece(bytes: &[u8], at: usize, byte: u8, rules: &Rules) -> Piece {
+/// Whether `c` is a space, or looks like one: SQL pasted from a page or a chat holds those too.
+pub(crate) fn is_blank(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '\u{200b}' | '\u{feff}')
+}
+
+fn piece(sql: &str, at: usize, rules: &Rules) -> Piece {
+    let bytes = sql.as_bytes();
+    let byte = bytes[at];
     let next = bytes.get(at + 1).copied();
     match byte {
         b'\'' => literal(bytes, at, at, plain_quoting(rules)),
@@ -111,8 +118,8 @@ fn piece(bytes: &[u8], at: usize, byte: u8, rules: &Rules) -> Piece {
             let comment = scan::block_comment(bytes, at, rules.nested_comments);
             Piece::enclosed(PieceKind::Comment, at, at + 2, &comment, 2)
         }
-        _ if scan::starts_word(byte) => word(bytes, at, rules),
-        _ if byte.is_ascii_digit() => Piece::plain(PieceKind::Other, at..scan::word_end(bytes, at, None)),
+        _ if scan::starts_word(byte) => word(sql, at, rules),
+        _ if byte.is_ascii_digit() => Piece::plain(PieceKind::Other, at..word_end(sql, at)),
         _ => Piece::plain(PieceKind::Other, at..at + 1),
     }
 }
@@ -141,9 +148,15 @@ fn line_comment(bytes: &[u8], start: usize, opening: usize) -> Piece {
     }
 }
 
+fn word_end(sql: &str, start: usize) -> usize {
+    let end = scan::word_end(sql.as_bytes(), start, None);
+    sql[start..end].find(is_blank).map_or(end, |blank| start + blank)
+}
+
 /// A word, or the literal it is the prefix of.
-fn word(bytes: &[u8], start: usize, rules: &Rules) -> Piece {
-    let end = scan::word_end(bytes, start, None);
+fn word(sql: &str, start: usize, rules: &Rules) -> Piece {
+    let bytes = sql.as_bytes();
+    let end = word_end(sql, start);
     let word = &bytes[start..end];
     let charset = rules.flavor == Flavor::MySql && word.starts_with(b"_");
     match (word, &bytes[end..]) {

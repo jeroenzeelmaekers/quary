@@ -292,6 +292,16 @@ fn no_password_reaches_the_history_or_its_file() {
 }
 
 #[test]
+fn passwords_are_read_as_the_connected_database_reads_them() {
+    let mut s = demo();
+    leave_running(&mut s, "ALTER ROLE app PASSWORD $a$hunter2 x$a$ LOGIN");
+    front(&mut s).source = Source::postgres("postgres://localhost/shop".to_owned());
+    front(&mut s).stop_queries();
+    let expected = format!("ALTER ROLE app PASSWORD '{LEFT_OUT}' LOGIN");
+    assert_eq!(sql(&front(&mut s).history.journal), [expected]);
+}
+
+#[test]
 fn a_statement_whose_password_was_left_out_opens_and_does_not_run() {
     let mut s = demo();
     run(&mut s, "ALTER ROLE app PASSWORD 'hunter2'");

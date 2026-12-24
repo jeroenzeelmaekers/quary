@@ -53,8 +53,8 @@ fn a_password_of_a_role_is_hidden_in_every_flavor() {
             ("ALTER ROLE app PASSWORD ''", "ALTER ROLE app PASSWORD '~'"),
             ("ALTER ROLE app PASWORD 'hunter2'", "ALTER ROLE app PASWORD '~'"),
             (
-                "ALTER ROLE app PASSWORD hunter2!x LOGIN",
-                "ALTER ROLE app PASSWORD '~' LOGIN",
+                "ALTER ROLE app PASSWORD hunter2!x is mine",
+                "ALTER ROLE app PASSWORD '~'",
             ),
             ("ALTER ROLE app PASSWORD \"hunter2\"", "ALTER ROLE app PASSWORD '~'"),
             ("ALTER ROLE app PASSWORD 'it's hunter2'", "ALTER ROLE app PASSWORD '~'"),
@@ -64,7 +64,248 @@ fn a_password_of_a_role_is_hidden_in_every_flavor() {
 }
 
 #[test]
-fn every_kind_of_postgres_literal_is_hidden() {
+fn a_password_in_broken_sql_is_hidden() {
+    assert_kept(
+        &FLAVORS,
+        &[
+            ("ALTR USER app PASSWORD 'hunter2'", "ALTR USER app PASSWORD '~'"),
+            ("ALTR USER app PASSWORD hunter2", "ALTR USER app PASSWORD '~'"),
+            ("ALTER app PASSWORD 'hunter2'", "ALTER app PASSWORD '~'"),
+            ("ALTER app PASSWORD hunter2", "ALTER app PASSWORD '~'"),
+            ("PASSWORD 'hunter2'", "PASSWORD '~'"),
+            ("app PASSWORD 'hunter2'", "app PASSWORD '~'"),
+            (
+                "ALTER\u{a0}ROLE app PASSWORD 'hunter2'",
+                "ALTER\u{a0}ROLE app PASSWORD '~'",
+            ),
+            (
+                "\u{feff}ALTER ROLE app PASSWORD\u{a0}'hunter2'",
+                "\u{feff}ALTER ROLE app PASSWORD\u{a0}'~'",
+            ),
+            (
+                "ALTER USER app SET ENCRYPTED PASSWORD 'hunter2'",
+                "ALTER USER app SET ENCRYPTED PASSWORD '~'",
+            ),
+            ("ALTER USER app SET PASSWORD hunter2", "ALTER USER app SET PASSWORD '~'"),
+            ("ALTER ROLE app PASSWORD TO 'hunter2'", "ALTER ROLE app PASSWORD TO '~'"),
+            (
+                "GRANT ALL ON *.* TO app IDENTIFIED BY 'hunter2'",
+                "GRANT ALL ON *.* TO app IDENTIFIED BY '~'",
+            ),
+            (
+                "GRANT ALL ON *.* TO app IDENTIFED BY 'hunter2'",
+                "GRANT ALL ON *.* TO app IDENTIFED BY '~'",
+            ),
+            ("CREATE USER app IDENTIFIED 'hunter2'", "CREATE USER app IDENTIFIED '~'"),
+        ],
+    );
+}
+
+#[test]
+fn a_quote_or_comment_left_open_before_the_password_hides_the_rest() {
+    assert_kept(
+        &FLAVORS,
+        &[
+            ("ALTER ROLE \"app PASSWORD 'hunter2'", "ALTER ROLE '~'"),
+            (
+                "CREATE USER 'app IDENTIFIED BY 'hunter2'",
+                "CREATE USER 'app IDENTIFIED '~'",
+            ),
+            (
+                "CREATE USER 'app IDENTIFIED BY 'hunter2",
+                "CREATE USER 'app IDENTIFIED '~'",
+            ),
+            (
+                "CREATE USER 'app'@'% IDENTIFIED BY 'hunter2'",
+                "CREATE USER 'app'@'% IDENTIFIED '~'",
+            ),
+            (
+                "ALTER ROLE app VALID UNTIL '2030 PASSWORD 'hunter2'",
+                "ALTER ROLE app VALID UNTIL '2030 PASSWORD '~'",
+            ),
+            (
+                "ALTER ROLE app /* x PASSWORD 'hunter2'",
+                "ALTER ROLE app /* x PASSWORD '~'",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn set_password_is_found_inside_other_statements() {
+    assert_kept(
+        &FLAVORS,
+        &[
+            (
+                "CREATE PROCEDURE p() SET PASSWORD = 'hunter2'",
+                "CREATE PROCEDURE p() SET PASSWORD = '~'",
+            ),
+            (
+                "CREATE PROCEDURE p() CHANGE MASTER TO MASTER_PASSWORD='hunter2'",
+                "CREATE PROCEDURE p() CHANGE MASTER TO MASTER_PASSWORD='~'",
+            ),
+            ("SET autocommit=1, PASSWORD='hunter2'", "SET autocommit=1, PASSWORD='~'"),
+            (
+                "SET STATEMENT max_statement_time=1 FOR SET PASSWORD='hunter2'",
+                "SET STATEMENT max_statement_time=1 FOR SET PASSWORD='~'",
+            ),
+            (
+                "CREATE PROCEDURE p() BEGIN l: LOOP SET PASSWORD='hunter2'; END LOOP; END",
+                "CREATE PROCEDURE p() BEGIN l: LOOP SET PASSWORD='~'; END LOOP; END",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn the_keys_of_encrypted_files_are_hidden() {
+    assert_kept(
+        &FLAVORS,
+        &[
+            ("PRAGMA key = 'hunter2'", "PRAGMA key = '~'"),
+            ("PRAGMA rekey = 'hunter2'", "PRAGMA rekey = '~'"),
+            ("PRAGMA hexkey = 'hunter2'", "PRAGMA hexkey = '~'"),
+            ("PRAGMA hexrekey = 'hunter2'", "PRAGMA hexrekey = '~'"),
+            ("PRAGMA textkey = 'hunter2'", "PRAGMA textkey = '~'"),
+            ("PRAGMA textrekey = 'hunter2'", "PRAGMA textrekey = '~'"),
+            ("PRAGMA rekey('hunter2')", "PRAGMA rekey('~')"),
+            ("PRAGMA main.key = \"hunter2\"", "PRAGMA main.key = '~'"),
+            ("ATTACH 'a.db' AS a KEY 'hunter2'", "ATTACH 'a.db' AS a KEY '~'"),
+            (
+                "ATTACH \"file:a.db?key=hunter2\" AS b",
+                "ATTACH \"file:a.db?key=~\" AS b",
+            ),
+            (
+                "ATTACH DATABASE 'file:a.db?key=hunter2&cache=shared' AS b",
+                "ATTACH DATABASE 'file:a.db?key=~&cache=shared' AS b",
+            ),
+            (
+                "SELECT * FROM dblink(\"host=db password=hunter2\", 'SELECT 1')",
+                "SELECT * FROM dblink(\"host=db password=~\", 'SELECT 1')",
+            ),
+            (
+                "SELECT * FROM dblink(\"password=hunter2\", 'SELECT 1')",
+                "SELECT * FROM dblink(\"password=~\", 'SELECT 1')",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn settings_with_the_name_of_a_secret_are_hidden() {
+    assert_kept(
+        &FLAVORS,
+        &[
+            (
+                "CREATE SERVER s FOREIGN DATA WRAPPER w OPTIONS (host 'db' /* , password 'hunter2' */)",
+                "CREATE SERVER s FOREIGN DATA WRAPPER w OPTIONS (host 'db' /* , password '~' */)",
+            ),
+            (
+                "ALTER ROLE app SET app.jwt_secret = 'hunter2'",
+                "ALTER ROLE app SET app.jwt_secret = '~'",
+            ),
+            (
+                "ALTER DATABASE shop SET app.jwt_secret = 'hunter2'",
+                "ALTER DATABASE shop SET app.jwt_secret = '~'",
+            ),
+            (
+                "ALTER SYSTEM SET app.api_key TO 'hunter2'",
+                "ALTER SYSTEM SET app.api_key TO '~'",
+            ),
+            ("SET LOCAL app.api_key = 'hunter2'", "SET LOCAL app.api_key = '~'"),
+            ("SET app.\"api_key\" = 'hunter2'", "SET app.\"api_key\" = '~'"),
+        ],
+    );
+}
+
+#[test]
+fn secret_options_of_servers_and_mappings_are_hidden() {
+    assert_kept(
+        &FLAVORS,
+        &[
+            (
+                "CREATE USER MAPPING FOR app SERVER s OPTIONS (user 'app', password 'hunter2')",
+                "CREATE USER MAPPING FOR app SERVER s OPTIONS (user 'app', password '~')",
+            ),
+            (
+                "ALTER USER MAPPING FOR app SERVER s OPTIONS (SET password 'hunter2', ADD pasword 'hunter2')",
+                "ALTER USER MAPPING FOR app SERVER s OPTIONS (SET password '~', ADD pasword '~')",
+            ),
+            (
+                "CREATE SERVER s FOREIGN DATA WRAPPER w OPTIONS (host 'db', \"api_key\" 'hunter2')",
+                "CREATE SERVER s FOREIGN DATA WRAPPER w OPTIONS (host 'db', \"api_key\" '~')",
+            ),
+            (
+                "CREATE SERVER s FOREIGN DATA WRAPPER w OPTIONS (password hunter2, host 'db')",
+                "CREATE SERVER s FOREIGN DATA WRAPPER w OPTIONS (password '~'",
+            ),
+            (
+                "ALTER SUBSCRIPTION s CONNECTION 'host=db password=hunter2 dbname=shop'",
+                "ALTER SUBSCRIPTION s CONNECTION 'host=db password=~ dbname=shop'",
+            ),
+            (
+                "ALTER SUBSCRIPTION s CONNECTION 'password=hunter2'",
+                "ALTER SUBSCRIPTION s CONNECTION 'password=~'",
+            ),
+            (
+                "CREATE SUBSCRIPTION s CONNECTION 'host=db password=hunter2 dbname=shop",
+                "CREATE SUBSCRIPTION s CONNECTION '~'",
+            ),
+            (
+                "CREATE SUBSCRIPTION s CONNECTION 'postgres://app:hunter2 x",
+                "CREATE SUBSCRIPTION s CONNECTION '~'",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn connection_strings_lose_their_password() {
+    assert_kept(
+        &FLAVORS,
+        &[
+            (
+                "SELECT * FROM dblink('host=db password = hunter2 user=app', 'SELECT 1')",
+                "SELECT * FROM dblink('host=db password = ~ user=app', 'SELECT 1')",
+            ),
+            (
+                "SELECT dblink_connect('password=''hunter2 x'' user=app')",
+                "SELECT dblink_connect('password=~ user=app')",
+            ),
+            (
+                "SELECT 'postgres://app:hunter2@db:5432/shop?sslpassword=hunter2&sslmode=require'",
+                "SELECT 'postgres://app:~@db:5432/shop?sslpassword=~&sslmode=require'",
+            ),
+            (
+                "SELECT 'mysql://app:hunter2/a@b@db/shop'",
+                "SELECT 'mysql://app:~@db/shop'",
+            ),
+            (
+                "SELECT 'https://app:hunter2@example.com/a@b'",
+                "SELECT 'https://app:~@example.com/a@b'",
+            ),
+            (
+                "SELECT 'Server=db;Pwd=hunter2;Database=shop'",
+                "SELECT 'Server=db;Pwd=~;Database=shop'",
+            ),
+            (
+                "SELECT 1 -- host=db password=hunter2\n, 2",
+                "SELECT 1 -- host=db password=~\n, 2",
+            ),
+            (
+                "SELECT 'options=password=hunter2 host=db'",
+                "SELECT 'options=password=~ host=db'",
+            ),
+            (
+                "SELECT 1 /* password=hunter2 user=app */",
+                "SELECT 1 /* password=~ user=app */",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn every_kind_of_postgres_literal_and_the_sql_in_it_is_read() {
     assert_kept(
         &[Flavor::Postgres],
         &[
@@ -92,9 +333,30 @@ fn every_kind_of_postgres_literal_is_hidden() {
                 "ALTER ROLE app PASSWORD /* a /* nested */ b */ '~'",
             ),
             (
-                "ALTER ROLE app SET my.api_key = 'hunter2'",
-                "ALTER ROLE app SET my.api_key = '~'",
+                "SELECT dblink_connect(E'password=\\'hunter2 x\\' user=app')",
+                "SELECT dblink_connect(E'password=~ user=app')",
             ),
+            (
+                "SELECT dblink_connect(E'p\\x61ssword=hunter2 user=app')",
+                "SELECT dblink_connect(E'p\\x61ssword=~ user=app')",
+            ),
+            (
+                "SELECT dblink_connect($$password='hunter2 x' user=app$$)",
+                "SELECT dblink_connect($$password=~ user=app$$)",
+            ),
+            (
+                "DO $$ BEGIN IF true THEN CREATE ROLE app PASSWORD 'hunter2'; END IF; END $$",
+                "DO $$ BEGIN IF true THEN CREATE ROLE app PASSWORD '~'; END IF; END $$",
+            ),
+            (
+                "DO $$ BEGIN EXECUTE 'ALTER ROLE app PASSWORD ''hunter2'' LOGIN'; END $$",
+                "DO $$ BEGIN EXECUTE 'ALTER ROLE app PASSWORD ''~'' LOGIN'; END $$",
+            ),
+            (
+                "CREATE ROLE app -- PASSWORD 'hunter2'\nLOGIN",
+                "CREATE ROLE app -- PASSWORD '~'\nLOGIN",
+            ),
+            ("SET app.api_key = hunter2", "SET app.api_key = '~'"),
         ],
     );
 }
@@ -147,7 +409,7 @@ fn every_way_to_set_a_mysql_password_is_hidden() {
             ),
             (
                 "ALTER USER app IDENTIFIED BY # it's\n 'hunter2",
-                "ALTER USER app IDENTIFIED BY # it's\n '~'",
+                "ALTER USER app IDENTIFIED '~'",
             ),
             (
                 "CREATE USER app /*!50700 IDENTIFIED BY 'hunter2' */",
@@ -161,119 +423,11 @@ fn every_way_to_set_a_mysql_password_is_hidden() {
                 "CHANGE REPLICATION SOURCE TO SOURCE_USER='app', SOURCE_PASSWORD='hunter2'",
                 "CHANGE REPLICATION SOURCE TO SOURCE_USER='app', SOURCE_PASSWORD='~'",
             ),
-        ],
-    );
-}
-
-#[test]
-fn secret_options_of_servers_and_mappings_are_hidden() {
-    assert_kept(
-        &FLAVORS,
-        &[
             (
-                "CREATE USER MAPPING FOR app SERVER s OPTIONS (user 'app', password 'hunter2')",
-                "CREATE USER MAPPING FOR app SERVER s OPTIONS (user 'app', password '~')",
-            ),
-            (
-                "ALTER USER MAPPING FOR app SERVER s OPTIONS (SET password 'hunter2', ADD pasword 'hunter2')",
-                "ALTER USER MAPPING FOR app SERVER s OPTIONS (SET password '~', ADD pasword '~')",
-            ),
-            (
-                "CREATE SERVER s FOREIGN DATA WRAPPER w OPTIONS (host 'db', \"api_key\" 'hunter2')",
-                "CREATE SERVER s FOREIGN DATA WRAPPER w OPTIONS (host 'db', \"api_key\" '~')",
-            ),
-            (
-                "CREATE SERVER s FOREIGN DATA WRAPPER w OPTIONS (password hunter2, host 'db')",
-                "CREATE SERVER s FOREIGN DATA WRAPPER w OPTIONS (password '~', host 'db')",
-            ),
-            (
-                "ALTER SUBSCRIPTION s CONNECTION 'host=db password=hunter2 dbname=shop'",
-                "ALTER SUBSCRIPTION s CONNECTION 'host=db password=~ dbname=shop'",
-            ),
-            (
-                "CREATE SUBSCRIPTION s CONNECTION 'host=db password=hunter2 dbname=shop",
-                "CREATE SUBSCRIPTION s CONNECTION 'host=db password=~",
+                "PREPARE s FROM \"ALTER USER app IDENTIFIED BY 'hunter2'\"",
+                "PREPARE s FROM \"ALTER USER app IDENTIFIED BY '~'\"",
             ),
         ],
-    );
-    assert_kept(
-        &[Flavor::Sqlite, Flavor::Generic],
-        &[
-            ("PRAGMA key = 'hunter2'", "PRAGMA key = '~'"),
-            ("ATTACH 'a.db' AS a KEY 'hunter2'", "ATTACH 'a.db' AS a KEY '~'"),
-        ],
-    );
-}
-
-#[test]
-fn connection_strings_in_any_literal_lose_their_password() {
-    assert_kept(
-        &FLAVORS,
-        &[
-            (
-                "SELECT * FROM dblink('host=db password = hunter2 user=app', 'SELECT 1')",
-                "SELECT * FROM dblink('host=db password = ~ user=app', 'SELECT 1')",
-            ),
-            (
-                "SELECT dblink_connect('password=''hunter2 x'' user=app')",
-                "SELECT dblink_connect('password=~ user=app')",
-            ),
-            (
-                "SELECT 'postgres://app:hunter2@db:5432/shop?sslpassword=hunter2&sslmode=require'",
-                "SELECT 'postgres://app:~@db:5432/shop?sslpassword=~&sslmode=require'",
-            ),
-            (
-                "SELECT 'mysql://app:hunter2/a@b@db/shop'",
-                "SELECT 'mysql://app:~@db/shop'",
-            ),
-            ("SELECT 'mysql://app:hunter2'", "SELECT 'mysql://app:~'"),
-            ("SELECT 1 -- password=hunter2\n, 2", "SELECT 1 -- password=~\n, 2"),
-        ],
-    );
-    assert_kept(
-        &[Flavor::Postgres],
-        &[
-            (
-                "SELECT dblink_connect(E'password=\\'hunter2 x\\' user=app')",
-                "SELECT dblink_connect(E'password=~ user=app')",
-            ),
-            (
-                "SELECT dblink_connect(E'p\\x61ssword=hunter2 user=app')",
-                "SELECT dblink_connect(E'p\\x61ssword=~ user=app')",
-            ),
-            (
-                "SELECT dblink_connect($$password='hunter2 x' user=app$$)",
-                "SELECT dblink_connect($$password=~ user=app$$)",
-            ),
-        ],
-    );
-}
-
-#[test]
-fn sql_in_literals_and_comments_is_read_too() {
-    assert_kept(
-        &[Flavor::Postgres],
-        &[
-            (
-                "DO $$ BEGIN IF true THEN CREATE ROLE app PASSWORD 'hunter2'; END IF; END $$",
-                "DO $$ BEGIN IF true THEN CREATE ROLE app PASSWORD '~'; END IF; END $$",
-            ),
-            (
-                "DO $$ BEGIN EXECUTE 'ALTER ROLE app PASSWORD ''hunter2'' LOGIN'; END $$",
-                "DO $$ BEGIN EXECUTE 'ALTER ROLE app PASSWORD ''~'' LOGIN'; END $$",
-            ),
-            (
-                "CREATE ROLE app -- PASSWORD 'hunter2'\nLOGIN",
-                "CREATE ROLE app -- PASSWORD '~'\nLOGIN",
-            ),
-        ],
-    );
-    assert_kept(
-        &[Flavor::MySql],
-        &[(
-            "PREPARE s FROM \"ALTER USER app IDENTIFIED BY 'hunter2'\"",
-            "PREPARE s FROM \"ALTER USER app IDENTIFIED BY '~'\"",
-        )],
     );
 }
 
@@ -287,12 +441,32 @@ fn everything_else_stays_as_typed() {
             "SELECT * FROM users WHERE password = 'data'",
             "INSERT INTO users (name, password) VALUES ('app', 'data')",
             "UPDATE users SET password = 'data' WHERE name = 'app'",
+            "INSERT INTO users SET password = 'data', token = 'data'",
+            "INSERT INTO users (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET password = 'data'",
             "CREATE TABLE users (name text, password text DEFAULT 'data')",
             "SELECT 'it''s', 'http://localhost:8080/a', 'a=b', 'é'",
             "SELECT 'https://example.com/@app', 'postgres://app@db/shop', 'h://[::1]:5432/'",
             "SELECT * FROM logs WHERE line LIKE '%password=%'",
             "",
             "SELECT 'unfinished",
+            "SELECT * FROM sessions WHERE active\n-- AND token_id = 5\nORDER BY id",
+            "UPDATE users SET name = 'a' -- , reset_token = NULL\nWHERE id = 1",
+            "PREPARE s FROM 'SELECT * FROM users WHERE password = ?'",
+            "SELECT dblink_connect(format('host=%s password=%s', h, p))",
+            "SELECT regexp_replace(line, 'token=\\w+', '')",
+            "SELECT 1 -- WHERE password = 'data' AND user = 'app'",
+            "INSERT INTO events (body) VALUES ('{\"url\":\"https://example.com\",\"email\":\"a@b.com\"}')",
+            "SELECT 'https://example.com:8443/reset?email=a@b.com', 'https://example.com/reset?token=abc'",
+            "CREATE FOREIGN TABLE users (id integer OPTIONS (key 'true') NOT NULL, password text) SERVER ora OPTIONS (table 'USERS')",
+            "SELECT identified AS done FROM patients WHERE ward = 'a'",
+            "SELECT count(*) FROM patients GROUP BY identified WITH ROLLUP HAVING max(ward) = 'a'",
+            "SELECT identified, password FROM t WHERE a = 'b'",
+            "SET search_path = 'a', 'b'",
+            "SET max_tokens = 5",
+            "ALTER TABLE users ALTER password SET DEFAULT 'x'",
+            "ALTER TABLE users ADD password text",
+            "CREATE TRIGGER t BEFORE DELETE ON users FOR EACH ROW SET NEW.password = 'data'",
+            "SELECT set_config('app.token', 'data', false)",
         ],
     );
     assert_unchanged(
@@ -300,8 +474,9 @@ fn everything_else_stays_as_typed() {
         &[
             "ALTER ROLE app SET search_path = 'a', 'b'",
             "ALTER ROLE app SET password_encryption = 'scram-sha-256'",
-            "CREATE FOREIGN TABLE users (password text) SERVER s OPTIONS (table_name 'users')",
             "DO $$ BEGIN UPDATE users SET password = 'data'; END $$",
+            "DO $$ BEGIN EXECUTE format('SELECT * FROM t WHERE token_id = %L', x); END $$",
+            "SELECT DATE'2020-01-01', password FROM users",
         ],
     );
     assert_unchanged(
@@ -311,8 +486,30 @@ fn everything_else_stays_as_typed() {
             "ALTER USER app IDENTIFIED BY RANDOM PASSWORD",
             "ALTER USER app DISCARD OLD PASSWORD, 'web'@'h' ACCOUNT LOCK",
             "CREATE USER 'app'@'h' DEFAULT ROLE 'r', 's' REQUIRE SUBJECT 'a' AND ISSUER 'b'",
+            "SET @a = 'x', b = NEW.password",
+            "SET PASSWORD TO RANDOM",
+            "ALTER TABLE users CHANGE password password varchar(20) DEFAULT 'x'",
         ],
     );
+}
+
+/// A `key=` that read the rest of the literal again would hold thousands of times its length.
+#[test]
+fn the_work_grows_with_the_length_of_the_sql_and_no_faster() {
+    let parts = 20_000;
+    for (part, hidden) in [
+        ("key=", 0),
+        ("?key=x&password=", 0),
+        ("password=x user=a ", parts),
+        ("a=\\'", 0),
+        ("x://", 0),
+    ] {
+        let sql = format!("SELECT '{}'", part.repeat(parts));
+        let clean = hide_passwords(&sql, Flavor::Generic);
+        assert_eq!(clean.sql.matches(LEFT_OUT).count(), hidden, "{part}");
+        let held: usize = clean.passwords.iter().map(String::len).sum();
+        assert!(held <= 8 * sql.len(), "{part}: {held}");
+    }
 }
 
 #[test]
@@ -343,6 +540,19 @@ fn a_message_loses_the_password_or_is_left_out() {
     }
     let plain = hide_passwords("SELECT 1", Flavor::Postgres);
     assert_eq!(plain.message("boom"), "boom");
+}
+
+#[test]
+fn a_message_about_sql_whose_quoting_is_off_is_left_out() {
+    for sql in [
+        "ALTER ROLE \"app PASSWORD 'hunter2'",
+        "CREATE USER 'app IDENTIFIED BY 'x'",
+    ] {
+        let clean = hide_passwords(sql, Flavor::Postgres);
+        assert_eq!(clean.message("syntax error"), MESSAGE_LEFT_OUT, "{sql}");
+    }
+    let harmless = hide_passwords("SELECT 'unfinished", Flavor::Postgres);
+    assert_eq!(harmless.message("syntax error"), "syntax error");
 }
 
 #[test]

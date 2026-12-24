@@ -193,19 +193,32 @@ in the project.
 - Lines this version cannot read are kept apart from the entries: a rewrite puts them at the top, so
   a newer version later reads them as the oldest, and they count toward neither cap. This is a
   known limit; clearing the history deletes them.
-- Passwords never reach the history. `quary_core::history::hide_passwords` replaces each, before the
-  entry is recorded, with a mark of one length, `[password-left-out-by-quary]`, and takes it out of
-  the error; an error that still shares four characters with a password is left out whole. It reads
-  the statement with the splitter's scanners and hides too much when in doubt, such as everything
-  after a password whose quoting is off. The rest of the SQL is stored as typed.
+- Passwords are taken out before an entry is recorded. `quary_core::history::hide_passwords` replaces
+  each with a mark of one length, `[password-left-out-by-quary]`, and takes it out of the error. It
+  reads the statement with the splitter's scanners, in work that grows with the statement's length.
+  - Next to the words that set a password, or in SQL that mentions one and is misspelled or has its
+    quoting off, it hides too much when in doubt: a password without quotes goes up to the next `;`,
+    and one after an open quote up to the end, with the whole error.
+  - Inside literals, quoted names and comments, `key=value` counts as a connection string only when a
+    key such as `host`, `user`, `dbname` or `port` stands beside the secret, and a URL only when it
+    has a user before the `@` of its authority or a database's scheme. An argument of `dblink` or
+    `CONNECTION` needs no second key.
   - Covered: `CREATE`/`ALTER` `ROLE`, `USER` and `GROUP`; `IDENTIFIED …`, `REPLACE` and
     `SET PASSWORD`; MySQL replication passwords; secret options of servers, foreign data wrappers and
-    user mappings; SQLCipher keys; `key=value` and URL connection strings in literals and comments;
-    and the same in SQL inside a literal, such as a `DO` block.
+    user mappings; settings whose name ends like a secret (`jwt_secret`, `api_key`) in `SET` and
+    `ALTER ROLE`, `DATABASE` or `SYSTEM … SET`; SQLCipher keys in `PRAGMA`, `ATTACH` and `file:` URLs;
+    connection strings; and the same in SQL inside a literal, such as a `DO` block.
   - Not covered: values of ordinary columns, whatever their name; arguments of functions such as
-    `crypt`; and a password a script puts together from pieces or splits over two statements.
+    `crypt` and `set_config`; a password a script puts together from pieces, or that a stray `;`
+    splits over two statements; a lone `password=…` in a comment or dynamic SQL; options other than
+    `password` in a comment; the parameters of an ordinary web address, such as `?token=…`; and a
+    secret whose own name is misspelled in a connection string or in options.
+  - An error that still shares four characters in a row with a password is left out whole. A password
+    of one or two characters, or one that shares four letters with a common word, does that to
+    nearly every error. Messages in the tab still shows the full error.
   - A query tab refuses to run SQL that holds the mark, so opening an entry again cannot set the
-    mark as the password.
+    mark as the password. It says so on the statement that has it, before a run in flight is stopped
+    or any result is cleared.
 
 ### App structure
 

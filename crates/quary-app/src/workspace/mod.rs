@@ -240,7 +240,6 @@ impl Workspace {
             .and_then(Tab::as_query_mut)
             .and_then(|q| q.start(id, scope, flavor))
         else {
-            self.record_runs(id);
             return;
         };
         if let Err(err) = self.sessions.run(job)

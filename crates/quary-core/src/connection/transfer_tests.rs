@@ -602,6 +602,44 @@ fn what_a_file_says_shows_on_one_line_of_a_bounded_length() {
 }
 
 #[test]
+fn both_hosts_show_in_full_however_long_what_stands_around_them_is() {
+    let mut saved = connection("Orders");
+    saved.host = "db.example.com".into();
+    saved.user = Some("u".repeat(150));
+    saved.database = Some("d".repeat(150));
+    let conflict = after(&saved, |c| {
+        c.host = "other.example.com".into();
+        c.port = Some(6543);
+        c.ssh = Some(SshSettings {
+            user: Some("s".repeat(150)),
+            host: "bastion.example.com".into(),
+            jump_host: Some(format!("{}@jump.example.com:2222,last.example.com", "j".repeat(150))),
+            ..SshSettings::default()
+        });
+    });
+    assert!(conflict.address.contains("…") && conflict.address.contains("@db.example.com/"));
+    assert!(conflict.address_in_file.contains("@other.example.com:6543/"));
+    assert!(conflict.address_in_file.chars().count() < 120);
+    let ssh = texts(&conflict)[0];
+    assert!(ssh.contains("@bastion.example.com via "), "{ssh}");
+    assert!(ssh.ends_with("@jump.example.com:2222, last.example.com"), "{ssh}");
+}
+
+#[test]
+fn a_part_of_an_address_is_shortened_only_over_its_limit() {
+    let shown = |user: usize, host: usize| {
+        let mut saved = connection("Orders");
+        saved.user = Some("u".repeat(user));
+        saved.host = "h".repeat(host);
+        after(&saved, |c| c.name = "Renamed".into()).address
+    };
+    let (user, host) = ("u".repeat(40), "h".repeat(253));
+    assert_eq!(shown(40, 253), format!("postgres://{user}@{host}"));
+    let (head, tail, end) = ("u".repeat(20), "u".repeat(19), "h".repeat(252));
+    assert_eq!(shown(41, 254), format!("postgres://{head}…{tail}@…{end}"));
+}
+
+#[test]
 fn the_group_a_file_names_shows_on_one_line() {
     let mut saved = ConnectionStore::new();
     saved.create(connection("Orders")).unwrap();

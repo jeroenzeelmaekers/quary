@@ -128,7 +128,8 @@ the result grid and a status line.
   nothing, Keep Both adds the file's as a copy, and Replace takes over the file's settings but keeps
   the password in the Keychain. The answer goes for every connection that differs, and Cancel
   imports nothing. The question shows names and paths from the file on one line, without their
-  middle when they are long and with a `?` for characters that hide or turn text around. A name is
+  middle when they are long and with a `?` for characters that hide or turn text around. Of an
+  address and an SSH tunnel it always shows the whole host and port. A name is
   saved as the file has it, with a space for a line break.
 - **Windows**: a welcome window lists the saved connections and opens the demo database, and
   every connection opened from it gets a window of its own, with its own sessions. Closing a

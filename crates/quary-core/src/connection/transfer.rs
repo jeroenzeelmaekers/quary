@@ -1,11 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use super::changes::{Groups, NAME_LENGTH, Note, PLACE_LENGTH, notes, one_line};
+use super::changes::{
+    BESIDE_HOST_LENGTH, Groups, NAME_LENGTH, Note, PATH_LENGTH, cleaned, notes, one_line, shortened, whole_host,
+};
 use super::config::{ConnectionConfig, ConnectionGroup, TlsSettings, UnknownFields, is_secret_option};
 use super::id::ConnectionId;
 use super::store::{ConnectionStore, StoreError};
 use super::url::format_connection_url;
+use crate::driver::DriverKind;
 
 /// A name as a file may give it, with a space for each line break and nothing else changed.
 fn without_line_breaks(name: &str) -> String {
@@ -244,8 +247,8 @@ impl Conflict {
             moves: now != then,
             name: one_line(&saved.name, NAME_LENGTH),
             name_in_file: one_line(&file.name, NAME_LENGTH),
-            address: one_line(&now, PLACE_LENGTH),
-            address_in_file: one_line(&then, PLACE_LENGTH),
+            address: shown_address(saved),
+            address_in_file: shown_address(file),
             notes: notes(saved, file, groups),
         };
         let unseen = match conflict.moves {
@@ -281,6 +284,19 @@ fn address(config: &ConnectionConfig) -> String {
     plain.options.clear();
     plain.tls = TlsSettings::default();
     format_connection_url(&plain, None)
+}
+
+/// The address with its host and port in full, however long what stands around them is.
+fn shown_address(config: &ConnectionConfig) -> String {
+    let database = match config.driver {
+        DriverKind::Sqlite => PATH_LENGTH,
+        DriverKind::Postgres | DriverKind::MySql | DriverKind::MariaDb | DriverKind::Demo => BESIDE_HOST_LENGTH,
+    };
+    let mut shown = config.clone();
+    shown.host = whole_host(&config.host);
+    shown.user = config.user.as_deref().map(|user| shortened(user, BESIDE_HOST_LENGTH));
+    shown.database = config.database.as_deref().map(|name| shortened(name, database));
+    cleaned(&address(&shown)).replace("%E2%80%A6", "…")
 }
 
 /// A file's connections compared once with the saved ones, ready to merge into them.

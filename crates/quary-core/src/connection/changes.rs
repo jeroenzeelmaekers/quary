@@ -29,8 +29,14 @@ impl Note {
 
 /// The most characters of a name from a file that show.
 pub(super) const NAME_LENGTH: usize = 80;
-/// The most characters of an address or a path from a file that show.
-pub(super) const PLACE_LENGTH: usize = 200;
+/// The most characters of a path from a file that show.
+pub(super) const PATH_LENGTH: usize = 200;
+/// The most characters that show of what stands beside a host, such as a user or a database.
+pub(super) const BESIDE_HOST_LENGTH: usize = 40;
+/// The most characters a host name can have.
+const HOST_LENGTH: usize = 253;
+/// The most jump hosts a note names.
+const NAMED_JUMPS: usize = 8;
 
 /// Whether `c` draws nothing, or changes the direction of the text around it.
 fn is_hidden(c: char) -> bool {
@@ -51,23 +57,39 @@ fn is_hidden(c: char) -> bool {
     c.is_control() || formats
 }
 
-/// What a file says, fit to show in a question: on one line, with a `?` for what would not show
-/// as itself, and without its middle when it is over `limit` characters.
-pub(super) fn one_line(text: &str, limit: usize) -> String {
+/// What a file says on one line, with a `?` for what would not show as itself.
+pub(super) fn cleaned(text: &str) -> String {
     let words: Vec<&str> = text.split_whitespace().collect();
-    let shown: Vec<char> = words
-        .join(" ")
-        .chars()
-        .map(|c| if is_hidden(c) { '?' } else { c })
-        .collect();
-    if shown.len() <= limit {
-        return shown.into_iter().collect();
+    let line = words.join(" ");
+    line.chars().map(|c| if is_hidden(c) { '?' } else { c }).collect()
+}
+
+/// `text` without its middle when it is over `limit` characters.
+pub(super) fn shortened(text: &str, limit: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= limit {
+        return text.to_owned();
     }
     let start = limit / 2;
-    let end = shown.len() - (limit - start - 1);
-    let head: String = shown[..start].iter().collect();
-    let tail: String = shown[end..].iter().collect();
+    let end = chars.len() - (limit - start - 1);
+    let head: String = chars[..start].iter().collect();
+    let tail: String = chars[end..].iter().collect();
     format!("{head}…{tail}")
+}
+
+/// What a file says, fit to show in a question: [`cleaned`] and at most `limit` characters.
+pub(super) fn one_line(text: &str, limit: usize) -> String {
+    shortened(&cleaned(text), limit)
+}
+
+/// A host in full, or the end of a text too long to be one: the end says whose it is.
+pub(super) fn whole_host(host: &str) -> String {
+    let over = (host.chars().count() + 1).saturating_sub(HOST_LENGTH);
+    if over <= 1 {
+        return host.to_owned();
+    }
+    let end: String = host.chars().skip(over).collect();
+    format!("…{end}")
 }
 
 fn capitalised(text: &str) -> String {
@@ -122,7 +144,7 @@ fn strength(tls: &TlsSettings) -> (u8, bool) {
 }
 
 fn shown_path(path: &Path) -> String {
-    one_line(&path.to_string_lossy(), PLACE_LENGTH)
+    one_line(&path.to_string_lossy(), PATH_LENGTH)
 }
 
 fn describe_tls(tls: &TlsSettings) -> String {
@@ -149,17 +171,34 @@ fn tls(saved: &TlsSettings, file: &TlsSettings) -> Option<Note> {
     Note::change("TLS", &describe_tls(saved), &describe_tls(file), differ, weaker)
 }
 
+/// The hosts of a jump host setting, `user@host:port` each with a comma between two.
+fn jump_hosts(jump: &str) -> String {
+    let jumps: Vec<&str> = jump.split(',').collect();
+    let mut shown: Vec<String> = jumps
+        .iter()
+        .take(NAMED_JUMPS)
+        .map(|jump| match cleaned(jump).rsplit_once('@') {
+            Some((user, host)) => format!("{}@{}", shortened(user, BESIDE_HOST_LENGTH), whole_host(host)),
+            None => whole_host(&cleaned(jump)),
+        })
+        .collect();
+    if jumps.len() > NAMED_JUMPS {
+        shown.push(format!("{} more", jumps.len() - NAMED_JUMPS));
+    }
+    shown.join(", ")
+}
+
 fn describe_ssh(ssh: &SshSettings) -> String {
     let mut text = String::new();
     if let Some(user) = &ssh.user {
-        text.push_str(&format!("{}@", one_line(user, NAME_LENGTH)));
+        text.push_str(&format!("{}@", one_line(user, BESIDE_HOST_LENGTH)));
     }
-    text.push_str(&one_line(&ssh.host, PLACE_LENGTH));
+    text.push_str(&whole_host(&cleaned(&ssh.host)));
     if let Some(port) = ssh.port {
         text.push_str(&format!(":{port}"));
     }
     if let Some(jump) = &ssh.jump_host {
-        text.push_str(&format!(" via {}", one_line(jump, PLACE_LENGTH)));
+        text.push_str(&format!(" via {}", jump_hosts(jump)));
     }
     if let Some(identity) = &ssh.identity_file {
         text.push_str(&format!(" with {}", shown_path(identity)));

@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<defs>
+<linearGradient id="tile" gradientUnits="userSpaceOnUse" x1="512" y1="100" x2="512" y2="924"><stop offset="0" stop-color="#3a3d43"/><stop offset="1" stop-color="#1a1c1f"/></linearGradient>
+<linearGradient id="accent" gradientUnits="userSpaceOnUse" x1="512" y1="300" x2="512" y2="800"><stop offset="0" stop-color="#3b9dff"/><stop offset="1" stop-color="#007aff"/></linearGradient>
+</defs>
+<path d="M383.41 100H640.59C722.19 100 763 100 806.92 113.89C854.88 131.34 892.66 169.12 910.11 217.08C924 261 924 301.81 924 383.41V640.59C924 722.19 924 763 910.11 806.92C892.66 854.88 854.88 892.66 806.92 910.11C763 924 722.19 924 640.59 924H383.41C301.81 924 261 924 217.08 910.11C169.12 892.66 131.34 854.88 113.89 806.92C100 763 100 722.19 100 640.59V383.41C100 301.81 100 261 113.89 217.08C131.34 169.12 169.12 131.34 217.08 113.89C261 100 301.81 100 383.41 100Z" fill="url(#tile)"/>
+<path d="M382.36 102H641.64C722.37 102 762.73 102 806.18 115.74C853.62 133.01 890.99 170.38 908.26 217.82C922 261.27 922 301.63 922 382.36V641.64C922 722.37 922 762.73 908.26 806.18C890.99 853.62 853.62 890.99 806.18 908.26C762.73 922 722.37 922 641.64 922H382.36C301.63 922 261.27 922 217.82 908.26C170.38 890.99 133.01 853.62 115.74 806.18C102 762.73 102 722.37 102 641.64V382.36C102 301.63 102 261.27 115.74 217.82C133.01 170.38 170.38 133.01 217.82 115.74C261.27 102 301.63 102 382.36 102Z" fill="none" stroke="#ffffff" stroke-opacity="0.14" stroke-width="4"/>
+<circle cx="496" cy="496" r="222" fill="none" stroke="#eff0f2" stroke-width="72"/>
+<g fill="none" stroke-width="44" stroke-linecap="round">
+<path d="M428 412H564" stroke="#8e8e93"/>
+<path d="M396 496H596" stroke="url(#accent)"/>
+<path d="M428 580H564" stroke="#8e8e93"/>
+</g>
+<path d="M640 640H640.1" fill="none" stroke="#24272b" stroke-width="136" stroke-linecap="round"/>
+<path d="M640 640L690 690" fill="none" stroke="#24272b" stroke-width="136"/>
+<path d="M640 640L748 748" fill="none" stroke="url(#accent)" stroke-width="80" stroke-linecap="round"/>
+</svg>

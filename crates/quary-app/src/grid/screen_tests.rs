@@ -110,6 +110,16 @@ impl Screen {
         [whole[0], whole[whole.len() - 1]]
     }
 
+    /// Presses the element at `path`, of role `role`, as assistive technology does, and says
+    /// whether it takes a press.
+    fn press(&mut self, path: &str, role: &str) -> bool {
+        let element = self.element(path).unwrap_or_else(|| panic!("{path} is not drawn"));
+        let name = element.accessible_name.expect("it is named by its content");
+        self.rt
+            .accessibility_action_by_role_in(&element.path, role, &name, Action::Click, None)
+            .expect("one element has the path, the role and the name")
+    }
+
     fn click(&mut self, x: f32, y: f32) {
         self.rt.pointer_move(x, y);
         self.rt.pointer_down(x, y);
@@ -168,15 +178,10 @@ fn the_highlight_and_presses_agree_with_the_cells_drawn() {
 #[test]
 fn assistive_technology_selects_a_row_by_pressing_it_and_a_cell_by_pressing_that() {
     let mut screen = Screen::with(50);
-    let row = format!("{}/content/rows/3", screen.viewport());
-    assert!(screen.rt.accessibility_action(&row, Action::Click, None));
+    assert!(screen.press("3", "row"), "the row takes no press");
     screen.draw();
     assert_eq!(screen.selection(), Some(Selection::row(3)));
-    assert!(
-        screen
-            .rt
-            .accessibility_action(&format!("{row}/c1"), Action::Click, None)
-    );
+    assert!(screen.press("3/c1", "gridcell"), "the cell takes no press");
     screen.draw();
     assert_eq!(screen.selection(), Some(cell(3, 1)));
 }

@@ -89,6 +89,9 @@ conformance of the Sqlite driver on 3.55.0: 37 passed, 1 skipped, 0 failed
   left out type classes: the database has no type of class Uuid
 ```
 
+The time limit on the endless query of `row cap` works by cancelling it, so it cannot stop a driver that
+reads everything and claims no cancel.
+
 Each case has a session of its own and drops its tables, so one that fails does not stop the others.
 While working on one, run it alone with `run_only(&fixture, &["paging by key"])`.
 

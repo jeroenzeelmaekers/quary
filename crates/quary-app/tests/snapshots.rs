@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use support::image::{Image, compare};
 use support::tree::Tree;
 
-const SCENES: [&str; 36] = [
+const SCENES: [&str; 37] = [
     "demo",
     "table",
     "table-loading",
@@ -44,6 +44,7 @@ const SCENES: [&str; 36] = [
     "welcome",
     "welcome-empty",
     "welcome-search",
+    "crash-report",
     "connection-new",
     "connection-edit",
     "connection-invalid",
@@ -648,6 +649,15 @@ fn a_test_result_shows_in_the_footer_and_never_the_password() {
         let status = tree.by_key("connection-form/status").expect("the status is drawn");
         assert!(tree.text_within(status).contains(shown), "{scene}");
         assert!(!dump.contains("generated-scene-password"), "{scene} shows the password");
+    }
+}
+
+#[test]
+fn the_crash_report_scene_offers_to_reveal_the_report() {
+    let tree = scene_tree("crash-report", "light");
+    assert!(tree.by_role("dialog").is_some());
+    for key in ["crash-report/not-now", "crash-report/reveal"] {
+        assert!(tree.by_key(key).is_some(), "no {key}");
     }
 }
 

@@ -5,6 +5,7 @@ use rune_kit::shell::{PaneState, TabDragState};
 use rune_kit::{SelectState, TableState, TreeModel};
 
 use crate::commands::Keymap;
+use crate::diagnostics::Diagnostics;
 use crate::query_tab::QueryTab;
 use crate::sidebar::Node;
 use crate::source::Source;
@@ -20,6 +21,7 @@ pub struct AppState {
     next_workspace: u64,
     pub windows: Windows,
     pub welcome: Welcome,
+    pub diagnostics: Diagnostics,
     pub detached: Detached,
     pub keymap: Keymap,
     /// Shows the component gallery in place of the workspace: only the `gallery` scene sets it.
@@ -44,6 +46,7 @@ impl AppState {
             next_workspace: 0,
             windows: Windows::default(),
             welcome: Welcome::default(),
+            diagnostics: Diagnostics::default(),
             detached: Detached {
                 pane: PaneState::new(0.0),
                 table: TableState::new(),

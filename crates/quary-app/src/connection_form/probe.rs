@@ -77,7 +77,10 @@ pub fn run(config: &ConnectionConfig, password: Option<&Password>) -> Result<Str
         return Err(reason);
     }
     let source = Source::saved(config, password).ok_or_else(|| "Quary has no driver for it.".to_owned())?;
-    let mut session = source.connect().map_err(explain)?;
+    let mut session = source.connect().map_err(|err| {
+        crate::diagnostics::connect_failed(&source, &err);
+        explain(err)
+    })?;
     let info = session.server_info().map_err(explain)?;
     Ok(info.version)
 }

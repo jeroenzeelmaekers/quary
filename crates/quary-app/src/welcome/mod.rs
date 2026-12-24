@@ -101,6 +101,11 @@ impl Welcome {
         }
     }
 
+    /// Whether the connection form or a question is open over the list.
+    pub fn has_overlay(&self) -> bool {
+        self.form.is_some() || self.confirm_delete.is_some()
+    }
+
     pub fn store(&self) -> Option<&ConnectionStore> {
         match &self.saved {
             Saved::Loaded(store) => Some(store),

@@ -11,7 +11,7 @@ use crate::state::AppState;
 use crate::ui::{self, Theme};
 use crate::{history, query_tab, sidebar, table_tab};
 
-use super::{Tab, TabAt, TabKind, Workspace, strip};
+use super::{Tab, TabAt, TabKind, Workspace, confirm, strip};
 
 fn tab_pane(s: &AppState, w: &Workspace, tab: &Tab, cx: &mut Cx<AppState>, t: &Theme, layer: &mut Vec<El>) -> El {
     let at = TabAt {
@@ -70,7 +70,7 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
         (query_tab::RUN, "run")
     };
     let action = command_button(s, command, k).key(key);
-    strip::confirm(w, &t, &mut layer);
+    confirm::view(s, w, &t, &mut layer);
     history::confirm(w, &t, &mut layer);
     let sidebar = sidebar::view(s, w, &t, &mut layer);
     let window = SplitView::new(main)

@@ -72,7 +72,7 @@ pub const COMMANDS: &[Command] = &[
         enabled: |s| panel(s).is_some_and(|panel| !panel.clearing && !panel.journal.is_empty()),
         run: |s, _| {
             if let Some(w) = s.current_mut() {
-                w.history.clearing = true;
+                w.history.ask_to_clear();
             }
         },
     },

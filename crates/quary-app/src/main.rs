@@ -204,6 +204,29 @@ fn close_tab(s: &mut AppState) {
     }
 }
 
+/// Closing the window asks about its edited and its running tab.
+fn close_window(s: &mut AppState) {
+    tabs(s);
+    if let Some(w) = main_workspace(s) {
+        w.request_close_window();
+    }
+}
+
+/// Quitting asks about the tabs of every window.
+fn quit(s: &mut AppState) {
+    tabs(s);
+    let other = s.open(Source::demo());
+    if let Some(w) = s.workspace_mut(other) {
+        w.source.name = "Shop staging".to_owned();
+        if let Some(q) = w.active_query_mut() {
+            q.sql = TextEdit::new("SELECT * FROM products");
+        }
+    }
+    if let Some(w) = main_workspace(s) {
+        w.ask_to_quit();
+    }
+}
+
 /// A three-statement script, with the caret in the second statement.
 const SCRIPT: &str = "SELECT count(*) FROM \"public\".\"orders\";\n\n\
 SELECT * FROM \"public\".\"products\"\nWHERE note IS NULL;\n\n\
@@ -328,6 +351,8 @@ fn main() {
             ("tabs", tabs),
             ("tab-overflow", tab_overflow),
             ("close-tab", close_tab),
+            ("close-window", close_window),
+            ("quit", quit),
             ("sidebar", sidebar),
             ("sidebar-loading", sidebar_loading),
             ("sidebar-filtered", sidebar_filtered),
@@ -370,7 +395,9 @@ fn main() {
         .srgb_blend(true)
         .chrome(windows::chrome())
         .standard_menus()
-        .keep_running();
+        .keep_running()
+        .on_close_request(windows::on_close_request)
+        .on_quit_request(windows::on_quit_request);
     let app = hooked(app);
     let (host, ready) = (Host::new(app.handle()), app.handle());
     let menus = host.clone();

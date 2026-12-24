@@ -21,6 +21,8 @@ use crate::state::AppState;
 use crate::welcome;
 use crate::workspace::{Workspace, WorkspaceId};
 
+#[cfg(test)]
+pub use commands::CLEAR;
 pub use commands::{COMMANDS, RECORD, TOGGLE};
 pub use journal::{Histories, Journal};
 pub use view::{confirm, view};
@@ -167,6 +169,20 @@ impl Panel {
         let Some(id) = self.current() else { return };
         self.selected = self.listing().after_removing(id);
         self.journal.remove(id);
+    }
+
+    /// Whether the question to clear the history is open.
+    pub fn is_clearing(&self) -> bool {
+        self.clearing
+    }
+
+    pub fn ask_to_clear(&mut self) {
+        self.clearing = true;
+    }
+
+    /// Takes the question to clear the history back, as when the window asks another.
+    pub fn keep_entries(&mut self) {
+        self.clearing = false;
     }
 
     fn clear(&mut self) {

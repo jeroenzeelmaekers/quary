@@ -97,5 +97,5 @@ pub fn empty(w: &mut Workspace) {
 /// Clearing the history asks first.
 pub fn clearing(w: &mut Workspace) {
     populated(w);
-    w.history.clearing = true;
+    w.history.ask_to_clear();
 }

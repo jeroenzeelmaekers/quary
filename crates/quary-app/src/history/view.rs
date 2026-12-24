@@ -315,7 +315,7 @@ pub fn confirm(w: &Workspace, t: &Theme, layer: &mut Vec<El>) {
     let id = w.id;
     let keep = move |s: &mut AppState| {
         if let Some(w) = s.workspace_mut(id) {
-            w.history.clearing = false;
+            w.history.keep_entries();
         }
     };
     let cancel = Button::new("Cancel")
@@ -333,7 +333,7 @@ pub fn confirm(w: &Workspace, t: &Theme, layer: &mut Vec<El>) {
         .build(&t.kit)
         .key("history-clear/confirm");
     Dialog::new("clear-history", "Clear the query history?")
-        .open(w.history.clearing)
+        .open(w.history.is_clearing())
         .width(CONFIRM_WIDTH)
         .fit()
         .description("Every statement recorded for this connection is deleted. This cannot be undone.")

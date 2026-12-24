@@ -22,6 +22,7 @@ pub struct Forward<'a> {
 /// The arguments after the program name for `ssh -N -L`, each value its own element.
 ///
 /// Every value from the settings is checked first, so none of them can be read as an ssh option.
+/// The log level is fixed because a quieter one in the user's config hides why a forward was refused.
 pub fn ssh_arguments(
     settings: &SshSettings,
     forward: &Forward<'_>,
@@ -40,6 +41,7 @@ pub fn ssh_arguments(
         format!("ServerAliveInterval={KEEPALIVE_SECONDS}"),
         format!("ServerAliveCountMax={KEEPALIVE_MISSES}"),
         format!("ConnectTimeout={CONNECT_TIMEOUT_SECONDS}"),
+        "LogLevel=INFO".to_string(),
     ] {
         args.push("-o".into());
         args.push(option.into());
@@ -178,7 +180,7 @@ mod tests {
         args.iter().map(|a| a.to_string_lossy().into_owned()).collect()
     }
 
-    const FIXED: [&str; 13] = [
+    const FIXED: [&str; 15] = [
         "-N",
         "-o",
         "BatchMode=yes",
@@ -192,6 +194,8 @@ mod tests {
         "ServerAliveCountMax=3",
         "-o",
         "ConnectTimeout=10",
+        "-o",
+        "LogLevel=INFO",
     ];
 
     #[test]

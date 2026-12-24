@@ -31,7 +31,17 @@ pub(super) fn assert_well_formed(sql: &str, flavor: Flavor) -> Vec<Statement> {
         if statement.unterminated {
             assert_eq!(index, statements.len() - 1, "{context}");
         }
-        previous_end = range.end;
+        let extent = statement.extent();
+        assert!(range.end <= extent.end && extent.end <= sql.len(), "{context}");
+        if let Some(data) = &statement.copy_data {
+            assert_eq!(flavor, Flavor::Postgres, "{context}");
+            assert!(range.end <= data.start && data.end == extent.end, "{context}");
+            assert!(
+                sql.is_char_boundary(data.start) && sql.is_char_boundary(data.end),
+                "{context}"
+            );
+        }
+        previous_end = extent.end;
     }
     let mut previous_index = 0;
     for offset in 0..=sql.len() + 1 {
@@ -107,6 +117,16 @@ const FRAGMENTS: &[&str] = &[
     "DELIMITER ;",
     "DELIMITER $$",
     "delimiter é",
+    "delimiter go\n",
+    "go",
+    "copy t from stdin",
+    "copy t from stdin;\n",
+    "\\.",
+    "\n\\.\n",
+    "\\restrict k",
+    "delete from t",
+    "where",
+    ":",
     "pragma",
     "x",
     "e",
@@ -119,7 +139,7 @@ const FRAGMENTS: &[&str] = &[
     "\0",
 ];
 
-struct Generator(u64);
+pub(super) struct Generator(pub u64);
 
 impl Generator {
     fn next(&mut self) -> usize {
@@ -129,7 +149,7 @@ impl Generator {
         (self.0 >> 16) as usize
     }
 
-    fn script(&mut self) -> String {
+    pub(super) fn script(&mut self) -> String {
         let length = self.next() % 40;
         (0..length).map(|_| FRAGMENTS[self.next() % FRAGMENTS.len()]).collect()
     }

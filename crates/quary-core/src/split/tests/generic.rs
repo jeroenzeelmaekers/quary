@@ -32,6 +32,24 @@ const CASES: &Splits = &[
             "select 2",
         ],
     ),
+    (
+        "create procedure p() begin if a then select 1; end if; while b loop select 2; end loop; while c do select 3; end while; end; select 4",
+        &[
+            "create procedure p() begin if a then select 1; end if; while b loop select 2; end loop; while c do select 3; end while; end",
+            "select 4",
+        ],
+    ),
+    (
+        "create procedure p() begin case a when 1 then select 1; end case; repeat select 2; until b end repeat; for c in d loop select 3; end loop; end; select 4",
+        &[
+            "create procedure p() begin case a when 1 then select 1; end case; repeat select 2; until b end repeat; for c in d loop select 3; end loop; end",
+            "select 4",
+        ],
+    ),
+    (
+        "create procedure p as begin select 1 end; select 2",
+        &["create procedure p as begin select 1 end", "select 2"],
+    ),
     ("begin; select 1; end", &["begin", "select 1", "end"]),
 ];
 

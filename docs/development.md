@@ -34,7 +34,7 @@ in a workflow, so it runs the same locally and in CI.
 | `test` | `cargo test --workspace` |
 | `snapshots` | `cargo test -p quary-app --test snapshots`: renders every headless scene and compares it with its reference PNG (see [Snapshots](#snapshots)) |
 | `audit` | `cargo audit`; outside the Nix shell it is skipped when `cargo-audit` isn't installed (`cargo install cargo-audit`) |
-| `integration` | Not run by default. `scripts/tls-fixture` and `docker compose --profile tls up -d --wait`, then `cargo test --workspace -- --ignored` once against each Postgres fixture; off macOS it leaves out `quary-app`, which needs the Keychain |
+| `integration` | Not run by default. `scripts/tls-fixture` and `docker compose --profile tls up -d --wait`, then `scripts/fixture-dumps`, `cargo test --workspace -- --ignored` once against each Postgres fixture, and `scripts/fixture-dumps restore`; off macOS it leaves out `quary-app`, which needs the Keychain |
 
 `.github/workflows/ci.yml` runs the same steps on every pull request and push to `main`, as
 parallel jobs:
@@ -133,6 +133,13 @@ names, and `big_table`, whose 100,000 rows the server generates. MySQL and Maria
 materialized views, so theirs is the table `order_totals_materialized`, filled by the
 `refresh_order_totals` procedure. Postgres also has the partitioned tables `regions` and
 `region_visits`, each with partitions, the second referencing the first.
+
+`scripts/fixture-dumps` writes real `pg_dump`, `mysqldump` and `mariadb-dump` output of these
+schemas to `target/fixture-dumps/`. `crates/quary-pg/tests/dump.rs` splits the Postgres dumps in
+`QUARY_TEST_POSTGRES_DUMPS` and runs every statement into an empty database.
+`crates/quary-core/tests/mysql_dumps.rs` splits those in `QUARY_TEST_MYSQL_DUMPS`; there is no
+MySQL driver yet, so `scripts/fixture-dumps restore` then has the servers' own clients run the
+split statements and compares a dump of the result with one of the fixture.
 
 Tests get a session from `quary-testkit`: `quary_testkit::pg()` connects to the server in
 `QUARY_TEST_POSTGRES_URL`, or to the compose server when it is unset. When the compose server is

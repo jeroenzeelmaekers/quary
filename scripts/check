@@ -36,13 +36,19 @@ for s in "${steps[@]}"; do
       step integration
       scripts/tls-fixture
       docker compose --profile tls up -d --wait
+      scripts/fixture-dumps
       packages=(--workspace)
       [ "$(uname -s)" = Darwin ] || packages+=(--exclude quary-app)
-      for url in "$postgres_newest_url" "$postgres_oldest_url"; do
-        QUARY_TEST_POSTGRES_URL="$url" QUARY_TEST_POSTGRES_OLDEST_URL="$postgres_oldest_url" \
+      for service in postgres postgres-oldest; do
+        url="$postgres_newest_url"
+        [ "$service" = postgres ] || url="$postgres_oldest_url"
+        QUARY_TEST_POSTGRES_DUMPS="$PWD/target/fixture-dumps/$service" \
+          QUARY_TEST_MYSQL_DUMPS="$PWD/target/fixture-dumps/mysql" \
+          QUARY_TEST_POSTGRES_URL="$url" QUARY_TEST_POSTGRES_OLDEST_URL="$postgres_oldest_url" \
           QUARY_TEST_POSTGRES_TLS_URL="$postgres_tls_url" QUARY_TEST_POSTGRES_TLS_CERTS="$PWD/target/tls-fixture" \
           cargo test "${packages[@]}" --locked --profile "$profile" -- --ignored
       done
+      scripts/fixture-dumps restore
       ;;
     *) echo "unknown step: $s (${all_steps[*]} integration)" >&2; exit 2 ;;
   esac

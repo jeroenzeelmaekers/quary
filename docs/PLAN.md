@@ -67,6 +67,9 @@ pub trait Session: Send {                // one live connection
     fn table_structure(&mut self, t: &ObjectRef) -> Result<TableStructure, DbError>;
     fn definition(&mut self, o: &SchemaObject) -> Result<String, DbError>; // CREATE text
     fn run(&mut self, sql: &str, opts: RunOptions, sink: &mut dyn FnMut(Event)) -> Result<(), DbError>;
+    fn run_discarding(&mut self, sql: &str) -> Result<Finish, DbError>;    // for a SQL file: no rows kept
+    fn copy_in(&mut self, sql: &str, feed: &mut CopyFeed) -> Result<Finish, DbError>; // COPY … FROM stdin
+    fn syntax(&mut self, known: Syntax) -> Result<Syntax, DbError>;   // how the session reads quotes now
     fn canceller(&self) -> Box<dyn Cancel>;                           // usable from another thread
 }
 ```
@@ -103,7 +106,8 @@ pub trait Session: Send {                // one live connection
   when the server answered the statement or no longer lists the backend with that transaction: the
   signal alone says nothing of a backend that hangs.
 - Closing a query tab or a window, and quitting, disconnect the editor's queries in flight, except
-  a `COMMIT` in flight. The tunnel closes only after these requests were answered
+  a `COMMIT` in flight, and closing the window or quitting stops a SQL file that runs, which holds a
+  farewell until its connection is closed. The tunnel closes only after these requests were answered
   (`session/farewell.rs` counts them), and the quit hooks wait for them as they do for the files.
 - **An open transaction** ends only when the user says so. Whatever would drop its session asks
   first (`workspace/confirm.rs`), and a commit from there (`changes::commit_open`) has three
@@ -158,6 +162,35 @@ pub trait Session: Send {                // one live connection
   is the exception to "Nothing blocks the UI thread": an ordinary script is far below a megabyte,
   and a worker needs a phase, a stop and a rule for text edited meanwhile. So a whole script of
   several megabytes makes the window wait, until later work moves it to a worker.
+- **Run SQL File** (`quary_core::sql_file`) streams a file through `StatementReader` on a session
+  opened for it and closed after it, so its settings reach no tab and what it left open is rolled
+  back. Nothing is kept but counts and the first 100 errors. The driver methods it uses never open a
+  new connection, and nothing is repeated after a cancel or a lost connection.
+  - It stops at the first error, continues, or wraps the file in a single transaction. Continuing
+    inside a single transaction is not offered: it takes a savepoint per statement, which the server
+    keeps until the end, and would save half of a file that was asked for whole. The single
+    transaction needs `transactional_ddl`, and refuses a file with transactions of its own.
+  - Outside it the file's own `BEGIN` and `COMMIT` run as written. A `COMMIT` of a failed transaction
+    counts as an error, and the report says when a transaction was left open.
+  - A `COPY` that fails ends the run in every mode, and its connection is closed. For a `COPY` that
+    the server refuses before it reads rows, `tokio-postgres` still sends their end, which the server
+    answers as well: every later answer would be taken for that of the statement after it, and
+    errors reported on the wrong lines. The driver has no way back in step, and Quary does not patch
+    it. In a transaction that already failed the server would refuse the `COPY` as it does everything
+    else, so there it is not sent: a `SELECT 1` gets that answer without costing the connection, the
+    `COPY` counts as failed with it, and a run that continues passes over the rows and goes on.
+  - After a cancel only an answer of the server counts as cancelled. A connection lost during a
+    `COMMIT` is reported as unknown, never as rolled back.
+  - The file's length and modification time, and the bytes read, are compared at its end, before the
+    last statement or `COPY` and before the `COMMIT` around it: half a file is never committed. They
+    are compared once more when everything that was read has run. A change found then has its own end
+    (`End::Changed`) and its own words, since running the file again would do its work twice.
+  - A psql command such as `\connect` or `\gexec` ends the run in every mode, wherever it stands,
+    since what follows it can be meant for another database. `\restrict` and `\unrestrict` are
+    skipped. So does a `SET` or `set_config` of `client_encoding` to anything but UTF-8: the driver
+    sends UTF-8, which the server would then store as other characters without an error. One hidden
+    in a function, a `DO` block or an `UPDATE` of `pg_settings` is not seen.
+  - `FileRun::send` is the only way a statement of a file reaches the server: safe mode checks there.
 
 ### Editing: the change set
 
@@ -232,6 +265,8 @@ in the project.
 - Only `Redacted` text can be logged: text fixed in the source, or cleaned by a `Redactor` that
   knows the connection's password. SQL, server messages about a statement and panic messages with
   values in them are never written, since they can quote a row.
+- A SQL file that runs is logged as started and as ended, with the SQLSTATE of its first error, and
+  never by its name or contents. The query history gets nothing of it.
 - Release builds keep their symbol table (`strip = "debuginfo"`), so a crash report's backtrace
   names functions.
 

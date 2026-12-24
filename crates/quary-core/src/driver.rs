@@ -3,6 +3,7 @@
 //! and is meant for a worker thread.
 
 use std::fmt;
+use std::io::{self, Write};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -13,6 +14,7 @@ use crate::error::DbError;
 use crate::grid::{Column, Row};
 use crate::object::{DbObject, ObjectRef};
 use crate::schema::{SchemaInfo, SchemaObject, TableStructure};
+use crate::split::Syntax;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -100,6 +102,29 @@ pub trait Session: Send {
     /// [`Event::Statement`] and [`Event::Failed`] are [`run_script`](crate::script::run_script)'s,
     /// never the driver's.
     fn run(&mut self, sql: &str, options: &RunOptions, sink: &mut dyn FnMut(Event)) -> Result<(), DbError>;
+    /// Runs one statement and drops the rows it returns as they arrive, for a script whose results
+    /// nobody looks at, so that a large result takes no memory. It never opens a new connection, and
+    /// a cancel closes this one, also inside a transaction.
+    fn run_discarding(&mut self, sql: &str) -> Result<Finish, DbError> {
+        let mut finish = Finish::Changed(0, Duration::ZERO);
+        self.run(sql, &RunOptions::default(), &mut |event| {
+            if let Event::Finished(finished) = event {
+                finish = finished;
+            }
+        })?;
+        Ok(finish)
+    }
+    /// Runs a `COPY … FROM stdin` with the rows `feed` writes, and finishes with how many the
+    /// server took. An error from `feed` takes the whole `COPY` back. It never opens a new
+    /// connection, and an error can close this one: see [`is_closed`](Self::is_closed).
+    fn copy_in(&mut self, _sql: &str, _feed: &mut CopyFeed<'_>) -> Result<Finish, DbError> {
+        Err(DbError::new("this database does not take rows with COPY"))
+    }
+    /// `known` with what the connection's settings now say of quotes and backslashes, for a script
+    /// that can have changed them.
+    fn syntax(&mut self, known: Syntax) -> Result<Syntax, DbError> {
+        Ok(known)
+    }
     /// A handle that stops the run in flight, usable from another thread. A cancel while nothing
     /// runs does nothing, so it never reaches a later run. A run cancelled inside a transaction
     /// keeps the connection that holds it, so the transaction ends only when it is told to.
@@ -114,6 +139,9 @@ pub trait Session: Send {
         false
     }
 }
+
+/// Writes the rows of a `COPY … FROM stdin`, in the form the file holds them.
+pub type CopyFeed<'a> = dyn FnMut(&mut dyn Write) -> io::Result<()> + 'a;
 
 fn not_described() -> DbError {
     DbError::new("this database does not describe its schema")

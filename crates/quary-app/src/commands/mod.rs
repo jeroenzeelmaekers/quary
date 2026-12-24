@@ -8,8 +8,8 @@ use rune::{KeyEvent, Tx};
 
 use crate::state::AppState;
 use crate::{
-    connection_form, diagnostics, grid, help, query_tab, sidebar, table_tab, transfer, unsaved, welcome, windows,
-    workspace,
+    connection_form, diagnostics, grid, help, query_tab, sidebar, sql_file, table_tab, transfer, unsaved, welcome,
+    windows, workspace,
 };
 
 pub use keymap::Keymap;
@@ -43,6 +43,8 @@ const REGISTRY: &[&[Command]] = &[
     query_tab::COMMANDS,
     table_tab::COMMANDS,
     grid::COMMANDS,
+    sql_file::COMMANDS,
+    sql_file::SHEET_COMMANDS,
     help::COMMANDS,
     diagnostics::COMMANDS,
 ];
@@ -86,6 +88,7 @@ const HELD_BACK: &[&[Command]] = &[
     query_tab::COMMANDS,
     table_tab::COMMANDS,
     grid::COMMANDS,
+    sql_file::COMMANDS,
 ];
 
 /// Whether a dialog or a menu open over the focused window holds the command `id` back.

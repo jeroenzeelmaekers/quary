@@ -1,7 +1,7 @@
 //! The welcome window's page: a search field over the saved connections, grouped, then the way
 //! into a new connection or the demo database.
 
-use quary_core::connection::{ConnectionConfig, ConnectionStore, Environment, GroupId, ListSection, Step, sections};
+use quary_core::connection::{ConnectionConfig, ConnectionStore, GroupId, ListSection, Step, sections};
 use rune::{Cx, El, Key, KeyEvent, ScrollSpec, Tx, col, color::hex, el, icon, row, text};
 use rune_kit::shell::{Page, Reorder, Sidebar, SidebarRow, SidebarSection};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, TextInput};
@@ -80,18 +80,6 @@ fn on_list_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 
-fn environment_tag(environment: Environment, t: &Theme) -> El {
-    let tint = t.environment.of(environment);
-    row()
-        .key("environment")
-        .h(18.0)
-        .px(t.space.sm)
-        .center_y()
-        .radius(t.radius.sm)
-        .fill(tint.fill)
-        .child(text(environment.label()).font(t.ty.caption).color(tint.text))
-}
-
 /// The driver's icon, in the connection's own colour when it has one.
 fn lead(config: &ConnectionConfig, t: &Theme) -> El {
     let colour = config.colour.as_deref().and_then(hex);
@@ -119,7 +107,7 @@ fn connection_row(config: &ConnectionConfig, selected: bool, place: Option<Place
     let mut row = SidebarRow::new(config.name.clone())
         .avatar(lead(config, t))
         .subtitle(format!("{} · {}", config.driver.label(), address(config)))
-        .trailing(environment_tag(config.environment, t))
+        .trailing(ui::environment_tag(config.environment, t))
         .selected(selected)
         .select_only();
     if !Source::supports(config) {

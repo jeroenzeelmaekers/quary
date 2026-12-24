@@ -4,7 +4,8 @@
 use std::sync::Arc;
 
 use quary_core::connection::{
-    ConnectPlan, ConnectionConfig, ConnectionDraft, DriverKind, Password, format_connection_url, parse_connection_url,
+    ConnectPlan, ConnectionConfig, ConnectionDraft, DriverKind, Environment, Password, format_connection_url,
+    parse_connection_url,
 };
 use quary_core::diagnostics::Redactor;
 use quary_core::driver::{ConnectionTarget, Driver, Session};
@@ -24,6 +25,8 @@ pub struct Source {
     pub unsaved: Option<Unsaved>,
     /// Why the saved password could not be read, when that is why there is none.
     password_unread: Option<String>,
+    /// What a saved connection points at, as the user marked it.
+    pub environment: Option<Environment>,
 }
 
 #[derive(Clone)]
@@ -70,6 +73,7 @@ impl Source {
             name: name.to_owned(),
             unsaved: None,
             password_unread: None,
+            environment: None,
         }
     }
 
@@ -154,6 +158,7 @@ impl Source {
             name: config.name.clone(),
             unsaved: None,
             password_unread: None,
+            environment: Some(config.environment),
         })
     }
 

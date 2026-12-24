@@ -16,7 +16,7 @@ use crate::state::AppState;
 use crate::ui::Theme;
 use crate::windows;
 
-use super::asking::{Asked, Asking};
+use super::asking::{Asked, Asking, At};
 use super::commits::{Commit, Effect, Event, Loss};
 use super::{Closing, Commits, Tab, TabAt, TabId, Workspace, WorkspaceId};
 
@@ -41,7 +41,7 @@ pub enum Question {
     Disconnect(TabId),
 }
 
-/// Something closing a tab would take from the user.
+/// Something closing a tab or a window would take from the user.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Risk {
     /// The editor holds SQL that was not saved.
@@ -59,6 +59,8 @@ pub enum Risk {
     Failed,
     /// The server has not answered a commit.
     Committing,
+    /// The window runs a SQL file.
+    FileRunning,
 }
 
 impl Risk {
@@ -72,6 +74,7 @@ impl Risk {
             Risk::Saving => "Its script commits the transaction, unknown whether that is saved",
             Risk::Failed => "Transaction failed, can only be rolled back",
             Risk::Committing => "Commit not confirmed",
+            Risk::FileRunning => "SQL file running",
         }
     }
 
@@ -89,6 +92,7 @@ impl Risk {
             Risk::Committing => {
                 "The server has not confirmed its commit. Closing the tab now leaves unknown whether it was saved."
             }
+            Risk::FileRunning => "The SQL file is still running. Closing the window stops it.",
         }
     }
 
@@ -111,12 +115,25 @@ impl Workspace {
             .filter(|(_, risks)| !risks.is_empty())
     }
 
-    pub fn is_at_risk(&self) -> bool {
-        self.at_risk().next().is_some()
+    /// What runs for the window rather than for one of its tabs, by name.
+    fn window_work(&self) -> impl Iterator<Item = (String, Risk)> {
+        let file = self.sql_file.running().map(|name| (name, Risk::FileRunning));
+        file.into_iter()
     }
 
-    /// Asks before the window closes when a tab would lose something; without one the window can
-    /// close. While a question waits for an answer, asking another changes nothing.
+    /// Whether closing the last tab, which takes the window with it, would end such work.
+    pub fn has_window_work(&self) -> bool {
+        self.window_work().next().is_some()
+    }
+
+    /// Whether closing the window would take anything from the user.
+    pub fn is_at_risk(&self) -> bool {
+        self.at_risk().next().is_some() || self.has_window_work()
+    }
+
+    /// Asks before the window closes when a tab would lose something or the window has work of its
+    /// own; without either the window can close. While a question waits for an answer, asking another
+    /// changes nothing.
     pub fn request_close_window(&mut self) -> Closing {
         if self.confirm.is_some() {
             return Closing::Asked;
@@ -159,24 +176,35 @@ impl Workspace {
         self.confirm.take().map(|asking| asking.question)
     }
 
-    /// The tabs of this window that `question` is about and that would lose something.
+    /// What `question` is about in this window that would be lost: its tabs' work, then its own.
     fn asked(&self, question: Question) -> Vec<Asked> {
+        let named = |name: &str| match question {
+            Question::Quit => format!("{} · {name}", self.source.name),
+            _ => name.to_owned(),
+        };
+        let own = matches!(question, Question::Window | Question::Quit)
+            .then(|| self.window_work())
+            .into_iter()
+            .flatten()
+            .map(|(name, risk)| Asked {
+                at: At::Window(self.id),
+                name: named(&name),
+                risks: vec![risk],
+            });
         self.at_risk()
             .filter(|(tab, _)| match question {
                 Question::Tab(id) | Question::Disconnect(id) => tab.id == id,
                 Question::Window | Question::Quit => true,
             })
             .map(|(tab, risks)| Asked {
-                at: TabAt {
+                at: At::Tab(TabAt {
                     workspace: self.id,
                     tab: tab.id,
-                },
-                name: match question {
-                    Question::Quit => format!("{} · {}", self.source.name, tab.title),
-                    _ => tab.title.clone(),
-                },
+                }),
+                name: named(&tab.title),
                 risks,
             })
+            .chain(own)
             .collect()
     }
 }
@@ -208,8 +236,7 @@ pub fn ask_to_quit(s: &mut AppState, id: WorkspaceId) {
     }
 }
 
-/// Every tab `question` is about that would lose something, in every window when it is about
-/// quitting.
+/// Everything `question` is about that would be lost, in every window when it is about quitting.
 fn asked(s: &AppState, w: &Workspace, question: Question) -> Vec<Asked> {
     match question {
         Question::Quit => s.workspaces.iter().flat_map(|w| w.asked(question)).collect(),
@@ -295,9 +322,11 @@ fn commit(s: &mut AppState, id: WorkspaceId, tx: &mut Tx) {
     let mut tabs = Vec::new();
     let mut accepted = Vec::new();
     for Asked { at, name, mut risks } in asking.shown.clone() {
-        if risks.contains(&Risk::Open) {
+        if let At::Tab(tab) = at
+            && risks.contains(&Risk::Open)
+        {
             risks.retain(|risk| *risk != Risk::Open);
-            tabs.push((at, name));
+            tabs.push((tab, name));
         }
         accepted.push((at, risks));
     }
@@ -369,7 +398,7 @@ fn answer(s: &AppState, at: TabAt) -> Option<Event> {
 fn close(s: &mut AppState, id: WorkspaceId, accepted: &[Loss], tx: &mut Tx) {
     let Some(w) = s.workspace(id) else { return };
     let Some(question) = w.question() else { return };
-    let is_accepted = |at: TabAt, risk: &Risk| accepted.iter().any(|(a, risks)| *a == at && risks.contains(risk));
+    let is_accepted = |at: At, risk: &Risk| accepted.iter().any(|(a, risks)| *a == at && risks.contains(risk));
     if asked(s, w, question)
         .iter()
         .any(|tab| tab.risks.iter().any(|risk| !is_accepted(tab.at, risk)))
@@ -383,10 +412,10 @@ fn close(s: &mut AppState, id: WorkspaceId, accepted: &[Loss], tx: &mut Tx) {
     }
 }
 
-/// One line of a dialog's list of tabs: its name, and what is said of it.
+/// One line of a dialog's list: its name, and what is said of it.
 type Line = (String, String);
 
-/// The tabs a question lists, each with what it would lose; one about a single tab lists none.
+/// What a question lists, each with what it would lose; one about a single tab lists none.
 fn listed(asking: &Asking) -> Vec<Line> {
     if matches!(asking.question, Question::Tab(_) | Question::Disconnect(_)) {
         return Vec::new();

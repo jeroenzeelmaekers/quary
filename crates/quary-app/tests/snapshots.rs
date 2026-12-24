@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use support::image::{Image, compare};
 use support::tree::Tree;
 
-const SCENES: [&str; 56] = [
+const SCENES: [&str; 63] = [
     "demo",
     "table",
     "table-loading",
@@ -37,6 +37,13 @@ const SCENES: [&str; 56] = [
     "messages",
     "error-position",
     "transaction",
+    "sql-file",
+    "sql-file-production",
+    "sql-file-running",
+    "sql-file-hidden",
+    "sql-file-errors",
+    "sql-file-copy",
+    "sql-file-stopped",
     "tabs",
     "tab-overflow",
     "close-tab",
@@ -263,6 +270,35 @@ fn the_demo_scene_shows_the_order_lines_table_with_a_frozen_run_time() {
     assert!(tree.text_within(status).contains("12 ms"));
     assert!(tree.by_key("table/public.order_lines").is_some());
     assert!(tree.by_role("table").is_some() || tree.by_role("grid").is_some());
+}
+
+#[test]
+fn the_sql_file_scenes_offer_follow_and_report_a_run() {
+    let tree = scene_tree("sql-file", "light");
+    assert!(tree.by_text("Run “shop.sql”?").is_some());
+    assert!(tree.by_text("Use a single transaction").is_some());
+    assert!(tree.by_key("sql-file/run").is_some());
+    let tree = scene_tree("sql-file-production", "light");
+    let place = tree.by_key("sql-file/place").expect("the connection is named");
+    assert!(tree.text_within(place).contains("Shop · demo"));
+    assert!(tree.text_within(place).contains("Production"));
+    let tree = scene_tree("sql-file-running", "light");
+    let progress = tree.by_role("progressbar").expect("the progress is drawn");
+    let said = tree.text_within(progress);
+    assert!(said.contains("2,404,112 rows copied"), "{said}");
+    assert!(tree.by_key("sql-file/cancel").is_some());
+    let tree = scene_tree("sql-file-hidden", "light");
+    assert!(tree.by_role("dialog").is_none());
+    let line = tree.by_key("sql-file/line").expect("the line is drawn");
+    assert!(tree.text_within(line).contains("shop.sql: 42%"));
+    assert!(tree.text_within(line).contains("Shop · demo"));
+    let tree = scene_tree("sql-file-errors", "light");
+    let errors = tree.by_key("sql-file/errors").expect("the errors are listed");
+    assert!(tree.text_within(errors).contains("Line 90,417 · statement 41"));
+    let tree = scene_tree("sql-file-copy", "light");
+    assert!(tree.by_text("Stopped at line 90,417").is_some());
+    let tree = scene_tree("sql-file-stopped", "light");
+    assert!(tree.by_text("Stopped at line 212").is_some());
 }
 
 /// The text of the table tab's row range in its bottom bar.

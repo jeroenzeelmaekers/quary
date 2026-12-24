@@ -8,7 +8,7 @@ use rune::{AppHandle, MenuItem, Shortcut, Tx};
 use quary_core::script::OnError;
 
 use crate::state::AppState;
-use crate::{query_tab, sidebar};
+use crate::{query_tab, sidebar, sql_file};
 
 use super::{Command, Keymap};
 
@@ -20,6 +20,7 @@ const MENUS: &[(&str, &[&[&str]])] = &[
         &[
             &["window.welcome", "welcome.new", "welcome.new_from_url"],
             &["tab.new", "sidebar.open", "tab.reopen"],
+            &["sql_file.run", "sql_file.cancel"],
             &["table.keep_open", "tab.close"],
             &["transfer.import", "transfer.export"],
         ],
@@ -134,6 +135,7 @@ fn title(s: &AppState, command: &Command) -> &'static str {
     match command.id {
         sidebar::TOGGLE if w.sidebar.pane.is_open() => "Hide Sidebar",
         sidebar::TOGGLE => "Show Sidebar",
+        sql_file::RUN if w.sql_file.is_put_away() => "Show SQL File",
         query_tab::PIN_RESULT
             if w.active_query()
                 .and_then(|q| q.output.shown_set())

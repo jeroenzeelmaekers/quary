@@ -4,6 +4,7 @@
 use quary_core::changes::ApplyError;
 use rune::machine::Effects;
 
+use super::asking::At;
 use super::{Risk, TabAt};
 
 /// One tab whose open transaction is being committed.
@@ -16,8 +17,8 @@ pub struct Commit {
     pub answer: Option<Result<(), ApplyError>>,
 }
 
-/// What a tab was going to lose when the user said to close it.
-pub type Loss = (TabAt, Vec<Risk>);
+/// What a tab or the window was going to lose when the user said to close it.
+pub type Loss = (At, Vec<Risk>);
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Commits {
@@ -125,7 +126,7 @@ mod tests {
     fn waiting(tabs: &[u64]) -> Commits {
         let mut commits = Commits::default();
         let tabs = tabs.iter().map(|&n| (at(n), format!("Query {n}"))).collect();
-        let accepted = vec![(at(9), vec![Risk::Unsaved])];
+        let accepted = vec![(At::Tab(at(9)), vec![Risk::Unsaved])];
         assert_eq!(commits.step(Event::Start { tabs, accepted }), Effects::none());
         commits
     }
@@ -136,7 +137,7 @@ mod tests {
 
     fn close() -> Effects<Effect> {
         Effects::one(Effect::Close {
-            accepted: vec![(at(9), vec![Risk::Unsaved])],
+            accepted: vec![(At::Tab(at(9)), vec![Risk::Unsaved])],
         })
     }
 

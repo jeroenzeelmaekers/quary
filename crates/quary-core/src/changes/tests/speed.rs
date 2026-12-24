@@ -45,7 +45,12 @@ fn a_hundred_thousand_cells_are_staged_without_copying_their_rows() {
         assert_eq!(staged.edits.len(), COLUMNS);
         assert!(Arc::ptr_eq(&staged.read, row.values()), "the values are shared");
     }
-    assert!(elapsed < Duration::from_secs(30), "staging took {elapsed:?}");
+    let limit = if cfg!(debug_assertions) {
+        Duration::from_secs(30)
+    } else {
+        Duration::from_millis(500)
+    };
+    assert!(elapsed < limit, "staging took {elapsed:?}");
 }
 
 #[test]

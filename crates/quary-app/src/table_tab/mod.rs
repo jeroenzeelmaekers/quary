@@ -315,6 +315,9 @@ impl TableTab {
             RunUpdate::Ended(Ok(())) => {
                 let mut grid = std::mem::take(&mut self.incoming);
                 keep_widths(&self.grid, &mut grid);
+                if let Some(structure) = &self.structure {
+                    grid.fit_keys(|name| structure.keys_of(name));
+                }
                 grid.status = self.finished.take().unwrap_or(Status::Done(Duration::ZERO));
                 self.took = match grid.status {
                     Status::Done(took) | Status::Capped(took) => Some(took),

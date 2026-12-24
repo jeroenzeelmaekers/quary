@@ -2,9 +2,13 @@ use quary_core::dialect::AnsiDialect;
 use quary_core::driver::Finish;
 use quary_core::grid::Column;
 use quary_core::type_class::TypeClass;
+use quary_core::widths;
+use rune::{Env, Runtime};
 
 use super::*;
 use crate::source::Source;
+use crate::state::AppState;
+use crate::windows;
 use crate::workspace::{Tab, Workspace, WorkspaceId};
 
 const TAB: TabId = TabId(7);
@@ -390,4 +394,69 @@ fn a_table_tab_pages_the_fixture_s_big_table_and_its_keyless_table() {
     assert!(active(&w).sql().is_some_and(|sql| sql.contains("tableoid, ctid")));
     assert_eq!(active(&w).grid.len(), 3);
     assert_eq!(active(&w).paging.count, RowCount::Exact(3));
+}
+
+/// A window on the demo's `orders`, which has a primary key.
+fn window() -> Runtime<AppState> {
+    let mut s = AppState::new(None);
+    let id = s.open(Source::demo());
+    s.windows.opened(windows::MAIN, windows::Role::Workspace(id));
+    let w = s.workspace_mut(id).expect("the workspace was just opened");
+    w.connect();
+    w.open_object(ObjectKind::Table, &table("public", "orders"));
+    let mut rt = Runtime::new(s, crate::view::view, (1200.0, 800.0), Env::new(false, 2.0));
+    draw(&mut rt);
+    rt
+}
+
+fn draw(rt: &mut Runtime<AppState>) {
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+fn is_read(rt: &Runtime<AppState>, name: &str) -> bool {
+    rt.elements()
+        .iter()
+        .any(|e| !e.exiting && e.accessible_name.as_deref() == Some(name))
+}
+
+#[test]
+fn the_header_of_a_key_column_says_so_and_has_room_for_its_glyph() {
+    let rt = window();
+    let headers: Vec<String> = rt
+        .elements()
+        .iter()
+        .filter(|e| e.role == "columnheader")
+        .filter_map(|e| e.accessible_name.clone())
+        .collect();
+    assert!(headers.iter().any(|h| h == "id, primary key"), "{headers:?}");
+    assert!(headers.iter().any(|h| h == "order_id"), "{headers:?}");
+    let grid = rt.state.current().and_then(|w| w.active_table()).map(|t| &t.grid);
+    let id = grid.and_then(|g| g.columns.first()).expect("the page has columns");
+    assert!(id.name == "id" && id.width >= widths::header("id", 1));
+}
+
+#[test]
+fn a_cell_that_was_drawn_follows_its_value() {
+    let mut rt = window();
+    let mut before = None;
+    for (value, read) in [
+        (Some("first value"), "first value"),
+        (Some("other value"), "other value"),
+        (Some(""), "empty text"),
+        (None, "null value"),
+    ] {
+        rt.update(|s, _| {
+            let t = s.current_mut().and_then(|w| w.active_table_mut());
+            let t = t.expect("the table's tab is active");
+            t.grid.begin(vec![Column::new(0, "note", "text", TypeClass::Text)]);
+            t.grid.push(vec![Box::from([value.map(Box::from)])]);
+        });
+        draw(&mut rt);
+        assert!(is_read(&rt, read), "{read} is not drawn");
+        if let Some(before) = before.replace(read) {
+            assert!(!is_read(&rt, before), "{before} is still drawn");
+        }
+    }
 }

@@ -141,6 +141,7 @@ fn only_the_app_itself_keeps_a_log() {
     assert!(starts(&["quary"]));
     assert!(starts(&["quary", "--demo"]));
     assert!(starts(&["quary", "--url", "postgres://localhost/shop"]));
+    assert!(starts(&["quary", "--url=postgres://localhost/shop"]));
     assert!(!starts(&["quary", "--scene", "demo", "--snap", "out.png"]));
     assert!(!starts(&["quary", "--list-scenes"]));
     assert!(!starts(&["quary", "-h"]));

@@ -63,6 +63,8 @@ pub struct TypeColors {
     pub array: Color,
     pub other: Color,
     pub null: Color,
+    /// The word that stands for empty text.
+    pub empty: Color,
 }
 
 impl TypeColors {
@@ -121,6 +123,8 @@ pub struct Size {
     pub mono_digit: f32,
     pub grid_compact: f32,
     pub grid_regular: f32,
+    /// A grid's header when it shows each column's type under its name.
+    pub grid_typed_header: f32,
     /// An icon's square, as `ui::icons` draws it.
     pub icon: f32,
 }
@@ -138,6 +142,7 @@ pub const SIZE: Size = Size {
     mono_digit: 7.5,
     grid_compact: 22.0,
     grid_regular: 26.0,
+    grid_typed_header: 42.0,
     icon: 16.0,
 };
 
@@ -206,6 +211,7 @@ impl Theme {
             kit.c.bg_base,
             over_srgb(table.stripe, kit.c.bg_base),
             over_srgb(table.selected, kit.c.bg_base),
+            over_srgb(table.selected, over_srgb(table.stripe, kit.c.bg_base)),
         ];
         let cell = |c: Color| legible_on_all(c, &rows, AA);
         let plain = cell(kit.c.text_base);
@@ -221,6 +227,7 @@ impl Theme {
             array: cell(hig(hig::ORANGE)),
             other: plain,
             null: cell(kit.c.text_muted),
+            empty: cell(over_srgb(kit.c.text_faint, kit.c.bg_base)),
         };
         let ty = TypeScale {
             title: kit.ty.body_medium,
@@ -297,4 +304,4 @@ fn over_srgb(top: Color, bottom: Color) -> Color {
 
 #[cfg(test)]
 #[path = "theme_tests.rs"]
-mod tests;
+pub mod tests;

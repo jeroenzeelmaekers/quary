@@ -16,10 +16,15 @@ pub enum ConnectPlan {
         /// points it at the tunnel's socket.
         config: ConnectionConfig,
     },
+    /// Not at all: this extra option could send it elsewhere than its fields say.
+    Refused { option: &'static str },
 }
 
 impl ConnectPlan {
     pub fn of(config: &ConnectionConfig) -> ConnectPlan {
+        if let Some(option) = config.overriding_option() {
+            return ConnectPlan::Refused { option };
+        }
         match &config.ssh {
             Some(ssh) => ConnectPlan::Tunnel {
                 ssh: ssh.clone(),
@@ -36,7 +41,8 @@ impl ConnectPlan {
     }
 
     /// The config to connect with: the direct one as it is, a tunnelled one pointed at the socket
-    /// directory of `endpoint` and nowhere else. A tunnelled plan without an endpoint has none.
+    /// directory of `endpoint` and nowhere else. A tunnelled plan without an endpoint has none, and
+    /// neither has a refused one.
     pub fn through(&self, endpoint: Option<&TunnelEndpoint>) -> Option<ConnectionConfig> {
         match (self, endpoint) {
             (ConnectPlan::Direct(config), _) => Some(config.clone()),
@@ -47,7 +53,7 @@ impl ConnectPlan {
                 target.ssh = None;
                 Some(target)
             }
-            (ConnectPlan::Tunnel { .. }, None) => None,
+            (ConnectPlan::Tunnel { .. }, None) | (ConnectPlan::Refused { .. }, _) => None,
         }
     }
 }
@@ -57,6 +63,8 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    use crate::connection::TlsMode;
+    use crate::connection::config::OVERRIDING_OPTIONS;
     use crate::driver::DriverKind;
 
     fn shop() -> ConnectionConfig {
@@ -70,6 +78,24 @@ mod tests {
         SshSettings {
             host: "bastion".into(),
             ..SshSettings::default()
+        }
+    }
+
+    #[test]
+    fn a_connection_with_an_option_that_names_a_field_connects_nowhere() {
+        let mut secured = shop();
+        secured.tls.mode = TlsMode::VerifyFull;
+        let mut tunnelled = shop();
+        tunnelled.ssh = Some(bastion());
+        for option in OVERRIDING_OPTIONS {
+            for config in [&secured, &tunnelled] {
+                let mut config = config.clone();
+                config.options.insert(option.to_uppercase(), "elsewhere".into());
+                let plan = ConnectPlan::of(&config);
+                assert_eq!(plan, ConnectPlan::Refused { option });
+                assert_eq!(plan.through(None), None);
+                assert_eq!(plan.through(Some(&endpoint())), None);
+            }
         }
     }
 

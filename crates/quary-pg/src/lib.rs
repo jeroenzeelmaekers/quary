@@ -19,6 +19,12 @@ pub use crate::types::{oid_class, type_class};
 
 pub struct PgDriver;
 
+/// Whether `target` reads as a URL or connection string this driver can connect with, without
+/// connecting. The error repeats no value.
+pub fn check(target: &ConnectionTarget) -> Result<(), DbError> {
+    target::parse(target.as_str()).map(drop)
+}
+
 impl Driver for PgDriver {
     fn kind(&self) -> DriverKind {
         DriverKind::Postgres

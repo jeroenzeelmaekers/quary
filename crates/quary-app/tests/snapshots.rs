@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use support::image::{Image, compare};
 use support::tree::Tree;
 
-const SCENES: [&str; 48] = [
+const SCENES: [&str; 56] = [
     "demo",
     "table",
     "table-loading",
@@ -49,9 +49,11 @@ const SCENES: [&str; 48] = [
     "disconnect",
     "disconnect-unconfirmed",
     "connecting",
+    "from-url",
     "unreachable",
     "failed",
     "gallery",
+    "cells",
     "welcome",
     "welcome-empty",
     "welcome-search",
@@ -63,6 +65,12 @@ const SCENES: [&str; 48] = [
     "connection-passed",
     "connection-failed",
     "connection-ssh",
+    "connection-url",
+    "transfer-export",
+    "transfer-conflict",
+    "transfer-conflicts",
+    "transfer-imported",
+    "transfer-refused",
 ];
 const THEMES: [&str; 2] = ["light", "dark"];
 
@@ -465,7 +473,7 @@ fn status_line(tree: &Tree) -> String {
 fn the_query_scene_shows_the_rows_of_the_statement_under_the_caret() {
     let tree = scene_tree("query", "light");
     assert!(status_line(&tree).starts_with("480 rows · 14 columns · 12 ms"));
-    assert!(tree.by_text("NULL").is_some());
+    assert!(tree.by_text("null value").is_some());
     assert!(tree.by_key("capped").is_none());
 }
 
@@ -495,6 +503,27 @@ fn typing_a_script_and_pressing_run_runs_the_statement_under_the_caret() {
 }
 
 #[test]
+fn the_cells_scene_shows_every_kind_of_value_at_both_densities() {
+    let tree = scene_tree("cells", "light");
+    for density in ["cells/regular", "cells/compact"] {
+        let panel = tree.by_key(density).expect("the density is drawn");
+        let shown = tree.text_within(panel);
+        for value in [
+            "1024.50",
+            "Call before delivery.↵Gate code on file",
+            "Walnut<U+00A0>desk<U+200B>, with marks for hidden characters",
+            "true",
+            "16 bytes 89504e470d0a1a0a…",
+            "null value",
+            "empty text",
+            "default value",
+        ] {
+            assert!(shown.contains(value), "{density} has no {value}");
+        }
+    }
+}
+
+#[test]
 fn the_gallery_has_a_section_for_every_token_and_component() {
     let tree = scene_tree("gallery", "light");
     for section in [
@@ -516,7 +545,7 @@ fn the_gallery_has_a_section_for_every_token_and_component() {
         );
     }
     assert!(tree.by_key("environment/production").is_some());
-    assert!(tree.by_text("NULL").is_some());
+    assert!(tree.by_text("null value").is_some());
 }
 
 #[test]
@@ -788,6 +817,108 @@ fn the_ssh_page_shows_the_tunnel_once_switched_on() {
         "connection-form/ssh-identity",
     ] {
         assert!(tree.by_key(key).is_some(), "no {key}");
+    }
+}
+
+#[test]
+fn a_connection_opened_from_a_url_offers_to_be_saved() {
+    let dump = tree_json("from-url", "light");
+    let tree = Tree::parse(&dump);
+    let offer = tree.by_key("unsaved").expect("the offer is drawn");
+    assert!(tree.text_within(offer).contains("This connection isn't saved."));
+    assert!(tree.by_key("unsaved/save").is_some() && tree.by_key("unsaved/dismiss").is_some());
+    assert!(!dump.contains("postgres:postgres"), "the password is shown");
+    assert!(scene_tree("connecting", "light").by_key("unsaved").is_none());
+}
+
+#[test]
+fn the_form_opened_from_a_url_is_filled_without_showing_the_password() {
+    let dump = tree_json("connection-url", "light");
+    let tree = Tree::parse(&dump);
+    assert_eq!(
+        tree.by_role("dialog").expect("the form is open")["name"],
+        "New Connection"
+    );
+    assert!(dump.contains("postgres://app@db.example.com/orders"));
+    assert!(!dump.contains("generated-scene-password"));
+}
+
+#[test]
+fn the_transfer_sheets_list_what_they_are_about() {
+    for (scene, title, texts) in [
+        (
+            "transfer-export",
+            "Export Connections",
+            &["All connections", "Shop production", "Export…"][..],
+        ),
+        (
+            "transfer-conflict",
+            "Some connections are already saved",
+            &[
+                "Production (“Shop production” in the file)",
+                "Keep Saved",
+                "Weaker safe mode: Read only →",
+                "Weaker channel binding: require → not set",
+                "Options: removes connect_timeout",
+                "Local shop",
+                "It would also take TLS checks, the SSH tunnel or another protection away from 1 of them, listed first.",
+            ][..],
+        ),
+    ] {
+        let tree = scene_tree(scene, "light");
+        let sheet = tree.by_role("dialog").expect("the sheet is open");
+        assert_eq!(sheet["name"], title);
+        let shown = tree.text_within(sheet);
+        for text in texts {
+            assert!(shown.contains(text), "{scene} does not show {text}: {shown}");
+        }
+    }
+}
+
+fn rect(json: &str, key: &str) -> [f64; 4] {
+    let dump: serde_json::Value = serde_json::from_str(json).expect("the tree is JSON");
+    let elements = dump["elements"].as_array().expect("the tree lists its elements");
+    let element = elements.iter().find(|e| e["key"] == key);
+    let element = element.unwrap_or_else(|| panic!("{key} is not drawn"));
+    std::array::from_fn(|n| element["rect"][n].as_f64().expect("a rect is four numbers"))
+}
+
+#[test]
+fn a_question_about_many_conflicts_keeps_its_explanation_and_answers_on_screen() {
+    let dump = tree_json("transfer-conflicts", "light");
+    let tree = Tree::parse(&dump);
+    let shown = tree.text_within(tree.by_role("dialog").expect("it asks"));
+    for text in [
+        "for 24 connections",
+        "away from 24 of them, listed first",
+        "Replace takes the file's settings",
+        "Saved: postgres://shop-1.example.com",
+        "In the file: postgres://moved-1.example.com",
+        "Weaker TLS: verify-full → prefer",
+        "Saved with an SSH tunnel through bastion.example.com. The file would remove it.",
+    ] {
+        assert!(shown.contains(text), "{text} is missing: {shown}");
+    }
+    let [left, top, width, _] = rect(&dump, "transfer/conflict/0");
+    for part in ["cancel", "replace", "keep-both", "keep-saved"] {
+        let [_, y, _, height] = rect(&dump, &format!("transfer/{part}"));
+        assert!(y > top && y + height <= 720.0, "{part} is off screen at {y}");
+    }
+    assert!(
+        left > 0.0 && left + width < 1180.0,
+        "the long name widens the sheet to {width}"
+    );
+}
+
+#[test]
+fn the_welcome_window_says_how_an_import_ended() {
+    for (scene, text) in [
+        ("transfer-imported", "2 connections added, 1 connection kept as saved."),
+        ("transfer-refused", "sets hostaddr as an extra option"),
+    ] {
+        let tree = scene_tree(scene, "light");
+        let note = tree.text_within(tree.by_key("transfer/note").expect("the note shows"));
+        assert!(note.contains(text), "{note}");
     }
 }
 

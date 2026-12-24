@@ -123,7 +123,7 @@ fn starts_the_app(args: &[String]) -> bool {
     args.iter()
         .skip(1)
         .filter(|arg| arg.starts_with("--") || *arg == "-h")
-        .all(|arg| arg == "--demo" || arg == "--url")
+        .all(|arg| arg == "--demo" || arg == "--url" || arg.starts_with("--url="))
 }
 
 fn macos_version() -> Option<String> {

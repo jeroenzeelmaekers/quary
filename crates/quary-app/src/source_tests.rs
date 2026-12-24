@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use quary_core::connection::SshSettings;
+use quary_core::connection::{SshSettings, TlsMode};
 
 use super::*;
 use crate::workspace::{Conn, Workspace, WorkspaceId};
@@ -275,4 +275,79 @@ fn a_saved_connection_with_ssh_opens_through_a_real_tunnel() {
     let mut w = Workspace::new(WorkspaceId(1), failing, None);
     w.connect();
     assert!(matches!(w.conn, Conn::Failed(_)), "{:?}", w.conn);
+}
+
+#[test]
+fn a_url_from_outside_opens_a_temporary_connection_that_can_be_saved() {
+    let url = Password::new("postgres://app:generated-test-password@localhost:6543/shop");
+    let source = Source::from_url(&url).expect("the URL opens");
+    assert_eq!(source.name, "shop");
+    assert_eq!(target(&source), url.expose());
+    let unsaved = source.unsaved.expect("it can be saved");
+    assert_eq!(
+        unsaved.draft.url(),
+        "postgres://app@localhost:6543/shop",
+        "the password is kept apart"
+    );
+    assert_eq!(unsaved.password, Some(Password::new("generated-test-password")));
+    let string = Password::new("host=localhost dbname=shop");
+    let source = Source::from_url(&string).expect("a connection string opens");
+    assert_eq!(target(&source), string.expose());
+    assert!(source.unsaved.is_none());
+}
+
+#[test]
+fn a_url_that_does_not_open_says_why_without_its_secrets() {
+    for url in [
+        "postgres://app:hunter2@localhost:port/shop",
+        "mysql://app:hunter2@localhost/shop",
+        "https://app:hunter2@localhost/shop",
+        "postgres://app@localhost/shop?sslpassword=hunter2",
+        "postgres://app:hunter2@localhost/shop?schema=public",
+        "postgres://app:hunter2@localhost/shop?schema=public&hostaddr=127.0.0.1",
+        "hunter2",
+    ] {
+        let err = Source::from_url(&Password::new(url)).err().expect("it is refused");
+        assert!(!err.contains("hunter2"), "{err}");
+    }
+}
+
+#[test]
+fn a_saved_connection_with_an_option_that_names_a_field_reaches_no_server() {
+    let dir = scratch();
+    for option in ["host", "HostAddr", "p%6Frt", "sslmode"] {
+        let (listener, tunnelled) = watched_host();
+        let mut direct = tunnelled.clone();
+        direct.ssh = None;
+        direct.tls.mode = TlsMode::VerifyFull;
+        for mut config in [direct, tunnelled] {
+            config.options.insert(option.to_owned(), "127.0.0.1".to_owned());
+            let source = Source::saved_with(&config, Some(&Password::new("hunter2")), listening(&dir.0))
+                .expect("postgres has a driver");
+            assert!(source.target().is_none(), "{option}");
+            let err = source.connect().err().expect("it is refused");
+            assert!(err.message.contains("remove the option"), "{}", err.message);
+            assert_eq!(source.tunnel_pid(), None, "{option}");
+        }
+        never_reached(&listener);
+    }
+}
+
+#[test]
+fn a_connection_string_is_checked_when_it_opens_and_cannot_be_saved() {
+    for text in [
+        "host=localhost dbname=shop password='correct hunter2'",
+        "postgres://app:hunter2@localhost/shop?hostaddr=127.0.0.1",
+    ] {
+        let source = Source::from_url(&Password::new(text)).expect("it reads");
+        assert!(source.unsaved.is_none(), "{text}");
+    }
+    for text in [
+        "host=localhost password=correct hunter2",
+        "host=localhost password=correct hunter2=horse",
+        "app:hunter2@tcp(localhost:3306)/shop?parseTime=true",
+    ] {
+        let err = Source::from_url(&Password::new(text)).err().expect("it is refused");
+        assert!(!err.contains("hunter2"), "{err}");
+    }
 }

@@ -6,6 +6,7 @@ use rune_kit::shell::{PaneState, TabDragState};
 use rune_kit::{SelectState, TableState, TreeModel};
 
 use crate::commands::Keymap;
+use crate::diagnostics::Diagnostics;
 use crate::prefs::{News, Prefs, Problem};
 use crate::query_tab::QueryTab;
 use crate::sidebar::Node;
@@ -22,6 +23,7 @@ pub struct AppState {
     next_workspace: u64,
     pub windows: Windows,
     pub welcome: Welcome,
+    pub diagnostics: Diagnostics,
     pub detached: Detached,
     pub keymap: Keymap,
     /// Kept in memory unless the app opens the saved ones.
@@ -51,6 +53,7 @@ impl AppState {
             next_workspace: 0,
             windows: Windows::default(),
             welcome: Welcome::default(),
+            diagnostics: Diagnostics::default(),
             detached: Detached {
                 pane: PaneState::new(0.0),
                 table: TableState::new(),

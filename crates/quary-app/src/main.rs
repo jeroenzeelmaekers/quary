@@ -1,6 +1,8 @@
 mod commands;
 mod connection_form;
 mod demo;
+mod diagnostics;
+mod help;
 mod keychain;
 mod prefs;
 mod query_tab;
@@ -201,6 +203,29 @@ fn close_tab(s: &mut AppState) {
     }
 }
 
+/// Closing the window asks about its edited and its running tab.
+fn close_window(s: &mut AppState) {
+    tabs(s);
+    if let Some(w) = main_workspace(s) {
+        w.request_close_window();
+    }
+}
+
+/// Quitting asks about the tabs of every window.
+fn quit(s: &mut AppState) {
+    tabs(s);
+    let other = s.open(Source::demo());
+    if let Some(w) = s.workspace_mut(other) {
+        w.source.name = "Shop staging".to_owned();
+        if let Some(q) = w.active_query_mut() {
+            q.sql = TextEdit::new("SELECT * FROM products");
+        }
+    }
+    if let Some(w) = main_workspace(s) {
+        w.ask_to_quit();
+    }
+}
+
 /// A three-statement script, with the caret in the second statement.
 const SCRIPT: &str = "SELECT count(*) FROM \"public\".\"orders\";\n\n\
 SELECT * FROM \"public\".\"products\"\nWHERE note IS NULL;\n\n\
@@ -379,6 +404,7 @@ fn started(app: App<AppState>, host: Host, source: Option<Source>, files: Option
         .on_ready(move |_| {
             ready.update(|s, tx| {
                 tx.instant();
+                diagnostics::look_for_crash(s);
                 welcome::load(s);
                 if let Some(Role::Workspace(id)) = s.windows.role(MAIN)
                     && let Some(w) = s.workspace_mut(id)
@@ -391,7 +417,9 @@ fn started(app: App<AppState>, host: Host, source: Option<Source>, files: Option
 
 fn main() {
     rune::prewarm_gpu();
-    let faces = ui::fonts::for_args(&std::env::args().collect::<Vec<_>>());
+    let args: Vec<String> = std::env::args().collect();
+    diagnostics::start(&args);
+    let faces = ui::fonts::for_args(&args);
     let spec = AppSpec::<AppState> {
         fonts: faces.files,
         families: faces.families,
@@ -406,6 +434,8 @@ fn main() {
             ("tabs", tabs),
             ("tab-overflow", tab_overflow),
             ("close-tab", close_tab),
+            ("close-window", close_window),
+            ("quit", quit),
             ("sidebar", sidebar),
             ("sidebar-loading", sidebar_loading),
             ("sidebar-filtered", sidebar_filtered),
@@ -426,6 +456,7 @@ fn main() {
             ("welcome", welcome::scenes::welcome),
             ("welcome-empty", welcome::scenes::empty),
             ("welcome-search", welcome::scenes::searching),
+            ("crash-report", diagnostics::scene),
             ("connection-new", connection_form::scenes::new),
             ("connection-edit", connection_form::scenes::edit),
             ("connection-invalid", connection_form::scenes::invalid),
@@ -445,7 +476,9 @@ fn main() {
         .srgb_blend(true)
         .chrome(windows::chrome())
         .standard_menus()
-        .keep_running();
+        .keep_running()
+        .on_close_request(windows::on_close_request)
+        .on_quit_request(windows::on_quit_request);
     let host = Host::new(app.handle());
     let menus = host.clone();
     let app = app.on_frame_drawn(move |rt| menus.sync_menu(&rt.state));

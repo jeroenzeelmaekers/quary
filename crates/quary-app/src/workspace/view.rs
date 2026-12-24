@@ -9,9 +9,9 @@ use crate::commands;
 use crate::query_tab::QueryTab;
 use crate::state::AppState;
 use crate::ui::{self, Theme};
-use crate::{query_tab, sidebar, table_tab};
+use crate::{diagnostics, query_tab, sidebar, table_tab};
 
-use super::{Tab, TabAt, TabKind, Workspace, strip};
+use super::{Tab, TabAt, TabKind, Workspace, confirm, strip};
 
 fn tab_pane(s: &AppState, w: &Workspace, tab: &Tab, cx: &mut Cx<AppState>, t: &Theme, layer: &mut Vec<El>) -> El {
     let at = TabAt {
@@ -37,6 +37,9 @@ fn command_button(s: &AppState, id: &'static str, k: &rune_kit::Kit) -> El {
         });
     if !shortcut.is_empty() {
         button = button.shortcut(shortcut);
+    }
+    if let Some(reason) = commands::missing(s, id) {
+        button = button.help(reason);
     }
     button.build(k)
 }
@@ -78,7 +81,8 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
         (query_tab::RUN, "run")
     };
     let action = command_button(s, command, k).key(key);
-    strip::confirm(w, &t, &mut layer);
+    diagnostics::prompt(s, cx.window_key(), &t, &mut layer);
+    confirm::view(s, w, &t, &mut layer);
     let sidebar = sidebar::view(s, w, &t, &mut layer);
     let window = SplitView::new(main)
         .sidebar(

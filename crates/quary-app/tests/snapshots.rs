@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use support::image::{Image, compare};
 use support::tree::Tree;
 
-const SCENES: [&str; 35] = [
+const SCENES: [&str; 38] = [
     "demo",
     "table",
     "table-loading",
@@ -36,6 +36,8 @@ const SCENES: [&str; 35] = [
     "tabs",
     "tab-overflow",
     "close-tab",
+    "close-window",
+    "quit",
     "connecting",
     "unreachable",
     "failed",
@@ -43,6 +45,7 @@ const SCENES: [&str; 35] = [
     "welcome",
     "welcome-empty",
     "welcome-search",
+    "crash-report",
     "connection-new",
     "connection-edit",
     "connection-invalid",
@@ -534,6 +537,46 @@ fn the_close_tab_scene_asks_why() {
     assert!(tree.by_key("confirm/close").is_some() && tree.by_key("confirm/cancel").is_some());
 }
 
+/// What the question on screen is called, and the tabs it lists with what each would lose.
+fn asked(tree: &Tree) -> (String, String) {
+    let dialog = tree.by_role("dialog").expect("the question is asked");
+    let tabs = tree.by_key("confirm/tabs").expect("the tabs are listed");
+    (
+        dialog["name"].as_str().unwrap_or_default().to_owned(),
+        tree.text_within(tabs),
+    )
+}
+
+#[test]
+fn closing_the_window_or_quitting_asks_about_every_tab_that_would_lose_something() {
+    for (script, name) in [("close-window-ask", "Close “"), ("quit-ask", "Quit Quary?")] {
+        let (title, listed) = asked(&play("tabs", script));
+        assert!(title.starts_with(name), "{title}");
+        assert!(
+            listed.contains("Unsaved SQL") && listed.contains("Query running"),
+            "{listed}"
+        );
+        assert!(!listed.contains("order_lines"), "{listed}");
+    }
+}
+
+#[test]
+fn keeping_the_window_or_the_app_keeps_every_tab_and_holds_keys_back_meanwhile() {
+    for script in ["close-window-cancel", "quit-cancel"] {
+        let tree = play("tabs", script);
+        let (names, _) = tabs(&tree);
+        assert_eq!(names, ["order_lines", "Query", "Query 2", "Query 3"], "{script}");
+        assert!(tree.by_role("dialog").is_none(), "{script}");
+    }
+}
+
+#[test]
+fn the_quit_scene_names_the_connection_of_each_tab() {
+    let (title, listed) = asked(&scene_tree("quit", "light"));
+    assert_eq!(title, "Quit Quary?");
+    assert!(listed.contains("Shop staging · Query"), "{listed}");
+}
+
 #[test]
 fn the_empty_welcome_scene_offers_a_new_connection_and_the_demo() {
     let tree = scene_tree("welcome-empty", "light");
@@ -607,6 +650,15 @@ fn a_test_result_shows_in_the_footer_and_never_the_password() {
         let status = tree.by_key("connection-form/status").expect("the status is drawn");
         assert!(tree.text_within(status).contains(shown), "{scene}");
         assert!(!dump.contains("generated-scene-password"), "{scene} shows the password");
+    }
+}
+
+#[test]
+fn the_crash_report_scene_offers_to_reveal_the_report() {
+    let tree = scene_tree("crash-report", "light");
+    assert!(tree.by_role("dialog").is_some());
+    for key in ["crash-report/not-now", "crash-report/reveal"] {
+        assert!(tree.by_key(key).is_some(), "no {key}");
     }
 }
 

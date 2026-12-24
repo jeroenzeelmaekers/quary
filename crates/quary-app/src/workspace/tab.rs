@@ -7,7 +7,7 @@ use crate::query_tab::{self, QueryTab};
 use crate::table_tab::TableTab;
 use crate::ui::icons;
 
-use super::WorkspaceId;
+use super::{Risk, WorkspaceId};
 
 /// Names a tab within its workspace, for as long as the workspace is open: never given to another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -98,13 +98,22 @@ impl Tab {
         self.as_table().is_some_and(|table| table.preview)
     }
 
-    /// Closing it asks first: it holds unsaved changes or a query in flight. A table tab only
-    /// reads, so it closes at once.
+    /// What closing it would take from the user. A table tab only reads, so it has nothing to
+    /// lose.
+    pub fn risks(&self) -> Vec<Risk> {
+        let TabKind::Query(query) = &self.kind else {
+            return Vec::new();
+        };
+        let risks = [(query.is_dirty(), Risk::Unsaved), (query.is_running(), Risk::Running)];
+        risks
+            .into_iter()
+            .filter_map(|(holds, risk)| holds.then_some(risk))
+            .collect()
+    }
+
+    /// Closing it asks first, since it would lose something.
     pub fn asks_before_closing(&self) -> bool {
-        match &self.kind {
-            TabKind::Query(query) => query.is_dirty() || query.is_running(),
-            TabKind::Table(_) => false,
-        }
+        !self.risks().is_empty()
     }
 
     /// The key the tab strip names it by, and that scopes the elements of its pane.
@@ -141,12 +150,14 @@ mod tests {
             q.sql = TextEdit::new("SELECT 1");
         }
         assert!(tab.is_dirty() && !tab.is_running());
+        assert_eq!(tab.risks(), [Risk::Unsaved]);
         assert!(tab.asks_before_closing());
         if let Some(q) = tab.as_query_mut() {
             q.mark_saved();
             q.start(TabId(0), RunScope::All, Flavor::Postgres);
         }
         assert!(!tab.is_dirty() && tab.is_running());
+        assert_eq!(tab.risks(), [Risk::Running]);
         assert!(tab.asks_before_closing());
     }
 }

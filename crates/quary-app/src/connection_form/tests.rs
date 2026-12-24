@@ -6,7 +6,7 @@ use quary_core::secrets::{MemorySecrets, SecretOp, Secrets, SecretsError};
 use quary_core::storage::{Storage, StorageError};
 use rune::Tx;
 
-use super::commands::{CANCEL, SAVE, STOP_TEST, TEST};
+use super::commands::{CANCEL, SAVE, SAVE_AND_CONNECT, STOP_TEST, TEST};
 use super::*;
 use crate::commands as registry;
 use crate::welcome::{EDIT, NEW, Saved, Welcome};
@@ -357,6 +357,34 @@ fn the_form_commands_wait_for_an_open_form_in_the_welcome_window() {
     }
     crate::windows::open_workspace(&mut f.s, crate::source::Source::demo());
     assert!(!registry::is_enabled(&f.s, SAVE));
+}
+
+#[test]
+fn a_kind_without_a_driver_says_why_it_cannot_be_tested_or_opened() {
+    let mut f = fixture();
+    open(&mut f.s, None);
+    assert_eq!(registry::missing(&f.s, TEST), None);
+    with_form(&mut f.s, |form| form.set_driver(DriverKind::MySql));
+    for id in [TEST, SAVE_AND_CONNECT] {
+        assert!(!registry::is_enabled(&f.s, id), "{id}");
+        let reason = registry::missing(&f.s, id);
+        assert_eq!(reason.as_deref(), Some("Quary cannot connect to MySQL databases yet."));
+    }
+    assert!(registry::is_enabled(&f.s, SAVE));
+    assert_eq!(registry::missing(&f.s, SAVE), None);
+
+    let mut rt = rune::Runtime::new(f.s, crate::view::view, (900.0, 800.0), rune::Env::new(false, 2.0));
+    rt.frame(0.0);
+    for key in ["connection-form/test", "connection-form/save_and_connect"] {
+        let button = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key));
+        let button = button.unwrap_or_else(|| panic!("no {key}"));
+        assert!(button.disabled, "{key}");
+        assert_eq!(
+            button.help.as_deref(),
+            Some("Quary cannot connect to MySQL databases yet."),
+            "{key}"
+        );
+    }
 }
 
 #[test]

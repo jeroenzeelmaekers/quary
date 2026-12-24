@@ -340,11 +340,12 @@ fn a_draft_never_holds_a_password() {
 
 #[test]
 fn drivers_declare_their_fields() {
-    assert!(DriverKind::Postgres.fields().server && DriverKind::MySql.fields().ssh);
-    assert_eq!(DriverKind::Postgres.fields().database, DatabaseField::Name);
-    let file = DriverKind::Sqlite.fields();
-    assert!(!file.server && !file.tls && !file.ssh);
-    assert_eq!(file.database, DatabaseField::File);
+    let postgres = DriverKind::Postgres.form();
+    assert!(postgres.server.is_some() && DriverKind::MySql.form().ssh);
+    assert!(!postgres.database.is_file());
+    let file = DriverKind::Sqlite.form();
+    assert!(file.server.is_none() && !file.tls && !file.ssh);
+    assert!(file.database.is_file());
     assert_eq!(TlsMode::VerifyCa.label(), "Verify CA");
     assert_eq!(SafeMode::ReadOnly.label(), "Read only");
 }

@@ -82,6 +82,14 @@ fn lone_openers_and_stray_closers_become_one_last_statement() {
         "create procedure begin begin case case",
         "end if",
         "begin atomic",
+        "\\.",
+        "\\restrict",
+        "\\unrestrict x",
+        "copy t from stdin",
+        "copy t from stdin;",
+        "copy t from stdin;\n",
+        "copy t from stdin;\n\\.",
+        "copy t from stdin;\n;",
     ];
     for sql in inputs {
         for flavor in FLAVORS {
@@ -171,6 +179,12 @@ fn pathological_repetition_stays_linear() {
         "delimiter $$\n",
         "delimiter aaaaaaaa\naaaaaaa",
         "e'",
+        "$1",
+        ":",
+        "\\.\n",
+        "copy t from stdin;\n",
+        "\\restrict x\n",
+        "with a as (delete from t) ",
         "é",
         ";",
         "[",

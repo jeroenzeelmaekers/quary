@@ -3,9 +3,10 @@
 
 mod config;
 mod draft;
+mod form;
 mod id;
 mod list;
-mod percent;
+pub(crate) mod percent;
 mod plan;
 mod store;
 mod tls;
@@ -16,7 +17,8 @@ pub use config::{
     ConnectionConfig, ConnectionGroup, Environment, SafeMode, SshSettings, TlsMode, TlsSettings, UnknownFields,
     is_secret_option,
 };
-pub use draft::{ConnectionDraft, DatabaseField, DriverFields, Problem, TextField, is_socket_host};
+pub use draft::{ConnectionDraft, Problem, TextField, is_socket_host};
+pub use form::{DatabaseField, FormDescriptor, ServerFields};
 pub use id::{ConnectionId, GroupId, InvalidId, Timestamp};
 pub use list::{ConnectionFilter, ListSection, Step, after_removing, keep, reachable, sections, step};
 pub use plan::ConnectPlan;

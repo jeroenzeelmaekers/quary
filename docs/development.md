@@ -136,11 +136,12 @@ absent it prints how to start it and returns `None`, and the test returns early;
 the variable that refuses fails the test, so CI can't pass by skipping. `scripts/check integration`
 starts the servers and runs the ignored tests once against each Postgres major; the CI job
 `driver integration tests` runs that step on Linux, where `quary-app` doesn't build (it uses the
-macOS Keychain), so its one server test runs only locally on a Mac. Stop the servers with `docker compose down`.
+macOS Keychain), so its one server test runs only locally on a Mac. Stop the servers with
+`docker compose --profile tls down`; without the profile, `postgres-tls` keeps running.
 
 The TLS tests in `crates/quary-pg/tests/tls.rs` use `postgres-tls`. It starts only with
 `--profile tls`, after `scripts/tls-fixture` has written a throwaway CA's `ca.pem`, a `server.pem`
-for `localhost` and a `client.pem` and `client.key` for the role `quary_cert` into
+for `localhost` and `127.0.0.1` and a `client.pem` and `client.key` for the role `quary_cert` into
 `target/tls-fixture`; the CA's key is deleted and every certificate expires in a week. Its
 `pg_hba.conf` and roles are in `fixtures/postgres-tls/`: `quary_cert` logs in only with the
 client certificate, and `quary` with its password, with or without TLS. `quary_testkit::tls::pg_tls()`

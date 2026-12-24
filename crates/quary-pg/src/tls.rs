@@ -21,6 +21,13 @@ use quary_core::error::DbError;
 /// The connector for `settings`. It reads the CA, certificate and key files now, so a missing
 /// one fails before the server is contacted.
 pub(crate) fn connector(settings: &TlsSettings, key_passphrase: bool) -> Result<MakeRustlsConnect, DbError> {
+    if settings.mode.needs_ca_file() && settings.ca_cert.is_none() {
+        return Err(DbError::new(format!(
+            "sslmode={} needs the CA certificate to check against; set sslrootcert to its file, or use \
+             sslmode=verify-full to trust the system's certificates",
+            settings.mode.as_str()
+        )));
+    }
     let provider = Arc::new(aws_lc_rs::default_provider());
     let algorithms = provider.signature_verification_algorithms;
     let verifier: Arc<dyn ServerCertVerifier> = match settings.certificate_check() {
@@ -254,19 +261,21 @@ fn rustls_error<'a>(error: &'a (dyn StdError + 'static)) -> Option<&'a rustls::E
 }
 
 fn describe(error: &rustls::Error, settings: &TlsSettings, host: &str) -> DbError {
-    let trust = match &settings.ca_cert {
-        Some(path) => format!("the CA certificate file {}", path.display()),
-        None => "the system's trusted certificates".to_string(),
-    };
     let message = match error {
-        rustls::Error::InvalidCertificate(CertificateError::UnknownIssuer) => untrusted(&trust, ""),
+        rustls::Error::InvalidCertificate(CertificateError::UnknownIssuer) => untrusted(settings, ""),
         rustls::Error::InvalidCertificate(CertificateError::Other(reason)) if settings.ca_cert.is_none() => {
-            untrusted(&trust, &format!(" (macOS: {reason})"))
+            untrusted(settings, &format!(" (macOS: {reason})"))
         }
-        rustls::Error::InvalidCertificate(name) if is_wrong_name(name) => format!(
-            "the server's certificate is not valid for the host name {host}; connect with a name the \
-             certificate lists, or use sslmode=verify-ca to check the certificate but not the name"
-        ),
+        rustls::Error::InvalidCertificate(name) if is_wrong_name(name) => {
+            let looser = match &settings.ca_cert {
+                Some(_) => "use sslmode=verify-ca",
+                None => "use sslmode=verify-ca with sslrootcert set to the CA that signed it",
+            };
+            format!(
+                "the server's certificate is not valid for the host name {host}; connect with a name the \
+                 certificate lists, or {looser} to check the certificate but not the name"
+            )
+        }
         rustls::Error::InvalidCertificate(CertificateError::Expired | CertificateError::ExpiredContext { .. }) => {
             "the server's certificate has expired; renew it on the server".to_string()
         }
@@ -282,10 +291,17 @@ fn describe(error: &rustls::Error, settings: &TlsSettings, host: &str) -> DbErro
     DbError::new(message)
 }
 
-fn untrusted(trust: &str, reason: &str) -> String {
+fn untrusted(settings: &TlsSettings, reason: &str) -> String {
+    let (trust, unchecked) = match &settings.ca_cert {
+        Some(path) => (
+            format!("the CA certificate file {}", path.display()),
+            "remove sslrootcert and use sslmode=require",
+        ),
+        None => ("the system's trusted certificates".to_string(), "use sslmode=require"),
+    };
     format!(
         "the server's certificate is not signed by a certificate authority in {trust}{reason}; set \
-         sslrootcert to the CA that signed it, or use sslmode=require to encrypt without checking the certificate"
+         sslrootcert to the CA that signed it, or {unchecked} to encrypt without checking the certificate"
     )
 }
 
@@ -310,18 +326,39 @@ mod tests {
     }
 
     #[test]
-    fn every_mode_builds_a_connector_without_files() {
+    fn every_mode_but_verify_ca_builds_a_connector_without_files() {
         for mode in TlsMode::ALL {
-            assert!(connector(&settings(mode), false).is_ok(), "{mode:?}");
+            let built = connector(&settings(mode), false);
+            assert_eq!(built.is_ok(), mode != TlsMode::VerifyCa, "{mode:?}");
         }
     }
 
     #[test]
+    fn verify_ca_without_a_ca_file_is_refused_and_says_what_to_set() {
+        let text = message(connector(&settings(TlsMode::VerifyCa), false));
+        assert!(text.contains("sslmode=verify-ca needs the CA certificate"), "{text}");
+        assert!(
+            text.contains("sslrootcert") && text.contains("sslmode=verify-full"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn a_missing_file_is_named_with_its_option() {
-        let mut ca = settings(TlsMode::VerifyFull);
-        ca.ca_cert = Some(PathBuf::from("missing/ca.pem"));
-        let text = message(connector(&ca, false));
-        assert!(text.contains("sslrootcert") && text.contains("missing/ca.pem") && text.contains("does not exist"));
+        for mode in [
+            TlsMode::Prefer,
+            TlsMode::Require,
+            TlsMode::VerifyCa,
+            TlsMode::VerifyFull,
+        ] {
+            let mut ca = settings(mode);
+            ca.ca_cert = Some(PathBuf::from("missing/ca.pem"));
+            let text = message(connector(&ca, false));
+            assert!(
+                text.contains("sslrootcert") && text.contains("missing/ca.pem") && text.contains("does not exist"),
+                "{mode:?}: {text}"
+            );
+        }
 
         let mut client = settings(TlsMode::Require);
         client.client_cert = Some(PathBuf::from("missing/client.pem"));
@@ -334,16 +371,12 @@ mod tests {
     }
 
     #[test]
-    fn files_are_not_read_when_tls_is_off_or_unchecked() {
+    fn files_are_not_read_when_tls_is_off() {
         let mut off = settings(TlsMode::Disable);
         off.ca_cert = Some(PathBuf::from("missing/ca.pem"));
         off.client_cert = Some(PathBuf::from("missing/client.pem"));
         off.client_key = Some(PathBuf::from("missing/client.key"));
         assert!(connector(&off, false).is_ok());
-
-        let mut prefer = settings(TlsMode::Prefer);
-        prefer.ca_cert = Some(PathBuf::from("missing/ca.pem"));
-        assert!(connector(&prefer, false).is_ok());
     }
 
     #[test]
@@ -375,6 +408,7 @@ mod tests {
             "db.example.com",
         );
         assert!(untrusted.message.contains("ca.pem"));
+        assert!(untrusted.message.contains("remove sslrootcert"));
 
         let wrong_name = describe(
             &rustls::Error::InvalidCertificate(CertificateError::NotValidForName),

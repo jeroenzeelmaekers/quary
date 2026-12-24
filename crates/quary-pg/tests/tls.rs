@@ -15,8 +15,11 @@ fn ca(server: &TlsFixture) -> String {
     format!("sslrootcert={}", server.file("ca.pem"))
 }
 
+/// The fixture's URL under another host name, still connecting to the address in `hostaddr`.
 fn at(server: &TlsFixture, host: &str, options: &str) -> String {
-    with_options(&server.url.replacen("@localhost", &format!("@{host}"), 1), options)
+    let url = server.url.replacen("@localhost", &format!("@{host}"), 1);
+    assert!(url.contains("hostaddr="), "the fixture's URL needs hostaddr");
+    with_options(&url, options)
 }
 
 fn connect(url: &str) -> Result<Box<dyn Session>, DbError> {
@@ -47,6 +50,7 @@ fn every_mode_connects_to_a_tls_server_and_only_disable_is_unencrypted() {
         ("sslmode=disable".to_string(), false),
         ("sslmode=prefer".to_string(), true),
         ("sslmode=require".to_string(), true),
+        (format!("sslmode=prefer&{ca}"), true),
         (format!("sslmode=require&{ca}"), true),
         (format!("sslmode=verify-ca&{ca}"), true),
         (format!("sslmode=verify-full&{ca}"), true),
@@ -85,14 +89,14 @@ fn a_key_value_target_takes_the_same_tls_options() {
 
 #[test]
 #[ignore = "needs a Postgres server with TLS"]
-fn a_certificate_from_an_unknown_ca_is_refused_by_the_verifying_modes() {
+fn a_certificate_from_an_unknown_ca_is_refused_by_every_mode_given_a_ca() {
     let Some(server) = pg_tls() else { return };
     let system = refused(&server.with("sslmode=verify-full"));
     assert!(system.contains("not signed by a certificate authority"), "{system}");
     assert!(system.contains("system's trusted certificates"), "{system}");
 
     let other = format!("sslrootcert={}", server.file("client.pem"));
-    for mode in ["require", "verify-ca", "verify-full"] {
+    for mode in ["prefer", "require", "verify-ca", "verify-full"] {
         let message = refused(&server.with(&format!("sslmode={mode}&{other}")));
         assert!(
             message.contains("not signed by a certificate authority"),
@@ -108,13 +112,43 @@ fn a_certificate_from_an_unknown_ca_is_refused_by_the_verifying_modes() {
 fn a_host_the_certificate_does_not_name_fails_only_verify_full() {
     let Some(server) = pg_tls() else { return };
     let ca = ca(&server);
-    let message = refused(&at(&server, "127.0.0.1", &format!("sslmode=verify-full&{ca}")));
-    assert!(message.contains("not valid for the host name 127.0.0.1"), "{message}");
-    assert!(message.contains("verify-ca"), "{message}");
-    for options in [format!("sslmode=verify-ca&{ca}"), "sslmode=require".to_string()] {
-        let mut session = connected(&at(&server, "127.0.0.1", &options));
-        assert!(encrypted(&mut *session), "{options}");
+    for host in ["db.example.com", "127.0.0.2"] {
+        let message = refused(&at(&server, host, &format!("sslmode=verify-full&{ca}")));
+        assert!(
+            message.contains(&format!("not valid for the host name {host}")),
+            "{message}"
+        );
+        assert!(message.contains("verify-ca"), "{message}");
+        for options in [
+            format!("sslmode=prefer&{ca}"),
+            format!("sslmode=verify-ca&{ca}"),
+            "sslmode=require".to_string(),
+        ] {
+            let mut session = connected(&at(&server, host, &options));
+            assert!(encrypted(&mut *session), "{host}: {options}");
+        }
     }
+}
+
+#[test]
+#[ignore = "needs a Postgres server with TLS"]
+fn verify_full_accepts_an_ip_address_the_certificate_lists() {
+    let Some(server) = pg_tls() else { return };
+    let options = format!("sslmode=verify-full&{}", ca(&server));
+    let mut session = connected(&at(&server, "127.0.0.1", &options));
+    assert!(encrypted(&mut *session));
+}
+
+#[test]
+#[ignore = "needs a Postgres server with TLS"]
+fn verify_ca_without_a_ca_file_is_refused() {
+    let Some(server) = pg_tls() else { return };
+    let message = refused(&server.with("sslmode=verify-ca"));
+    assert!(
+        message.contains("sslmode=verify-ca needs the CA certificate"),
+        "{message}"
+    );
+    assert!(message.contains("sslrootcert"), "{message}");
 }
 
 #[test]
@@ -200,7 +234,7 @@ fn a_server_without_tls_is_used_plain_by_prefer_and_refused_by_the_rest() {
         let mut session = connected(&with_options(&url, &format!("sslmode={mode}")));
         assert!(!encrypted(&mut *session), "{mode}");
     }
-    for mode in ["require", "verify-ca", "verify-full"] {
+    for mode in ["require", "verify-full"] {
         let message = refused(&with_options(&url, &format!("sslmode={mode}")));
         assert!(message.contains("does not accept TLS"), "{mode}: {message}");
         assert!(message.contains(&format!("sslmode={mode}")), "{message}");

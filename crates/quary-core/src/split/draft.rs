@@ -221,7 +221,7 @@ impl Draft {
             (_, Word::Analyze) => self.shape.analyzes |= self.shape.explains(),
             _ => {}
         }
-        self.filter_word(word);
+        self.filter_word(word, rules);
         if self.at_body_statement_start {
             self.body_statement = word;
         }
@@ -248,7 +248,7 @@ impl Draft {
             range: start..self.end,
             keyword: self.keyword.0..self.keyword.1,
             returns_rows: returns_rows(&self.shape, rules.flavor),
-            modifies_data: modifies_data(&self.shape, self.filter.mentions_write, rules.flavor),
+            modifies_data: modifies_data(&self.shape, self.filter.mentions_write, rules.replace_writes),
             writes_every_row: self.filter.writes_every_row && self.shape.runs_its_writes(),
             copy_data: self.copies_from_stdin.then_some(self.end..self.end),
             unterminated: self.unterminated,
@@ -283,7 +283,7 @@ impl Draft {
         matches!(self.after, Previous::Operator | Previous::Qualifier)
     }
 
-    fn filter_word(&mut self, word: Word) {
+    fn filter_word(&mut self, word: Word, rules: &Rules) {
         let is_name = self.is_name();
         match word {
             Word::Update | Word::Delete if !is_name && !self.belongs_to_another_verb(word) => {
@@ -295,8 +295,13 @@ impl Draft {
             }
             Word::Select => self.filter.end_at(self.parens),
             Word::Insert | Word::Merge if !is_name => self.filter.mentions_write = true,
-            Word::Replace if self.previous == Word::Analyze => self.filter.mentions_write = true,
-            Word::Into if self.previous == Word::Replace => self.filter.mentions_write = true,
+            Word::Replace if rules.replace_writes && self.previous == Word::Analyze => {
+                self.filter.mentions_write = true;
+            }
+            Word::Into if rules.replace_writes && self.previous == Word::Replace => {
+                self.filter.mentions_write = true;
+                self.shape.writes_in_with |= self.shape.first == Word::With;
+            }
             Word::Into if self.previous == Word::Merge => self.in_merge = true,
             Word::Conflict if self.previous == Word::On => self.in_conflict_action = true,
             _ => {}

@@ -19,6 +19,7 @@ pub(super) struct Rules {
     pub rules_hold_statements: bool,
     pub begin_needs_atomic: bool,
     pub compound_ends: bool,
+    pub replace_writes: bool,
     pub bodies_end_after_terminator: bool,
     routines: &'static [Word],
 }
@@ -47,6 +48,7 @@ impl Rules {
             rules_hold_statements: postgres,
             begin_needs_atomic: postgres,
             compound_ends: mysql || generic,
+            replace_writes: mysql || flavor == Flavor::Sqlite,
             bodies_end_after_terminator: !generic,
             routines: match flavor {
                 Flavor::Generic => &[Word::Function, Word::Procedure, Word::Trigger],

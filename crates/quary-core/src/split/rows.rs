@@ -61,11 +61,10 @@ pub(super) fn returns_rows(shape: &Shape, flavor: Flavor) -> bool {
     }
 }
 
-pub(super) fn modifies_data(shape: &Shape, mentions_write: bool, flavor: Flavor) -> bool {
-    let replaces = matches!(flavor, Flavor::MySql | Flavor::Sqlite);
+pub(super) fn modifies_data(shape: &Shape, mentions_write: bool, replace_writes: bool) -> bool {
     let is_query = matches!(shape.first, Word::Select | Word::Values | Word::Table | Word::With);
     shape.writes_in_with
         || (mentions_write && !is_query && shape.runs_its_writes())
         || matches!(shape.first, Word::Insert | Word::Update | Word::Delete | Word::Merge)
-        || (replaces && shape.first == Word::Replace)
+        || (replace_writes && shape.first == Word::Replace)
 }

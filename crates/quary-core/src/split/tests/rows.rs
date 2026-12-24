@@ -244,6 +244,15 @@ fn data_modifying_verbs_and_with_queries_are_marked_as_changing_data() {
             assert_eq!(only(sql, flavor).modifies_data, *expected, "{flavor:?}: {sql:?}");
         }
     }
-    assert!(only("replace into t values (1)", Flavor::MySql).modifies_data);
-    assert!(!only("replace into t values (1)", Flavor::Postgres).modifies_data);
+    for (flavor, replaces) in [
+        (Flavor::Generic, false),
+        (Flavor::Postgres, false),
+        (Flavor::MySql, true),
+        (Flavor::Sqlite, true),
+    ] {
+        let sql = "replace into t values (1)";
+        assert_eq!(only(sql, flavor).modifies_data, replaces, "{flavor:?}: {sql:?}");
+    }
+    let sql = "with t as (select 1) replace into u select * from t";
+    assert!(only(sql, Flavor::Sqlite).modifies_data);
 }

@@ -85,6 +85,7 @@ pub struct Statement {
     /// Whether the statement inserts, updates, deletes or merges rows, judged from its text
     /// alone: by its verb, by a data-modifying query in its `WITH` clause, or by a verb that
     /// another statement runs, as in `EXPLAIN ANALYZE INSERT` or `COPY (INSERT … RETURNING …) TO`.
+    /// `REPLACE` counts in MySQL and SQLite only: the others have no such statement and refuse it.
     pub modifies_data: bool,
     /// Whether the statement may update or delete every row of a table: `false` only when each
     /// `UPDATE` and `DELETE` it runs, wherever it stands, has a `WHERE` of its own. When unsure it

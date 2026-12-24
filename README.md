@@ -109,8 +109,9 @@ the result grid and a status line.
   with edits asks first.
 - **Windows**: a welcome window lists the saved connections and opens the demo database, and
   every connection opened from it gets a window of its own, with its own sessions. Closing a
-  connection's window, once you confirm losing any unsaved SQL, stops its queries and closes its sessions; closing the last one brings the
-  welcome window back. The menu bar and shortcuts act on the window in front.
+  connection's window stops its queries and closes its sessions, after asking when that would lose
+  something; closing the last one brings the welcome window back. The menu bar and shortcuts act
+  on the window in front, and wait while a dialog or a menu is open over it.
 
 Not built yet: creating groups, testing or opening other databases than Postgres, editing cells
 and query history.

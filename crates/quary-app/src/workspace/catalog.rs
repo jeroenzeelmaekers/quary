@@ -15,12 +15,14 @@ impl Workspace {
     pub fn sync_sidebar(&mut self) {
         if matches!(self.conn, Conn::Ready(_)) {
             self.sidebar.seed(&self.catalog);
-            if let Some(ticket) = self.catalog.load_schemas() {
+            if self.catalog.has_schemas()
+                && let Some(ticket) = self.catalog.load_schemas()
+            {
                 self.describe(Describe::Schemas(ticket));
             }
             for schema in self.sidebar.wanted(&self.catalog) {
-                if let Some(ticket) = self.catalog.load_objects(Some(&schema)) {
-                    self.describe(Describe::Objects(ticket, Some(schema)));
+                if let Some(ticket) = self.catalog.load_objects(schema.as_deref()) {
+                    self.describe(Describe::Objects(ticket, schema));
                 }
             }
         }

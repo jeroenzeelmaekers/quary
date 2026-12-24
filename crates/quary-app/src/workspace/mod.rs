@@ -12,6 +12,7 @@ mod view;
 #[cfg(test)]
 mod rune_exit_tests;
 
+use quary_core::capabilities::Capabilities;
 use quary_core::driver::ServerInfo;
 use quary_core::error::DbError;
 use quary_core::object::DbObject;
@@ -193,6 +194,7 @@ impl Workspace {
                 self.database = Some(info.database.clone());
                 self.conn = Conn::Ready(info.database);
                 self.tables = tables;
+                self.catalog.set_has_schemas(self.capabilities().schemas);
                 self.sync_sidebar();
             }
             Err(err) => self.conn = Conn::Failed(err.message),
@@ -243,6 +245,18 @@ impl Workspace {
         if let Some(id) = self.active_tab {
             self.run(id, scope);
         }
+    }
+
+    /// What the connected database supports. Everything in the window asks here rather than the
+    /// driver, so that what a session learns of its server can narrow the driver's answer.
+    pub fn capabilities(&self) -> Capabilities {
+        self.source.driver.capabilities()
+    }
+
+    /// Why a run cannot be stopped, for a database that cannot interrupt one.
+    pub fn cannot_stop(&self) -> Option<String> {
+        let label = self.source.driver.kind().label();
+        (!self.capabilities().cancel).then(|| format!("{label} cannot stop a query that is running."))
     }
 
     /// Stops the active tab's run in flight, if any.

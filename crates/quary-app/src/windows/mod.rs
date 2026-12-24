@@ -47,11 +47,12 @@ pub enum Role {
     Workspace(WorkspaceId),
 }
 
-/// The windows on screen, in the order they opened, and the one that last had focus.
+/// The windows on screen, in the order they opened, and the order they last had focus in.
 #[derive(Default)]
 pub struct Windows {
     open: Vec<(String, Role)>,
-    focused: Option<String>,
+    /// The windows that had focus, the one in front last.
+    recent: Vec<String>,
 }
 
 impl Windows {
@@ -71,25 +72,25 @@ impl Windows {
         }
     }
 
-    /// Takes the window `key` off screen, and says what it showed.
+    /// Takes the window `key` off screen, and says what it showed. When it was in front, the
+    /// window that had focus before it is, as macOS brings that one forward.
     pub fn closed(&mut self, key: &str) -> Option<Role> {
         let at = self.open.iter().position(|(k, _)| k == key)?;
-        if self.focused.as_deref() == Some(key) {
-            self.focused = None;
-        }
+        self.recent.retain(|k| k != key);
         Some(self.open.remove(at).1)
     }
 
     /// Notes that the window `key` has focus; a key no open window has changes nothing.
     pub fn focus(&mut self, key: &str) {
         if self.is_open(key) {
-            self.focused = Some(key.to_owned());
+            self.recent.retain(|k| k != key);
+            self.recent.push(key.to_owned());
         }
     }
 
-    #[cfg(test)]
+    /// The window in front.
     pub fn focused(&self) -> Option<&str> {
-        self.focused.as_deref()
+        self.recent.last().map(String::as_str)
     }
 
     /// The workspace commands act on: the focused window's, none when the focused window shows
@@ -111,7 +112,7 @@ impl Windows {
                 .or(self.open.first())
                 .map(|(k, _)| k.as_str())
         };
-        self.focused.as_deref().or_else(workspace)
+        self.focused().or_else(workspace)
     }
 
     /// The key of the window that shows the workspace `id`.
@@ -132,7 +133,7 @@ impl Windows {
     /// Whether the welcome window is the one commands act on: it has focus, or, before any
     /// window took focus, it is the only window open.
     pub fn welcome_active(&self) -> bool {
-        match &self.focused {
+        match self.focused() {
             Some(key) => self.role(key) == Some(Role::Welcome),
             None => self.welcome().is_some() && !self.has_workspace(),
         }
@@ -148,8 +149,7 @@ impl Windows {
             return None;
         }
         let at = self
-            .focused
-            .as_deref()
+            .focused()
             .and_then(|key| self.open.iter().position(|(k, _)| k == key))
             .map_or(0, |at| at + 1);
         self.open.get(at % self.open.len()).map(|(k, _)| k.as_str())
@@ -222,22 +222,22 @@ pub fn close_current(s: &AppState, tx: &mut Tx) {
 }
 
 /// The user asked to close a window with its close button or the Window menu: a workspace's
-/// window stays open and asks first when a tab would lose something.
+/// window stays open, comes forward and asks first when a tab would lose something. The button
+/// also works on a window behind another, which stays in front when nothing is asked.
 pub fn on_close_request(s: &mut AppState, tx: &mut Tx) -> CloseResponse {
     let key = key_of(tx).to_owned();
-    s.windows.focus(&key);
     let Some(Role::Workspace(id)) = s.windows.role(&key) else {
         return CloseResponse::Close;
     };
     let Some(w) = s.workspace_mut(id) else {
         return CloseResponse::Close;
     };
-    if w.request_close_window() == Closing::Asked {
-        put_menu_away(w, tx);
-        CloseResponse::Defer
-    } else {
-        CloseResponse::Close
+    if w.request_close_window() != Closing::Asked {
+        return CloseResponse::Close;
     }
+    put_menu_away(w, tx);
+    bring(s, &key, tx);
+    CloseResponse::Defer
 }
 
 /// The user, or macOS logging out, asked to quit: the app keeps running while one window asks

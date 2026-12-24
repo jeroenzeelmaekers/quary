@@ -1,4 +1,4 @@
-use rune::{App, AppSpec, Env, QuitReason, Runtime, TextEdit};
+use rune::{App, AppSpec, Env, QuitReason, Runtime, SharedWindowSpec, Shell, TextEdit};
 
 use super::*;
 use crate::commands;
@@ -86,7 +86,7 @@ fn closing_a_workspace_window_closes_its_workspace() {
     assert!(s.workspace(a).is_none());
     assert!(s.workspace(b).is_some());
     assert!(!s.windows.is_open(&workspace_key(a)));
-    assert_eq!(s.windows.focused(), None);
+    assert_eq!(s.windows.focused(), Some(workspace_key(b).as_str()));
     assert_eq!(s.windows.current_workspace(), Some(b));
 }
 
@@ -192,6 +192,7 @@ fn app() -> (Runtime<AppState>, WorkspaceId) {
     let spec = AppSpec::new("Quary", SIZE, || AppState::new(None), crate::view::view);
     let mut rt = App::new(spec)
         .keep_running()
+        .on_focus(on_focus)
         .on_close_request(on_close_request)
         .on_quit_request(on_quit_request)
         .on_close(on_close)
@@ -279,4 +280,86 @@ fn the_question_takes_the_place_of_an_open_context_menu() {
     }
     assert_eq!(on_close_request(&mut s, &mut tx()), CloseResponse::Defer);
     assert!(s.workspace(id).is_some_and(|w| w.sidebar.menu.is_none()));
+}
+
+/// Opens another workspace window with the real hooks beside those of `rt`.
+fn beside(rt: &mut Runtime<AppState>) -> WorkspaceId {
+    let id = rt.state.open(Source::demo());
+    let key = workspace_key(id);
+    rt.state.windows.opened(&key, Role::Workspace(id));
+    let spec = SharedWindowSpec::new(key, "Quary", SIZE, crate::view::view)
+        .on_focus(on_focus)
+        .on_close_request(on_close_request)
+        .on_close(on_close);
+    rt.update(move |_, tx| {
+        tx.open_shared_window(spec);
+    });
+    id
+}
+
+fn bring_to_front(rt: &mut Runtime<AppState>, id: WorkspaceId) {
+    let shown = rt.with_window(&workspace_key(id), |w| {
+        w.window_focus(true);
+    });
+    assert!(shown.is_some(), "the window is open");
+}
+
+#[test]
+fn closing_a_window_behind_another_leaves_commands_with_the_one_in_front() {
+    let (mut rt, a) = app();
+    let b = beside(&mut rt);
+    let c = beside(&mut rt);
+    bring_to_front(&mut rt, b);
+    assert!(rt.request_close_window(&workspace_key(c)));
+    assert!(rt.state.workspace(c).is_none() && rt.state.workspace(a).is_some());
+    assert_eq!(rt.focused_window_key(), Some(workspace_key(b).as_str()));
+    assert_eq!(rt.state.windows.current_workspace(), Some(b));
+}
+
+#[test]
+fn closing_the_window_in_front_leaves_commands_with_the_one_before_it() {
+    let (mut rt, a) = app();
+    let b = beside(&mut rt);
+    let c = beside(&mut rt);
+    bring_to_front(&mut rt, c);
+    bring_to_front(&mut rt, b);
+    assert!(rt.request_close_window(&workspace_key(b)));
+    assert_eq!(
+        rt.state.windows.current_workspace(),
+        Some(c),
+        "not {a:?}, the first open"
+    );
+}
+
+#[test]
+fn a_window_behind_another_comes_forward_to_ask_and_closes_once_confirmed() {
+    let (mut rt, _) = app();
+    let b = beside(&mut rt);
+    let c = beside(&mut rt);
+    let key = workspace_key(c);
+    edit(&mut rt.state, c);
+    bring_to_front(&mut rt, b);
+    assert!(!rt.request_close_window(&key));
+    assert_eq!(question(&rt.state, c), Some(Question::Window));
+    assert_eq!(rt.focused_window_key(), Some(key.as_str()));
+    assert_eq!(rt.state.windows.current_workspace(), Some(c));
+    let clicked = rt.with_window(&key, |w| w.click("confirm/close"));
+    assert!(clicked.is_some());
+    assert!(!rt.shared_window_keys().contains(&key.as_str()));
+    assert!(rt.state.workspace(c).is_none() && rt.state.workspace(b).is_some());
+    assert_eq!(rt.state.windows.current_workspace(), Some(b));
+}
+
+#[test]
+fn confirming_the_question_closes_the_window_or_quits_the_app() {
+    let (mut rt, id) = app();
+    edit(&mut rt.state, id);
+    assert_eq!(rt.request_close(), CloseResponse::Defer);
+    assert_eq!(rt.take_shell_request(), None);
+    rt.click("confirm/close");
+    assert_eq!(rt.take_shell_request(), Some(Shell::Close));
+    assert_eq!(rt.request_quit(QuitReason::User), QuitResponse::Defer);
+    assert_eq!(rt.take_shell_request(), None);
+    rt.click("confirm/close");
+    assert_eq!(rt.take_shell_request(), Some(Shell::Quit));
 }

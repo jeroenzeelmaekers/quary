@@ -233,6 +233,13 @@ impl Workspace {
         }
     }
 
+    /// Why a run cannot be stopped, for a database that cannot interrupt one.
+    pub fn cannot_stop(&self) -> Option<String> {
+        let driver = &self.source.driver;
+        (!driver.capabilities().cancel)
+            .then(|| format!("{} cannot stop a query that is running.", driver.kind().label()))
+    }
+
     /// Stops the active tab's run in flight, if any.
     pub fn cancel_active(&mut self) {
         if let Some(query) = self.active_query_mut() {

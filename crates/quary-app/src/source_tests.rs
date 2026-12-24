@@ -50,6 +50,16 @@ fn a_saved_connection_keeps_its_name_and_takes_the_password_it_is_given() {
     assert!(!Source::supports(&sqlite) && Source::supports(&config));
 }
 
+#[test]
+fn each_driver_s_capabilities_agree_with_the_form_that_connects_it() {
+    for driver in drivers() {
+        let (kind, can) = (driver.kind(), driver.capabilities());
+        assert_eq!(can.tls, kind.form().tls, "{kind:?}");
+        assert_eq!(can.file_based, kind.form().database.is_file(), "{kind:?}");
+        assert_eq!(no_driver(kind), None);
+    }
+}
+
 struct Scratch(PathBuf);
 
 impl Drop for Scratch {

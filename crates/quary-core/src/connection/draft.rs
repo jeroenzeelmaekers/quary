@@ -13,50 +13,6 @@ const KEY_PASSPHRASE_REFUSED: &str = "sslpassword is a passphrase for an encrypt
      cannot read yet; decrypt the key with `openssl pkey -in client.key -out client-plain.key`, point sslkey \
      at it and remove sslpassword";
 
-/// Where a driver keeps its database: a name on a server, or a file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DatabaseField {
-    Name,
-    File,
-}
-
-/// The fields a driver's connections have, so the form shows only those.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DriverFields {
-    /// Host, port, user and password.
-    pub server: bool,
-    pub tls: bool,
-    pub ssh: bool,
-    pub database: DatabaseField,
-}
-
-impl DriverKind {
-    pub fn fields(self) -> DriverFields {
-        match self {
-            Self::Postgres | Self::MySql | Self::MariaDb => DriverFields {
-                server: true,
-                tls: true,
-                ssh: true,
-                database: DatabaseField::Name,
-            },
-            Self::Sqlite | Self::Demo => DriverFields {
-                server: false,
-                tls: false,
-                ssh: false,
-                database: DatabaseField::File,
-            },
-        }
-    }
-
-    /// The host a server connection reaches when none is given.
-    pub fn default_host(self) -> &'static str {
-        match self.fields().server {
-            true => "localhost",
-            false => "",
-        }
-    }
-}
-
 impl TlsMode {
     pub fn label(self) -> &'static str {
         match self {
@@ -299,8 +255,8 @@ impl ConnectionDraft {
         if self.name.trim().is_empty() {
             report(TextField::Name, "Give the connection a name.");
         }
-        let fields = self.driver.fields();
-        if fields.server {
+        let fields = self.driver.form();
+        if fields.server.is_some() {
             if self.host.trim().chars().any(char::is_whitespace) {
                 report(TextField::Host, "A host has no spaces.");
             }
@@ -308,7 +264,7 @@ impl ConnectionDraft {
                 report(TextField::Port, "Use a port from 1 to 65535.");
             }
         }
-        if fields.database == DatabaseField::File && self.database.trim().is_empty() {
+        if fields.database.is_file() && self.database.trim().is_empty() {
             report(TextField::Database, "Choose the database file.");
         }
         if fields.tls {
@@ -349,7 +305,7 @@ impl ConnectionDraft {
     /// The draft as a connection, with anything that does not parse left out.
     fn config(&self) -> ConnectionConfig {
         let mut config = self.base.clone();
-        let fields = self.driver.fields();
+        let fields = self.driver.form();
         config.name = self.name.trim().to_owned();
         config.driver = self.driver;
         config.database = non_empty(&self.database);
@@ -358,7 +314,7 @@ impl ConnectionDraft {
         config.environment = self.environment;
         config.group_id = self.group.clone();
         config.safe_mode = self.safe_mode;
-        if fields.server {
+        if fields.server.is_some() {
             config.host = non_empty(&self.host).unwrap_or_else(|| self.driver.default_host().to_owned());
             config.port = parse_port(&self.port).ok().flatten().or(self.driver.default_port());
             config.user = non_empty(&self.user);

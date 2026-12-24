@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::capabilities::Capabilities;
 use crate::dialect::Dialect;
 use crate::error::DbError;
 use crate::grid::{Column, Row};
@@ -50,6 +51,8 @@ impl fmt::Debug for ConnectionTarget {
 pub trait Driver: Send + Sync {
     fn kind(&self) -> DriverKind;
     fn dialect(&self) -> &'static dyn Dialect;
+    /// What the database supports, which the interface reads instead of matching on the kind.
+    fn capabilities(&self) -> Capabilities;
     fn connect(&self, target: &ConnectionTarget) -> Result<Box<dyn Session>, DbError>;
     /// Whether every call answers at once from memory, so its sessions can run on the calling
     /// thread and need no worker.

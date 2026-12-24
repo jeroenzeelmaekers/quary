@@ -3,6 +3,7 @@
 
 use std::time::Instant;
 
+use quary_core::capabilities::Capabilities;
 use quary_core::dialect::{AnsiDialect, Dialect};
 use quary_core::driver::{
     Cancel, ConnectionTarget, Driver, DriverKind, Event, Finish, RunOptions, ServerInfo, Session,
@@ -50,6 +51,23 @@ impl Driver for DemoDriver {
 
     fn dialect(&self) -> &'static dyn Dialect {
         &AnsiDialect
+    }
+
+    /// Its runs answer at once, so there is never one that cannot be stopped.
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            schemas: true,
+            databases: false,
+            cancel: true,
+            transactions: false,
+            transactional_ddl: false,
+            explain: &[],
+            row_id: None,
+            column_origin: false,
+            tls: false,
+            file_based: false,
+            structure: &[],
+        }
     }
 
     fn connect(&self, _target: &ConnectionTarget) -> Result<Box<dyn Session>, DbError> {

@@ -55,6 +55,7 @@ Drivers are blocking and run on worker threads, as today. No async runtime in th
 pub trait Driver {                       // one per database kind
     fn kind(&self) -> DriverKind;
     fn dialect(&self) -> &'static dyn Dialect;
+    fn capabilities(&self) -> Capabilities;
     fn connect(&self, cfg: &ConnectionConfig, secrets: &Secrets) -> Result<Box<dyn Session>, DbError>;
 }
 pub trait Session: Send {                // one live connection
@@ -76,6 +77,12 @@ pub trait Session: Send {                // one live connection
   extensions), then one table's full structure when it is opened. A `SchemaCache` per workspace
   holds what is loaded and drops it on refresh or after a statement that changes the schema.
   Postgres reads `pg_catalog` with bound parameters, and every name comes back as stored.
+- **`Capabilities`** says what a database supports (schemas, several databases, cancel,
+  transactions, transactional DDL, explain formats, row id, result column origin, TLS, file or
+  server, and which structure changes). The interface reads it and never matches on `DriverKind`:
+  what a database lacks is hidden, or disabled with the reason in its tooltip. The connection
+  form reads a `FormDescriptor` (fields, defaults and examples) from the `DriverKind`, since a
+  connection can be saved before Quary has a driver for it.
 - A **workspace** owns a small set of sessions for one saved connection: one for metadata, one per
   tab that is running something. Sessions are reused, kept alive, and reconnected on failure.
 - **Cancel** is real: Postgres cancel request, `sqlite3_interrupt`, `KILL QUERY`.

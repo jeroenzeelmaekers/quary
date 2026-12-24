@@ -1,7 +1,7 @@
-//! Scripts run one statement at a time against both supported Postgres majors: their result sets,
-//! row counts, notices, failures and where the server points in them. Ignored by default and
-//! skipped when no server is reachable:
-//! `QUARY_TEST_POSTGRES_URL=postgres://… QUARY_TEST_POSTGRES_OLDEST_URL=postgres://… cargo test -p quary-pg -- --ignored`.
+//! Scripts run one statement at a time against a real server: their result sets, row counts,
+//! notices, failures and where the server points in them. Ignored by default and skipped when the
+//! fixture server is absent: `docker compose up -d --wait &&
+//! cargo test -p quary-pg -- --ignored`.
 
 use std::ops::Range;
 
@@ -160,32 +160,30 @@ SELECT 1;";
     assert_eq!(ran[0].transaction, idle);
 }
 
-fn on_every_major(test: fn(&mut dyn Session)) {
-    for mut session in [quary_testkit::pg(), quary_testkit::pg_oldest()].into_iter().flatten() {
-        test(&mut *session);
-    }
-}
-
 #[test]
 #[ignore = "needs a Postgres server"]
 fn a_mixed_script_reports_each_statement_and_where_it_failed() {
-    on_every_major(mixed_script_runs_statement_by_statement);
+    let Some(mut session) = quary_testkit::pg() else { return };
+    mixed_script_runs_statement_by_statement(&mut *session);
 }
 
 #[test]
 #[ignore = "needs a Postgres server"]
 fn a_query_in_a_transaction_the_script_began_does_not_commit_it() {
-    on_every_major(a_query_inside_a_script_transaction_leaves_it_to_the_script);
+    let Some(mut session) = quary_testkit::pg() else { return };
+    a_query_inside_a_script_transaction_leaves_it_to_the_script(&mut *session);
 }
 
 #[test]
 #[ignore = "needs a Postgres server"]
 fn an_error_position_counts_from_the_text_the_statement_was_given_as() {
-    on_every_major(a_position_after_leading_text_counts_from_the_statement);
+    let Some(mut session) = quary_testkit::pg() else { return };
+    a_position_after_leading_text_counts_from_the_statement(&mut *session);
 }
 
 #[test]
 #[ignore = "needs a Postgres server"]
 fn a_commit_the_server_turned_into_a_rollback_says_so() {
-    on_every_major(a_commit_of_a_failed_transaction_reports_the_rollback);
+    let Some(mut session) = quary_testkit::pg() else { return };
+    a_commit_of_a_failed_transaction_reports_the_rollback(&mut *session);
 }

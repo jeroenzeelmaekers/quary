@@ -6,6 +6,7 @@
 //! helper returns `None` and the test skips itself with a message; a server named in the
 //! environment that refuses is a failure, so CI cannot pass by skipping.
 
+pub mod ssh;
 pub mod tls;
 
 use quary_core::driver::{ConnectionTarget, Driver, Event, RunOptions, Session};
@@ -18,21 +19,19 @@ pub const BIG_TABLE_ROWS: usize = 100_000;
 /// A fixture server from `docker-compose.yml`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Server {
-    /// The newest supported Postgres major.
+    /// The newest supported Postgres major. `scripts/check integration` runs every test a second
+    /// time with the variable naming the oldest one.
     Postgres,
-    /// The oldest supported Postgres major.
-    PostgresOldest,
     MySql,
     MariaDb,
 }
 
 impl Server {
-    pub const ALL: [Server; 4] = [Server::Postgres, Server::PostgresOldest, Server::MySql, Server::MariaDb];
+    pub const ALL: [Server; 3] = [Server::Postgres, Server::MySql, Server::MariaDb];
 
     pub fn name(self) -> &'static str {
         match self {
             Server::Postgres => "Postgres",
-            Server::PostgresOldest => "Postgres (oldest supported)",
             Server::MySql => "MySQL",
             Server::MariaDb => "MariaDB",
         }
@@ -42,7 +41,6 @@ impl Server {
     pub fn env_var(self) -> &'static str {
         match self {
             Server::Postgres => "QUARY_TEST_POSTGRES_URL",
-            Server::PostgresOldest => "QUARY_TEST_POSTGRES_OLDEST_URL",
             Server::MySql => "QUARY_TEST_MYSQL_URL",
             Server::MariaDb => "QUARY_TEST_MARIADB_URL",
         }
@@ -52,7 +50,6 @@ impl Server {
     pub fn default_url(self) -> &'static str {
         match self {
             Server::Postgres => "postgres://quary:quary@127.0.0.1:55432/quary",
-            Server::PostgresOldest => "postgres://quary:quary@127.0.0.1:55433/quary",
             Server::MySql => "mysql://quary:quary@127.0.0.1:53306/quary",
             Server::MariaDb => "mariadb://quary:quary@127.0.0.1:53307/quary",
         }
@@ -117,9 +114,10 @@ pub fn pg() -> Option<Box<dyn Session>> {
     connect(Server::Postgres, &PgDriver)
 }
 
-/// A session on the oldest supported Postgres fixture, or `None` when the server is absent.
-pub fn pg_oldest() -> Option<Box<dyn Session>> {
-    connect(Server::PostgresOldest, &PgDriver)
+/// The URL of the Postgres fixture once it answered, for a test that opens its own sessions, or
+/// `None` when the server is absent.
+pub fn pg_url() -> Option<String> {
+    pg().map(|_| Server::Postgres.target().0)
 }
 
 /// Every row of the last result set `sql` returns.
@@ -234,10 +232,7 @@ mod tests {
                 panic!("{server:?} is not on loopback");
             };
             let port = &port[..5];
-            assert!(
-                compose.contains(&format!("\"127.0.0.1:{port}:")),
-                "{server:?} on {port}"
-            );
+            assert!(compose.contains(&format!("-{port}}}:")), "{server:?} on {port}");
         }
     }
 }

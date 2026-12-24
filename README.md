@@ -227,7 +227,9 @@ cargo test --workspace -- --ignored
 docker compose --profile tls down
 ```
 
-An ignored test skips itself with a message when its fixture server is absent. To use another
+`scripts/check integration` starts servers of its own on free ports and stops them when it ends, so
+several checkouts can run it at once. An ignored test skips itself with a message when its fixture
+server is absent. To use another
 server, name it in `QUARY_TEST_POSTGRES_URL`; a named server that refuses fails the test.
 
 The code is a Cargo workspace. The root `Cargo.toml` holds the dependency versions, the lints and

@@ -419,10 +419,12 @@ fn each_window_draws_its_own_workspace_s_toolbar_whichever_is_in_front() {
     );
     assert!(!is_disabled(&mut rt, "stop"));
     assert_eq!(rt.with_window(&key, |w| is_disabled(w, "run")), Some(false));
-    if let Some(w) = rt.state.workspace_mut(b) {
-        w.tabs.clear();
-        w.active_tab = None;
-    }
+    rt.update(move |s, _| {
+        if let Some(w) = s.workspace_mut(b) {
+            w.tabs.clear();
+            w.active_tab = None;
+        }
+    });
     assert_eq!(rt.with_window(&key, |w| is_disabled(w, "run")), Some(true));
     assert!(!is_disabled(&mut rt, "stop"));
     assert_eq!(rt.state.windows.current_workspace(), Some(b), "drawing moves no focus");
@@ -481,8 +483,14 @@ fn one_press_of_the_cycle_key_moves_one_window_on() {
     rt.key(press());
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.focused_window_key(), Some(second.as_str()));
-    rt.with_window(&second, |w| w.key(press()));
+    rt.with_window(&second, |w| {
+        w.key(press());
+        w.frame(1.0 / 60.0);
+    });
     assert_eq!(rt.focused_window_key(), Some(third.as_str()));
-    rt.with_window(&third, |w| w.key(press()));
+    rt.with_window(&third, |w| {
+        w.key(press());
+        w.frame(1.0 / 60.0);
+    });
     assert_eq!(rt.focused_window_key(), Some(MAIN));
 }

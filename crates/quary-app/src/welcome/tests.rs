@@ -312,8 +312,13 @@ fn a_password_the_keychain_refuses_is_explained_in_the_window_it_was_for() {
     let mut f = fixture();
     f.s.welcome = Welcome::with_secrets(Arc::new(Denied));
     f.s.welcome.storage = Some(f.storage.clone());
-    f.s.welcome.loaded(Saved::Loaded(store()));
-    let id = f.s.welcome.reachable()[0].clone();
+    let mut unreachable = ConnectionConfig::new("Nowhere", DriverKind::Postgres);
+    unreachable.host = "localhost".into();
+    unreachable.port = Some(1);
+    let id = unreachable.id.clone();
+    let mut store = ConnectionStore::new();
+    store.create(unreachable).unwrap();
+    f.s.welcome.loaded(Saved::Loaded(store));
     connect(&mut f.s, &id);
     assert!(f.s.welcome.notice.as_deref().unwrap().contains("access denied"));
     let w = f.s.workspaces.last().expect("a workspace opened without it");

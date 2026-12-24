@@ -67,11 +67,13 @@ fn a_password_the_server_asks_for_and_did_not_get_is_explained() {
         explained(&source),
         "The server asks for a password, and Quary sent none: this connection has none."
     );
-    assert_eq!(
-        explained(&source.clone().with_unread_password("access denied".into())),
-        "The server asks for a password, and Quary sent none: the saved one could not be read from the Keychain \
-         (access denied)."
-    );
+    for reason in ["access denied", "access denied."] {
+        assert_eq!(
+            explained(&source.clone().with_unread_password(reason.into())),
+            "The server asks for a password, and Quary sent none: the saved one could not be read from the Keychain \
+             (access denied)."
+        );
+    }
     let refused = DbError::new("password authentication failed for user \"app\"");
     assert_eq!(source.explained(refused.clone()), refused);
 }

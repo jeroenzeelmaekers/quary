@@ -198,7 +198,10 @@ impl Source {
             return err;
         }
         let why = match &self.password_unread {
-            Some(reason) => format!("the saved one could not be read from the Keychain ({reason})"),
+            Some(reason) => format!(
+                "the saved one could not be read from the Keychain ({})",
+                reason.trim_end_matches('.')
+            ),
             None => "this connection has none".to_owned(),
         };
         DbError {

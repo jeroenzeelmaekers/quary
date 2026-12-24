@@ -47,7 +47,7 @@ pub const COMMANDS: &[Command] = &[
         title: "Stop",
         category: "Query",
         default_keys: "mod+period",
-        enabled: |s| active(s).is_some_and(QueryTab::is_running),
+        enabled: |s| active(s).is_some_and(QueryTab::is_running) && missing(s, STOP).is_none(),
         run: |s, _| {
             if let Some(w) = s.current_mut() {
                 w.cancel_active();
@@ -91,6 +91,14 @@ pub const COMMANDS: &[Command] = &[
         },
     },
 ];
+
+/// Why the database cannot do what `id` asks.
+pub fn missing(s: &AppState, id: &str) -> Option<String> {
+    match id {
+        STOP => s.current()?.cannot_stop(),
+        _ => None,
+    }
+}
 
 fn active(s: &AppState) -> Option<&QueryTab> {
     s.current()?.active_query()

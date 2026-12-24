@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use crate::split::Quoting;
+use crate::split::pieces::Quoting;
 
 pub(super) struct Text {
     pub text: String,

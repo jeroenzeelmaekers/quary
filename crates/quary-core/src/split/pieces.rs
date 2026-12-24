@@ -65,7 +65,7 @@ impl Piece {
 /// `/*! … */`, are read like the rest.
 pub(crate) fn pieces(sql: &str, flavor: Flavor) -> Vec<Piece> {
     let bytes = sql.as_bytes();
-    let rules = Rules::of(flavor);
+    let rules = Rules::of(flavor.into());
     let mut pieces = Vec::new();
     let mut at = 0;
     while let Some(&byte) = bytes.get(at) {
@@ -90,16 +90,16 @@ fn piece(bytes: &[u8], at: usize, byte: u8, rules: &Rules) -> Piece {
     let next = bytes.get(at + 1).copied();
     match byte {
         b'\'' => literal(bytes, at, at, plain_quoting(rules)),
-        b'"' if rules.backslash_escapes => literal(bytes, at, at, Quoting::Backslash),
+        b'"' if rules.double_quoted_strings => literal(bytes, at, at, plain_quoting(rules)),
         b'"' => name(at, &scan::quoted(bytes, at, b'"', false)),
         b'`' if rules.backticks => name(at, &scan::quoted(bytes, at, b'`', false)),
         b'[' if rules.brackets => name(at, &scan::bracketed(bytes, at)),
         b'$' if rules.dollar_quotes => match scan::dollar_quote(bytes, at) {
-            Some(body) => {
+            Ok(body) => {
                 let tag = 2 + bytes[at + 1..].iter().take_while(|&&byte| byte != b'$').count();
                 Piece::enclosed(PieceKind::Literal(Quoting::Dollar), at, at + tag, &body, tag)
             }
-            None => Piece::plain(PieceKind::Other, at..at + 1),
+            Err(_) => Piece::plain(PieceKind::Other, at..at + 1),
         },
         b'-' if next == Some(b'-')
             && (!rules.dashes_need_space || bytes.get(at + 2).is_none_or(|&after| after <= b' ')) =>
@@ -145,12 +145,12 @@ fn line_comment(bytes: &[u8], start: usize, opening: usize) -> Piece {
 fn word(bytes: &[u8], start: usize, rules: &Rules) -> Piece {
     let end = scan::word_end(bytes, start, None);
     let word = &bytes[start..end];
-    let charset = rules.backslash_escapes && word.starts_with(b"_");
+    let charset = rules.flavor == Flavor::MySql && word.starts_with(b"_");
     match (word, &bytes[end..]) {
         (b"e" | b"E", [b'\'', ..]) if rules.escape_prefix => literal(bytes, start, end, Quoting::Backslash),
         (b"u" | b"U", [b'&', b'\'', ..]) => literal(bytes, start, end + 1, Quoting::Unicode),
         (b"n" | b"N" | b"x" | b"X" | b"b" | b"B", [b'\'', ..]) => literal(bytes, start, end, plain_quoting(rules)),
-        (_, [b'\'' | b'"', ..]) if charset => literal(bytes, start, end, Quoting::Backslash),
+        (_, [b'\'' | b'"', ..]) if charset => literal(bytes, start, end, plain_quoting(rules)),
         _ => Piece::plain(PieceKind::Word, start..end),
     }
 }

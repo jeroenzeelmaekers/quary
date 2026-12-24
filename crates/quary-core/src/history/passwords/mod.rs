@@ -11,7 +11,8 @@ use std::collections::HashSet;
 use std::ops::Range;
 
 use crate::connection::is_secret_option;
-use crate::split::{Flavor, Piece, PieceKind, Quoting, pieces};
+use crate::split::Flavor;
+use crate::split::pieces::{Piece, PieceKind, Quoting, pieces};
 
 use statement::Reading;
 use text::Text;

@@ -150,9 +150,16 @@ pub struct Entry {
 }
 
 /// Every node the cache's loaded pieces make, parents before their children. A database with
-/// one schema lists its groups at the top, without the schema around them.
+/// one schema, or without any, lists its groups at the top, without a schema around them.
 pub fn outline(cache: &SchemaCache) -> Vec<Entry> {
     let mut entries = Vec::new();
+    if !cache.has_schemas() {
+        match cache.objects(None) {
+            None => status(&mut entries, None, None, Node::Loading),
+            load => contents(&mut entries, None, None, load),
+        }
+        return entries;
+    }
     let schemas = match cache.schemas() {
         None | Some(Load::Loading) => {
             status(&mut entries, None, None, Node::Loading);

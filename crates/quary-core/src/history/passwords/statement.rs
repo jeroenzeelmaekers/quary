@@ -1,6 +1,7 @@
 //! The passwords a statement sets, by the keywords before them.
 
-use crate::split::{Flavor, Piece, PieceKind, Quoting};
+use crate::split::Flavor;
+use crate::split::pieces::{Piece, PieceKind, Quoting};
 
 use super::text::Text;
 use super::{Hit, LEFT_OUT, is_secret, without_dashes};

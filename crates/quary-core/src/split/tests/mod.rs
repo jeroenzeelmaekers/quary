@@ -1,4 +1,7 @@
+mod copy;
 mod cursor;
+mod dumps;
+mod every_row;
 mod generic;
 mod hostile;
 mod mysql;
@@ -8,6 +11,9 @@ mod rows;
 mod run;
 mod speed;
 mod sqlite;
+mod stream;
+mod syntax;
+mod tokens;
 
 use super::{Flavor, Statement, split};
 

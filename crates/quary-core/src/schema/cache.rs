@@ -35,12 +35,23 @@ pub struct Ticket {
 #[derive(Clone, Debug, Default)]
 pub struct SchemaCache {
     generation: u64,
+    without_schemas: bool,
     schemas: Option<Load<Vec<SchemaInfo>>>,
     objects: HashMap<Option<String>, Load<Vec<SchemaObject>>>,
     structures: HashMap<ObjectRef, Load<TableStructure>>,
 }
 
 impl SchemaCache {
+    /// Says whether the database has schemas, as its [`Capabilities`](crate::capabilities::Capabilities)
+    /// do. Without them its objects are those of the schema `None`. A refresh keeps the answer.
+    pub fn set_has_schemas(&mut self, has: bool) {
+        self.without_schemas = !has;
+    }
+
+    pub fn has_schemas(&self) -> bool {
+        !self.without_schemas
+    }
+
     pub fn schemas(&self) -> Option<&Load<Vec<SchemaInfo>>> {
         self.schemas.as_ref()
     }

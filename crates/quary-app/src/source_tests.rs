@@ -50,6 +50,15 @@ fn a_saved_connection_keeps_its_name_and_takes_the_password_it_is_given() {
     assert!(!Source::supports(&sqlite) && Source::supports(&config));
 }
 
+#[test]
+fn only_a_kind_without_a_driver_gives_a_reason_it_cannot_connect() {
+    for driver in drivers() {
+        assert_eq!(no_driver(driver.kind()), None);
+    }
+    let reason = no_driver(DriverKind::Sqlite);
+    assert_eq!(reason.as_deref(), Some("Quary cannot connect to SQLite databases yet."));
+}
+
 struct Scratch(PathBuf);
 
 impl Drop for Scratch {

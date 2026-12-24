@@ -84,6 +84,9 @@ impl PgSession {
 
     fn open(&self) -> Result<Client, DbError> {
         let mut client = self.config.connect(self.connector.clone()).map_err(|err| {
+            if is_password_missing(&err) {
+                return DbError::password_not_sent();
+            }
             let host = self.config.get_hosts().first().map(host_name).unwrap_or_default();
             tls::explain(&err, &self.tls, &host).unwrap_or_else(|| describe(err))
         })?;
@@ -455,6 +458,12 @@ fn unshifted(mut err: DbError, skipped: &str) -> DbError {
     let chars = u32::try_from(skipped.chars().count()).unwrap_or(u32::MAX);
     err.position = err.position.map(|at| at.saturating_add(chars));
     err
+}
+
+/// Whether the server asked for a password and the config holds none, which the client reports as a
+/// configuration error with this cause.
+fn is_password_missing(err: &postgres::Error) -> bool {
+    std::error::Error::source(err).is_some_and(|cause| cause.to_string() == "password missing")
 }
 
 pub(crate) fn describe(err: postgres::Error) -> DbError {

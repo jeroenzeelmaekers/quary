@@ -86,6 +86,9 @@ pub trait Session: Send {
     fn definition(&mut self, _object: &SchemaObject) -> Result<String, DbError> {
         Err(not_described())
     }
+    /// A script starts: every [`Session::run`] up to the next call is one of its statements. For a
+    /// driver with something to say once per script instead of after each statement.
+    fn begin_script(&mut self) {}
     /// Runs `sql` and streams what it returns to `sink`. Every result set ends with
     /// [`Event::Finished`], and a script can send several; the run ends when this returns, with
     /// a failure if there was one, even after a [`Event::Begin`].

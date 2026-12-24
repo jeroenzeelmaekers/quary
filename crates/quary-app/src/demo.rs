@@ -12,11 +12,17 @@ use quary_core::error::DbError;
 use quary_core::grid::{Column, Row};
 use quary_core::object::{DbObject, ObjectKind, ObjectRef};
 use quary_core::schema::{ColumnInfo, Key, SchemaInfo, SchemaObject, TableStructure};
+use quary_core::split::{Flavor, TokenKind, tokens};
 use quary_core::type_class::TypeClass;
 
 const DATABASE: &str = "demo";
 /// Rows returned for SQL that names none of the demo tables.
 const DEFAULT_ROWS: u64 = 100_000;
+/// How a statement that counts rows starts, without its spaces.
+const COUNT: &str = "SELECTCOUNT(*)";
+/// Said once per run, since nothing about the rows tells that the query did not make them.
+const NOTICE: &str = "NOTICE: The demo returns sample rows and does not run your SQL. \
+Add a PostgreSQL connection to run real queries.";
 
 const SCHEMAS: [&str; 2] = ["audit", "public"];
 
@@ -68,7 +74,7 @@ impl Driver for DemoDriver {
     }
 
     fn connect(&self, _target: &ConnectionTarget) -> Result<Box<dyn Session>, DbError> {
-        Ok(Box::new(DemoSession))
+        Ok(Box::new(DemoSession { told: false }))
     }
 
     /// Generated in memory, so headless scenes and tests run it in place and stay deterministic.
@@ -77,7 +83,10 @@ impl Driver for DemoDriver {
     }
 }
 
-struct DemoSession;
+struct DemoSession {
+    /// Whether this script has sent [`NOTICE`].
+    told: bool,
+}
 
 impl Session for DemoSession {
     fn server_info(&mut self) -> Result<ServerInfo, DbError> {
@@ -162,16 +171,20 @@ impl Session for DemoSession {
         })
     }
 
+    fn begin_script(&mut self) {
+        self.told = false;
+    }
+
     /// Every statement returns order lines: as many as the table it names holds, up to the cap,
     /// from its `OFFSET` and no more than its `LIMIT`. `SELECT COUNT(*)` returns how many that is.
+    /// The first statement of a script also gets [`NOTICE`].
     fn run(&mut self, sql: &str, options: &RunOptions, sink: &mut dyn FnMut(Event)) -> Result<(), DbError> {
         let started = Instant::now();
-        let held = tables()
-            .iter()
-            .find(|t| sql.contains(&AnsiDialect.qualified(&t.object)))
-            .and_then(|t| t.estimated_rows)
-            .unwrap_or(DEFAULT_ROWS);
-        if sql.starts_with("SELECT COUNT(*)") {
+        let held = rows_named(sql).unwrap_or(DEFAULT_ROWS);
+        if !std::mem::replace(&mut self.told, true) {
+            sink(Event::Notice(NOTICE.to_owned()));
+        }
+        if is_count(sql) {
             sink(Event::Begin(vec![Column::new(0, "count", "int8", TypeClass::Number)]));
             sink(Event::Rows(vec![Box::from([Some(held.to_string().into_boxed_str())])]));
             sink(Event::Finished(Finish::Done(started.elapsed())));
@@ -196,10 +209,52 @@ impl Session for DemoSession {
     }
 }
 
-/// The number after `word` in `sql`, as `LIMIT 1000` writes it.
+/// How many rows the first demo table that `sql` reads or writes holds, its name quoted or not and
+/// with or without its schema.
+fn rows_named(sql: &str) -> Option<u64> {
+    let tokens: Vec<_> = tokens(sql, Flavor::Postgres)
+        .filter(|token| token.kind != TokenKind::Comment)
+        .collect();
+    let name = |at: usize| {
+        let token = tokens.get(at)?;
+        match token.kind {
+            TokenKind::Word => Some(token.text(sql).to_ascii_lowercase()),
+            TokenKind::QuotedIdentifier => Some(token.text(sql).trim_matches('"').to_owned()),
+            _ => None,
+        }
+    };
+    let held = |at: usize| {
+        let first = name(at)?;
+        let (schema, table) = match tokens.get(at + 1).map(|token| token.text(sql)) {
+            Some(".") => (Some(first), name(at + 2)?),
+            _ => (None, first),
+        };
+        TABLES
+            .iter()
+            .find(|t| t.1 == table && schema.as_deref().is_none_or(|schema| t.0 == schema))
+            .map(|t| t.2)
+    };
+    let leads_to_a_table = |at: usize| {
+        let word = tokens[at].text(sql);
+        ["FROM", "JOIN", "INTO", "UPDATE"]
+            .iter()
+            .any(|keyword| word.eq_ignore_ascii_case(keyword))
+    };
+    (0..tokens.len())
+        .filter(|&at| leads_to_a_table(at))
+        .find_map(|at| held(at + 1))
+}
+
+/// Whether `sql` starts by counting rows, in any case and with any space between its parts.
+fn is_count(sql: &str) -> bool {
+    let start: String = sql.chars().filter(|c| !c.is_whitespace()).take(COUNT.len()).collect();
+    start.eq_ignore_ascii_case(COUNT)
+}
+
+/// The number after `word` in `sql`, as `LIMIT 1000` or `limit 1000` writes it.
 fn clause(sql: &str, word: &str) -> Option<u64> {
     let mut words = sql.split_whitespace();
-    words.find(|w| *w == word)?;
+    words.find(|w| w.eq_ignore_ascii_case(word))?;
     words.next()?.parse().ok()
 }
 
@@ -331,6 +386,9 @@ fn rows(offset: u64, count: u64) -> Vec<Row> {
 mod tests {
     use std::collections::BTreeSet;
 
+    use quary_core::script::{OnError, run_script};
+    use quary_core::split::split;
+
     use super::*;
 
     fn run_with(sql: &str, options: &RunOptions) -> Vec<Event> {
@@ -403,9 +461,62 @@ mod tests {
     fn selecting_a_demo_table_streams_its_rows_between_begin_and_finished() {
         let products = ObjectRef::new(Some("public"), "products");
         let events = run(&DemoDriver.dialect().select_all(&products));
-        assert!(matches!(events.first(), Some(Event::Begin(columns)) if columns.len() == 14));
+        assert_eq!(events.first(), Some(&Event::Notice(NOTICE.to_owned())));
+        assert!(matches!(events.get(1), Some(Event::Begin(columns)) if columns.len() == 14));
         assert!(matches!(events.last(), Some(Event::Finished(Finish::Done(_)))));
         assert_eq!(row_count(&events), 480);
+    }
+
+    #[test]
+    fn a_script_says_once_that_the_demo_does_not_run_its_sql() {
+        let mut session = DemoDriver
+            .connect(&ConnectionTarget::default())
+            .expect("the demo always connects");
+        let sql = "SELECT 1;\nSELECT COUNT(*) FROM orders;\nUPDATE products SET note = NULL";
+        let statements: Vec<_> = split(sql, Flavor::Postgres).into_iter().map(|s| s.range).collect();
+        for run in 0..2 {
+            let mut told = Vec::new();
+            let mut statement = 0;
+            run_script(
+                session.as_mut(),
+                sql,
+                &statements,
+                &RunOptions::default(),
+                OnError::Stop,
+                &|| false,
+                &mut |event| match event {
+                    Event::Statement(index) => statement = index,
+                    Event::Notice(notice) => told.push((statement, notice)),
+                    _ => {}
+                },
+            )
+            .expect("the demo never fails");
+            assert_eq!(statement, 2, "every statement ran");
+            assert_eq!(told, [(0, NOTICE.to_owned())], "run {run}");
+        }
+    }
+
+    #[test]
+    fn a_statement_returns_as_many_rows_as_the_table_it_names_holds() {
+        for (sql, rows) in [
+            ("SELECT currency FROM orders WHERE currency = 'USD'", 25_000),
+            ("select * from public.orders o", 25_000),
+            ("SELECT * FROM \"public\".\"orders\"", 25_000),
+            ("SELECT * FROM \"orders\"", 25_000),
+            ("SELECT * FROM PUBLIC . Products", 480),
+            ("SELECT * FROM events", 60_000),
+            ("SELECT EXTRACT(day FROM shipped_at) FROM -- orders\n products", 480),
+            ("SELECT * FROM nothing JOIN customers USING (id)", 2_500),
+            ("UPDATE products SET note = 'from orders'", 480),
+            ("INSERT INTO products (sku) SELECT sku FROM orders", 480),
+            ("DELETE FROM customers", 2_500),
+            ("SELECT * FROM audit.orders", 100_000),
+            ("SELECT * FROM \"Orders\"", 100_000),
+            ("SELECT 'from orders'", 100_000),
+        ] {
+            assert_eq!(rows_named(sql).unwrap_or(DEFAULT_ROWS), rows, "{sql}");
+        }
+        assert_eq!(row_count(&run("SELECT * FROM products WHERE id = 1")), 480);
     }
 
     #[test]
@@ -439,8 +550,19 @@ mod tests {
         });
         assert_eq!(first.and_then(|r| r[0].clone()).as_deref(), Some("451"));
         assert_eq!(rows(2, 1)[0], rows(0, 3)[2]);
-        let count = run("SELECT COUNT(*)\nFROM \"public\".\"orders\"");
-        assert!(matches!(&count[1], Event::Rows(rows) if rows[0][0].as_deref() == Some("25000")));
+        assert_eq!(row_count(&run("select * from products limit 100 offset 450")), 30);
+        for sql in [
+            "SELECT COUNT(*)\nFROM \"public\".\"orders\"",
+            "select count(*) from orders",
+            "Select count ( * ) from orders",
+        ] {
+            let count = run(sql);
+            assert!(
+                matches!(&count[2], Event::Rows(rows) if rows[0][0].as_deref() == Some("25000")),
+                "{sql}"
+            );
+        }
+        assert_eq!(row_count(&run("SELECT count(id) FROM orders")), 25_000);
     }
 
     #[test]

@@ -3,6 +3,8 @@
 
 mod host;
 
+use std::cell::Cell;
+
 use rune::{CloseResponse, QuitResponse, Tx};
 
 use crate::commands::Command;
@@ -53,6 +55,19 @@ pub struct Windows {
     open: Vec<(String, Role)>,
     /// The windows that had focus, the one in front last.
     recent: Vec<String>,
+    /// The place in `open` of the window being drawn.
+    drawn: Cell<Option<usize>>,
+}
+
+/// While it lives, [`Windows::current`] is the window being drawn. It borrows the windows, so none
+/// opens or closes meanwhile.
+#[must_use = "the window counts as drawn only while this lives"]
+pub struct Drawing<'a>(&'a Windows);
+
+impl Drop for Drawing<'_> {
+    fn drop(&mut self) {
+        self.0.drawn.set(None);
+    }
 }
 
 impl Windows {
@@ -93,6 +108,17 @@ impl Windows {
         self.recent.last().map(String::as_str)
     }
 
+    /// Draws the window `key`: until the result is dropped, whether a command is enabled is asked
+    /// of what that window shows and not of the window in front.
+    pub fn draw(&self, key: &str) -> Drawing<'_> {
+        self.drawn.set(self.open.iter().position(|(k, _)| k == key));
+        Drawing(self)
+    }
+
+    fn drawn(&self) -> Option<&str> {
+        self.open.get(self.drawn.get()?).map(|(k, _)| k.as_str())
+    }
+
     /// The workspace commands act on: the focused window's, none when the focused window shows
     /// none, and before any window took focus the first window's that shows one.
     pub fn current_workspace(&self) -> Option<WorkspaceId> {
@@ -102,8 +128,8 @@ impl Windows {
         }
     }
 
-    /// The key of the window commands act on: the focused one, else the first that shows a
-    /// workspace, else the first.
+    /// The key of the window commands act on: the one being drawn, else the focused one, else the
+    /// first that shows a workspace, else the first.
     pub fn current(&self) -> Option<&str> {
         let workspace = || {
             self.open
@@ -112,7 +138,7 @@ impl Windows {
                 .or(self.open.first())
                 .map(|(k, _)| k.as_str())
         };
-        self.focused().or_else(workspace)
+        self.drawn().or_else(|| self.focused()).or_else(workspace)
     }
 
     /// The key of the window that shows the workspace `id`.
@@ -130,10 +156,10 @@ impl Windows {
             .map(|(k, _)| k.as_str())
     }
 
-    /// Whether the welcome window is the one commands act on: it has focus, or, before any
-    /// window took focus, it is the only window open.
+    /// Whether the welcome window is the one commands act on: it is being drawn, it has focus, or,
+    /// before any window took focus, it is the only window open.
     pub fn welcome_active(&self) -> bool {
-        match self.focused() {
+        match self.drawn().or_else(|| self.focused()) {
             Some(key) => self.role(key) == Some(Role::Welcome),
             None => self.welcome().is_some() && !self.has_workspace(),
         }

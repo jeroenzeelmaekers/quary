@@ -343,7 +343,7 @@ the build profiles that every crate shares.
 | `crates/quary-core` | The domain, with no interface and no database driver |
 | `crates/quary-pg` | The Postgres driver |
 | `crates/quary-app` | The `quary` binary: the interface and its state |
-| `crates/quary-testkit` | Test-only helpers that open sessions on the fixture servers |
+| `crates/quary-testkit` | Test-only helpers that open sessions on the fixture servers, and the conformance suite every driver has to pass ([docs/drivers.md](docs/drivers.md)) |
 
 | File | What it holds |
 | --- | --- |

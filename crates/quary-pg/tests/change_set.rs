@@ -5,15 +5,15 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use quary_core::changes::{ApplyError, Change, ChangeError, ChangeSet, NewValue, ReadRow, RowRef, RowState, apply};
-use quary_core::driver::{Driver, Event, RunOptions, Session, Transaction};
+use quary_core::changes::{ApplyError, Change, ChangeError, ChangeSet, NewValue, RowRef, RowState, apply};
+use quary_core::driver::{Driver, RunOptions, Session, Transaction};
 use quary_core::grid::{Row, Value};
-use quary_core::object::{ObjectKind, ObjectRef};
-use quary_core::query::page::{query_columns, stable_order};
-use quary_core::query::{QueryColumn, RowIdentity, TableQuery};
+use quary_core::object::ObjectRef;
+use quary_core::query::{QueryColumn, RowIdentity};
 use quary_core::schema::{ColumnInfo, TableStructure};
 use quary_core::type_class::TypeClass;
 use quary_pg::PgDriver;
+use quary_testkit::editing::{self, Opened, open_as, staged};
 use quary_testkit::{rows, scalar};
 
 /// A session and a schema that is dropped with it.
@@ -67,112 +67,12 @@ impl Drop for Scratch {
     }
 }
 
-/// A table as a tab reads it, and the edits staged on it.
-struct Opened {
-    names: Vec<String>,
-    values: Vec<Vec<Value>>,
-    rows: Vec<ReadRow>,
-    changes: ChangeSet,
-}
-
-impl Opened {
-    fn update(&mut self, row: usize, column: &str, new: NewValue) {
-        let read = &self.rows[row];
-        staged(
-            self.changes
-                .step("Edit Cell", |staged| staged.update(read, column, new)),
-        );
-    }
-
-    fn delete(&mut self, row: usize) {
-        let read = &self.rows[row];
-        staged(self.changes.step("Delete Row", |staged| {
-            staged.delete(read);
-            Ok(())
-        }));
-    }
-
-    fn insert(&mut self, values: &[(&str, NewValue)]) {
-        let values = values.iter().map(|(name, value)| (*name, value.clone()));
-        staged(self.changes.step("Add Row", |staged| staged.insert(values)));
-    }
-}
-
-fn staged<T>(result: Result<T, ChangeError>) -> T {
-    match result {
-        Ok(value) => value,
-        Err(error) => panic!("the edit was refused: {error}"),
-    }
-}
-
 fn open(session: &mut dyn Session, object: ObjectRef) -> Opened {
-    open_as(session, object, ChangeSet::new)
-}
-
-/// [`open`] with the constructor of the change set.
-fn open_as(
-    session: &mut dyn Session,
-    object: ObjectRef,
-    changes: fn(ObjectRef, &TableStructure, RowIdentity) -> ChangeSet,
-) -> Opened {
-    let dialect = PgDriver.dialect();
-    let structure = match session.table_structure(&object) {
-        Ok(structure) => structure,
-        Err(err) => panic!("the structure of {} could not be read: {err}", object.name),
-    };
-    let identity = match RowIdentity::resolve(&structure, ObjectKind::Table, dialect) {
-        Ok(identity) => identity,
-        Err(reason) => panic!("{}: {reason}", object.name),
-    };
-    let order = stable_order(&structure, ObjectKind::Table, dialect);
-    let query = TableQuery {
-        identity: Some(identity.clone()),
-        sort: order.sort,
-        tiebreak: order.tiebreak,
-        ..TableQuery::new(object.clone(), query_columns(&structure))
-    };
-    let sql = match query.to_sql(dialect) {
-        Ok(sql) => sql,
-        Err(err) => panic!("the query could not be written: {err}"),
-    };
-    let mut names: Vec<String> = Vec::new();
-    let mut read: Vec<Row> = Vec::new();
-    let outcome = session.run(&sql, &RunOptions::default(), &mut |event| match event {
-        Event::Begin(columns) => names = columns.into_iter().map(|column| column.name).collect(),
-        Event::Rows(batch) => read.extend(batch),
-        _ => {}
-    });
-    if let Err(err) = outcome {
-        panic!("{sql} failed: {err}");
-    }
-    let reader = match identity.locate(|name| names.iter().position(|n| n == name)) {
-        Ok(reader) => reader,
-        Err(reason) => panic!("{sql}: {reason}"),
-    };
-    names.truncate(structure.columns.len());
-    let changes = changes(object, &structure, identity);
-    let rows = read
-        .iter()
-        .map(|row| {
-            let key = match reader.key(row) {
-                Ok(key) => key,
-                Err(err) => panic!("a row has no key: {err}"),
-            };
-            staged(changes.read_row(key, names.iter().map(String::as_str).zip(row.iter().cloned())))
-        })
-        .collect();
-    let values = read.iter().map(|row| row[..names.len()].to_vec()).collect();
-    Opened {
-        names,
-        values,
-        rows,
-        changes,
-    }
+    editing::open(session, PgDriver.dialect(), object)
 }
 
 fn commit(session: &mut dyn Session, changes: &ChangeSet) -> Result<(), ApplyError> {
-    let statements = staged(changes.to_statements(PgDriver.dialect()));
-    apply(session, &statements, &|| false, &mut |_| {})
+    editing::commit(session, PgDriver.dialect(), changes)
 }
 
 fn new(value: &str) -> NewValue {
@@ -557,28 +457,6 @@ fn a_tree_of_rows_is_deleted_from_its_leaves() {
         let left = db.scalar("SELECT string_agg(id::text, ',') FROM {schema}.nodes");
         assert_eq!(left.as_deref(), Some("4"));
     }
-}
-
-#[test]
-#[ignore = "needs a Postgres server"]
-fn one_of_two_identical_rows_without_a_key_is_changed() {
-    let setup = "CREATE TABLE {schema}.log (message text); \
-         INSERT INTO {schema}.log VALUES ('same'), ('same'), ('same')";
-    let Some(mut db) = Scratch::new("keyless", setup) else {
-        return;
-    };
-    let mut log = db.open("log");
-    log.update(0, "message", new("edited"));
-    log.delete(1);
-    assert_eq!(db.apply(&log.changes), Ok(()));
-    let left = "SELECT string_agg(message, ',' ORDER BY message) FROM {schema}.log";
-    assert_eq!(db.scalar(left).as_deref(), Some("edited,same"));
-    let again = db.apply(&log.changes);
-    assert!(
-        matches!(again, Err(ApplyError::WrongRowCount { index: 0, rows: 0, .. })),
-        "{again:?}"
-    );
-    assert_eq!(db.scalar(left).as_deref(), Some("edited,same"));
 }
 
 #[test]
@@ -1056,7 +934,12 @@ fn a_row_checked_whole_conflicts_with_a_change_of_any_column() {
         return;
     };
     let object = ObjectRef::new(Some(&db.schema), "log");
-    let mut log = open_as(&mut *db.session, object, ChangeSet::checking_whole_rows);
+    let mut log = open_as(
+        &mut *db.session,
+        PgDriver.dialect(),
+        object,
+        ChangeSet::checking_whole_rows,
+    );
     log.update(0, "message", new("b"));
     log.update(1, "message", new("c"));
     assert_eq!(db.apply(&log.changes), Ok(()));
@@ -1066,7 +949,12 @@ fn a_row_checked_whole_conflicts_with_a_change_of_any_column() {
     };
     let Some(mut other) = quary_testkit::pg() else { return };
     let object = ObjectRef::new(Some(&db.schema), "people");
-    let mut people = open_as(&mut *db.session, object, ChangeSet::checking_whole_rows);
+    let mut people = open_as(
+        &mut *db.session,
+        PgDriver.dialect(),
+        object,
+        ChangeSet::checking_whole_rows,
+    );
     people.update(1, "name", new("mine"));
     rows(
         &mut *other,

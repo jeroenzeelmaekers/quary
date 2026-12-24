@@ -119,22 +119,6 @@ SELECT count(*) FROM pg_class WHERE relname = 'quary_rollback';";
     assert_eq!(gone.as_deref(), Some("0"), "the rollback undid the table");
 }
 
-fn a_position_after_leading_text_counts_from_the_statement(session: &mut dyn Session) {
-    let mut failure = None;
-    let sql = "  \n SELECT nope";
-    let result = session.run(sql, &RunOptions::default(), &mut |_| {});
-    if let Err(err) = result {
-        failure = Some(err);
-    }
-    let Some(failure) = failure else {
-        panic!("the column does not exist");
-    };
-    let Some(at) = quary_core::script::error_offset(sql, &failure) else {
-        panic!("the server gives a position: {failure:?}");
-    };
-    assert_eq!(&sql[at..], "nope");
-}
-
 fn a_commit_of_a_failed_transaction_reports_the_rollback(session: &mut dyn Session) {
     let script = "BEGIN;\n\
 CREATE TEMPORARY TABLE quary_failed (id int);\n\
@@ -172,13 +156,6 @@ fn a_mixed_script_reports_each_statement_and_where_it_failed() {
 fn a_query_in_a_transaction_the_script_began_does_not_commit_it() {
     let Some(mut session) = quary_testkit::pg() else { return };
     a_query_inside_a_script_transaction_leaves_it_to_the_script(&mut *session);
-}
-
-#[test]
-#[ignore = "needs a Postgres server"]
-fn an_error_position_counts_from_the_text_the_statement_was_given_as() {
-    let Some(mut session) = quary_testkit::pg() else { return };
-    a_position_after_leading_text_counts_from_the_statement(&mut *session);
 }
 
 #[test]

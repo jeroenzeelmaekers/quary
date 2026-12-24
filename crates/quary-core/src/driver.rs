@@ -92,6 +92,13 @@ pub trait Session: Send {
     /// Runs `sql` and streams what it returns to `sink`. Every result set ends with
     /// [`Event::Finished`], and a script can send several; the run ends when this returns, with
     /// a failure if there was one, even after a [`Event::Begin`].
+    ///
+    /// The events of one statement come in this order: [`Event::Begin`] when it returns rows, its
+    /// [`Event::Rows`], [`Event::Transaction`] from a driver that knows, and [`Event::Finished`]
+    /// last. An [`Event::Notice`] can come anywhere before that. A statement that fails sends no
+    /// [`Event::Finished`]: its error is what this returns, after its [`Event::Transaction`].
+    /// [`Event::Statement`] and [`Event::Failed`] are [`run_script`](crate::script::run_script)'s,
+    /// never the driver's.
     fn run(&mut self, sql: &str, options: &RunOptions, sink: &mut dyn FnMut(Event)) -> Result<(), DbError>;
     /// A handle that stops the run in flight, usable from another thread. A cancel while nothing
     /// runs does nothing, so it never reaches a later run.
@@ -161,7 +168,8 @@ pub enum Event {
     Statement(usize),
     /// The statement in flight failed, and the script goes on or stops as the run asked.
     Failed(DbError),
-    /// Where the session's transaction stands after the statement, for a driver that knows.
+    /// Where the session's transaction stands after the statement, for a driver that knows. It
+    /// comes before the statement's [`Event::Finished`].
     Transaction(Transaction),
 }
 

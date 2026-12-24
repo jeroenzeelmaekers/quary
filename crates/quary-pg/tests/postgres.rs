@@ -9,9 +9,9 @@ use quary_core::dialect::Dialect;
 use quary_core::driver::{ConnectionTarget, Driver, Event, Finish, RunOptions, Session};
 use quary_core::error::DbError;
 use quary_core::grid::{Column, Row};
-use quary_core::object::{ObjectKind, ObjectRef};
 use quary_core::type_class::TypeClass;
 use quary_pg::PgDriver;
+use quary_testkit::conformance::HOSTILE_TEXT;
 use quary_testkit::tls::with_options;
 
 fn session() -> Option<Box<dyn Session>> {
@@ -76,40 +76,6 @@ fn the_server_describes_itself_and_lists_its_databases() {
     let databases = session.databases().expect("databases");
     assert!(databases.contains(&info.database));
     assert!(!databases.iter().any(|d| d == "template0"));
-}
-
-#[test]
-#[ignore = "needs a Postgres server"]
-fn tables_and_views_are_listed_and_selected_by_their_quoted_names() {
-    let Some(mut session) = session() else { return };
-    let schema = "quary \"it\" objects";
-    let table = ObjectRef::new(Some(schema), "Order; Lines--");
-    let view = ObjectRef::new(Some(schema), "recent's");
-    let d = dialect();
-    run(
-        &mut *session,
-        &format!("DROP SCHEMA IF EXISTS {} CASCADE", d.quote_ident(schema)),
-    );
-    run(
-        &mut *session,
-        &format!(
-            "CREATE SCHEMA {schema}; CREATE TABLE {table} (id int, {column} text); \
-             INSERT INTO {table} VALUES (1, 'a'), (2, 'b'); CREATE VIEW {view} AS SELECT * FROM {table}",
-            schema = d.quote_ident(schema),
-            table = d.qualified(&table),
-            view = d.qualified(&view),
-            column = d.quote_ident("select \"x\""),
-        ),
-    );
-    let objects = session.objects().expect("objects");
-    let kind = |object: &ObjectRef| objects.iter().find(|o| &o.object == object).map(|o| o.kind);
-    assert_eq!(kind(&table), Some(ObjectKind::Table));
-    assert_eq!(kind(&view), Some(ObjectKind::View));
-    assert!(!objects.iter().any(|o| o.object.schema.as_deref() == Some("pg_catalog")));
-    let selected = run(&mut *session, &d.select_all(&view));
-    assert_eq!(selected.rows.len(), 2);
-    assert_eq!(selected.columns[1].name, "select \"x\"");
-    run(&mut *session, &format!("DROP SCHEMA {} CASCADE", d.quote_ident(schema)));
 }
 
 #[test]
@@ -412,12 +378,6 @@ fn cancelled_within_a_second(sql: &str) {
 
 #[test]
 #[ignore = "needs a Postgres server"]
-fn cancelling_stops_a_long_query_on_the_server() {
-    cancelled_within_a_second("SELECT pg_sleep(30)");
-}
-
-#[test]
-#[ignore = "needs a Postgres server"]
 fn cancelling_stops_a_long_script_on_the_server() {
     cancelled_within_a_second("SELECT pg_sleep(30); SELECT 1");
 }
@@ -446,27 +406,12 @@ fn a_cancel_while_idle_does_not_reach_the_next_run() {
 fn literals_read_back_as_the_value_they_were_written_from() {
     let Some(mut session) = session() else { return };
     let d = dialect();
-    let hostile = [
-        "",
-        "plain",
-        "O'Brien",
-        "'; DROP TABLE users; --",
-        "\\",
-        "\\'; SELECT pg_sleep(10); --",
-        "C:\\temp\\new",
-        "tab\tand\nnewline",
-        "$$ dollar $$ quoted",
-        "\"double\"",
-        "E'escape'",
-        "unicode ✓ 日本語",
-        "percent % under_score",
-    ];
     for conforming in quary_testkit::pg_string_settings(&mut *session) {
         run(
             &mut *session,
             &format!("SET standard_conforming_strings = {conforming}"),
         );
-        for value in hostile {
+        for value in HOSTILE_TEXT {
             let sql = format!("SELECT {}::text", d.literal(Some(value), TypeClass::Text));
             assert_eq!(
                 single(&mut *session, &sql).as_deref(),

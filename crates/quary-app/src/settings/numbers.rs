@@ -168,11 +168,11 @@ impl NumberFieldCodec for Typed {
     }
 
     fn allow_empty(&self) -> bool {
-        self.0.allow_empty()
+        NumberFieldCodec::allow_empty(&self.0)
     }
 
     fn page_steps(&self) -> i64 {
-        self.0.page_steps()
+        NumberFieldCodec::page_steps(&self.0)
     }
 
     fn at_min(&self, current: Option<&str>) -> bool {

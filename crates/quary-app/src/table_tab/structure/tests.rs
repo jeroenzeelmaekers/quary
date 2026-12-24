@@ -288,6 +288,16 @@ fn a_column_says_its_default_its_keys_and_whether_it_may_be_null() {
 }
 
 #[test]
+fn a_cell_with_nothing_to_say_is_blank_and_a_long_text_stays_on_one_line() {
+    assert_eq!(said(Section::Columns, 1, "default"), "");
+    let mut structure = orders_details().structure;
+    structure.checks[0].definition = format!("CHECK (true\n{})", "x".repeat(300));
+    let shown = Section::Checks.cell(&structure, 0, "definition");
+    assert!(shown.text.starts_with("CHECK (true↵x"), "{}", shown.text);
+    assert!(shown.text.ends_with('…'), "{}", shown.text);
+}
+
+#[test]
 fn an_index_whose_build_failed_is_marked_and_explained() {
     let invalid = cell(Section::Indexes, 2, "kind");
     assert_eq!(

@@ -1,7 +1,7 @@
 //! The grids of the structure side, as text: which sections a table or view has, their columns,
 //! and what each cell says.
 
-use quary_core::grid::display;
+use quary_core::display::{CellValue, Shown};
 use quary_core::object::{ObjectKind, ObjectRef};
 use quary_core::schema::{
     ColumnInfo, ForeignKey, Identity, Index, TableStructure, Trigger, TriggerEvent, TriggerTiming,
@@ -230,11 +230,13 @@ pub fn shown(s: &TableStructure, kind: ObjectKind) -> Vec<Section> {
         .collect()
 }
 
+/// `text` on one line, written as a data cell writes it; nothing stays nothing.
 fn text(text: &str, tone: Tone) -> Text {
-    Text {
-        text: display(text),
-        tone,
-    }
+    let text = match text {
+        "" => String::new(),
+        text => Shown::new(CellValue::Text(text), TypeClass::Text).text,
+    };
+    Text { text, tone }
 }
 
 fn plain(value: &str) -> Text {

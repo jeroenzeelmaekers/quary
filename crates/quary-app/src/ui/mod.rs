@@ -3,6 +3,7 @@
 mod cell_gallery;
 pub mod cells;
 pub mod fonts;
+pub mod form;
 mod gallery;
 pub mod icons;
 pub mod theme;

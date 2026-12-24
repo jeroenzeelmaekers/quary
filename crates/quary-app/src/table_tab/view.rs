@@ -14,7 +14,7 @@ use rune_kit::{
 use crate::commands;
 use crate::grid::{self, Layout, ROW_NUMBER};
 use crate::state::AppState;
-use crate::ui::cells::{Cells, Header, HeaderColors};
+use crate::ui::cells::{self, Cells, Header, HeaderColors};
 use crate::ui::icons::Icon;
 use crate::ui::{Theme, rule};
 use crate::workspace::{Conn, Tab, TabAt, Workspace};
@@ -148,12 +148,14 @@ fn header<'a>(tt: &TableTab, name: &'a str) -> Header<'a> {
 }
 
 fn rows(s: &AppState, tt: &TableTab, at: TabAt, t: &Theme) -> El {
+    let settings = s.prefs.get();
+    let style = cells::table_style(t, settings.grid_density, false);
     let cells = Cells::new(t);
     let headers = HeaderColors::new(t);
     let offset = tt.paging.offset();
     let last = offset + tt.grid.len() as u64;
     let columns = grid::columns(&tt.grid, last, t);
-    let layout = Layout::new(GRID, &columns, &tt.table, t);
+    let layout = Layout::new(GRID, &columns, &tt.table, &style);
     let mut table = Table::new(
         move |s: &AppState| grid_state(s, at),
         move |s: &mut AppState| grid_state_mut(s, at),
@@ -165,7 +167,8 @@ fn rows(s: &AppState, tt: &TableTab, at: TabAt, t: &Theme) -> El {
     .virtual_columns(true)
     .frozen_columns(1)
     .scroll_bar(true)
-    .zebra(true);
+    .zebra(settings.grid_stripes)
+    .style(style);
     for column in columns {
         let label = tt
             .grid

@@ -12,7 +12,7 @@ use crate::commands;
 use crate::grid::{Layout, ROW_NUMBER, columns, decorate, finish, header_menu, number_cell};
 use crate::state::AppState;
 use crate::ui::Theme;
-use crate::ui::cells::Cells;
+use crate::ui::cells::{self, Cells};
 use crate::ui::icons::Icon;
 use crate::workspace::TabAt;
 
@@ -136,9 +136,11 @@ fn table_mut(s: &mut AppState, at: TabAt) -> &mut TableState {
 /// The grid of the result set on screen.
 pub fn grid(s: &AppState, q: &QueryTab, at: TabAt, t: &Theme) -> Option<El> {
     let set = q.output.shown_set()?;
-    let cells = Cells::new(t);
+    let settings = s.prefs.get();
+    let style = cells::table_style(t, settings.grid_density, false);
     let columns = columns(&set.grid, set.grid.len() as u64, t);
-    let layout = Layout::new(&set.table_key(), &columns, &set.table, t);
+    let layout = Layout::new(&set.table_key(), &columns, &set.table, &style);
+    let cells = Cells::new(t);
     let mut table = Table::new(
         move |s: &AppState| table(s, at),
         move |s: &mut AppState| table_mut(s, at),
@@ -153,7 +155,8 @@ pub fn grid(s: &AppState, q: &QueryTab, at: TabAt, t: &Theme) -> Option<El> {
     .virtual_columns(true)
     .frozen_columns(1)
     .scroll_bar(true)
-    .zebra(true);
+    .zebra(settings.grid_stripes)
+    .style(style);
     for column in columns {
         table = table.column(if column.id() == ROW_NUMBER {
             column

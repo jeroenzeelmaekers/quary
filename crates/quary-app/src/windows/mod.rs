@@ -1,9 +1,9 @@
-//! The app's windows: a welcome window and one window per open workspace, which of them has
-//! focus, and the workspace a key, a button or a menu item acts on.
+//! The app's windows: a welcome window, one window per open workspace and the settings window,
+//! which of them has focus, and the workspace a key, a button or a menu item acts on.
 
 mod host;
 
-use rune::{CloseResponse, QuitResponse, Tx};
+use rune::{CloseResponse, El, QuitResponse, Tx, el};
 
 use crate::commands::Command;
 use crate::source::Source;
@@ -12,11 +12,15 @@ use crate::workspace::{Closing, Question, Workspace, WorkspaceId};
 use crate::{grid, welcome};
 
 pub use host::{Host, MIN_SIZE, SIZE, chrome};
+#[cfg(test)]
+pub use host::{SETTINGS_MIN_SIZE, SETTINGS_SIZE};
 
 /// Rune's key for the window the app starts with.
 pub const MAIN: &str = "main";
 /// The key of a welcome window opened while the main window shows a workspace.
 const WELCOME: &str = "welcome";
+/// The key of the settings window, of which there is at most one.
+pub const SETTINGS: &str = "settings";
 
 pub const SHOW_WELCOME: &str = "window.welcome";
 pub const CYCLE: &str = "window.cycle";
@@ -45,6 +49,7 @@ pub const COMMANDS: &[Command] = &[
 pub enum Role {
     Welcome,
     Workspace(WorkspaceId),
+    Settings,
 }
 
 /// The windows on screen, in the order they opened, and the order they last had focus in.
@@ -98,7 +103,7 @@ impl Windows {
     pub fn current_workspace(&self) -> Option<WorkspaceId> {
         match self.role(self.current()?)? {
             Role::Workspace(id) => Some(id),
-            Role::Welcome => None,
+            Role::Welcome | Role::Settings => None,
         }
     }
 
@@ -139,6 +144,11 @@ impl Windows {
         }
     }
 
+    /// Whether a window is open that has no tabs, so that closing a tab there closes the window.
+    pub fn has_tabless(&self) -> bool {
+        self.open.iter().any(|(_, role)| !matches!(role, Role::Workspace(_)))
+    }
+
     pub fn has_workspace(&self) -> bool {
         self.open.iter().any(|(_, role)| matches!(role, Role::Workspace(_)))
     }
@@ -158,6 +168,19 @@ impl Windows {
 
 pub fn workspace_key(id: WorkspaceId) -> String {
     format!("workspace-{}", id.0)
+}
+
+/// Titles the window it is drawn in, once for each title: a view adds it to its overlays, since
+/// only a handler of that window can name it.
+pub fn titled(title: String) -> El {
+    el().key(format!("window-title/{title}"))
+        .absolute(0.0, 0.0)
+        .size(0.0, 0.0)
+        .a11y_hidden()
+        .on_mount(move |_: &mut AppState, tx: &mut Tx| {
+            tx.live_only();
+            tx.set_title(title.clone());
+        })
 }
 
 /// The key of the window a hook or a handler runs in.
@@ -194,6 +217,19 @@ pub fn show_welcome(s: &mut AppState, tx: &mut Tx) {
     s.windows.focus(key);
     if let Some(host) = &s.host {
         host.open_welcome(key);
+    }
+}
+
+/// Brings the settings window forward, opening it when it is not on screen.
+pub fn show_settings(s: &mut AppState, tx: &mut Tx) {
+    if s.windows.is_open(SETTINGS) {
+        bring(s, SETTINGS, tx);
+        return;
+    }
+    s.windows.opened(SETTINGS, Role::Settings);
+    s.windows.focus(SETTINGS);
+    if let Some(host) = &s.host {
+        host.open_settings(SETTINGS);
     }
 }
 
@@ -274,14 +310,18 @@ fn put_menu_away(w: &mut Workspace, tx: &mut Tx) {
 }
 
 /// The window `key` closed: its workspace closes too, stopping its runs and letting its
-/// sessions go without waiting, and the welcome window shows once no workspace is left.
+/// sessions go without waiting, and the welcome window shows once no workspace is left. The
+/// welcome window just closes, and the settings window stores a number being typed.
 pub fn closed(s: &mut AppState, key: &str, tx: &mut Tx) {
-    let Some(Role::Workspace(id)) = s.windows.closed(key) else {
-        return;
-    };
-    s.close_workspace(id);
-    if !s.windows.has_workspace() && s.windows.welcome().is_none() && !rune::quitting() {
-        show_welcome(s, tx);
+    match s.windows.closed(key) {
+        Some(Role::Workspace(id)) => {
+            s.close_workspace(id);
+            if !s.windows.has_workspace() && s.windows.welcome().is_none() && !rune::quitting() {
+                show_welcome(s, tx);
+            }
+        }
+        Some(Role::Settings) => s.settings.closed(&s.prefs),
+        Some(Role::Welcome) | None => {}
     }
 }
 

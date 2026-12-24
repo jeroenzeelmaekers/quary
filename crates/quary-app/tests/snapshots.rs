@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use support::image::{Image, compare};
 use support::tree::Tree;
 
-const SCENES: [&str; 50] = [
+const SCENES: [&str; 53] = [
     "demo",
     "table",
     "table-loading",
@@ -65,8 +65,20 @@ const SCENES: [&str; 50] = [
     "transfer-conflicts",
     "transfer-imported",
     "transfer-refused",
+    "settings-appearance",
+    "settings-editor",
+    "settings-data",
 ];
 const THEMES: [&str; 2] = ["light", "dark"];
+
+/// The settings window's own size: its scenes draw at it, not at the main window's.
+fn size(scene: &str) -> &'static [&'static str] {
+    if scene.starts_with("settings-") {
+        &["--size", "600x440"]
+    } else {
+        &[]
+    }
+}
 
 fn references() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("snapshots")
@@ -110,11 +122,11 @@ fn capture_tree(dir: &str, name: &str, args: &[&OsStr]) -> String {
 
 /// The element tree of `scene` in `theme`, as JSON, rendered by this caller alone.
 fn tree_json(scene: &str, theme: &str) -> String {
-    capture_tree(
-        "trees",
-        &format!("{scene}-{theme}"),
-        &["--scene", scene, "--theme", theme, "--settle"].map(OsStr::new),
-    )
+    let mut args = ["--scene", scene, "--theme", theme, "--settle"]
+        .map(OsStr::new)
+        .to_vec();
+    args.extend(size(scene).iter().map(OsStr::new));
+    capture_tree("trees", &format!("{scene}-{theme}"), &args)
 }
 
 fn scene_tree(scene: &str, theme: &str) -> Tree {
@@ -129,6 +141,7 @@ fn render(scene: &str, theme: &str) -> PathBuf {
     let png = dir.join(format!("{name}.png"));
     let status = std::process::Command::new(env!("CARGO_BIN_EXE_quary"))
         .args(["--scene", scene, "--theme", theme, "--settle"])
+        .args(size(scene))
         .arg("--snap")
         .arg(&png)
         .arg("--tree")

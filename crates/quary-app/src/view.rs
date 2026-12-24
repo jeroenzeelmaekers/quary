@@ -4,7 +4,7 @@ use rune::{Cx, El, el};
 
 use crate::state::AppState;
 use crate::windows::{MAIN, Role};
-use crate::{welcome, workspace};
+use crate::{settings, welcome, workspace};
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     if let Some(gallery) = s.gallery {
@@ -15,6 +15,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             Some(w) => workspace::view(s, w, cx),
             None => el(),
         },
+        Some(Role::Settings) => settings::view(s, cx),
         Some(Role::Welcome) | None => welcome::view(s, cx),
     }
 }

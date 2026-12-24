@@ -10,6 +10,7 @@ use crate::diagnostics::Diagnostics;
 use crate::grid::Copying;
 use crate::prefs::{News, Prefs, Problem};
 use crate::query_tab::QueryTab;
+use crate::settings::SettingsWindow;
 use crate::sidebar::Node;
 use crate::source::Source;
 use crate::ui::Gallery;
@@ -25,6 +26,7 @@ pub struct AppState {
     next_workspace: u64,
     pub windows: Windows,
     pub welcome: Welcome,
+    pub settings: SettingsWindow,
     pub diagnostics: Diagnostics,
     pub detached: Detached,
     pub keymap: Keymap,
@@ -56,6 +58,7 @@ impl AppState {
             next_workspace: 0,
             windows: Windows::default(),
             welcome: Welcome::default(),
+            settings: SettingsWindow::default(),
             diagnostics: Diagnostics::default(),
             detached: Detached {
                 pane: PaneState::new(0.0),

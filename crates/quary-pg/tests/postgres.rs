@@ -449,6 +449,39 @@ fn disconnecting_ends_the_backend_that_holds_the_transaction_while_it_runs() {
     assert_eq!(single(&mut *other, &left).as_deref(), Some("0"));
 }
 
+/// Nobody asked yet which backend holds the transaction, so only the cancel request reaches it.
+#[test]
+#[ignore = "needs a Postgres server"]
+fn disconnecting_while_the_first_statement_of_a_transaction_waits_for_a_lock_ends_it() {
+    let (Some(mut held), Some(mut other)) = (session(), session()) else {
+        return;
+    };
+    let backend = single(&mut *held, BACKEND).expect("a pid");
+    run_each(
+        &mut *other,
+        &[
+            "DROP TABLE IF EXISTS quary_it_locked",
+            "CREATE TABLE quary_it_locked (id int)",
+            "BEGIN",
+            "LOCK TABLE quary_it_locked",
+        ],
+    );
+    run(&mut *held, "BEGIN");
+    let started = Instant::now();
+    let _ = run_during(
+        &mut *held,
+        "LOCK TABLE quary_it_locked",
+        |canceller| canceller.disconnect(OnDisconnected::new(|_| {})),
+        &mut |_| {},
+    );
+    assert!(held.is_closed());
+    assert!(started.elapsed() < Duration::from_secs(5));
+    std::thread::sleep(Duration::from_millis(200));
+    run_each(&mut *other, &["COMMIT", "DROP TABLE quary_it_locked"]);
+    let left = format!("SELECT count(*) FROM pg_stat_activity WHERE pid = {backend}");
+    assert_eq!(single(&mut *other, &left).as_deref(), Some("0"));
+}
+
 #[test]
 #[ignore = "needs a Postgres server"]
 fn a_session_disconnected_between_runs_has_ended_and_runs_nothing_more() {
@@ -492,6 +525,124 @@ fn a_commit_that_is_stopped_says_that_the_server_rolled_back() {
         single(&mut *session, "SELECT count(*) FROM orders").as_deref(),
         Some("0")
     );
+}
+
+/// Runs each of `script` on its own, as a script or a user going line by line does.
+fn run_each(session: &mut dyn Session, script: &[&str]) {
+    for sql in script {
+        run(session, sql);
+    }
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_transaction_takes_its_settings_statement_by_statement_before_its_first_query() {
+    let Some(mut session) = session() else { return };
+    let settings = [
+        "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
+        "SET TRANSACTION READ ONLY",
+        "SET TRANSACTION DEFERRABLE",
+    ];
+    for begin in ["BEGIN", "COMMIT AND CHAIN", "ROLLBACK AND CHAIN"] {
+        run(&mut *session, begin);
+        assert_eq!(session.transaction_state(), Transaction::Open, "{begin}");
+        run_each(&mut *session, &settings);
+        assert_eq!(session.transaction_state(), Transaction::Open, "{begin}");
+        let set = "SELECT concat_ws(' ', current_setting('transaction_isolation'), \
+            current_setting('transaction_read_only'), current_setting('transaction_deferrable'))";
+        assert_eq!(
+            single(&mut *session, set).as_deref(),
+            Some("serializable on on"),
+            "{begin}"
+        );
+        run(&mut *session, "SELECT 1");
+    }
+    run(&mut *session, "ROLLBACK");
+    assert_eq!(session.transaction_state(), Transaction::Idle);
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_transaction_can_import_the_snapshot_of_another() {
+    let (Some(mut session), Some(mut other)) = (session(), session()) else {
+        return;
+    };
+    run(&mut *other, "BEGIN ISOLATION LEVEL REPEATABLE READ");
+    let snapshot = single(&mut *other, "SELECT pg_export_snapshot()").expect("a snapshot");
+    let import = format!("SET TRANSACTION SNAPSHOT '{snapshot}'");
+    run_each(
+        &mut *session,
+        &[
+            "BEGIN",
+            "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+            &import,
+            "ROLLBACK",
+        ],
+    );
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_repeatable_read_transaction_sees_what_was_committed_before_its_first_query() {
+    let (Some(mut session), Some(mut other)) = (session(), session()) else {
+        return;
+    };
+    run_each(
+        &mut *session,
+        &[
+            "CREATE TEMP TABLE orders (id int)",
+            "BEGIN ISOLATION LEVEL REPEATABLE READ",
+            "LOCK TABLE orders",
+        ],
+    );
+    let committed = single(&mut *other, "SELECT pg_current_xact_id()").expect("a transaction id");
+    let sees = format!("SELECT pg_visible_in_snapshot('{committed}', pg_current_snapshot())");
+    assert_eq!(single(&mut *session, &sees).as_deref(), Some("t"));
+    run(&mut *session, "ROLLBACK");
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn the_transaction_is_followed_through_savepoints_failures_and_its_end_without_a_word() {
+    let Some(mut session) = session() else { return };
+    let mut notices = Vec::new();
+    for (sql, left) in [
+        ("SET search_path = public", Transaction::Idle),
+        ("BEGIN", Transaction::Open),
+        ("SAVEPOINT a", Transaction::Open),
+        ("SELECT 1 / 0", Transaction::Failed),
+        ("ROLLBACK TO SAVEPOINT a", Transaction::Open),
+        ("SELECT 1 / 0", Transaction::Failed),
+        ("COMMIT AND CHAIN", Transaction::Open),
+        ("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE", Transaction::Open),
+        ("SET no_such_setting = 1", Transaction::Failed),
+        ("ROLLBACK", Transaction::Idle),
+        ("SHOW search_path", Transaction::Idle),
+    ] {
+        let ran = session.run(sql, &RunOptions::default(), &mut |event| {
+            if let Event::Notice(notice) = event {
+                notices.push(notice);
+            }
+        });
+        assert_eq!(ran.is_err(), left == Transaction::Failed, "{sql}: {ran:?}");
+        assert_eq!(session.transaction_state(), left, "{sql}");
+    }
+    assert!(notices.is_empty(), "{notices:?}");
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn preparing_a_failed_transaction_says_that_the_server_rolled_it_back() {
+    let Some(mut session) = session() else { return };
+    run(&mut *session, "BEGIN");
+    assert!(run_with(&mut *session, "SELECT 1 / 0", &RunOptions::default()).is_err());
+    let ended = run(&mut *session, "PREPARE TRANSACTION 'quary_it_failed'");
+    assert!(
+        matches!(ended.finishes[..], [Finish::RolledBack(_)]),
+        "{:?}",
+        ended.finishes
+    );
+    assert_eq!(session.transaction_state(), Transaction::Idle);
 }
 
 /// The query stops at its next fetch, so the cancel request usually finds it already closed.

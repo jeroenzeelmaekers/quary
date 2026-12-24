@@ -94,9 +94,9 @@ the result grid and a status line.
 - **Transactions**: statements of a script share the tab's connection, so `BEGIN` … `COMMIT`
   spans them, and a query inside the script's transaction reads through its cursor without
   ending it. A "Transaction open" badge in the status line shows a transaction a run left open
-  until a `COMMIT` or `ROLLBACK` ends it, and a `COMMIT` of a failed transaction reads as
-  ROLLBACK in Messages, as the server rolled it back. Closing a tab or a window, or quitting,
-  asks about every open transaction first: Commit, Roll Back and Close (or Quit), or Cancel, which
+  until a `COMMIT` or `ROLLBACK` ends it, and a `COMMIT` or `PREPARE TRANSACTION` of a failed
+  transaction reads as ROLLBACK in Messages, as the server rolled it back. Closing a tab or a
+  window, or quitting, asks about every open transaction first: Commit, Roll Back and Close (or Quit), or Cancel, which
   <kbd>↩</kbd> and <kbd>esc</kbd> press too. When what would be lost changes while it asks, it shows
   that and ignores the buttons for a moment, so a click never answers a question it was not meant
   for. Commit closes only once the server has confirmed every commit; when one is refused, or its

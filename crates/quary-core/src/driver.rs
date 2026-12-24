@@ -244,7 +244,8 @@ pub enum Finish {
     Capped(Duration),
     /// A statement that returns no rows: how many it changed.
     Changed(u64, Duration),
-    /// A `COMMIT` of a failed transaction, which the server rolled back instead.
+    /// A `COMMIT` or `PREPARE TRANSACTION` of a failed transaction, which the server rolled back
+    /// instead.
     RolledBack(Duration),
     Cancelled,
 }

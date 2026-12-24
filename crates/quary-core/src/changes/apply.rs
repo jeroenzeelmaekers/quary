@@ -15,8 +15,14 @@ pub enum ApplyError {
     TransactionOpen,
     /// The transaction did not start.
     NotStarted(Box<DbError>),
-    /// The server refused the statement at `index`.
-    Refused { index: usize, error: Box<DbError> },
+    /// The server refused the statement at `index`. `updates_wait` when it deletes a row the server
+    /// has to keep whole, such as one still referenced, and updates that may move rows away from it
+    /// were to run later.
+    Refused {
+        index: usize,
+        error: Box<DbError>,
+        updates_wait: bool,
+    },
     /// The statement at `index` touched `rows` rows instead of `expected`.
     WrongRowCount {
         index: usize,
@@ -50,6 +56,14 @@ impl fmt::Display for ApplyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ApplyError::TransactionOpen => f.write_str("a transaction is already open; commit or roll it back first"),
+            ApplyError::Refused {
+                error,
+                updates_wait: true,
+                ..
+            } => write!(
+                f,
+                "{error}; if this commit moves rows away from the deleted one, commit that first"
+            ),
             ApplyError::NotStarted(error) | ApplyError::Refused { error, .. } | ApplyError::NotCommitted(error) => {
                 write!(f, "{error}")
             }
@@ -58,6 +72,14 @@ impl fmt::Display for ApplyError {
                 rows: 0,
                 ..
             } => f.write_str("the server did not insert the row"),
+            ApplyError::WrongRowCount {
+                change: Change::Delete(_),
+                rows: 0,
+                ..
+            } => f.write_str(
+                "the row was changed or deleted since it was read, or the server does not let it be deleted; if \
+                     this commit deletes rows it is related to, commit those first and reload",
+            ),
             ApplyError::WrongRowCount { rows: 0, .. } => f.write_str(
                 "the row was changed or deleted since it was read, or the server does not let it change; if this \
                      commit deletes rows it is related to, commit its edit first and the deletions after",
@@ -128,7 +150,7 @@ fn write(
             return Err(ApplyError::Cancelled);
         }
         sink(Event::Statement(index));
-        let finish = run(session, &statement.sql, sink).map_err(|error| refused(index, error))?;
+        let finish = run(session, &statement.sql, sink).map_err(|error| refused(statements, index, error))?;
         match (finish, statement.rows) {
             (Some(Finish::Cancelled), _) => return Err(ApplyError::Cancelled),
             (_, None) => {}
@@ -143,7 +165,7 @@ fn write(
             }
             (_, Some(_)) => {
                 let error = DbError::new("the server did not say how many rows the statement changed");
-                return Err(refused(index, error));
+                return Err(refused(statements, index, error));
             }
         }
         if session.transaction_state() != Transaction::Open {
@@ -173,9 +195,13 @@ fn commit(session: &mut dyn Session) -> Result<(), ApplyError> {
     }
 }
 
-fn refused(index: usize, error: DbError) -> ApplyError {
+fn refused(statements: &[Statement], index: usize, error: DbError) -> ApplyError {
+    let of_a_constraint = error.sqlstate.as_deref().is_some_and(|code| code.starts_with("23"));
+    let mut rest = statements.iter().skip(index).map(|statement| &statement.change);
+    let deletes = matches!(rest.next(), Some(Change::Delete(_)));
     ApplyError::Refused {
         index,
+        updates_wait: of_a_constraint && deletes && rest.any(|change| matches!(change, Change::Update(_))),
         error: Box::new(error),
     }
 }

@@ -266,3 +266,82 @@ fn a_reference_the_server_may_have_changed_does_not_tell_rows_apart() {
         assert_eq!(last.contains("parent"), checked, "{on_update:?}, {on_delete:?}: {last}");
     }
 }
+
+fn with_update_action(action: ReferentialAction) -> ChangeSet {
+    let mut structure = structure();
+    structure.foreign_keys[0].on_update = action;
+    ChangeSet::new(items(), &structure, identity(&["id"]))
+}
+
+fn is_cleared(changes: &ChangeSet, moved: &str, renamed: &str) -> bool {
+    changes.to_statements(&AnsiDialect)
+        == Err(ChangeError::ReferenceCleared {
+            moved: key(moved),
+            renamed: key(renamed),
+        })
+}
+
+#[test]
+fn a_new_reference_is_refused_next_to_a_changed_key_that_would_clear_it() {
+    for action in [ReferentialAction::SetNull, ReferentialAction::SetDefault] {
+        for new in [text("5"), text("05"), NewValue::expr("2 + 3"), NewValue::Default] {
+            let mut changes = with_update_action(action);
+            edit(&mut changes, &child("2", Some("1")), "parent", new);
+            assert_eq!(touched(&changes), updates(&["2"]));
+            edit(&mut changes, &child("5", None), "id", text("50"));
+            assert!(is_cleared(&changes, "2", "5"), "{action:?}");
+        }
+    }
+}
+
+#[test]
+fn a_row_that_is_renamed_and_references_itself_is_refused() {
+    let mut changes = with_update_action(ReferentialAction::SetNull);
+    let own = child("2", None);
+    edit(&mut changes, &own, "id", text("20"));
+    edit(&mut changes, &own, "parent", text("2"));
+    assert!(is_cleared(&changes, "2", "2"));
+}
+
+#[test]
+fn rows_that_are_renamed_and_move_under_each_other_are_refused() {
+    let mut changes = with_update_action(ReferentialAction::SetNull);
+    for (id, to, parent) in [("2", "20", "5"), ("5", "50", "2")] {
+        edit(&mut changes, &child(id, None), "id", text(to));
+        edit(&mut changes, &child(id, None), "parent", text(parent));
+    }
+    assert!(is_cleared(&changes, "2", "2"));
+}
+
+#[test]
+fn a_reference_that_is_given_up_or_follows_goes_with_a_changed_key() {
+    for (action, new) in [
+        (ReferentialAction::SetNull, NewValue::Null),
+        (ReferentialAction::SetDefault, NewValue::Null),
+        (ReferentialAction::Cascade, text("5")),
+        (ReferentialAction::NoAction, text("5")),
+        (ReferentialAction::Restrict, text("5")),
+    ] {
+        let mut changes = with_update_action(action);
+        edit(&mut changes, &child("5", None), "id", text("50"));
+        edit(&mut changes, &child("2", Some("1")), "parent", new);
+        assert_eq!(touched(&changes), updates(&["2", "5"]), "{action:?}");
+    }
+}
+
+#[test]
+fn a_partition_s_reference_to_the_whole_table_can_point_at_its_own_rows() {
+    let whole = ObjectRef::new(Some("shop"), "all items");
+    let mut to_the_whole = structure();
+    to_the_whole.foreign_keys[0].referenced_table = whole.clone();
+    to_the_whole.foreign_keys[0].on_update = ReferentialAction::SetNull;
+    let mut to_a_part = to_the_whole.clone();
+    to_the_whole.partition_of = vec![whole];
+    to_a_part.referenced_by = to_a_part.foreign_keys.clone();
+    for structure in [to_the_whole, to_a_part] {
+        let mut changes = ChangeSet::new(items(), &structure, identity(&["id"]));
+        edit(&mut changes, &child("2", Some("1")), "parent", text("5"));
+        edit(&mut changes, &child("5", None), "id", text("50"));
+        assert!(is_cleared(&changes, "2", "5"));
+    }
+}

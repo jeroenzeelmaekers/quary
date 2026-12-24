@@ -32,6 +32,12 @@ impl Staged {
         let mut staged: Vec<(&RowKey, &Edited)> = self.rows.iter().map(|(key, row)| (&**key, &**row)).collect();
         staged.sort_by_key(|(_, row)| row.staged_at);
         let rows: Vec<&Edited> = staged.iter().map(|(_, row)| *row).collect();
+        if let Some((moved, renamed)) = order::cleared(&self.table, &rows) {
+            return Err(ChangeError::ReferenceCleared {
+                moved: staged[moved].0.clone(),
+                renamed: staged[renamed].0.clone(),
+            });
+        }
         let order = order::sequence(&self.table, &rows).map_err(|(taker, holder)| ChangeError::KeysTraded {
             taker: staged[taker].0.clone(),
             holder: staged[holder].0.clone(),

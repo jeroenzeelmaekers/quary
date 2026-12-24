@@ -85,8 +85,13 @@ pub struct TableStructure {
     pub indexes: Vec<Index>,
     /// Keys this table holds that point at another table.
     pub foreign_keys: Vec<ForeignKey>,
-    /// Keys other tables hold that point at this one.
+    /// Every key that points at this table or at one of its partitions or inheriting tables, its own
+    /// included. A driver has to list them all: [`changes`](crate::changes) takes a missing one to
+    /// mean that deleting a row leaves the others alone.
     pub referenced_by: Vec<ForeignKey>,
+    /// The partitioned tables this table is a partition of, at any depth. A key that points at one
+    /// of them can point at a row of this table.
+    pub partition_of: Vec<ObjectRef>,
     pub checks: Vec<Check>,
     pub triggers: Vec<Trigger>,
     pub comment: Option<String>,

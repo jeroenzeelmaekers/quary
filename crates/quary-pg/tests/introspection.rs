@@ -476,6 +476,70 @@ fn partitioned_tables_show_each_foreign_key_once() {
 
 #[test]
 #[ignore = "needs a Postgres server"]
+fn keys_that_point_at_a_partition_are_listed_for_the_whole_table() {
+    let Some(mut session) = session() else { return };
+    let session = &mut *session;
+    let name = "introspect parts";
+    let schema = PgDriver.dialect().quote_ident(name);
+    exec(session, &format!("DROP SCHEMA IF EXISTS {schema} CASCADE"));
+    exec(
+        session,
+        &format!(
+            "CREATE SCHEMA {schema}; \
+             CREATE TABLE {schema}.whole (id int PRIMARY KEY, parent int REFERENCES {schema}.whole) \
+               PARTITION BY RANGE (id); \
+             CREATE TABLE {schema}.part PARTITION OF {schema}.whole \
+               FOR VALUES FROM (0) TO (100) PARTITION BY RANGE (id); \
+             CREATE TABLE {schema}.leaf PARTITION OF {schema}.part FOR VALUES FROM (0) TO (50); \
+             CREATE TABLE {schema}.to_leaf (id int REFERENCES {schema}.leaf ON DELETE SET NULL); \
+             CREATE TABLE {schema}.to_part (id int REFERENCES {schema}.part ON DELETE CASCADE); \
+             CREATE TABLE {schema}.to_whole (id int REFERENCES {schema}.whole); \
+             CREATE TABLE {schema}.parent (id int PRIMARY KEY); \
+             CREATE TABLE {schema}.child (PRIMARY KEY (id)) INHERITS ({schema}.parent); \
+             CREATE TABLE {schema}.to_child (id int REFERENCES {schema}.child ON DELETE CASCADE)",
+        ),
+    );
+    let mut incoming = |table: &str| -> Vec<(String, String, ReferentialAction)> {
+        let structure = structure(session, &ObjectRef::new(Some(name), table));
+        let mut keys: Vec<_> = structure
+            .referenced_by
+            .into_iter()
+            .map(|key| (key.table.name, key.referenced_table.name, key.on_delete))
+            .collect();
+        keys.sort_by(|a, b| a.0.cmp(&b.0));
+        keys
+    };
+    let key = |from: &str, to: &str, on_delete| (from.to_owned(), to.to_owned(), on_delete);
+    let (none, cascade, set_null) = (
+        ReferentialAction::NoAction,
+        ReferentialAction::Cascade,
+        ReferentialAction::SetNull,
+    );
+    for (table, to_part) in [("whole", "part"), ("part", "part"), ("leaf", "leaf")] {
+        assert_eq!(
+            incoming(table),
+            [
+                key("to_leaf", "leaf", set_null),
+                key("to_part", to_part, cascade),
+                key("to_whole", table, none),
+                key("whole", table, none),
+            ],
+            "{table}"
+        );
+    }
+    assert_eq!(incoming("parent"), [key("to_child", "child", cascade)]);
+    let mut parts_of = |table: &str| -> Vec<String> {
+        let structure = structure(session, &ObjectRef::new(Some(name), table));
+        structure.partition_of.into_iter().map(|whole| whole.name).collect()
+    };
+    assert_eq!(parts_of("leaf"), ["part", "whole"]);
+    assert_eq!(parts_of("part"), ["whole"]);
+    assert!(parts_of("whole").is_empty() && parts_of("child").is_empty());
+    exec(session, &format!("DROP SCHEMA {schema} CASCADE"));
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
 fn a_domain_over_a_domain_has_its_base_type_class() {
     let Some(mut session) = session() else { return };
     let session = &mut *session;

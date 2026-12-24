@@ -144,7 +144,9 @@ that a row gives up a key, a unique value or a reference before another statemen
 (`quary_core::changes`). When deleting a row can delete or change others of the table through foreign
 keys, every delete runs before the updates, so a delete never silently takes an edited row along; moving
 a row away from a deleted one then takes two commits. Rows that trade their keys cannot be committed at
-once.
+once, nor can a changed key and a new reference within the table when the foreign key clears references
+to a changed key. The commit (#45) reads the table's structure again first, because these rules follow
+its foreign keys.
 `ChangeSet -> Vec<Statement>` is a pure function per dialect and the most heavily unit-tested code
 in the project.
 

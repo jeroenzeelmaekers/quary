@@ -27,6 +27,12 @@ pub enum ChangeError {
         taker: RowKey,
         holder: RowKey,
     },
+    /// The row `moved` starts to reference another of the table while the key of `renamed`, which may
+    /// be the same row, changes, and the server clears references to a changed key.
+    ReferenceCleared {
+        moved: RowKey,
+        renamed: RowKey,
+    },
     /// A column that does not exist, a value or name SQL cannot carry, or a key of another identity.
     Query(QueryError),
 }
@@ -48,6 +54,10 @@ impl fmt::Display for ChangeError {
             ChangeError::KeysTraded { .. } => f.write_str(
                 "a row takes the key of one that can only change after it; give one of them a free key and commit \
                      that first",
+            ),
+            ChangeError::ReferenceCleared { .. } => f.write_str(
+                "changing a key makes the server clear references to it, also one set by the same commit; commit \
+                     the changed key first, then the reference",
             ),
             ChangeError::Query(error) => write!(f, "{error}"),
         }

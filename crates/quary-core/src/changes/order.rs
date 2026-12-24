@@ -38,6 +38,18 @@ pub(super) fn sequence(table: &Table, rows: &[&Edited]) -> Result<Vec<usize>, (u
     }
 }
 
+/// A row that starts to reference another of the table and one whose key changes, which may be the
+/// same row, when the server clears references to a changed key. It would do so without a word. Their
+/// values are not compared, since only the server knows which of them are equal.
+pub(super) fn cleared(table: &Table, rows: &[&Edited]) -> Option<(usize, usize)> {
+    let mut clearing = table.self_references.iter().filter(|reference| reference.clears);
+    clearing.find_map(|reference| {
+        let moved = rows.iter().position(|row| row.references_anew(&reference.columns))?;
+        let renamed = rows.iter().position(|row| row.writes(&reference.referenced))?;
+        Some((moved, renamed))
+    })
+}
+
 /// Each deleted row with a row that references it now and is deleted or, with `moved`, updated to
 /// reference another. A moved row may only come first when the server refuses a delete that would
 /// still reach it: nothing would notice that the delete took it along.

@@ -179,13 +179,15 @@ enum Refused {
     AlwaysIdentity,
 }
 
-/// A foreign key of the table to itself.
+/// A foreign key of the table that can point at its own rows.
 #[derive(Debug)]
 pub(super) struct SelfReference {
     pub(super) columns: Vec<usize>,
     pub(super) referenced: Vec<usize>,
     /// Whether the server changes `columns` when a referenced row is changed or deleted.
     follows: bool,
+    /// Whether the server gives `columns` up when a referenced key changes.
+    pub(super) clears: bool,
 }
 
 /// A row of the table with staged edits.
@@ -248,10 +250,11 @@ impl Table {
                 unique.push(columns);
             }
         }
-        let to_itself = structure
-            .foreign_keys
-            .iter()
-            .filter(|foreign| foreign.referenced_table == object);
+        let to_itself = structure.foreign_keys.iter().filter(|foreign| {
+            foreign.referenced_table == object
+                || structure.partition_of.contains(&foreign.referenced_table)
+                || structure.referenced_by.contains(foreign)
+        });
         let deletes_spread = to_itself
             .clone()
             .chain(&structure.referenced_by)
@@ -261,11 +264,8 @@ impl Table {
                 Some(SelfReference {
                     columns: positions(&foreign.columns)?,
                     referenced: positions(&foreign.referenced_columns)?,
-                    follows: acts(foreign.on_update)
-                        || matches!(
-                            foreign.on_delete,
-                            ReferentialAction::SetNull | ReferentialAction::SetDefault
-                        ),
+                    follows: acts(foreign.on_update) || clears(foreign.on_delete),
+                    clears: clears(foreign.on_update),
                 })
             })
             .collect();
@@ -316,6 +316,10 @@ fn acts(action: ReferentialAction) -> bool {
     !matches!(action, ReferentialAction::NoAction | ReferentialAction::Restrict)
 }
 
+fn clears(action: ReferentialAction) -> bool {
+    matches!(action, ReferentialAction::SetNull | ReferentialAction::SetDefault)
+}
+
 fn refused(column: &ColumnInfo) -> Option<Refused> {
     if column.generated.is_some() {
         Some(Refused::Generated)
@@ -338,6 +342,16 @@ impl Edited {
     /// Whether the row is updated in any of `columns`.
     pub(super) fn writes(&self, columns: &[usize]) -> bool {
         !self.deleted && columns.iter().any(|at| self.edits.contains_key(at))
+    }
+
+    /// Whether the row is updated to reference another through `columns`, which it does not when one
+    /// of them is `NULL`.
+    pub(super) fn references_anew(&self, columns: &[usize]) -> bool {
+        self.writes(columns)
+            && columns.iter().all(|at| match self.edits.get(at) {
+                Some(edit) => edit.new != NewValue::Null,
+                None => self.read.get(at) != Some(&None),
+            })
     }
 
     fn has_same_changes(&self, other: &Edited) -> bool {

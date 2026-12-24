@@ -81,6 +81,12 @@ pub fn table_structure(client: &mut Client, table: &ObjectRef) -> Result<TableSt
     let parts = client.query_one(queries::PARTS, &[&oid]).map_err(describe)?;
     structure.has_foreign_parts = get(&parts, 0)?;
     structure.has_inheriting_tables = get(&parts, 1)?;
+    for parent in client.query(queries::PARTITION_OF, &[&oid]).map_err(describe)? {
+        structure.partition_of.push(ObjectRef::new(
+            Some(&get::<String>(&parent, 0)?),
+            &get::<String>(&parent, 1)?,
+        ));
+    }
     Ok(structure)
 }
 

@@ -31,7 +31,11 @@
 //! reference, and every statement would still report one row. Deletes then all come first, so moving a
 //! row and deleting the one it referenced fails and is rolled back: the update misses its row, or the
 //! server refuses the delete. The move has to be committed first. What a trigger does to other rows
-//! is not known here.
+//! is not known here, nor is a key that changes by way of another table.
+//!
+//! All this follows the foreign keys of the [`TableStructure`] the change set was made with. Read it
+//! again before a commit, since a key may have been altered after the table was opened, and make the
+//! change set anew when its foreign keys differ.
 //!
 //! What has no such order is written as well as it can be, and the server decides:
 //!
@@ -42,7 +46,10 @@
 //!   counts as changed;
 //! - a row cannot start to reference one the same commit inserts, unless the constraint is deferred;
 //! - a row that starts to reference one whose key the same commit changes follows that change as the
-//!   foreign key says: `ON UPDATE SET NULL` clears the new reference.
+//!   foreign key says. Under `ON UPDATE CASCADE` it then holds the new key, also when another row
+//!   takes the old one. Under `SET NULL` and `SET DEFAULT` the server would drop the new reference, so
+//!   any changed key together with any new reference is refused with
+//!   [`ChangeError::ReferenceCleared`], also within one row.
 //!
 //! # Changed keys
 //!

@@ -6,7 +6,8 @@ use crate::driver::{Cancel, Event, Finish, RunOptions, ServerInfo, Session, Tran
 use crate::error::DbError;
 use crate::object::DbObject;
 
-/// Answers each statement by its text: `fail…` fails, `none…` touches no row, `two…` touches two,
+/// Answers each statement by its text: `fail…` fails, `held…` fails for a
+/// reference, `none…` touches no row, `two…` touches two,
 /// `query…` counts none, `stop…` is cancelled and closes, `lose…` succeeds and closes,
 /// and `drop…` fails and closes. Anything else touches one row.
 #[derive(Default)]
@@ -53,6 +54,13 @@ impl Scripted {
             _ if sql.starts_with("fail") => {
                 self.transaction = Transaction::Failed;
                 return Err(DbError::new(sql));
+            }
+            _ if sql.starts_with("held") => {
+                self.transaction = Transaction::Failed;
+                return Err(DbError {
+                    sqlstate: Some("23503".to_owned()),
+                    ..DbError::new(sql)
+                });
             }
             _ if sql.starts_with("drop") => {
                 self.transaction = Transaction::Idle;
@@ -256,6 +264,8 @@ fn a_missing_row_is_explained_by_what_the_statement_did() {
     let mut changes = changes();
     let id = insert(&mut changes, &[]);
     assert!(missing(Change::Update(key("1"))).contains("changed or deleted since it was read"));
+    assert!(missing(Change::Update(key("1"))).contains("commit its edit first"));
+    assert!(!missing(Change::Delete(key("1"))).contains("edit"));
     assert_eq!(missing(Change::Insert(id)), "the server did not insert the row");
 }
 
@@ -293,4 +303,22 @@ fn a_stop_that_arrives_as_a_statement_ends_is_a_cancel() {
     let result = apply(&mut session, &updating(&["lose", "b"]), &stopped, &mut |_| {});
     assert_eq!(result, Err(ApplyError::Cancelled));
     assert_eq!(session.ran, ["BEGIN", "lose"]);
+}
+
+#[test]
+fn a_refused_delete_says_to_commit_waiting_moves_first() {
+    let (delete, update) = (Change::Delete(key("1")), Change::Update(key("2")));
+    for (sql, first, second, waits) in [
+        ("held", &delete, &update, true),
+        ("held", &delete, &delete, false),
+        ("held", &update, &update, false),
+        ("fail", &delete, &update, false),
+    ] {
+        let mut statements = updating(&[sql, "b"]);
+        statements[0].change = first.clone();
+        statements[1].change = second.clone();
+        let result = apply(&mut Scripted::default(), &statements, &|| false, &mut |_| {});
+        let message = result.expect_err("the first is refused").to_string();
+        assert_eq!(message.contains("commit that first"), waits, "{message}");
+    }
 }

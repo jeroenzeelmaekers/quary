@@ -410,7 +410,7 @@ fn drawn(width: f32, setup: fn(&mut Workspace)) -> Vec<rune::ElementInfo> {
     rt.elements()
 }
 
-fn showing<'a>(elements: &'a [rune::ElementInfo], text: &str) -> &'a rune::ElementInfo {
+fn element_reading<'a>(elements: &'a [rune::ElementInfo], text: &str) -> &'a rune::ElementInfo {
     let found = elements.iter().find(|e| e.text.as_deref() == Some(text));
     found.unwrap_or_else(|| panic!("{text:?} is drawn"))
 }
@@ -420,10 +420,10 @@ fn the_side_switch_and_the_row_order_warning_read_whole_at_every_width() {
     for width in [windows::SIZE.0, windows::MIN_SIZE.0] {
         let elements = drawn(width, |_| {});
         for text in ["Data", "Structure", view::UNSTABLE] {
-            let shown = showing(&elements, text);
+            let shown = element_reading(&elements, text);
             assert!(!shown.text_cut, "{text:?} is cut at {width}: {:?}", shown.rect);
         }
-        let warning = showing(&elements, view::UNSTABLE);
+        let warning = element_reading(&elements, view::UNSTABLE);
         assert!(
             warning
                 .help
@@ -432,6 +432,6 @@ fn the_side_switch_and_the_row_order_warning_read_whole_at_every_width() {
         );
         assert!(warning.description.as_deref().is_some_and(|why| why.contains("No key")));
         let elements = drawn(width, |w| w.active_structure_do(TableTab::show_structure));
-        assert!(!showing(&elements, "Structure").text_cut, "cut at {width}");
+        assert!(!element_reading(&elements, "Structure").text_cut, "cut at {width}");
     }
 }

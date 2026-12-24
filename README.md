@@ -37,8 +37,8 @@ the result grid and a status line.
   their elements sort), then, for a table or materialized view, by the row's place
   (`tableoid, ctid`), so every row is on exactly one page; a row updated between two pages can
   still move. A view with a column nothing sorts, or a table with a foreign partition, has no
-  such order, and the bottom bar says *Row order isn't stable — pages may repeat or skip rows*. The bottom bar shows the rows on
-  screen against the planner's estimate (`rows 1–1,000 of ~1.2M`), Count for the exact number
+  such order, and a line under the rows says *Row order isn't stable — pages may repeat or skip
+  rows*. The bottom bar shows the rows on screen against the planner's estimate (`rows 1–1,000 of ~1.2M`), Count for the exact number
   (asked for at once when the estimate is under 50,000 rows), counted on a second session so
   paging never waits for it, with Stop while it runs, the column count and how long the page
   took, the page size (100 to 10,000 rows), Refresh, and the previous and next page. The page
@@ -51,7 +51,8 @@ the result grid and a status line.
   An index that is not finished is marked *invalid*. A view shows its columns and its definition.
   Types, defaults and trigger text in the grids leave out schemas that are on the connection's
   `search_path`; the definition and the copied SQL name them. A table that another session keeps
-  locked gives an error with Retry after 3 seconds.
+  locked gives an error with Retry after 3 seconds. For a view that is locked, the columns still
+  show, its definition and its `CREATE` statement show the error in place, and Refresh tries again.
   ⌃⌘[ goes back to the rows, and each side stays where it was scrolled to.
 - **Copy CREATE Statement**, on the structure side, copies the SQL that makes the table or view
   again, from the server's own text: columns with their collations and identity options, every

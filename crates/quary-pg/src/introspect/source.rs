@@ -17,8 +17,10 @@ use crate::session::describe;
 
 use super::{decode, find_table, get};
 
-/// The settings the text is read under, for the transaction or savepoint they are set in: every
-/// one that changes how the server writes a name or a constant.
+/// The settings the text is read under, for the transaction or savepoint they are set in: those that
+/// change how the server writes a name or a constant. `TimeZone` and `lc_monetary` are left out on
+/// purpose: a `timestamptz` is written with its offset, whatever the zone, and `pg_dump` leaves the
+/// locale alone too, so a `money` constant can read differently on a server with another one.
 pub const PORTABLE: &str = "SET LOCAL search_path = ''; SET LOCAL datestyle = 'ISO'; \
     SET LOCAL intervalstyle = 'postgres'; SET LOCAL extra_float_digits = 3; SET LOCAL bytea_output = 'hex'; \
     SET LOCAL standard_conforming_strings = on; SET LOCAL quote_all_identifiers = off";

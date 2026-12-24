@@ -26,8 +26,8 @@ use super::{COPY_CREATE, Definition, Details, REFRESH, SHOW, SHOW_DATA};
 
 /// The most rows a section shows before its grid scrolls by itself.
 const MAX_ROWS: usize = 60;
-/// The width of each half of the Data and Structure switch.
-const SEGMENT: f32 = 76.0;
+/// Sets the height of the Data and Structure switch; its halves are as wide as their text needs.
+const ANY_WIDTH: f32 = 1.0;
 
 fn details(s: &AppState, at: TabAt) -> Option<&Details> {
     s.tab(at)?.as_table()?.pane.details.as_ref()
@@ -59,7 +59,8 @@ fn grid_state_mut(s: &mut AppState, at: TabAt, section: Section) -> &mut TableSt
 pub fn switch(s: &AppState, tt: &TableTab, t: &Theme) -> El {
     let mut control = SegmentedControl::new(&["Data", "Structure"], Some(usize::from(tt.shows_structure())))
         .label("Side")
-        .segment_size(SEGMENT, t.size.grid_compact)
+        .segment_size(ANY_WIDTH, t.size.grid_compact)
+        .fit()
         .on_pick(|s: &mut AppState, side, tx: &mut Tx| {
             commands::press(s, if side == 0 { SHOW_DATA } else { SHOW }, tx);
         });
@@ -215,7 +216,7 @@ fn header(s: &AppState, tt: &TableTab, details: &Details, t: &Theme) -> El {
     );
     let copy = command_button(s, COPY_CREATE, "Copy CREATE Statement", t);
     let copy = match tt.create_blocked() {
-        Some(reason) => copy.help(reason),
+        Some(reason) => copy.description(reason.clone()).help(reason),
         None => copy,
     };
     row()

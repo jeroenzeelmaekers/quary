@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+const PASSWORD_NOT_SENT: &str = "The server asks for a password, and Quary sent none";
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DbError {
     pub message: String,
@@ -31,6 +33,15 @@ impl DbError {
             ..DbError::default()
         }
     }
+
+    /// The server asks for a password and the target it was reached with holds none.
+    pub fn password_not_sent() -> DbError {
+        DbError::new(PASSWORD_NOT_SENT)
+    }
+
+    pub fn is_password_not_sent(&self) -> bool {
+        self.message == PASSWORD_NOT_SENT
+    }
 }
 
 impl fmt::Display for DbError {
@@ -55,5 +66,11 @@ mod tests {
         assert_eq!(err.to_string(), "duplicate key value violates unique constraint");
         assert_eq!(err.hint, None);
         assert_eq!(err.position, None);
+    }
+
+    #[test]
+    fn a_password_that_was_not_sent_is_told_from_one_the_server_refused() {
+        assert!(DbError::password_not_sent().is_password_not_sent());
+        assert!(!DbError::new("password authentication failed for user \"app\"").is_password_not_sent());
     }
 }

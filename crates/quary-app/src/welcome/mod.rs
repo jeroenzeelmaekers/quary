@@ -335,14 +335,18 @@ pub fn connect(s: &mut AppState, id: &ConnectionId) {
         "quary.welcome.connect",
         move || vault.get(&key, SecretKind::DatabasePassword),
         move |s, password| {
-            let password = match password {
-                Ok(password) => password,
+            let (password, unread) = match password {
+                Ok(password) => (password, None),
                 Err(err) => {
                     s.welcome.notice = Some(format!("{err}; connecting without it."));
-                    None
+                    (None, Some(err.reason))
                 }
             };
             if let Some(source) = Source::saved(&config, password.as_ref()) {
+                let source = match unread {
+                    Some(reason) => source.with_unread_password(reason),
+                    None => source,
+                };
                 windows::open_workspace(s, source);
             }
         },

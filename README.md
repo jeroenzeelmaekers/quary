@@ -212,16 +212,24 @@ Example: `postgres://app@db.example.com/app?sslmode=verify-full&sslrootcert=/etc
 | <kbd>⌘</kbd> <kbd>D</kbd> | Duplicate the selected connection (welcome window) |
 | <kbd>⌘</kbd> <kbd>⌫</kbd> | Delete the selected connection, after asking (welcome window, search empty) |
 
-The same actions are in the menu bar: Welcome Window, New Connection, New Tab, Reopen Closed Tab,
-Close Tab, Open in New Tab and Keep Tab Open under File, Copy Name, Copy Qualified Name and Copy
-SELECT Statement under Edit, Run, Run All, Run Selection, Stop, Continue on Error, Jump to Error and
-Pin Result under Query, Previous Page, Next Page, Refresh Rows, Count Rows, Stop Counting, Copy
-Page SQL and Open SQL in Query Tab under Table, Toggle Sidebar, Find in Sidebar, Refresh and Refresh
-All under View, and Cycle Through Windows, Show Next Tab, Show Previous Tab and Show Tab 1 to Show
-Last Tab under Window, and Find, Connect, Edit, Duplicate, Copy URL and Delete under Connection, with
-the form's Save, Save and Connect, Test, Stop Testing and Discard while it is open. Each acts on the
-window in front; the sidebar's act on the row its cursor is on. In the form <kbd>↩</kbd> saves and
-<kbd>⎋</kbd> closes it.
+Every action is also in the menu bar, with the keys it has now and disabled while it cannot run:
+
+- **File**: Welcome Window, New Connection, New Tab, Open in New Tab, Reopen Closed Tab, Keep Tab
+  Open and Close Tab.
+- **Edit**, after the system's own items: Copy Name, Copy Qualified Name and Copy SELECT Statement.
+- **View**: Show or Hide Sidebar, Find in Sidebar, Refresh and Refresh All.
+- **Query**: Run, Run Selection, Run All, Stop, Continue on Error (checked while it is on), Jump to
+  Error, and Pin or Unpin Result.
+- **Table**: Previous Page, Next Page, Refresh Rows, Count Rows, Stop Counting, Copy Page SQL and
+  Open SQL in Query Tab.
+- **Connection**: Find, Connect, Edit, Duplicate, Copy URL and Delete, and the form's Save, Save and
+  Connect, Test, Stop Testing and Discard while it is open.
+- **Window**, between the system's own items and the list of open windows: Cycle Through Windows,
+  Show Next Tab, Show Previous Tab and Show Tab 1 to Show Last Tab.
+- **Help**: Quary Help opens this page, and Report an Issue opens a new issue on GitHub.
+
+Each acts on the window in front; the sidebar's act on the row its cursor is on. In the form
+<kbd>↩</kbd> saves and <kbd>⎋</kbd> closes it.
 
 ## Development
 

@@ -223,6 +223,11 @@ pub fn closed(s: &mut AppState, key: &str, tx: &mut Tx) {
 pub fn on_close(s: &mut AppState, tx: &mut Tx) {
     let key = key_of(tx).to_owned();
     closed(s, &key, tx);
+    if !rune::quitting()
+        && let Some(host) = &s.host
+    {
+        host.sync_menu(s);
+    }
 }
 
 pub fn on_focus(s: &mut AppState, focused: bool, tx: &mut Tx) {

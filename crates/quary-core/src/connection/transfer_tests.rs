@@ -113,7 +113,13 @@ fn an_export_leaves_out_when_a_connection_was_last_used() {
     let mut store = store();
     let id = id_of(&store, "Orders");
     store.mark_used(&id, Timestamp::now()).unwrap();
-    assert!(exported(&store).connections().iter().all(|c| c.last_used_at.is_none()));
+    assert!(
+        exported(&store)
+            .contents
+            .connections()
+            .iter()
+            .all(|c| c.last_used_at.is_none())
+    );
 }
 
 #[test]
@@ -208,7 +214,7 @@ fn the_ssh_tunnel_travels_with_its_connection() {
         ..SshSettings::default()
     });
     store.create(config.clone()).unwrap();
-    assert_eq!(exported(&store).connections(), [config]);
+    assert_eq!(exported(&store).contents.connections(), [config]);
 }
 
 #[test]

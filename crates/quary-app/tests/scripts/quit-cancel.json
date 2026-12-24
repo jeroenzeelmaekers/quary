@@ -1,0 +1,4 @@
+[
+  {"t": 0.10, "quit_request": true},
+  {"t": 0.60, "type": "tap", "key": "confirm/cancel"}
+]

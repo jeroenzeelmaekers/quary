@@ -32,7 +32,7 @@ pub const COMMANDS: &[Command] = &[Command {
         s.current()
             .is_some_and(|w| w.source.unsaved.is_some() && w.confirm.is_none())
             && s.welcome.store().is_some()
-            && !s.welcome.is_asking()
+            && !s.welcome.has_overlay()
     },
     run: save,
 }];

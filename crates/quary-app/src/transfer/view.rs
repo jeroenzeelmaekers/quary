@@ -101,7 +101,7 @@ fn difference(at: usize, conflict: &Conflict, t: &Theme) -> El {
         let line = text(note.text.clone()).font(t.ty.secondary).wrap();
         line.color(match note.weaker {
             true => t.change.deleted.text,
-            false => t.kit.c.text,
+            false => t.kit.c.text_base,
         })
     });
     col()
@@ -121,7 +121,7 @@ fn conflicts(review: &Review, t: &Theme, layer: &mut Vec<El>) {
         .map(|(at, conflict)| difference(at, conflict, t));
     let body = col().w_full().gap(t.space.md).children(differences);
     let effect = format!(
-        "The file has other settings for {}. Keep Saved changes nothing. Keep Both adds the file's under a \
+        "The file has other settings for {}. Keep Saved leaves yours as they are. Keep Both adds the file's under a \
          new name. Replace takes the file's settings, and the password saved for the connection then goes to \
          the server the file names.",
         super::count(conflicts.len())

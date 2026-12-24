@@ -113,7 +113,7 @@ impl Shown {
         Shown {
             title: title(s, command),
             checked: checked(s, command.id),
-            enabled: (command.enabled)(s),
+            enabled: super::can_run(s, command.id),
             keys: key_equivalent(&s.keymap, command.id),
         }
     }

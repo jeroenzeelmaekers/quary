@@ -108,6 +108,11 @@ impl Welcome {
         }
     }
 
+    /// Whether a sheet or a question is open over the list.
+    pub fn has_overlay(&self) -> bool {
+        self.form.is_some() || self.confirm_delete.is_some() || self.transfer.is_asking()
+    }
+
     pub fn store(&self) -> Option<&ConnectionStore> {
         match &self.saved {
             Saved::Loaded(store) => Some(store),
@@ -120,11 +125,6 @@ impl Welcome {
             Saved::Loaded(store) => Some(store),
             Saved::Loading | Saved::Failed(_) => None,
         }
-    }
-
-    /// Whether a sheet or a question covers the list.
-    pub fn is_asking(&self) -> bool {
-        self.form.is_some() || self.confirm_delete.is_some() || self.transfer.is_asking()
     }
 
     /// Empties the search and the memory of what was typed in it.
@@ -396,7 +396,7 @@ fn searched(s: &mut AppState) {
 /// Opens the form on the connection URL in the search field and empties the field, which may hold
 /// a password; `false` when it holds no URL.
 fn open_searched_url(s: &mut AppState) -> bool {
-    if !looks_like_connection_url(&s.welcome.search.text) || s.welcome.is_asking() {
+    if !looks_like_connection_url(&s.welcome.search.text) || s.welcome.has_overlay() {
         return false;
     }
     let url = s.welcome.search.text.trim().to_owned();

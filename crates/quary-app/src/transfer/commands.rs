@@ -27,5 +27,5 @@ pub const COMMANDS: &[Command] = &[
 
 /// Whether the welcome window lists the connections and asks nothing.
 fn ready(s: &AppState) -> bool {
-    s.windows.welcome_active() && s.welcome.store().is_some() && !s.welcome.is_asking()
+    s.windows.welcome_active() && s.welcome.store().is_some() && !s.welcome.has_overlay()
 }

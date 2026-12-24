@@ -36,7 +36,7 @@ pub const COMMANDS: &[Command] = &[
         title: "New Connection from URL…",
         category: "File",
         default_keys: "mod+shift+n",
-        enabled: |s| s.welcome.store().is_some() && !s.welcome.is_asking(),
+        enabled: |s| s.welcome.store().is_some() && !s.welcome.has_overlay(),
         run: new_from_url,
     },
     Command {

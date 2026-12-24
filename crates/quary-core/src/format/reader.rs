@@ -138,6 +138,7 @@ struct Reader<'a> {
     frame: Frame,
     names_object: bool,
     object: &'a str,
+    in_body: bool,
     saw_as: bool,
     opened: bool,
 }
@@ -159,6 +160,7 @@ pub(super) fn read<'a>(pieces: &'a [Piece<'a>]) -> Vec<Mark> {
         frame,
         names_object: matches!(first, "create" | "drop" | "alter"),
         object: "",
+        in_body: false,
         saw_as: false,
         opened: false,
     };
@@ -209,6 +211,7 @@ impl<'a> Reader<'a> {
 
     fn piece(&mut self, at: usize) {
         if self.pieces[at].kind == TokenKind::Word {
+            self.in_body |= self.starts_body(at);
             if self.is_keyword(at) {
                 self.marks[at].keyword = true;
                 self.keyword(at, self.word(at));
@@ -372,11 +375,15 @@ impl<'a> Reader<'a> {
         let leads_pair = keywords::is_reserved(next)
             || matches!(word, "for" | "partition" | "with")
             || matches!(first, "alter" | "create");
-        if (leads_pair && keywords::is_pair(word, next)) || (after_keyword && keywords::is_pair(before, word)) {
+        let is_pair =
+            (leads_pair && keywords::is_pair(word, next)) || (after_keyword && keywords::is_pair(before, word));
+        let names_query = (word == "with" && self.names_query(at + 1)) || (before == "with" && self.names_query(at));
+        if is_pair && !names_query {
             return true;
         }
         if matches!(self.object, "function" | "procedure")
             && self.is_top_level()
+            && !self.in_body
             && let Some(is_keyword) = self.describes_routine(at, word)
         {
             return is_keyword;
@@ -482,6 +489,28 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// Whether the word at `at` names a query of a `WITH` clause, where `WITH ORDINALITY` and
+    /// `WITH TIES` could stand too.
+    fn names_query(&self, at: usize) -> bool {
+        let has_query = self.word(at + 1) == "as"
+            && (self.is_symbol(at + 2, "(") || matches!(self.word(at + 2), "not" | "materialized"));
+        matches!(self.word(at), "ordinality" | "ties") && (has_query || self.is_symbol(at + 1, "("))
+    }
+
+    /// Whether the statements of a routine start at `at`. Names in them may read like one of its
+    /// properties. A body in a string is no such start, as more properties may follow it.
+    fn starts_body(&self, at: usize) -> bool {
+        let before = self.word_before(at);
+        let is_name = before == self.object || before == "exists" || self.follows(at, &["."]);
+        if !matches!(self.object, "function" | "procedure") || !self.is_top_level() || is_name {
+            return false;
+        }
+        match self.word(at) {
+            "as" => self.kind(at + 1) != Some(TokenKind::String),
+            word => keywords::starts_routine_body(word),
+        }
+    }
+
     /// Whether `word` belongs to what follows the arguments of a `CREATE FUNCTION`, or `None` when
     /// it has no meaning of its own there.
     fn describes_routine(&self, at: usize, word: &str) -> Option<bool> {
@@ -579,7 +608,7 @@ impl<'a> Reader<'a> {
                 self.start(at, Clause::Select, self.select_length(at));
                 self.frame.has_rows = true;
             }
-            "with" if matches!(next, "ordinality" | "ties") => {}
+            "with" if matches!(next, "ordinality" | "ties") && !self.names_query(at + 1) => {}
             "with" if !self.frame.is_empty && matches!(next, "check" | "no") => self.start(at, Clause::Lock, 1),
             "with" if self.frame.is_empty || !self.is_symbol(at + 1, "(") => {
                 self.start(at, Clause::With, 1);

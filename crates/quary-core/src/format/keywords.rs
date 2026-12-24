@@ -205,6 +205,16 @@ pub(super) fn qualifies_join(word: &str) -> bool {
     )
 }
 
+/// Words the body of a routine may start with, for one that is no string. `COMMENT` and `TABLE`
+/// also stand among the properties before it.
+pub(super) fn starts_routine_body(word: &str) -> bool {
+    match word {
+        "comment" | "table" => false,
+        "alter" | "case" | "create" | "drop" | "if" | "loop" | "repeat" | "return" | "while" => true,
+        _ => is_verb(word) || starts_statement(word),
+    }
+}
+
 /// Words after the arguments of a `CREATE FUNCTION` that say how it behaves.
 pub(super) fn describes_routine(word: &str) -> bool {
     matches!(

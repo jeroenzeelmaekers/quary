@@ -55,7 +55,7 @@ pub fn rewrite(sql: &str, syntax: impl Into<Syntax>, selection: Range<usize>, ho
     let syntax = syntax.into();
     let selected = sql.get(selection.clone())?;
     let statements = split(sql, syntax);
-    if starts_inside_a_token(sql, &statements, syntax, selection.start) {
+    if starts_inside_a_token(sql, &statements, syntax, selection.start, how) {
         return None;
     }
     let mut script = Script {
@@ -89,8 +89,9 @@ pub fn rewrite(sql: &str, syntax: impl Into<Syntax>, selection: Range<usize>, ho
     says_the_same(sql, &statements, &texts, &whole, syntax).then_some(new)
 }
 
-/// Whether byte `at` stands between two bytes of one token, or of a comment.
-fn starts_inside_a_token(sql: &str, statements: &[Statement], syntax: Syntax, at: usize) -> bool {
+/// Whether byte `at` stands between two bytes of one token, or of a comment. Minifying drops line
+/// ends, so there the one that ends a line comment is part of it.
+fn starts_inside_a_token(sql: &str, statements: &[Statement], syntax: Syntax, at: usize, how: Rewrite) -> bool {
     let next = statements.partition_point(|statement| statement.range.end <= at);
     let part = match statements.get(next) {
         Some(statement) if statement.range.start < at => statement.range.clone(),
@@ -101,9 +102,12 @@ fn starts_inside_a_token(sql: &str, statements: &[Statement], syntax: Syntax, at
     };
     let text = sql.get(part.clone()).unwrap_or_default();
     tokens(text, syntax)
-        .map(|token| part.start + token.range.start..part.start + token.range.end)
-        .take_while(|token| token.start < at)
-        .any(|token| at < token.end)
+        .take_while(|token| part.start + token.range.start < at)
+        .any(|token| {
+            let end = part.start + token.range.end;
+            let needs_line_end = token.kind == TokenKind::Comment && !token.text(text).starts_with("/*");
+            at < end || (at == end && needs_line_end && how == Rewrite::Minify)
+        })
 }
 
 /// Whether the script still splits into the same statements. `texts` holds the new text of each

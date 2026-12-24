@@ -39,6 +39,17 @@ fn a_selection_inside_a_string_or_a_comment_changes_nothing() {
 }
 
 #[test]
+fn minifying_from_the_line_end_after_a_comment_changes_nothing() {
+    let sql = "select 1 -- t\n;\n";
+    assert_eq!(selected(sql, "\n;\n", Rewrite::Minify), None);
+    assert_eq!(selected("select 1 -- t\n+  2", "\n+  2", Rewrite::Minify), None);
+    assert_eq!(
+        selected("select 1 -- t\n+  2", "+  2", Rewrite::Minify).as_deref(),
+        Some("+ 2")
+    );
+}
+
+#[test]
 fn a_selection_that_ends_inside_a_word_leaves_that_word() {
     assert_eq!(
         selected("select a  from customers", "select a  from cust", FORMAT).as_deref(),

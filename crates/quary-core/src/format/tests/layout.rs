@@ -158,6 +158,69 @@ FROM t"##,
 }
 
 #[test]
+fn the_properties_of_a_function_may_follow_its_body() {
+    let sql = r##"create function f() returns table (a int) as 'select 1' language sql stable strict"##;
+    assert_format(
+        Flavor::Postgres,
+        sql,
+        r##"CREATE FUNCTION f() RETURNS TABLE (a int) AS 'select 1' LANGUAGE sql STABLE STRICT"##,
+    );
+}
+
+#[test]
+fn names_like_routine_properties_keep_their_case_in_a_body() {
+    let sql = r##"create procedure p() not deterministic select language.name, strict.a from languages language, stable strict where language.id=1"##;
+    assert_format(
+        Flavor::MySql,
+        sql,
+        r##"CREATE PROCEDURE p() NOT DETERMINISTIC SELECT language.name, strict.a FROM languages language, stable strict WHERE language.id = 1"##,
+    );
+}
+
+#[test]
+fn a_returned_query_ends_the_properties_of_a_function() {
+    let sql = r##"create function f() returns int deterministic return (select 1) + returns"##;
+    assert_format(
+        Flavor::MySql,
+        sql,
+        r##"CREATE FUNCTION f() RETURNS int DETERMINISTIC return (
+  SELECT 1
+) + returns"##,
+    );
+}
+
+#[test]
+fn queries_named_ties_and_ordinality_are_common_table_expressions() {
+    let sql = r##"with ties as (select 1 a), b as (select 2) select a from ties"##;
+    assert_format(
+        Flavor::MySql,
+        sql,
+        r##"WITH ties AS (
+  SELECT 1 a
+),
+b AS (
+  SELECT 2
+)
+SELECT a
+FROM ties"##,
+    );
+}
+
+#[test]
+fn a_query_named_ordinality_may_name_its_columns() {
+    let sql = r##"with ordinality (a) as (select 1) select a from ordinality"##;
+    assert_format(
+        Flavor::MySql,
+        sql,
+        r##"WITH ordinality (a) AS (
+  SELECT 1
+)
+SELECT a
+FROM ordinality"##,
+    );
+}
+
+#[test]
 fn an_index_is_read_with_and_without_unique() {
     let sql = r##"create index concurrently i on t (a desc)"##;
     assert_format(Flavor::Postgres, sql, r##"CREATE INDEX CONCURRENTLY i ON t (a DESC)"##);

@@ -152,7 +152,7 @@ same for a test that opens its own sessions, and `ssh::ssh_server()` for an sshd
 the variable that refuses fails the test, so CI can't pass by skipping. `scripts/check integration`
 starts the servers and runs the ignored tests once against each Postgres major; the CI job
 `driver integration tests` runs that step on Linux, where `quary-app` doesn't build (it uses the
-macOS Keychain), so its server tests run only locally on a Mac. Stop the servers with
+macOS Keychain), so its server tests run only locally on a Mac. Stop servers you started by hand with
 `docker compose --profile tls down`; without the profile, `postgres-tls` keeps running.
 
 The TLS tests in `crates/quary-pg/tests/tls.rs` use `postgres-tls`. It starts only with

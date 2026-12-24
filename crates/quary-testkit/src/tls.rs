@@ -107,7 +107,7 @@ mod tests {
     #[test]
     fn the_default_url_matches_the_compose_file() {
         let compose = include_str!("../../../docker-compose.yml");
-        assert!(compose.contains("-55434}:5432\""));
+        assert!(compose.contains("- \"127.0.0.1:${QUARY_FIXTURE_POSTGRES_TLS_PORT-55434}:5432\"\n"));
         assert!(compose.contains("postgres-tls:"));
     }
 }

@@ -225,6 +225,21 @@ mod tests {
     }
 
     #[test]
+    fn every_compose_server_listens_on_loopback_only() {
+        let compose = include_str!("../../../docker-compose.yml");
+        let published: Vec<&str> = compose
+            .split("    ports:\n")
+            .skip(1)
+            .flat_map(|block| block.lines().map_while(|line| line.strip_prefix("      - ")))
+            .collect();
+        assert_eq!(published.len(), compose.matches("    image: ").count(), "{published:?}");
+        for port in &published {
+            assert!(port.starts_with("\"127.0.0.1:${QUARY_FIXTURE_"), "{port}");
+        }
+        assert!(published.contains(&"\"127.0.0.1:${QUARY_FIXTURE_POSTGRES_OLDEST_PORT-55433}:5432\""));
+    }
+
+    #[test]
     fn the_default_urls_match_the_compose_file() {
         let compose = include_str!("../../../docker-compose.yml");
         for server in Server::ALL {

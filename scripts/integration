@@ -18,9 +18,13 @@ stop_servers() {
 }
 
 port_of() {
-  local address
-  address="$(docker compose port "$1" 5432)"
-  printf %s "${address##*:}"
+  local address port
+  address="$(docker compose port "$1" 5432)" || return
+  port="${address##*:}"
+  case "$port" in
+    '' | 0 | *[!0-9]*) echo "$1 has no published port: '$address'" >&2; return 1 ;;
+  esac
+  printf %s "$port"
 }
 
 trap stop_servers EXIT

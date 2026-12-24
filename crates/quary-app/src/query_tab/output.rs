@@ -367,14 +367,15 @@ impl Output {
             Outcome::Ok(took) | Outcome::RolledBack(took) => (*took, None),
             _ => (elapsed, None),
         };
-        let error = match &statement.outcome {
-            Outcome::Failed(failure) => Some(failure.error.message.clone()),
+        let failed = match &statement.outcome {
+            Outcome::Failed(failure) => Some(&failure.error),
             _ => None,
         };
         let entry = Entry {
             took_ms: u64::try_from(took.as_millis()).unwrap_or(u64::MAX),
             rows,
-            error,
+            error: failed.map(|error| error.message.clone()),
+            internal: failed.and_then(|error| Some(error.internal.as_ref()?.query.clone())),
             cancelled: statement.outcome == Outcome::Cancelled,
             rolled_back: matches!(statement.outcome, Outcome::RolledBack(_)),
             capped: matches!(statement.outcome, Outcome::Rows { capped: true, .. }),

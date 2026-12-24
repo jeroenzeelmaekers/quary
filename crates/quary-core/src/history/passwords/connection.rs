@@ -1,6 +1,7 @@
 //! The passwords in connection strings: `key=value` pairs and URLs. A `password=…` on its own is
 //! more often about a column, so what else is there has to say that it is a connection string.
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 use crate::connection::percent;
@@ -95,8 +96,15 @@ fn pairs(text: &str, trust: Trust, urls: &[Url]) -> Vec<Range<usize>> {
             continue;
         }
         let before = text[read..at].trim_end_matches(is_blank);
-        let start = read + before.trim_end_matches(is_name).len();
-        let name = &text[start..read + before.len()];
+        let encoded = read + before.trim_end_matches(|c| is_name(c) || c == '%').len();
+        let start = match text[..encoded].ends_with(['?', '&']) {
+            true => encoded,
+            false => read + before.trim_end_matches(is_name).len(),
+        };
+        let typed = &text[start..read + before.len()];
+        let decoded = Some(typed).filter(|typed| typed.contains('%'));
+        let decoded = decoded.and_then(|typed| percent::decode(typed).ok());
+        let name = &*decoded.map_or(Cow::Borrowed(typed), Cow::Owned);
         if name.is_empty() {
             read = at + 1;
             continue;
@@ -221,9 +229,9 @@ fn urls(text: &str, trust: Trust) -> Urls {
     let mut found = Urls::default();
     for (at, separator) in text.match_indices("://") {
         let start = at + separator.len();
-        steps::add(separator.len());
         let rest = &text[start..];
         let rest = &rest[..rest.find(separator).unwrap_or(rest.len())];
+        steps::add(rest.len());
         let url = rest.split(is_blank).next().unwrap_or_default();
         let ends = |c: char| matches!(c, '/' | '?' | '#') || QUOTES.contains(&c);
         let authority = url.split(ends).next().unwrap_or_default();
@@ -234,17 +242,17 @@ fn urls(text: &str, trust: Trust) -> Urls {
             Some(end) if is_database && !url[end..].contains(QUOTES) => url.rfind('@'),
             Some(end) => Some(end),
             None if authority.split(',').all(is_host) => None,
-            None if is_database && url.contains('@') => url.rfind('@'),
+            None if is_database && rest.contains('@') => rest.rfind('@'),
             None => (trust != Trust::Nothing).then_some(url.len()),
         };
         if let Some(end) = user_end
-            && let Some(colon) = url[..end].find(':')
+            && let Some(colon) = rest[..end].find(':')
             && colon + 1 < end
         {
             found.passwords.push(start + colon + 1..start + end);
         }
         found.found.push(Url {
-            range: start..start + url.len(),
+            range: start..start + url.len().max(user_end.unwrap_or_default()),
             connects: is_database || authority.contains('@'),
         });
     }

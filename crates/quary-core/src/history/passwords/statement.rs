@@ -2,6 +2,11 @@
 //! with rows keeps its data. Any other one that names a secret keeps its words and names and loses
 //! every value, so nothing depends on where in it the password stands.
 
+mod calls;
+mod columns;
+mod sizes;
+
+use std::borrow::Cow;
 use std::ops::Range;
 
 use crate::split::pieces::{Piece, PieceKind, Quoting};
@@ -135,38 +140,6 @@ const CLAUSES: [&str; 58] = [
     "AUTHORIZATION",
 ];
 
-/// The types that take a length, a precision or a scale.
-const SIZED_TYPES: [&str; 28] = [
-    "BIGINT",
-    "BINARY",
-    "BIT",
-    "BPCHAR",
-    "CHAR",
-    "CHARACTER",
-    "DATETIME",
-    "DATETIME2",
-    "DEC",
-    "DECIMAL",
-    "DOUBLE",
-    "FLOAT",
-    "INT",
-    "INTEGER",
-    "INTERVAL",
-    "MEDIUMINT",
-    "NATIONAL",
-    "NCHAR",
-    "NUMERIC",
-    "NVARCHAR",
-    "SMALLINT",
-    "TIME",
-    "TIMESTAMP",
-    "TIMESTAMPTZ",
-    "TINYINT",
-    "VARBINARY",
-    "VARBIT",
-    "VARCHAR",
-];
-
 /// The words between the name of a secret and its value.
 const GIVES: [&str; 4] = ["TO", "BY", "AS", "USING"];
 
@@ -174,7 +147,21 @@ const GIVES: [&str; 4] = ["TO", "BY", "AS", "USING"];
 const USER: usize = 5;
 
 /// What a secret's name holds in a statement that has no columns: also `secret_value`.
-const SECRET_PARTS: [&str; 6] = ["password", "passwd", "passphrase", "pwd", "secret", "credential"];
+const SECRET_PARTS: [&str; 10] = [
+    "password",
+    "passwd",
+    "passphrase",
+    "pwd",
+    "secret",
+    "credential",
+    "token",
+    "apikey",
+    "jwt",
+    "bearer",
+];
+
+/// The settings that count tokens.
+const COUNTS: [&str; 2] = ["maxtokens", "mintokens"];
 
 pub(super) struct Statement<'a> {
     text: &'a str,
@@ -221,8 +208,12 @@ impl<'a> Statement<'a> {
         self.piece(at).map_or("", |piece| &self.text[piece.range.clone()])
     }
 
-    fn content(&self, at: usize) -> &'a str {
-        self.piece(at).map_or("", |piece| &self.text[piece.content.clone()])
+    fn content(&self, at: usize) -> Cow<'a, str> {
+        match self.piece(at) {
+            Some(piece) if piece.escape.is_some() => Cow::Owned(decoded(self.text, piece)),
+            Some(piece) => Cow::Borrowed(&self.text[piece.content.clone()]),
+            None => Cow::Borrowed(""),
+        }
     }
 
     fn word(&self, at: usize, words: &[&str]) -> bool {
@@ -295,22 +286,35 @@ impl<'a> Statement<'a> {
         let first = self.first;
         let maps_user = (first..first + USER)
             .any(|at| self.word(at, &["USER"]) && self.word(at + 1, &["MAPPING"]) && self.is_setter());
-        (0..self.pieces.len()).any(|at| match self.piece(at) {
-            Some(piece) if piece.kind == PieceKind::Name && !is_name(self.content(at)) => {
-                self.holds_secret(self.content(at))
-            }
-            Some(piece) if matches!(piece.kind, PieceKind::Word | PieceKind::Name) => {
-                self.is_secret_name(at) && !self.takes_placeholder(at)
-            }
-            Some(piece) if self.is_literal(at) && !self.is_body(at) => {
-                let content = decoded(self.text, piece);
+        (0..self.pieces.len()).any(|at| match self.piece(at).map(|piece| piece.kind) {
+            Some(PieceKind::Name) if !is_name(&self.content(at)) => self.holds_secret(&self.content(at)),
+            Some(PieceKind::Word | PieceKind::Name) => self.is_secret_name(at) && !self.takes_placeholder(at),
+            Some(PieceKind::Literal(_)) if !self.is_body(at) => {
                 let is_of_user = at.checked_sub(1).is_some_and(|name| {
                     ["user", "username"].contains(&self.content(name).to_ascii_lowercase().as_str())
                 });
-                (maps_user && !is_of_user) || self.holds_secret(&content)
+                (maps_user && !is_of_user) || self.said(at).is_some_and(|said| self.holds_secret(&said))
             }
             _ => false,
         })
+    }
+
+    /// Where the literals end that the server reads as one with the piece at `at`.
+    pub fn joined(&self, at: usize) -> usize {
+        let mut next = at + 1;
+        while self.is_literal(at) && self.is_literal(next) && !self.is_body(next) {
+            next += 1;
+        }
+        next
+    }
+
+    /// What the literal at `at` says with those that go on where it ends; `None` when it goes on
+    /// where another one ended.
+    fn said(&self, at: usize) -> Option<String> {
+        let goes_on = at
+            .checked_sub(1)
+            .is_some_and(|before| self.is_literal(before) && !self.is_body(before));
+        (!goes_on).then(|| Text::of(self.text, &self.pieces[at..self.joined(at)]).text)
     }
 
     /// Whether what a literal or comment says names a secret or is a connection string with one.
@@ -330,7 +334,7 @@ impl<'a> Statement<'a> {
     }
 
     fn is_secret(&self, name: &str) -> bool {
-        is_secret(name) || (self.is_wide() && is_nearly_secret(name))
+        is_secret(name) || (self.is_wide() && (has_secret_part(name) || (self.is_setter() && is_nearly_secret(name))))
     }
 
     fn is_secret_name(&self, at: usize) -> bool {
@@ -340,7 +344,7 @@ impl<'a> Statement<'a> {
         let identifies = self.is_identified(at) && self.word(at + 1, &["BY", "WITH", "VIA", "AS"]);
         let content = self.content(at);
         steps::add(content.len());
-        identifies || (is_name(content) && self.is_secret(content))
+        identifies || (is_name(&content) && self.is_secret(&content))
     }
 
     /// Whether the word at `at` is `IDENTIFIED`, also misspelled.
@@ -412,131 +416,88 @@ impl<'a> Statement<'a> {
         value
     }
 
-    /// The numbers in the types of the columns a `CREATE TABLE` or `ALTER TABLE` defines, such as
-    /// the one in `varchar(255)`, in order. They are no values, so they are kept.
-    fn type_sizes(&self) -> Vec<usize> {
-        let mut sizes = Vec::new();
-        let creates = self.word(self.first, &["CREATE"]);
-        if self.reading != Reading::Script || !(creates || self.word(self.first, &["ALTER"])) {
-            return sizes;
-        }
-        let mut at = self.first + 1;
-        while creates && self.word(at, &["GLOBAL", "LOCAL", "TEMP", "TEMPORARY", "UNLOGGED"]) {
-            at += 1;
-        }
-        if !self.word(at, &["TABLE"]) {
-            return sizes;
-        }
-        at += 1;
-        while self.word(at, &["IF", "NOT", "EXISTS", "ONLY"]) {
-            at += 1;
-        }
-        while self.symbol(at + 1, ".") {
-            at += 2;
-        }
-        at += 1;
-        if creates {
-            if !self.symbol(at, "(") {
-                return sizes;
-            }
-            at += 1;
-        }
-        let mut depth = 0_usize;
-        let mut starts = true;
-        while at < self.pieces.len() {
-            if starts {
-                let kind = if creates { Some(at + 1) } else { self.changed_type(at) };
-                sizes.extend(kind.map(|kind| self.sizes_of_type(kind)).unwrap_or_default());
-            }
-            starts = depth == 0 && self.symbol(at, ",");
-            if self.symbol(at, "(") {
-                depth += 1;
-            } else if self.symbol(at, ")") {
-                let Some(outside) = depth.checked_sub(1) else { break };
-                depth = outside;
-            }
-            at += 1;
-        }
-        sizes
-    }
-
-    /// Where the type starts in the `ADD COLUMN` or `ALTER COLUMN` at `at`.
-    fn changed_type(&self, at: usize) -> Option<usize> {
-        let adds = self.word(at, &["ADD"]);
-        if !adds && !self.word(at, &["ALTER"]) {
-            return None;
-        }
-        let mut name = at + 1;
-        while self.word(name, &["COLUMN", "IF", "NOT", "EXISTS"]) {
-            name += 1;
-        }
-        let mut kind = name + 1;
-        if adds {
-            return Some(kind);
-        }
-        if self.word(kind, &["SET"]) && self.word(kind + 1, &["DATA"]) {
-            kind += 2;
-        }
-        self.word(kind, &["TYPE"]).then_some(kind + 1)
-    }
-
-    /// The numbers right after the type at `at`, when its parentheses hold nothing else.
-    fn sizes_of_type(&self, at: usize) -> Range<usize> {
-        if !self.word(at, &SIZED_TYPES) {
-            return 0..0;
-        }
-        let mut open = at + 1;
-        while self.word(open, &["CHARACTER", "CHAR", "VARYING"]) {
-            open += 1;
-        }
-        let mut close = open + 1;
-        while self.is_number(close) || self.symbol(close, ",") {
-            close += 1;
-        }
-        let end = self.piece(close).map_or(0, |piece| piece.range.start);
-        let between = self.text.get(self.end(open)..end).unwrap_or_default();
-        let is_size = self.symbol(close, ")")
-            && between
-                .trim_start_matches(' ')
-                .strip_prefix('(')
-                .is_some_and(|size| size.chars().all(|c| c.is_ascii_digit() || matches!(c, ',' | ' ')));
-        if is_size { open + 1..close } else { 0..0 }
-    }
-
     /// Every value of the statement: its literals and numbers, the names that are connection
     /// strings, and what may be a password without quotes with all that follows it.
     pub fn values(&self) -> Vec<Hit> {
-        let mut hits = Vec::new();
         let sizes = self.type_sizes();
-        let mut at = 0;
-        while let Some(piece) = self.piece(at) {
-            let mut next = at + 1;
-            if self.is_literal(at) && !self.is_body(at) {
-                let mut passwords = vec![decoded(self.text, piece)];
-                while let Some(more) = self.piece(next).filter(|_| self.is_literal(next)) {
-                    passwords.push(decoded(self.text, more));
-                    next += 1;
-                }
-                passwords.push(passwords.concat());
-                hits.push(Hit::value(piece.range.start..self.end(next), passwords));
-            } else if self.is_number(at)
-                && sizes.binary_search(&at).is_err()
-                && !(at > 0 && self.symbol(at - 1, "$") && self.touches(at - 1))
-            {
-                while self.touches(next - 1) && self.symbol(next, ".") && self.is_number(next + 1) {
-                    next += 2;
-                }
-                hits.push(Hit::value(piece.range.start..self.end(next), Vec::new()));
-            } else if self.is(at, PieceKind::Name) && !connection::find(self.content(at), Trust::Certain).is_empty() {
-                hits.push(Hit::value(piece.range.clone(), vec![self.content(at).to_owned()]));
-            }
-            at = next;
-        }
+        let mut hits = self.literals(|at| sizes.binary_search(&at).is_err());
+        let connects = |at: &usize| {
+            self.is(*at, PieceKind::Name) && !connection::find(&self.content(*at), Trust::Certain).is_empty()
+        };
+        hits.extend((0..self.pieces.len()).filter(connects).filter_map(|at| self.name(at)));
+        hits.extend(self.strings_in_double_quotes());
         if let Some(start) = self.unquoted() {
             let end = self.end(self.pieces.len());
             hits.push(Hit::value(start..end, Vec::new()));
         }
         hits
+    }
+
+    /// The literals and numbers among the pieces that are `wanted`, those that the server reads as
+    /// one together.
+    fn literals(&self, wanted: impl Fn(usize) -> bool) -> Vec<Hit> {
+        let mut hits = Vec::new();
+        let mut at = 0;
+        while let Some(piece) = self.piece(at) {
+            let mut next = at + 1;
+            if !wanted(at) {
+                at = next;
+                continue;
+            }
+            if self.is_literal(at) && !self.is_body(at) {
+                next = self.joined(at);
+                let mut passwords: Vec<String> = self.pieces[at..next]
+                    .iter()
+                    .map(|part| decoded(self.text, part))
+                    .collect();
+                passwords.push(passwords.concat());
+                hits.push(Hit::value(piece.range.start..self.end(next), passwords));
+            } else if self.is_value_number(at) {
+                while self.touches(next - 1) && self.symbol(next, ".") && self.is_number(next + 1) {
+                    next += 2;
+                }
+                hits.push(Hit::value(piece.range.start..self.end(next), Vec::new()));
+            }
+            at = next;
+        }
+        hits
+    }
+
+    fn name(&self, at: usize) -> Option<Hit> {
+        let piece = self.piece(at)?;
+        Some(Hit::value(piece.range.clone(), vec![self.content(at).into_owned()]))
+    }
+
+    /// Whether the piece at `at` is a number, and not that of a placeholder.
+    fn is_value_number(&self, at: usize) -> bool {
+        self.is_number(at) && !(at > 0 && self.symbol(at - 1, "$") && self.touches(at - 1))
+    }
+
+    /// The names in double quotes that a body gives a secret, as in `password="…"` and
+    /// `{password: "…"}`: in other languages than SQL those are strings.
+    fn strings_in_double_quotes(&self) -> Vec<Hit> {
+        if self.reading != Reading::Body {
+            return Vec::new();
+        }
+        let is_given = |at: &usize| {
+            let mut before = *at;
+            let prefix = before.checked_sub(1).filter(|word| self.is(*word, PieceKind::Word));
+            if let Some(prefix) = prefix.filter(|word| self.touches(*word) && self.slice(*word).len() <= 2) {
+                before = prefix;
+            }
+            let end = before;
+            let gives = |at: usize| ["=", ":", ">", "("].iter().any(|symbol| self.symbol(at, symbol));
+            while end - before < 4 && before > 0 && gives(before - 1) {
+                before -= 1;
+            }
+            let sets = (before..end).any(|at| self.symbol(at, "=") || self.symbol(at, ":"));
+            sets && before > 0 && is_secret(&self.content(before - 1))
+        };
+        (0..self.pieces.len())
+            .filter(|at| self.is(*at, PieceKind::Name))
+            .filter(is_given)
+            .filter_map(|at| self.name(at))
+            .collect()
     }
 
     fn end(&self, next: usize) -> usize {
@@ -585,7 +546,8 @@ impl<'a> Statement<'a> {
             PieceKind::Name => is_quoted,
             PieceKind::Word => {
                 let is_expression = is_set && (self.symbol(value + 1, "(") || self.symbol(value + 1, "."));
-                self.word(value, &CLAUSES) || is_expression || self.is_secret_name(value)
+                let is_given = self.symbol(value - 1, "=") || self.word(value - 1, &["TO"]);
+                self.word(value, &CLAUSES) || is_expression || (!is_given && self.is_secret_name(value))
             }
             PieceKind::Other => {
                 let next = self.slice(value + 1);
@@ -600,93 +562,6 @@ impl<'a> Statement<'a> {
         };
         (!is_sql).then_some(value)
     }
-
-    /// The values a statement about rows gives as a secret: those right after `PASSWORD` or
-    /// `IDENTIFIED BY`, which is never data, and those of a setting with a secret's name.
-    pub fn secrets_of_data(&self) -> Vec<Hit> {
-        let mut found: Vec<usize> = Vec::new();
-        let mut calls: Vec<bool> = Vec::new();
-        let mut settings: Vec<Setting> = Vec::new();
-        for at in 0..self.pieces.len() {
-            if self.symbol(at, "(") {
-                let sets = at > 0 && is_one_of(self.content(at - 1), &["set_config", "sp_set_session_context"]);
-                calls.push(sets);
-                if sets {
-                    settings.push(Setting::default());
-                }
-            } else if self.symbol(at, ")") && calls.pop() == Some(true) {
-                found.extend(settings.pop().and_then(Setting::secrets).unwrap_or_default());
-            }
-            if !self.is_literal(at) && !self.is_number(at) {
-                continue;
-            }
-            if self.is_literal(at) && self.follows_password(at) {
-                found.push(at);
-            }
-            if let Some(setting) = settings.last_mut() {
-                match self.is_literal(at) && is_secret(self.content(at)) {
-                    true => setting.is_secret = true,
-                    false => setting.values.push(at),
-                }
-            }
-        }
-        found.extend(settings.into_iter().filter_map(Setting::secrets).flatten());
-        let hit = |at: usize| {
-            let piece = self.piece(at)?;
-            Some(Hit::value(piece.range.clone(), vec![decoded(self.text, piece)]))
-        };
-        found.into_iter().filter_map(hit).collect()
-    }
-
-    fn follows_password(&self, at: usize) -> bool {
-        let identified = |back: usize| at.checked_sub(back).is_some_and(|before| self.is_identified(before));
-        self.word_before(at, 1, &["PASSWORD"])
-            || (self.word_before(at, 1, &["TO"]) && self.word_before(at, 2, &["PASSWORD"]))
-            || (self.word_before(at, 1, &["BY"]) && identified(2))
-            || (self.word_before(at, 1, &["BY", "AS", "USING"]) && identified(4))
-    }
-
-    /// For every piece, whether it is an argument of a function that connects to a database,
-    /// however deep.
-    pub fn arguments(&self) -> Vec<Trust> {
-        let mut calls: Vec<Trust> = Vec::new();
-        let trust_of = |calls: &[Trust]| calls.last().copied().unwrap_or(Trust::Nothing);
-        (0..self.pieces.len())
-            .map(|at| {
-                if self.symbol(at, "(") {
-                    let connects = at > 0 && connects(self.content(at - 1));
-                    calls.push(if connects {
-                        Trust::IfItStartsAsOne
-                    } else {
-                        trust_of(&calls)
-                    });
-                } else if self.symbol(at, ")") {
-                    calls.pop();
-                }
-                trust_of(&calls)
-            })
-            .collect()
-    }
-}
-
-/// The arguments of a function that changes a setting.
-#[derive(Default)]
-struct Setting {
-    values: Vec<usize>,
-    is_secret: bool,
-}
-
-impl Setting {
-    fn secrets(self) -> Option<Vec<usize>> {
-        self.is_secret.then_some(self.values)
-    }
-}
-
-fn connects(function: &str) -> bool {
-    let name = function.to_ascii_lowercase();
-    ["dblink", "odbc_", "postgres_", "mysql_", "openrowset", "opendatasource"]
-        .iter()
-        .any(|start| name.starts_with(start))
 }
 
 /// Whether a quoted name is one, rather than a string or an address in the wrong quotes.
@@ -696,12 +571,9 @@ fn is_name(content: &str) -> bool {
         .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ' ' | '$' | '#'))
 }
 
-/// What the literal `piece` of `text` says.
-pub(super) fn decoded(text: &str, piece: &Piece) -> String {
-    match piece.kind {
-        PieceKind::Literal(quoting) => Text::decode(text, piece.content.clone(), quoting).text,
-        _ => text[piece.content.clone()].to_owned(),
-    }
+/// What the literal or name `piece` of `text` says.
+fn decoded(text: &str, piece: &Piece) -> String {
+    Text::of(text, std::slice::from_ref(piece)).text
 }
 
 /// Where the first name in `text` is that `is_secret` says is one.
@@ -721,10 +593,14 @@ pub(super) fn first_secret(text: &str, is_secret: impl Fn(&str) -> bool) -> Opti
 
 /// Whether `name` has a secret in it, is a key, or is `password` or `identified` misspelled.
 pub(super) fn is_nearly_secret(name: &str) -> bool {
+    has_secret_part(name) || without_dashes(name).ends_with("key")
+}
+
+fn has_secret_part(name: &str) -> bool {
     let plain = without_dashes(name);
     let last = name.rsplit(['_', '-']).next().unwrap_or_default().to_ascii_lowercase();
-    plain.ends_with("key")
-        || SECRET_PARTS.iter().any(|part| plain.contains(part))
+    let counts = COUNTS.iter().any(|count| plain.ends_with(count));
+    (!counts && SECRET_PARTS.iter().any(|part| plain.contains(part)))
         || is_one_edit(&last, "password")
         || is_one_edit(&last, "identified")
 }

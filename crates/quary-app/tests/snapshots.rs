@@ -482,6 +482,18 @@ fn the_history_scenes_list_the_statements_under_their_days_and_ask_before_cleari
 }
 
 #[test]
+fn the_search_field_says_which_statement_the_arrows_chose() {
+    let chosen = |tree: &Tree| {
+        let nodes = tree.nodes().into_iter();
+        let mut chosen = nodes.filter_map(|node| node.get("activeDescendant")?.as_str());
+        chosen.find(|key| key.starts_with("history/")).map(str::to_owned)
+    };
+    assert_eq!(chosen(&scene_tree("history", "light")), Some("history/7".to_owned()));
+    assert_eq!(chosen(&play("history", "history-step")), Some("history/6".to_owned()));
+    assert_eq!(chosen(&scene_tree("history-empty", "dark")), None);
+}
+
+#[test]
 fn the_delete_keys_take_the_statement_the_arrows_or_a_search_found() {
     let tree = play("history", "history-delete");
     for (key, listed) in [

@@ -39,6 +39,10 @@ pub struct Entry {
     /// The server's message, for a statement that failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The query a function ran when the statement failed in it, which says what of the message is a
+    /// password. It is never kept.
+    #[serde(skip)]
+    pub internal: Option<String>,
     /// Whether it was stopped before it ended.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cancelled: bool,
@@ -63,6 +67,7 @@ impl Entry {
             took_ms: 0,
             rows: None,
             error: None,
+            internal: None,
             cancelled: false,
             rolled_back: false,
             capped: false,
@@ -74,9 +79,11 @@ impl Entry {
     /// with the start of a long error. `None` for SQL too long for any history.
     pub fn without_passwords(self, flavor: Flavor) -> Option<Entry> {
         let clean = hide_passwords(&self.sql, flavor)?;
-        let error = self.error.map(|error| clean.message(&error));
+        let internal = self.internal.as_deref();
+        let error = self.error.map(|error| clean.message(&error, internal));
         Some(Entry {
             error: error.map(|error| error.chars().take(MESSAGE).collect()),
+            internal: None,
             sql: clean.sql,
             ..self
         })

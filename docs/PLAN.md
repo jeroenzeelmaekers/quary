@@ -226,15 +226,27 @@ in the project.
   known limit; clearing the history deletes them.
 - Passwords are taken out before an entry is recorded. `quary_core::history::hide_passwords` replaces
   each with a mark of one length, `[password-left-out-by-quary]`, and `Cleaned::message` takes them
-  out of the server's message. Whatever else keeps SQL that ran uses the same two. The work grows with
-  the statement's length; SQL over 256 KB is left out whole.
+  out of the server's message, with those in the query a function ran when it failed. Whatever else
+  keeps SQL that ran uses the same two. The work grows with the statement's length; SQL over 256 KB
+  is left out whole.
   - A statement about rows (`SELECT`, `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `REPLACE`, `VALUES`,
-    `TABLE`, `WITH`, and `EXPLAIN` of them) keeps its data, whatever its columns are called. Hidden in
-    it are the passwords in connection strings, a value `set_config` gives a setting named like a
-    secret, a literal right after `PASSWORD` or `IDENTIFIED BY`, and the same in SQL inside a literal
-    or a comment. `key=value` counts as a connection string when a key such as `host`, `user` or
-    `dbname` stands beside the secret, and in an argument of `dblink` and its like without one; a URL
-    does when it has a user or a database's scheme.
+    `TABLE`, `WITH`, and `EXPLAIN` of them) keeps its data, except what it gives a secret. A column
+    is one when `is_secret` says so of its name: it ends in `password`, `pwd`, `secret`, `token`,
+    `api_key`, `credential` and the like, also with `_hash` or `_value` after it. A plain `key` or
+    `id`, `customer_key` and `token_id` are none.
+    - Hidden is every literal and number in an assignment to such a column, and in a condition or an
+      item of a list that compares it (`=`, `<>`, `IN`, `LIKE`, `BETWEEN`, `IS DISTINCT FROM`), in
+      either order and inside functions, up to the next `AND`, `OR`, comma or clause. So
+      `password = crypt('…', gen_salt('bf'))` loses both. The length or count of a secret is none.
+    - `INSERT` and `MERGE` with a list of columns lose what stands at the secret's place in every row
+      of `VALUES`, and every literal and number of the statement when the places cannot be matched,
+      as in `INSERT … SELECT`. A list after an alias, `v (id, password)`, does the same.
+    - Also hidden are the arguments of a function named like a secret, such as `PASSWORD(…)` and
+      `set_password(…)`; a value `set_config` gives such a setting; all literals of a call of
+      `dblink` and its like when one of them names a secret; a literal right after `PASSWORD` or
+      `IDENTIFIED BY`; the passwords in connection strings; and the same in SQL inside a literal or
+      a comment. `key=value` counts as a connection string when a key such as `host`, `user` or
+      `dbname` stands beside the secret, and a URL when it has a user or a database's scheme.
   - Any other statement that names a secret anywhere, in a word, a name, a literal or a comment, keeps
     its words and names and loses every literal and number, and a password without quotes with all
     that follows it. So `CREATE TABLE` with a `password` column loses its defaults: a harmless value
@@ -250,11 +262,11 @@ in the project.
     it can repeat a value.
   - A quote or comment left open next to a secret hides the rest of the SQL and the whole message.
   - Not covered, by kind: a misspelled keyword the server refuses, beyond one wrong letter in
-    `PASSWORD` or `IDENTIFIED`; the arguments of `crypt`, `PASSWORD()` and other functions in a
-    statement about rows; the parameters of an ordinary web address, such as `?token=…`; a password
-    that a stray `;` splits over two statements, or a script puts together from pieces; one without
-    quotes in a table's or routine's definition; and one in a literal that nothing there or around
-    it calls a secret, such as `mysql -p…` in `COPY … PROGRAM`.
+    `PASSWORD` or `IDENTIFIED`; an `INSERT` without a list of columns; the arguments of `crypt` and
+    other functions where no secret is named; a password in JSON; the parameters of an ordinary web
+    address, such as `?token=…`; a password that a stray `;` splits over two statements, or a script
+    puts together from pieces; one without quotes in a table's or routine's definition; and one in a
+    literal that nothing there or around it calls a secret, such as `mysql -p…` in `COPY … PROGRAM`.
   - An error that still shares four characters in a row with a value left out is left out whole. A
     value of one or two characters, or one that shares four letters with a common word, does that to
     nearly every error. Messages in the tab still shows the full error.

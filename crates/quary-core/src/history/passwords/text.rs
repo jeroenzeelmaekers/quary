@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use crate::split::pieces::Quoting;
+use crate::split::pieces::{Piece, PieceKind, Quoting};
 
 pub(super) struct Text {
     pub text: String,
@@ -11,7 +11,28 @@ pub(super) struct Text {
 }
 
 impl Text {
-    pub fn decode(sql: &str, content: Range<usize>, quoting: Quoting) -> Text {
+    /// What `parts`, one piece or literals that the server reads as one, say together.
+    pub fn of(sql: &str, parts: &[Piece]) -> Text {
+        let mut whole = Text {
+            text: String::new(),
+            sources: Vec::new(),
+        };
+        for part in parts {
+            let quoting = match part.kind {
+                PieceKind::Literal(quoting) => quoting,
+                PieceKind::Name if part.escape.is_some() => Quoting::Unicode,
+                PieceKind::Name => Quoting::Doubled,
+                _ => Quoting::Dollar,
+            };
+            let said = Text::decode(sql, part.content.clone(), quoting, part.escape.unwrap_or('\\'));
+            whole.sources.pop();
+            whole.text.push_str(&said.text);
+            whole.sources.extend(said.sources);
+        }
+        whole
+    }
+
+    fn decode(sql: &str, content: Range<usize>, quoting: Quoting, escape: char) -> Text {
         let quote = sql[..content.start].chars().next_back();
         let mut text = String::with_capacity(content.len());
         let mut sources = Vec::with_capacity(content.len() + 1);
@@ -24,7 +45,7 @@ impl Text {
                 Quoting::Dollar => plain,
                 _ if Some(first) == quote && rest[1..].starts_with(first) => (first, 2),
                 Quoting::Backslash if first == '\\' => backslash(&rest[1..]).unwrap_or(plain),
-                Quoting::Unicode if first == '\\' => unicode(&rest[1..]).unwrap_or(plain),
+                Quoting::Unicode if first == escape => unicode(&rest[first.len_utf8()..], escape).unwrap_or(plain),
                 _ => plain,
             };
             text.push(value);
@@ -60,9 +81,10 @@ fn backslash(rest: &str) -> Option<(char, usize)> {
     number.or(Some((value, 1 + next.len_utf8())))
 }
 
-fn unicode(rest: &str) -> Option<(char, usize)> {
-    if rest.starts_with('\\') {
-        return Some(('\\', 2));
+/// The same for `U&'…'`, whose `escape` is one byte long.
+fn unicode(rest: &str, escape: char) -> Option<(char, usize)> {
+    if rest.starts_with(escape) {
+        return Some((escape, 2));
     }
     match rest.strip_prefix('+') {
         Some(digits) => code(digits, 16, 6, 6).map(|(c, len)| (c, len + 2)),

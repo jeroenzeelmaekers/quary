@@ -17,7 +17,7 @@ use crate::workspace::{Workspace, WorkspaceId};
 use super::commands::{CLEAR, DELETE, INSERT, OPEN, RECORD, context_menu};
 use super::journal::Keeping;
 use super::listing::{Item, Line, Listing};
-use super::{LIST, Panel, SEARCH};
+use super::{LIST, Panel, SEARCH, listing};
 
 /// Opens the current entry in a new tab, where the query's Run would otherwise take the keys.
 const OPEN_KEYS: &str = "mod+enter";
@@ -109,6 +109,7 @@ fn search(w: &Workspace, t: &Theme) -> El {
         .placeholder("Search History")
         .label("Search history")
         .leading_icon(Icon::Search.svg())
+        .active_descendant(w.history.current().map(listing::entry_key))
         .width(None);
     if !w.history.search.text.is_empty() {
         field = field.clear_button();

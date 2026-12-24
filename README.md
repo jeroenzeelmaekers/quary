@@ -104,10 +104,12 @@ the result grid and a status line.
   `ALTER ROLE app PASSWORD '…'`, `SET app.api_key = '…'` or a `CREATE TABLE` with a `password`
   column, keeps its words and names and loses its literals and numbers; only the size of a column's
   type, as in `varchar(255)`, stays. `SELECT`, `INSERT`,
-  `UPDATE` and `DELETE` keep their data, also in a column called `password`; only connection strings,
-  a secret given to `set_config` and SQL in quotes that sets a password lose theirs. What you give a
-  function such as `crypt`, and a password put together from pieces, are kept. The server's whole
-  error is left out when it may hold a part of what was left out; a very short password does that to
+  `UPDATE` and `DELETE` keep their data, except what they give a column whose name says it is a
+  secret, or compare it with: `password`, `reset_token`, `api_key` and `password_hash` are, and `key`
+  and `token_id` are not. They also lose the passwords in connection strings, in `set_config`, in
+  functions such as `PASSWORD(…)` and in SQL in quotes. An `INSERT` that does not list its columns, a
+  password in JSON and one put together from pieces are kept. The
+  server's whole error is left out when it may hold a part of what was left out; a very short password does that to
   nearly every error.
   The demo and connections opened from a URL keep their history in memory until the window closes.
 - **Grid**: sort a query's result by clicking a column header (numbers sort as numbers), and see

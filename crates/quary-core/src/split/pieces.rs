@@ -5,6 +5,7 @@ use std::ops::Range;
 use super::Flavor;
 use super::rules::Rules;
 use super::scan::{self, Scan};
+use super::token::{Escapes, TokenKind};
 
 /// How a literal's content spells the characters that need it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,7 +14,7 @@ pub(crate) enum Quoting {
     Doubled,
     /// Its quote doubled, and backslash escapes: `E'…'`, and every string in MySQL.
     Backslash,
-    /// `U&'…'`.
+    /// `U&'…'` and `U&"…"`, whose escape character is the piece's own.
     Unicode,
     /// `$tag$…$tag$`, as it is.
     Dollar,
@@ -38,6 +39,8 @@ pub(crate) struct Piece {
     /// What is between its quotes, or after a comment's opening; the whole of anything else.
     pub content: Range<usize>,
     pub closed: bool,
+    /// What starts an escape in a `U&'…'` or a `U&"…"`: a backslash, or what `UESCAPE` says.
+    pub escape: Option<char>,
 }
 
 impl Piece {
@@ -47,6 +50,7 @@ impl Piece {
             content: range.clone(),
             range,
             closed: true,
+            escape: None,
         }
     }
 
@@ -57,6 +61,15 @@ impl Piece {
             range: start..scan.end,
             content: content.min(end)..end,
             closed: scan.closed,
+            escape: None,
+        }
+    }
+
+    fn token_kind(&self) -> TokenKind {
+        match self.kind {
+            PieceKind::Comment => TokenKind::Comment,
+            PieceKind::Literal(_) => TokenKind::String,
+            _ => TokenKind::Symbol,
         }
     }
 }
@@ -66,10 +79,13 @@ impl Piece {
 pub(crate) fn pieces(sql: &str, flavor: Flavor) -> Vec<Piece> {
     let bytes = sql.as_bytes();
     let rules = Rules::of(flavor.into());
-    let mut pieces = Vec::new();
+    let mut pieces: Vec<Piece> = Vec::new();
+    let mut escapes = Escapes::default();
+    let mut spelled = None;
     let mut at = 0;
     while let Some(first) = sql.get(at..).and_then(|rest| rest.chars().next()) {
         if is_blank(first) {
+            escapes.skip(&bytes[at..at + first.len_utf8()]);
             at += first.len_utf8();
             continue;
         }
@@ -79,8 +95,28 @@ pub(crate) fn pieces(sql: &str, flavor: Flavor) -> Vec<Piece> {
             at = inside;
             continue;
         }
-        let piece = piece(sql, at, &rules);
+        let piece = match escapes.go_on_in(bytes[at]) {
+            true => literal(bytes, at, at, Quoting::Backslash),
+            false => piece(sql, at, &rules),
+        };
+        escapes.pass(bytes[at], piece.token_kind());
         at = piece.range.end;
+        spelled = match (piece.kind, spelled) {
+            (PieceKind::Comment, waiting) => waiting,
+            (PieceKind::Word, Some((index, false))) if sql[piece.range.clone()].eq_ignore_ascii_case("uescape") => {
+                Some((index, true))
+            }
+            (PieceKind::Literal(_), Some((index, true))) => {
+                let escape = sql[piece.content.clone()].chars().next().filter(char::is_ascii);
+                if let Some(spelled) = pieces.get_mut(index)
+                    && escape.is_some()
+                {
+                    spelled.escape = escape;
+                }
+                None
+            }
+            _ => piece.escape.map(|_| (pieces.len(), false)),
+        };
         pieces.push(piece);
     }
     pieces
@@ -111,9 +147,9 @@ fn piece(sql: &str, at: usize, rules: &Rules) -> Piece {
         b'-' if next == Some(b'-')
             && (!rules.dashes_need_space || bytes.get(at + 2).is_none_or(|&after| after <= b' ')) =>
         {
-            line_comment(bytes, at, 2)
+            line_comment(bytes, at, 2, rules.comments_end_at_return)
         }
-        b'#' if rules.hash_comments => line_comment(bytes, at, 1),
+        b'#' if rules.hash_comments => line_comment(bytes, at, 1, false),
         b'/' if next == Some(b'*') => {
             let comment = scan::block_comment(bytes, at, rules.nested_comments);
             Piece::enclosed(PieceKind::Comment, at, at + 2, &comment, 2)
@@ -140,8 +176,8 @@ fn name(start: usize, scan: &Scan) -> Piece {
     Piece::enclosed(PieceKind::Name, start, start + 1, scan, 1)
 }
 
-fn line_comment(bytes: &[u8], start: usize, opening: usize) -> Piece {
-    let end = scan::line_end(bytes, start);
+fn line_comment(bytes: &[u8], start: usize, opening: usize, ends_at_return: bool) -> Piece {
+    let end = scan::line_comment(bytes, start, ends_at_return);
     Piece {
         content: start + opening..end,
         ..Piece::plain(PieceKind::Comment, start..end)
@@ -161,7 +197,17 @@ fn word(sql: &str, start: usize, rules: &Rules) -> Piece {
     let charset = rules.flavor == Flavor::MySql && word.starts_with(b"_");
     match (word, &bytes[end..]) {
         (b"e" | b"E", [b'\'', ..]) if rules.escape_prefix => literal(bytes, start, end, Quoting::Backslash),
-        (b"u" | b"U", [b'&', b'\'', ..]) => literal(bytes, start, end + 1, Quoting::Unicode),
+        (b"u" | b"U", [b'&', b'\'', ..]) => Piece {
+            escape: Some('\\'),
+            ..literal(bytes, start, end + 1, Quoting::Unicode)
+        },
+        (b"u" | b"U", [b'&', b'"', ..]) if !rules.double_quoted_strings => {
+            let scan = scan::quoted(bytes, end + 1, b'"', false);
+            Piece {
+                escape: Some('\\'),
+                ..Piece::enclosed(PieceKind::Name, start, end + 2, &scan, 1)
+            }
+        }
         (b"n" | b"N" | b"x" | b"X" | b"b" | b"B", [b'\'', ..]) => literal(bytes, start, end, plain_quoting(rules)),
         (_, [b'\'' | b'"', ..]) if charset => literal(bytes, start, end, plain_quoting(rules)),
         _ => Piece::plain(PieceKind::Word, start..end),

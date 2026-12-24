@@ -173,6 +173,11 @@ fn the_keys_of_encrypted_files_are_hidden() {
                 "ATTACH DATABASE 'file:a.db?key=hunter2&cache=shared' AS b",
                 "ATTACH DATABASE '~' AS b",
             ),
+        ],
+    );
+    assert_kept(
+        &ANSI,
+        &[
             (
                 "SELECT * FROM dblink(\"host=db password=hunter2\", 'SELECT 1')",
                 "SELECT * FROM dblink(\"host=db password=~\", 'SELECT 1')",
@@ -275,11 +280,11 @@ fn connection_strings_lose_their_password() {
         &[
             (
                 "SELECT * FROM dblink('host=db password = hunter2 user=app', 'SELECT 1')",
-                "SELECT * FROM dblink('host=db password = ~ user=app', 'SELECT 1')",
+                "SELECT * FROM dblink('~', '~')",
             ),
             (
                 "SELECT dblink_connect('password=''hunter2 x'' user=app')",
-                "SELECT dblink_connect('password=~ user=app')",
+                "SELECT dblink_connect('~')",
             ),
             (
                 "SELECT 'postgres://app:hunter2@db:5432/shop?sslpassword=hunter2&sslmode=require'",
@@ -343,15 +348,15 @@ fn every_kind_of_postgres_literal_and_the_sql_in_it_is_read() {
             ),
             (
                 "SELECT dblink_connect(E'password=\\'hunter2 x\\' user=app')",
-                "SELECT dblink_connect(E'password=~ user=app')",
+                "SELECT dblink_connect('~')",
             ),
             (
                 "SELECT dblink_connect(E'p\\x61ssword=hunter2 user=app')",
-                "SELECT dblink_connect(E'p\\x61ssword=~ user=app')",
+                "SELECT dblink_connect('~')",
             ),
             (
                 "SELECT dblink_connect($$password='hunter2 x' user=app$$)",
-                "SELECT dblink_connect($$password=~ user=app$$)",
+                "SELECT dblink_connect('~')",
             ),
             (
                 "DO $$ BEGIN IF true THEN CREATE ROLE app PASSWORD 'hunter2'; END IF; END $$",
@@ -446,11 +451,6 @@ fn everything_else_stays_as_typed() {
         &FLAVORS,
         &[
             "ALTER ROLE app PASSWORD NULL",
-            "SELECT * FROM users WHERE password = 'data'",
-            "INSERT INTO users (name, password) VALUES ('app', 'data')",
-            "UPDATE users SET password = 'data' WHERE name = 'app'",
-            "INSERT INTO users SET password = 'data', token = 'data'",
-            "INSERT INTO users (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET password = 'data'",
             "SELECT 'it''s', 'http://localhost:8080/a', 'a=b', 'é'",
             "SELECT 'https://example.com/@app', 'postgres://app@db/shop', 'h://[::1]:5432/'",
             "SELECT * FROM logs WHERE line LIKE '%password=%'",
@@ -458,9 +458,7 @@ fn everything_else_stays_as_typed() {
             "SELECT 'unfinished",
             "SELECT * FROM sessions WHERE active\n-- AND token_id = 5\nORDER BY id",
             "UPDATE users SET name = 'a' -- , reset_token = NULL\nWHERE id = 1",
-            "SELECT dblink_connect(format('host=%s password=%s', h, p))",
             "SELECT regexp_replace(line, 'token=\\w+', '')",
-            "SELECT 1 -- WHERE password = 'data' AND user = 'app'",
             "INSERT INTO events (body) VALUES ('{\"url\":\"https://example.com\",\"email\":\"a@b.com\"}')",
             "SELECT 'https://example.com:8443/reset?email=a@b.com', 'https://example.com/reset?token=abc'",
             "SELECT identified AS done FROM patients WHERE ward = 'a'",
@@ -472,9 +470,6 @@ fn everything_else_stays_as_typed() {
             "SELECT set_config('app.mode', 'data', false)",
             "SELECT 'https://example.com/reset?user=5&token=abc'",
             "SELECT data->>'password'AS x, 'b' FROM t",
-            "EXPLAIN (ANALYZE, FORMAT JSON) SELECT * FROM users WHERE password = 'data'",
-            "WITH a AS (SELECT 1) UPDATE users SET password = 'data' WHERE id = 5",
-            "REPLACE INTO users (password) VALUES ('data')",
             "SELECT crypt('data', gen_salt('bf'))",
             "GRANT SELECT (password, name) ON users TO app",
             "CREATE INDEX users_token ON users (token) WHERE active",
@@ -484,11 +479,9 @@ fn everything_else_stays_as_typed() {
         &[Flavor::Postgres],
         &[
             "ALTER ROLE app SET search_path = 'a', 'b'",
-            "DO $$ BEGIN UPDATE users SET password = 'data'; END $$",
             "DO $$ BEGIN EXECUTE format('SELECT * FROM t WHERE token_id = %L', x); END $$",
             "SELECT DATE'2020-01-01', password FROM users",
             "DO $$ var identifier = 'x'; $$ LANGUAGE plv8",
-            "CREATE FUNCTION f() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN UPDATE users SET password = 'data'; END $$",
         ],
     );
     assert_unchanged(
@@ -613,15 +606,15 @@ fn a_statement_about_rows_loses_the_secrets_that_are_no_data() {
             ),
             (
                 "SELECT dblink_connect(conname => 'c', connstr => 'password=hunter2')",
-                "SELECT dblink_connect(conname => 'c', connstr => 'password=~')",
+                "SELECT dblink_connect(conname => '~', connstr => '~')",
             ),
             (
                 "SELECT dblink_connect('c', 'host=' || h || ' password=hunter2')",
-                "SELECT dblink_connect('c', 'host=' || h || ' password=~')",
+                "SELECT dblink_connect('~', '~' || h || '~')",
             ),
             (
                 "SELECT dblink_exec('c', 'ALTER ROLE app PASSWORD ''hunter2'' LOGIN'), 'password=data'",
-                "SELECT dblink_exec('c', 'ALTER ROLE app PASSWORD ''~'' LOGIN'), 'password=data'",
+                "SELECT dblink_exec('~', '~'), 'password=data'",
             ),
             (
                 "SELECT 1 ALTER ROLE app PASSWORD 'hunter2'",
@@ -629,6 +622,311 @@ fn a_statement_about_rows_loses_the_secrets_that_are_no_data() {
             ),
         ],
     );
+}
+
+#[test]
+fn what_a_column_with_a_secrets_name_is_given_or_compared_with_is_hidden() {
+    assert_kept(
+        &FLAVORS,
+        &[
+            (
+                "SELECT * FROM users WHERE password = 'hunter2' AND name = 'app' LIMIT 5",
+                "SELECT * FROM users WHERE password = '~' AND name = 'app' LIMIT 5",
+            ),
+            (
+                "SELECT * FROM users u WHERE ('hunter2' <> u.password OR id = 5) AND age > 6",
+                "SELECT * FROM users u WHERE ('~' <> u.password OR id = 5) AND age > 6",
+            ),
+            (
+                "SELECT * FROM users WHERE token IN ('hunter2', 'b') ORDER BY 1",
+                "SELECT * FROM users WHERE token IN ('~', '~') ORDER BY 1",
+            ),
+            (
+                "SELECT * FROM users WHERE token NOT LIKE 'hunter2%' OR id = 5",
+                "SELECT * FROM users WHERE token NOT LIKE '~' OR id = 5",
+            ),
+            (
+                "SELECT * FROM users WHERE token BETWEEN 'a' AND 'hunter2' AND id = 5",
+                "SELECT * FROM users WHERE token BETWEEN '~' AND '~' AND id = 5",
+            ),
+            (
+                "UPDATE users SET name = 'app', password = crypt('hunter2', gen_salt('bf', 8)), age = 5 WHERE id = 6",
+                "UPDATE users SET name = 'app', password = crypt('~', gen_salt('~', '~')), age = 5 WHERE id = 6",
+            ),
+            (
+                "UPDATE users SET (name, password) = ('app', 'hunter2') WHERE id = 5",
+                "UPDATE users SET (name, password) = ('~', '~') WHERE id = 5",
+            ),
+            (
+                "UPDATE users SET api_key = CASE WHEN id = 5 THEN 'hunter2' ELSE NULL END, age = 6",
+                "UPDATE users SET api_key = CASE WHEN id = '~' THEN '~' ELSE NULL END, age = 6",
+            ),
+            (
+                "SELECT CASE password WHEN 'hunter2' THEN 1 END, 'app' FROM users",
+                "SELECT CASE password WHEN '~' THEN '~' END, 'app' FROM users",
+            ),
+            (
+                "SELECT name FROM users WHERE id IN (SELECT id FROM sessions WHERE token = 'hunter2' AND age > 5)",
+                "SELECT name FROM users WHERE id IN (SELECT id FROM sessions WHERE token = '~' AND age > 5)",
+            ),
+            (
+                "SELECT * FROM users WHERE data->>'password' = 'hunter2' AND data->>'name' = 'app'",
+                "SELECT * FROM users WHERE data->>'password' = '~' AND data->>'name' = 'app'",
+            ),
+            (
+                "UPDATE users SET password_hash = 'hunter2', pin = 1.5",
+                "UPDATE users SET password_hash = '~', pin = 1.5",
+            ),
+            (
+                "DELETE FROM sessions WHERE token = 72.5",
+                "DELETE FROM sessions WHERE token = '~'",
+            ),
+            (
+                "SELECT 1 -- WHERE password = 'hunter2' AND name = 'app'",
+                "SELECT 1 -- WHERE password = '~' AND name = 'app'",
+            ),
+            (
+                "EXPLAIN (ANALYZE, FORMAT JSON) SELECT * FROM users WHERE password = 'hunter2'",
+                "EXPLAIN (ANALYZE, FORMAT JSON) SELECT * FROM users WHERE password = '~'",
+            ),
+            (
+                "WITH a AS (SELECT 1) UPDATE users SET password = 'hunter2' WHERE id = 5",
+                "WITH a AS (SELECT 1) UPDATE users SET password = '~' WHERE id = 5",
+            ),
+            (
+                "SELECT 'hunter2' AS password, 'app' AS name",
+                "SELECT '~' AS password, 'app' AS name",
+            ),
+            (
+                "SELECT set_password('app', 'hunter2'), length('app'), PASSWORD('hunter2')",
+                "SELECT set_password('~', '~'), length('app'), PASSWORD('~')",
+            ),
+            (
+                "UPDATE mysql.user SET authentication_string = PASSWORD('hunter2') WHERE user = 'app'",
+                "UPDATE mysql.user SET authentication_string = PASSWORD('~') WHERE user = 'app'",
+            ),
+        ],
+    );
+    assert_kept(
+        &[Flavor::Postgres],
+        &[
+            (
+                "DO $$ BEGIN UPDATE users SET password = 'hunter2' WHERE id = 5; END $$",
+                "DO $$ BEGIN UPDATE users SET password = '~' WHERE id = 5; END $$",
+            ),
+            (
+                "SELECT * FROM users WHERE token = ANY(ARRAY['a', 'hunter2']) AND id = 5",
+                "SELECT * FROM users WHERE token = ANY(ARRAY['~', '~']) AND id = 5",
+            ),
+            (
+                "SELECT * FROM users WHERE password IS DISTINCT FROM 'hunter2' AND id = 5",
+                "SELECT * FROM users WHERE password IS DISTINCT FROM '~' AND id = 5",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn an_insert_loses_the_values_at_the_place_of_a_secret() {
+    assert_kept(
+        &FLAVORS,
+        &[
+            (
+                "INSERT INTO users (name, password, age) VALUES ('app', 'hunter2', 5), ('web', lower('hunter2'), 6)",
+                "INSERT INTO users (name, password, age) VALUES ('app', '~', 5), ('web', lower('~'), 6)",
+            ),
+            (
+                "INSERT INTO users (id, password) VALUES (1, 'hunter2') ON CONFLICT (id) DO UPDATE SET password = 'hunter2', age = 5",
+                "INSERT INTO users (id, password) VALUES (1, '~') ON CONFLICT (id) DO UPDATE SET password = '~', age = 5",
+            ),
+            (
+                "INSERT INTO app.users AS u (id, password) OVERRIDING SYSTEM VALUE VALUES (1, 'hunter2')",
+                "INSERT INTO app.users AS u (id, password) OVERRIDING SYSTEM VALUE VALUES (1, '~')",
+            ),
+            (
+                "REPLACE INTO users (id, password) VALUES (1, 'hunter2')",
+                "REPLACE INTO users (id, password) VALUES (1, '~')",
+            ),
+            (
+                "INSERT INTO users SET name = 'app', password = 'hunter2'",
+                "INSERT INTO users SET name = 'app', password = '~'",
+            ),
+            (
+                "MERGE INTO users u USING s ON u.id = s.id WHEN NOT MATCHED THEN INSERT (id, password) VALUES (1, 'hunter2')",
+                "MERGE INTO users u USING s ON u.id = s.id WHEN NOT MATCHED THEN INSERT (id, password) VALUES (1, '~')",
+            ),
+            (
+                "INSERT INTO users (id, password) SELECT 1, 'hunter2' FROM t WHERE a = 'b'",
+                "INSERT INTO users (id, password) SELECT '~', '~' FROM t WHERE a = '~'",
+            ),
+            (
+                "INSERT INTO users (password) VALUES (1, 'hunter2')",
+                "INSERT INTO users (password) VALUES ('~', '~')",
+            ),
+            (
+                "UPDATE users SET password = v.p FROM (VALUES (1, 'hunter2')) AS v (id, password) WHERE id = 5",
+                "UPDATE users SET password = v.p FROM (VALUES (1, '~')) AS v (id, password) WHERE id = 5",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn an_ordinary_query_stays_whole() {
+    assert_unchanged(
+        &FLAVORS,
+        &[
+            "SELECT * FROM orders WHERE customer_key = 5 AND id = 6",
+            "SELECT key, value FROM settings WHERE key = 'theme'",
+            "INSERT INTO settings (key, value) VALUES ('theme', 'dark'), ('size', 12)",
+            "UPDATE settings SET value = 'dark' WHERE key = 'theme' AND id = 5",
+            "SELECT * FROM users WHERE name = 'app' AND password IS NOT NULL LIMIT 5",
+            "SELECT id, password, 'x' AS y FROM users WHERE id = 5 ORDER BY 2",
+            "SELECT * FROM users WHERE (password IS NULL OR name = 'app') AND age > 5",
+            "SELECT count(*) FROM users WHERE length(password) < 8",
+            "SELECT name FROM users GROUP BY name HAVING count(token) > 5",
+            "SELECT * FROM users WHERE password_changed_at < '2024-01-01' AND token_count > 5",
+            "SELECT * FROM sessions WHERE token_id = 5 AND token_type = 'bearer'",
+            "SELECT * FROM token WHERE id = 5",
+            "SELECT * FROM a JOIN secret ON secret.id = a.id AND secret.name = 'app'",
+            "UPDATE users SET password = :p, name = 'app' WHERE id = 5",
+            "INSERT INTO users (name, password) VALUES ('app', :p)",
+            "INSERT INTO sessions (id, name) VALUES (1, 'a') ON CONFLICT (token) DO NOTHING",
+            "SELECT * FROM (SELECT 1 AS id) a JOIN b USING (token) WHERE id = 5",
+            "SELECT replace(token, a, b), 'x' FROM t WHERE id = 5",
+            "SELECT * FROM users WHERE id IN (SELECT id FROM sessions WHERE token = :t) AND age = 5",
+            "DELETE FROM users WHERE id = 5",
+            "SELECT row_number() OVER (ORDER BY token), 'x' FROM t",
+            "SELECT set_config('app.max_tokens', '5', false)",
+        ],
+    );
+    assert_unchanged(
+        &[Flavor::Postgres],
+        &["SELECT * FROM users WHERE token = $1 AND id = 5"],
+    );
+}
+
+#[test]
+fn the_name_of_a_secret_is_found_however_it_is_spelled() {
+    assert_kept(
+        &FLAVORS,
+        &[
+            (
+                "SELECT set_config('app.token', 'hunter2token', false)",
+                "SELECT set_config('app.token', '~', false)",
+            ),
+            (
+                "SELECT set_config(new_value => 'hunter2-secret', setting_name => 'app.secret_value', is_local => false)",
+                "SELECT set_config(new_value => '~', setting_name => 'app.secret_value', is_local => false)",
+            ),
+            ("SET app.token = hunter2_token", "SET app.token = '~'"),
+            (
+                "ALTER ROLE app SET app.api_key TO hunter2_key",
+                "ALTER ROLE app SET app.api_key TO '~'",
+            ),
+            ("SET app.token_value = 'hunter2'", "SET app.token_value = '~'"),
+            ("SET app.api_key_live = 'hunter2'", "SET app.api_key_live = '~'"),
+            ("SET app.db_pw = 'hunter2'", "SET app.db_pw = '~'"),
+            ("SET app.jwt = 'hunter2'", "SET app.jwt = '~'"),
+            ("SET request.jwt.claims = 'hunter2'", "SET request.jwt.claims = '~'"),
+            (
+                "SELECT set_config('request.jwt.claims', 'hunter2', true)",
+                "SELECT set_config('request.jwt.claims', '~', true)",
+            ),
+            (
+                "CREATE SUBSCRIPTION s CONNECTION 'postgres://u:'\n'hunter2@h/d' PUBLICATION p",
+                "CREATE SUBSCRIPTION s CONNECTION '~' PUBLICATION p",
+            ),
+            (
+                "SELECT 'host=h pass'\n'word=hunter2 user=u', 'a'",
+                "SELECT 'host=h pass'\n'word=~ user=u', 'a'",
+            ),
+            (
+                "SELECT 'postgres://h/d?user=u&p%61ssword=hunter2&a=b'",
+                "SELECT 'postgres://h/d?user=u&p%61ssword=~&a=b'",
+            ),
+            ("SELECT 'postgres://u:hun hunter2@h/d'", "SELECT 'postgres://u:~@h/d'"),
+            (
+                "SELECT dblink_exec('c', format('ALTER ROLE app PASSWORD %L', 'hunter2')), 'a'",
+                "SELECT dblink_exec('~', format('~', '~')), 'a'",
+            ),
+        ],
+    );
+    assert_unchanged(
+        &FLAVORS,
+        &["ALTER ROLE app BYPASSRLS VALID UNTIL '2030-01-01' CONNECTION LIMIT 5"],
+    );
+    assert_kept(
+        &[Flavor::Postgres],
+        &[
+            (
+                "SELECT set_config(E'app.p\\x61ssword', 'hunter2', false)",
+                "SELECT set_config(E'app.p\\x61ssword', '~', false)",
+            ),
+            (
+                "CREATE SERVER s FOREIGN DATA WRAPPER w OPTIONS (U&\"p\\0061ssword\" 'hunter2')",
+                "CREATE SERVER s FOREIGN DATA WRAPPER w OPTIONS (U&\"p\\0061ssword\" '~')",
+            ),
+            (
+                "SET \"app\".U&\"t\\006Fken\" = 'hunter2'",
+                "SET \"app\".U&\"t\\006Fken\" = '~'",
+            ),
+            (
+                "SET \"app\".U&\"t!006Fken\" UESCAPE '!' = 'hunter2'",
+                "SET \"app\".U&\"t!006Fken\" UESCAPE '~' = '~'",
+            ),
+            (
+                "CREATE SUBSCRIPTION s CONNECTION U&'host=h p!0061ssword=hunter2' UESCAPE '!'",
+                "CREATE SUBSCRIPTION s CONNECTION '~' UESCAPE '~'",
+            ),
+            (
+                "DO LANGUAGE plpython3u $$ login(password=\"hunter2\", name=\"app\") $$",
+                "DO LANGUAGE plpython3u $$ login(password='~', name=\"app\") $$",
+            ),
+            (
+                "DO LANGUAGE plv8 $$ login({password: \"hunter2\"}) $$",
+                "DO LANGUAGE plv8 $$ login({password: '~'}) $$",
+            ),
+            (
+                "SELECT -- it's\rset_config('app.token', 'hunter2', false)",
+                "SELECT -- it's\rset_config('app.token', '~', false)",
+            ),
+            (
+                "SELECT set_config('app.token', E'a'\n'\\'hunter2\\'', false)",
+                "SELECT set_config('app.token', '~', false)",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_message_about_a_function_loses_the_passwords_of_the_query_it_ran() {
+    let ran = clean("SELECT f()", Flavor::Postgres);
+    let message = "syntax error at or near \"hunter2\"";
+    assert_eq!(ran.message(message, None), message);
+    for (internal, left) in [
+        (
+            "ALTER ROLE app PASSWORD hunter2",
+            format!("syntax error at or near \"{LEFT_OUT}\""),
+        ),
+        ("ALTER ROLE app PASSWORD 'hunter2 x'", MESSAGE_LEFT_OUT.to_owned()),
+        ("ALTER ROLE app PASSWORD $1", MESSAGE_LEFT_OUT.to_owned()),
+        ("SELECT 1", message.to_owned()),
+    ] {
+        assert_eq!(ran.message(message, Some(internal)), left, "{internal}");
+    }
+    let escaped = "ALTER ROLE app PASSWORD U&'!0068!0075!006E!0074!0065!0072!0032' UESCAPE '!'";
+    let left = clean(escaped, Flavor::Postgres).message(message, None);
+    assert_eq!(left, format!("syntax error at or near \"{LEFT_OUT}\""));
+
+    let entry = Entry {
+        error: Some(message.to_owned()),
+        internal: Some("ALTER ROLE app PASSWORD hunter2".to_owned()),
+        ..Entry::new(Timestamp::from_unix_millis(1), "SELECT f()")
+    };
+    let kept = entry.without_passwords(Flavor::Postgres).expect("it is short");
+    assert!(kept.error.is_some_and(|error| !error.contains("hunter2")));
+    assert_eq!(kept.internal, None);
 }
 
 /// Statements that once kept their password, as the servers take them and as they are mistyped.
@@ -682,7 +980,7 @@ fn no_password_that_once_was_kept_is_kept_again() {
 }
 
 /// Every kind of statement with `$secret` as its secret and `$value` where a value can stand.
-const KINDS: [&str; 41] = [
+const KINDS: [&str; 60] = [
     "CREATE TABLE a (b char(255) DEFAULT $value, $secret varchar(255) DEFAULT $value)",
     "CREATE TABLE a ($secret varchar($value), b numeric(5, $value))",
     "ALTER TABLE a ADD COLUMN $secret varchar(255) DEFAULT $value, ALTER b TYPE char(255) USING $value",
@@ -724,6 +1022,25 @@ const KINDS: [&str; 41] = [
     "ALTR ROLE a $secret $value VALID UNTIL $value",
     "$secret $value",
     "SET a = '$secret', b = $value",
+    "UPDATE a SET $secret = $value WHERE b = 5",
+    "UPDATE a SET b = 'c', x.$secret = crypt($value, gen_salt($value)), d = 5",
+    "SELECT * FROM a WHERE b.$secret = $value AND c = 'd'",
+    "SELECT * FROM a WHERE $value = $secret OR c = 'd'",
+    "SELECT * FROM a WHERE $secret NOT IN ($value, $value)",
+    "SELECT * FROM a WHERE $secret <> $value OR $secret LIKE $value",
+    "SELECT * FROM a WHERE $secret BETWEEN $value AND $value",
+    "DELETE FROM a WHERE lower($secret) = lower($value)",
+    "EXPLAIN SELECT * FROM a WHERE $secret IS DISTINCT FROM $value",
+    "INSERT INTO a (b, $secret) VALUES ('c', $value), ('d', concat($value, $value))",
+    "INSERT INTO a (id, $secret) VALUES (1, $value) ON CONFLICT (id) DO UPDATE SET $secret = $value",
+    "INSERT INTO a ($secret, b) SELECT $value, c FROM d WHERE e = $value",
+    "INSERT INTO a ($secret) VALUES (1, $value)",
+    "MERGE INTO a USING b ON a.c = b.c WHEN MATCHED THEN UPDATE SET $secret = $value WHEN NOT MATCHED THEN INSERT (c, $secret) VALUES (1, $value)",
+    "SELECT * FROM (VALUES (1, $value)) AS v (id, $secret)",
+    "WITH v (id, $secret) AS (VALUES (1, $value)) SELECT * FROM v",
+    "SELECT set_config('app.$secret', $value, false)",
+    "SELECT $secret($value)",
+    "SELECT dblink_exec($value, format('ALTER ROLE a $secret %L', $value))",
 ];
 
 const SECRETS: [&str; 16] = [
@@ -818,10 +1135,14 @@ fn a_placeholder_for_a_password_stays_with_all_that_follows() {
 fn a_message_about_a_statement_with_placeholders_is_left_out() {
     let message = "invalid input syntax for type integer: \"hunter2\"";
     for sql in ["SELECT :a::int", "ALTER ROLE app PASSWORD :p", "SELECT $1"] {
-        assert_eq!(clean(sql, Flavor::Postgres).message(message), MESSAGE_LEFT_OUT, "{sql}");
+        assert_eq!(
+            clean(sql, Flavor::Postgres).message(message, None),
+            MESSAGE_LEFT_OUT,
+            "{sql}"
+        );
     }
     for sql in ["SELECT a[1:n], b::int", "SELECT ':a'", "SELECT a ? b"] {
-        assert_eq!(clean(sql, Flavor::Postgres).message("boom"), "boom", "{sql}");
+        assert_eq!(clean(sql, Flavor::Postgres).message("boom", None), "boom", "{sql}");
     }
 }
 
@@ -860,6 +1181,16 @@ fn the_steps_grow_with_the_length_of_the_sql_and_no_faster() {
         ("ALTER TABLE a ADD password char ", "varying "),
         ("ALTER TABLE a ", "ALTER b TYPE char(5), "),
         ("SELECT ", "(1, "),
+        ("SELECT * FROM a WHERE ", "password = 'x' AND "),
+        ("SELECT * FROM a WHERE ", "password = ("),
+        ("SELECT ", "CASE password WHEN 'x' THEN "),
+        ("SELECT ", "PASSWORD('x', "),
+        ("SELECT ", "] ) [ "),
+        ("INSERT INTO a (id, password) VALUES ", "(1, 'x'), "),
+        ("INSERT INTO a ", "(id, password, "),
+        ("INSERT INTO a ", "(password) "),
+        ("SELECT ", "(VALUES (1)) AS v (password) "),
+        ("SELECT ", "set_config("),
         ("SELECT ", "set_config('token', "),
         ("SELECT ", "dblink('password=x', "),
         ("SELECT ", "/* "),
@@ -916,10 +1247,10 @@ fn a_message_loses_the_password_or_is_left_out() {
     ];
     for (typed, message, kept) in cases {
         let left = clean(&format!("ALTER ROLE app PASSWORD {typed}"), Flavor::Postgres);
-        assert_eq!(left.message(message), kept, "{typed}: {message}");
+        assert_eq!(left.message(message, None), kept, "{typed}: {message}");
     }
     let plain = clean("SELECT 1", Flavor::Postgres);
-    assert_eq!(plain.message("boom"), "boom");
+    assert_eq!(plain.message("boom", None), "boom");
 }
 
 #[test]
@@ -929,10 +1260,10 @@ fn a_message_about_sql_whose_quoting_is_off_is_left_out() {
         "CREATE USER 'app IDENTIFIED BY 'x'",
     ] {
         let left = clean(sql, Flavor::Postgres);
-        assert_eq!(left.message("syntax error"), MESSAGE_LEFT_OUT, "{sql}");
+        assert_eq!(left.message("syntax error", None), MESSAGE_LEFT_OUT, "{sql}");
     }
     let harmless = clean("SELECT 'unfinished", Flavor::Postgres);
-    assert_eq!(harmless.message("syntax error"), "syntax error");
+    assert_eq!(harmless.message("syntax error", None), "syntax error");
 }
 
 #[test]

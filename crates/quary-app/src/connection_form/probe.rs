@@ -5,7 +5,7 @@ use quary_core::connection::{ConnectionConfig, Password};
 use quary_core::error::DbError;
 use rune::machine::{Attempt, Effects, Seq};
 
-use crate::source::Source;
+use crate::source::{Source, no_driver};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum State {
@@ -73,11 +73,8 @@ fn explain(err: DbError) -> String {
 /// Connects as the saved connection would and asks the server its version. The password goes
 /// only into the target the driver connects with, which never prints.
 pub fn run(config: &ConnectionConfig, password: Option<&Password>) -> Result<String, String> {
-    if !Source::supports(config) {
-        return Err(format!(
-            "Quary cannot connect to {} databases yet.",
-            config.driver.label()
-        ));
+    if let Some(reason) = no_driver(config.driver) {
+        return Err(reason);
     }
     let source = Source::saved(config, password).ok_or_else(|| "Quary has no driver for it.".to_owned())?;
     let mut session = source.connect().map_err(explain)?;
@@ -154,10 +151,7 @@ mod tests {
     #[test]
     #[ignore = "needs a Postgres server"]
     fn a_test_reaches_postgres_and_a_wrong_password_is_refused_without_repeating_it() {
-        let Ok(url) = std::env::var("QUARY_TEST_POSTGRES_URL") else {
-            eprintln!("QUARY_TEST_POSTGRES_URL is not set: skipped");
-            return;
-        };
+        let Some(url) = quary_testkit::pg_url() else { return };
         let parsed = quary_core::connection::parse_connection_url(&url).expect("the test URL parses");
         let version = run(&parsed.config, parsed.password.as_ref());
         assert!(version.as_ref().is_ok_and(|v| !v.is_empty()), "{version:?}");

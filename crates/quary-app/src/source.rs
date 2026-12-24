@@ -33,6 +33,23 @@ struct Tunnelled {
     password: Option<Password>,
 }
 
+/// The driver for each kind of database Quary can connect to.
+fn drivers() -> [Arc<dyn Driver>; 1] {
+    [Arc::new(quary_pg::PgDriver)]
+}
+
+fn driver_for(kind: DriverKind) -> Option<Arc<dyn Driver>> {
+    drivers().into_iter().find(|driver| driver.kind() == kind)
+}
+
+/// Why connections of `kind` cannot open; `None` when Quary has a driver for them.
+pub fn no_driver(kind: DriverKind) -> Option<String> {
+    match driver_for(kind) {
+        Some(_) => None,
+        None => Some(format!("Quary cannot connect to {} databases yet.", kind.label())),
+    }
+}
+
 impl Source {
     pub fn demo() -> Source {
         Source::direct(Arc::new(DemoDriver), ConnectionTarget::default(), "Demo")
@@ -69,10 +86,7 @@ impl Source {
         password: Option<&Password>,
         options: TunnelOptions,
     ) -> Option<Source> {
-        if !Source::supports(config) {
-            return None;
-        }
-        let driver: Arc<dyn Driver> = Arc::new(quary_pg::PgDriver);
+        let driver = driver_for(config.driver)?;
         let plan = ConnectPlan::of(config);
         let route = match &plan {
             ConnectPlan::Direct(config) => {
@@ -98,7 +112,7 @@ impl Source {
 
     /// Whether Quary has a driver for a saved connection's database.
     pub fn supports(config: &ConnectionConfig) -> bool {
-        config.driver == DriverKind::Postgres
+        driver_for(config.driver).is_some()
     }
 
     /// Opens a session, through the tunnel when there is one, opening or restarting it first.
@@ -106,18 +120,17 @@ impl Source {
     pub fn connect(&self) -> Result<Box<dyn Session>, DbError> {
         match &self.route {
             Route::Direct(target) => self.driver.connect(target),
-            Route::Tunnel(tunnelled) => {
-                let endpoint = tunnelled
-                    .tunnel
-                    .endpoint()
-                    .map_err(|err| DbError::new(err.to_string()))?;
-                let config = tunnelled
-                    .plan
-                    .through(Some(&endpoint))
-                    .ok_or_else(|| DbError::new("the SSH tunnel has no socket to connect to"))?;
-                let target = ConnectionTarget::new(format_connection_url(&config, tunnelled.password.as_ref()));
-                self.driver.connect(&target)
-            }
+            Route::Tunnel(tunnelled) => tunnelled
+                .tunnel
+                .connect(|endpoint| {
+                    let config = tunnelled
+                        .plan
+                        .through(Some(endpoint))
+                        .ok_or_else(|| DbError::new("the SSH tunnel has no socket to connect to"))?;
+                    let target = ConnectionTarget::new(format_connection_url(&config, tunnelled.password.as_ref()));
+                    self.driver.connect(&target)
+                })
+                .map_err(|err| DbError::new(err.to_string()))?,
         }
     }
 

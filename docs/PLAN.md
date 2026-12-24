@@ -55,6 +55,7 @@ Drivers are blocking and run on worker threads, as today. No async runtime in th
 pub trait Driver {                       // one per database kind
     fn kind(&self) -> DriverKind;
     fn dialect(&self) -> &'static dyn Dialect;
+    fn capabilities(&self) -> Capabilities;
     fn connect(&self, cfg: &ConnectionConfig, secrets: &Secrets) -> Result<Box<dyn Session>, DbError>;
 }
 pub trait Session: Send {                // one live connection
@@ -76,6 +77,18 @@ pub trait Session: Send {                // one live connection
   extensions), then one table's full structure when it is opened. A `SchemaCache` per workspace
   holds what is loaded and drops it on refresh or after a statement that changes the schema.
   Postgres reads `pg_catalog` with bound parameters, and every name comes back as stored.
+- **`Capabilities`** says what a database supports (schemas, several databases, cancel,
+  transactions, transactional DDL, explain formats, result column origin and which structure
+  changes). The interface reads it and never matches on `DriverKind`: what a database lacks is
+  hidden, or disabled with the reason in its tooltip. It asks `Workspace::capabilities()`, not the
+  driver, so what a session learns of its server after connecting can narrow the answer in one
+  place. A driver with `schemas: false` is asked for `schema_objects(None)` and never for
+  `schemas()`; one whose top level is its databases, as MySQL's is, lists those as schemas.
+- The connection form reads a **`FormDescriptor`** (fields, defaults, examples, and whether there is
+  TLS, or a file instead of a server) from the `DriverKind`, since a connection can be saved before
+  Quary has a driver for it. What addresses a row without a key is not a capability: only
+  `Dialect::row_locator` says it, since one column's name is not enough (Postgres's `ctid` repeats
+  across partitions).
 - A **workspace** owns a small set of sessions for one saved connection: one for metadata, one per
   tab that is running something. Sessions are reused, kept alive, and reconnected on failure.
 - **Cancel** is real: Postgres cancel request, `sqlite3_interrupt`, `KILL QUERY`.
@@ -87,10 +100,17 @@ pub trait Session: Send {                // one live connection
   through the splitter's spans. A driver that can tell sends `Transaction(state)` after each
   statement (idle, open or failed), and finishes a `COMMIT` of a failed transaction as
   `RolledBack`, since the server rolls it back.
+- `quary_core::split` reads a script in memory or from a stream (`StatementReader`), keeps the rows
+  after a Postgres `COPY … FROM stdin` with their statement, marks a statement that may update
+  or delete every row (when unsure, it does), and gives a statement's tokens (`tokens`). The `Dialect` names the flavor, and a
+  `Syntax` adds the server settings that change what a quote or backslash means.
 - **Values stay text** as the server prints them (`Option<Box<str>>`), which is what keeps large
   grids cheap. Each column carries a `TypeClass` (number, text, bool, date-time, json, binary,
   uuid, enum, array, other) plus the server's type name, and that drives alignment, rendering,
   editors and how a literal is written back.
+- Rows are found again by their printed values, so the Postgres driver sets `extra_float_digits`,
+  `DateStyle`, `IntervalStyle` and `bytea_output` on each connection to forms that lose nothing,
+  over the defaults of the role and the connection's `options`. A `SET` in a query tab still works.
 - A `Dialect` owns identifier quoting, literals and casts, `LIMIT`/`OFFSET`, and DDL text. Shared
   SQL generation takes a `&dyn Dialect`; nothing outside a dialect concatenates quotes by hand.
 
@@ -111,9 +131,13 @@ pub trait Session: Send {                // one live connection
 Edits never run on keystroke. `ChangeSet` in core records cell updates, inserted rows, deleted rows
 and structure changes for one table tab. The grid paints them (modified, inserted, deleted), ⌘S
 commits them in one transaction, ⇧⌘⌫ discards them, and ⇧⌘P previews the SQL. Rows are addressed
-by primary key, else a unique not-null key, else a driver row id (`ctid`, `rowid`). A table with
-none of these is read-only. `ChangeSet -> Vec<Statement>` is a pure function per dialect and the
-most heavily unit-tested code in the project.
+by primary key, else a unique not-null key, else a driver row id: `rowid`, and in Postgres `ctid`
+with `tableoid`, `xmin` and the table's file node, because `VACUUM` gives a freed `ctid` to a newer
+row and `VACUUM FULL` or `CLUSTER` moves rows to a new file. A Postgres table that others inherit
+from uses the row id even when it has a key, which does not cover their rows. A table with none of
+these is read-only, as is a materialized view, and says why (`query::identity`).
+`ChangeSet -> Vec<Statement>` is a pure function per dialect and the most heavily unit-tested code
+in the project.
 
 ### Connections and secrets
 
@@ -126,7 +150,8 @@ most heavily unit-tested code in the project.
   name, so with the public roots anyone holding a publicly signed certificate could pose as the
   server. Only `verify-full` uses the macOS trust store, where libpq asks for `sslrootcert=system`.
 - SSH tunnels by running the system `ssh -N -L` as a child process, so `~/.ssh/config`, agents and
-  hardware keys work unchanged. Password auth over SSH comes later.
+  hardware keys work unchanged. Password auth over SSH comes later. The tunnel's socket lives in a
+  private temporary folder that its process holds a lock on; a free lock marks a folder to sweep.
 
 ### Preferences and interface state
 

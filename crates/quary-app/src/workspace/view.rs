@@ -3,15 +3,20 @@
 
 use rune::{Cx, El, Tx, col};
 use rune_kit::shell::{SplitView, Toolbar};
-use rune_kit::{Button, ButtonVariant, ControlSize};
+use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant};
 
 use crate::commands;
 use crate::query_tab::QueryTab;
 use crate::state::AppState;
+use crate::ui::icons::Icon;
 use crate::ui::{self, Theme};
 use crate::{query_tab, sidebar, table_tab, windows};
 
 use super::{Tab, TabAt, TabKind, Workspace, pill, strip};
+
+/// Below this width of the main pane the toolbar's button is an icon, so the connection pill
+/// keeps room for its environment tag.
+const COMPACT_BELOW: f32 = 400.0;
 
 fn tab_pane(s: &AppState, w: &Workspace, tab: &Tab, cx: &mut Cx<AppState>, t: &Theme, layer: &mut Vec<El>) -> El {
     let at = TabAt {
@@ -31,6 +36,24 @@ fn command_button(s: &AppState, id: &'static str, k: &rune_kit::Kit) -> El {
     let mut button = Button::new(title)
         .variant(ButtonVariant::Ghost)
         .control_size(ControlSize::Regular)
+        .disabled(!commands::is_enabled(s, id))
+        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+            commands::press(s, id, tx);
+        });
+    if !shortcut.is_empty() {
+        button = button.shortcut(shortcut);
+    }
+    button.build(k)
+}
+
+/// [`command_button`] as an icon, with the title and the shortcut in its tooltip.
+fn compact_button(s: &AppState, id: &'static str, icon: Icon, k: &rune_kit::Kit) -> El {
+    let title = commands::find(id).map_or(id, |c| c.title);
+    let shortcut = commands::shortcut(s, id);
+    let mut button = IconButton::new(icon.svg())
+        .variant(IconButtonVariant::Ghost)
+        .label(title)
+        .help(title)
         .disabled(!commands::is_enabled(s, id))
         .on_press(move |s: &mut AppState, tx: &mut Tx| {
             commands::press(s, id, tx);
@@ -63,14 +86,19 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
         .child(pane);
     let title = tab.map_or("", |t| t.title.as_str());
     let loading = w.active_query().is_some_and(QueryTab::is_running);
-    let (command, key) = if w.active_table().is_some() {
-        (table_tab::REFRESH, "refresh")
+    let (command, key, icon) = if w.active_table().is_some() {
+        (table_tab::REFRESH, "refresh", Icon::Refresh)
     } else if loading {
-        (query_tab::STOP, "stop")
+        (query_tab::STOP, "stop", Icon::Stop)
     } else {
-        (query_tab::RUN, "run")
+        (query_tab::RUN, "run", Icon::Run)
     };
-    let action = command_button(s, command, k).key(key);
+    let compact = cx.layout_with("main", |rect| rect[2] < COMPACT_BELOW).unwrap_or(false);
+    let action = match compact {
+        true => compact_button(s, command, icon, k),
+        false => command_button(s, command, k),
+    }
+    .key(key);
     let connection = pill::view(w, &t);
     pill::info(w, &t, &mut layer);
     strip::confirm(w, &t, &mut layer);

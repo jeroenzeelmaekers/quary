@@ -23,7 +23,8 @@ const INFO_WIDTH: f32 = 300.0;
 pub fn view(w: &Workspace, t: &Theme) -> El {
     let name = w.source.name.clone();
     let database = w.database().map(str::to_owned);
-    let mut spoken = w.title();
+    let title = w.title();
+    let mut spoken = title.clone();
     if let Some(environment) = w.source.environment {
         spoken.push_str(", ");
         spoken.push_str(environment.label());
@@ -38,6 +39,7 @@ pub fn view(w: &Workspace, t: &Theme) -> El {
         .variant(ButtonVariant::Outline)
         .control_size(ControlSize::Regular)
         .expanded(w.info_open)
+        .help(title)
         .leading(mark(w.source.colour.as_deref(), t).shrink_by(0.0))
         .label_with(move |font, ink| {
             row()

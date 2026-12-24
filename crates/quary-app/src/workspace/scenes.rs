@@ -23,6 +23,26 @@ pub fn production(w: &mut Workspace) {
     connected(w, "Shop production", "#ff3b30", Environment::Production);
 }
 
+/// A name and a database too long for the pill, on production.
+pub fn long_name(w: &mut Workspace) {
+    connected(
+        w,
+        "Shop production, read replica in the second region",
+        "#ff3b30",
+        Environment::Production,
+    );
+    if let Some(server) = &mut w.server {
+        server.database = "shop_orders_archive_2026_q4".to_owned();
+    }
+}
+
+/// [`long_name`] with the sidebar as wide as it goes.
+pub fn wide_sidebar(w: &mut Workspace) {
+    long_name(w);
+    let widest = w.sidebar.pane.max_width();
+    w.sidebar.pane.set_width(widest);
+}
+
 /// The production connection with the pill's popover open.
 pub fn info(w: &mut Workspace) {
     production(w);

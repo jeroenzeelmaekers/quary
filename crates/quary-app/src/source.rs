@@ -12,10 +12,14 @@ use quary_core::ssh::{SharedTunnel, TunnelOptions};
 
 use crate::demo::DemoDriver;
 
+/// Its name, colour and environment are the one place to read what marks a window's connection:
+/// [`Source::follow`] keeps them in step with the saved connection.
 #[derive(Clone)]
 pub struct Source {
     pub driver: Arc<dyn Driver>,
     route: Route,
+    /// The saved connection as it was opened; `None` for the demo and a bare URL.
+    saved: Option<ConnectionConfig>,
     /// What the window showing it is called.
     pub name: String,
     /// The connection's own colour, as `#rrggbb`.
@@ -48,6 +52,7 @@ impl Source {
         Source {
             driver,
             route: Route::Direct(target),
+            saved: None,
             name: name.to_owned(),
             colour: None,
             environment: None,
@@ -105,11 +110,28 @@ impl Source {
         Some(Source {
             driver,
             route,
+            saved: Some(config.clone()),
             name: config.name.clone(),
             colour: config.colour.clone(),
             environment: Some(config.environment),
             database: config.database.clone(),
         })
+    }
+
+    /// Takes over the name, colour and environment of the saved connection this was opened from,
+    /// as `config` now has them. Another connection changes nothing, and neither does one edited
+    /// to connect elsewhere: the sessions, and any reconnect, stay on what was opened, so its
+    /// marking does too.
+    pub fn follow(&mut self, config: &ConnectionConfig) {
+        let opened_from_it = self
+            .saved
+            .as_ref()
+            .is_some_and(|saved| saved.id == config.id && saved.same_destination(config));
+        if opened_from_it {
+            self.name = config.name.clone();
+            self.colour = config.colour.clone();
+            self.environment = Some(config.environment);
+        }
     }
 
     /// Whether Quary has a driver for a saved connection's database.

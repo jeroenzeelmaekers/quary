@@ -513,3 +513,102 @@ fn a_new_password_kept_for_the_session_leaves_the_keychain_one_when_its_delete_i
     assert!(notice.contains("denied") && !notice.contains("after"), "{notice}");
     assert_eq!(session_password(&f, &id).as_deref(), Some(SECRET));
 }
+
+fn open_window(f: &mut Fixture, id: &ConnectionId) -> crate::workspace::WorkspaceId {
+    let config = f.s.welcome.store().unwrap().connection(id).unwrap().clone();
+    f.s.open(crate::source::Source::saved(&config, None).unwrap())
+}
+
+fn marking(s: &AppState, id: crate::workspace::WorkspaceId) -> (String, Option<String>, Option<Environment>) {
+    let source = &s.workspace(id).expect("the window is open").source;
+    (source.name.clone(), source.colour.clone(), source.environment)
+}
+
+fn target(s: &AppState, id: crate::workspace::WorkspaceId) -> String {
+    let source = &s.workspace(id).expect("the window is open").source;
+    source.target().expect("it connects directly").as_str().to_owned()
+}
+
+/// Edits the connection `id` with `edit` in its form and saves it.
+fn edit_and_save(s: &mut AppState, id: &ConnectionId, edit: impl FnOnce(&mut ConnectionForm)) {
+    open(s, Some(id));
+    with_form(s, edit);
+    save(s, false);
+    assert!(s.welcome.form.is_none(), "the edit was saved");
+}
+
+#[test]
+fn saving_an_edit_marks_every_open_window_of_that_connection_and_no_other() {
+    let mut f = fixture();
+    let mut other = ConnectionConfig::new("Billing", DriverKind::Postgres);
+    other.host = "db.example.com".into();
+    other.user = Some("app".into());
+    let other_id = other.id.clone();
+    f.s.welcome.store_mut().unwrap().create(other).unwrap();
+    let saved = f.saved.clone();
+    let windows = [open_window(&mut f, &saved), open_window(&mut f, &saved)];
+    let unrelated = open_window(&mut f, &other_id);
+    let demo = f.s.open(crate::source::Source::demo());
+    edit_and_save(&mut f.s, &saved, |form| {
+        form.set_field(TextField::Name, "Orders staging".into());
+        form.draft.colour = Some("#ff9500".into());
+        form.draft.set_environment(Environment::Staging);
+    });
+    for window in windows {
+        assert_eq!(
+            marking(&f.s, window),
+            (
+                "Orders staging".to_owned(),
+                Some("#ff9500".to_owned()),
+                Some(Environment::Staging)
+            )
+        );
+        assert_eq!(f.s.workspace(window).unwrap().title(), "Orders staging");
+    }
+    assert_eq!(
+        marking(&f.s, unrelated),
+        ("Billing".to_owned(), None, Some(Environment::Local))
+    );
+    assert_eq!(marking(&f.s, demo), ("Demo".to_owned(), None, None));
+}
+
+#[test]
+fn a_window_keeps_its_marking_and_its_server_when_the_connection_moves_elsewhere() {
+    let mut f = fixture();
+    let saved = f.saved.clone();
+    let window = open_window(&mut f, &saved);
+    let (before, server) = (marking(&f.s, window), target(&f.s, window));
+    assert_eq!(before.2, Some(Environment::Production));
+    edit_and_save(&mut f.s, &saved, |form| {
+        form.set_field(TextField::Name, "Orders local".into());
+        form.set_field(TextField::Host, "localhost".into());
+        form.draft.set_environment(Environment::Local);
+    });
+    assert_eq!(marking(&f.s, window), before);
+    assert_eq!(
+        target(&f.s, window),
+        server,
+        "a reconnect goes where the window was opened"
+    );
+    let reopened = open_window(&mut f, &saved);
+    assert_eq!(marking(&f.s, reopened).2, Some(Environment::Local));
+    assert!(target(&f.s, reopened).contains("localhost"));
+    edit_and_save(&mut f.s, &saved, |form| {
+        form.set_field(TextField::Host, "db.example.com".into());
+    });
+    assert_eq!(marking(&f.s, window).0, "Orders local", "it is that server again");
+    assert_eq!(marking(&f.s, reopened).2, Some(Environment::Local));
+    assert!(target(&f.s, reopened).contains("localhost"));
+}
+
+#[test]
+fn a_window_whose_connection_was_deleted_stays_as_it_was() {
+    let mut f = fixture();
+    let saved = f.saved.clone();
+    let window = open_window(&mut f, &saved);
+    let (before, server) = (marking(&f.s, window), target(&f.s, window));
+    welcome::delete(&mut f.s, &saved);
+    assert!(f.s.welcome.store().unwrap().connection(&saved).is_none());
+    assert_eq!(marking(&f.s, window), before);
+    assert_eq!(target(&f.s, window), server);
+}

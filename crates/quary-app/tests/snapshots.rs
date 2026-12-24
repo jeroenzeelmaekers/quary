@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use support::image::{Image, compare};
 use support::tree::Tree;
 
-const SCENES: [&str; 37] = [
+const SCENES: [&str; 38] = [
     "demo",
     "table",
     "table-loading",
@@ -37,6 +37,7 @@ const SCENES: [&str; 37] = [
     "close-tab",
     "workspace-local",
     "workspace-production",
+    "workspace-long-name",
     "connection-info",
     "connecting",
     "unreachable",
@@ -574,16 +575,45 @@ fn the_workspace_scenes_name_their_connection_and_only_production_marks_the_tool
     assert_eq!(title_and_rect(&json, "welcome").0, "Welcome to Quary");
 }
 
+fn within(inner: [f64; 4], outer: [f64; 4]) -> bool {
+    inner[0] >= outer[0] - 0.5 && inner[0] + inner[2] <= outer[0] + outer[2] + 0.5
+}
+
 #[test]
-fn the_production_tag_stays_in_view_in_the_smallest_window() {
-    let args = ["--scene", "workspace-production", "--size", "720x420", "--settle"].map(OsStr::new);
-    let json = capture_tree("trees", "workspace-production-small", &args);
-    let rect = |key| title_and_rect(&json, key).1;
-    let (tag, pill) = (rect("connection/environment"), rect("connection"));
-    let (main, refresh) = (rect("main"), rect("refresh"));
-    assert!(tag[2] > 40.0, "the tag keeps its width: {tag:?}");
-    assert!(tag[0] >= pill[0] && tag[0] + tag[2] <= pill[0] + pill[2]);
-    assert!(pill[0] >= main[0] && pill[0] + pill[2] <= refresh[0]);
+fn a_long_name_shortens_before_the_production_tag_in_the_smallest_window() {
+    let at_rest = title_and_rect(&tree_json("workspace-production", "light"), "connection/environment").1;
+    for scene in ["workspace-long-name", "workspace-wide-sidebar"] {
+        let args = ["--scene", scene, "--size", "720x420", "--settle"].map(OsStr::new);
+        let json = capture_tree("trees", &format!("{scene}-small"), &args);
+        let rect = |key| title_and_rect(&json, key).1;
+        let (tag, pill, slot) = (rect("connection/environment"), rect("connection"), rect("center"));
+        assert!((tag[2] - at_rest[2]).abs() < 0.5, "{scene}: {tag:?}, not {at_rest:?}");
+        assert!(within(tag, pill), "{scene}: the tag {tag:?} leaves the pill {pill:?}");
+        assert!(within(tag, slot), "{scene}: the tag {tag:?} is cut off by {slot:?}");
+        assert!(within(pill, slot), "{scene}: the pill {pill:?} is cut off by {slot:?}");
+        assert!(within(slot, rect("main")), "{scene}: {slot:?}");
+        assert!(pill[0] + pill[2] <= rect("refresh")[0] + 0.5, "{scene}");
+        let tree = Tree::parse(&json);
+        assert_eq!(
+            tree.by_key("refresh").expect("the button is drawn")["name"],
+            "Refresh Rows"
+        );
+    }
+}
+
+#[test]
+fn a_shortened_name_can_be_read_in_full_from_the_pill() {
+    let full = "Shop production, read replica in the second region — shop_orders_archive_2026_q4";
+    let json = tree_json("workspace-long-name", "light");
+    let dump: serde_json::Value = serde_json::from_str(&json).expect("the tree is JSON");
+    let pill = dump["elements"]
+        .as_array()
+        .and_then(|elements| elements.iter().find(|e| e["key"] == "connection"))
+        .expect("the pill is drawn");
+    assert_eq!(pill["help"], full);
+    let tree = Tree::parse(&json);
+    let name = &tree.by_key("connection").expect("the pill is spoken")["name"];
+    assert_eq!(name.as_str(), Some(format!("{full}, Production").as_str()));
 }
 
 #[test]

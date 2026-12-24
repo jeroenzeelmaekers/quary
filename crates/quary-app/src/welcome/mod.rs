@@ -294,7 +294,10 @@ pub fn connect(s: &mut AppState, id: &ConnectionId) {
                     None
                 }
             };
-            if let Some(source) = Source::saved(&config, password.as_ref()) {
+            if let Some(mut source) = Source::saved(&config, password.as_ref()) {
+                if let Some(now) = s.welcome.store().and_then(|store| store.connection(&config.id)) {
+                    source.follow(now);
+                }
                 windows::open_workspace(s, source);
             }
         },

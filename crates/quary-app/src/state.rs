@@ -1,6 +1,7 @@
 //! The root of the state tree: the open workspaces, the windows that show them, and the way from
 //! a handler back to one of them.
 
+use quary_core::connection::ConnectionConfig;
 use rune_kit::shell::{PaneState, TabDragState};
 use rune_kit::{SelectState, TableState, TreeModel};
 
@@ -69,6 +70,13 @@ impl AppState {
     /// their own threads, so nothing here waits for the server.
     pub fn close_workspace(&mut self, id: WorkspaceId) {
         self.workspaces.retain(|w| w.id != id);
+    }
+
+    /// Marks every open workspace of a saved connection as `config` now says.
+    pub fn connection_saved(&mut self, config: &ConnectionConfig) {
+        for workspace in &mut self.workspaces {
+            workspace.source.follow(config);
+        }
     }
 
     /// The workspace of the focused window, which commands act on.

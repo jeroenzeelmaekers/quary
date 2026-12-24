@@ -585,6 +585,9 @@ fn store(s: &mut AppState, connect: bool) {
         return;
     }
     discard(s);
+    if let Some(saved) = s.welcome.store().and_then(|store| store.connection(&id)).cloned() {
+        s.connection_saved(&saved);
+    }
     s.welcome.select(&id);
     s.welcome.reselect();
     welcome::persist(s);

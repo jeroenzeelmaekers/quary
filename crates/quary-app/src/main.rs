@@ -329,6 +329,10 @@ fn main() {
             ("sidebar-large", sidebar_large),
             ("workspace-local", |s| connection(s, workspace::scenes::local)),
             ("workspace-production", |s| connection(s, workspace::scenes::production)),
+            ("workspace-long-name", |s| connection(s, workspace::scenes::long_name)),
+            ("workspace-wide-sidebar", |s| {
+                connection(s, workspace::scenes::wide_sidebar)
+            }),
             ("connection-info", |s| connection(s, workspace::scenes::info)),
             ("connecting", connecting),
             ("unreachable", unreachable),

@@ -97,11 +97,16 @@ the result grid and a status line.
   never falls back to the database host. The tunnel restarts when ssh dies and stops when the
   window closes.
 - **The connection pill**: the toolbar names the window's connection with its colour, database and
-  environment tag, and so does the window's title (`Shop production — shop`). Clicking it, or
-  choosing Connection Info in the Connection menu, shows the driver and the server's version. A
-  production connection also has a red line under the toolbar, and its tag stays in view however
-  narrow the window is. A connection opened from a URL has no tag, since the URL doesn't say what
-  it points at.
+  environment tag. The window's title gives the connection and its database (`Orders — shop`).
+  Clicking the pill, or choosing Connection Info in the Connection menu, shows the driver and the
+  server's version. A production connection also has a red line under the toolbar. In a narrow
+  window the pill shortens the names, which its tooltip gives in full, and Run, Stop or Refresh
+  Rows becomes an icon, so the tag stays in view. A connection opened from a URL has no tag, since
+  the URL doesn't say what it points at. Saving an edit to a connection's name, colour or
+  environment changes its open windows too. When the edit changes where it connects (host, port,
+  user, database or SSH server), an open window stays on the server it was opened on, also when it
+  reconnects, and keeps the marking it had; connect again to use the new one. Deleting a connection
+  leaves its open windows as they are.
 - **The connection form**: New Connection and Edit Connection open a sheet with the name and kind,
   a URL that fills the fields as it is pasted (and follows them as they change), host, port, user,
   password and database; colour, environment, group and safe mode; the TLS mode with CA,

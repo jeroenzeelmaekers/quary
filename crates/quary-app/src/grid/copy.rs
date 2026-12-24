@@ -1,13 +1,13 @@
-//! Copying what is selected, in the formats of [`quary_core::format`]. A large selection is
+//! Copying what is selected, in the formats of [`quary_core::row_format`]. A large selection is
 //! written on a worker thread from a snapshot that shares the grid's rows, so the interface goes
 //! on while it is.
 
 use std::sync::Arc;
 
 use quary_core::dialect::Dialect;
-use quary_core::format::{self, Delimited, Format, INSERT_BATCH, Insert, Json, JsonShape, Markdown};
 use quary_core::grid::Snapshot;
 use quary_core::object::ObjectRef;
+use quary_core::row_format::{self, Delimited, Format, INSERT_BATCH, Insert, Json, JsonShape, Markdown};
 use quary_core::selection::Area;
 use rune::machine::{Attempt, Seq};
 use rune::{Tx, clipboard};
@@ -89,7 +89,7 @@ pub(super) struct Job {
 impl Job {
     pub(super) fn text(&self) -> String {
         match &self.format {
-            Some(format) => format::write(format, &self.rows, self.dialect),
+            Some(format) => row_format::write(format, &self.rows, self.dialect),
             None => self
                 .rows
                 .rows()

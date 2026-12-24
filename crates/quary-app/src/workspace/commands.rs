@@ -4,6 +4,7 @@ use rune::Tx;
 
 use crate::commands::Command;
 use crate::state::AppState;
+use crate::windows;
 
 use super::{Closing, Workspace};
 
@@ -31,10 +32,7 @@ const fn show<const N: usize>(id: &'static str, title: &'static str, keys: &'sta
         title,
         category: "Window",
         default_keys: keys,
-        enabled: |s| {
-            s.current()
-                .is_some_and(|w| w.confirm.is_none() && w.tabs.len() >= if N >= 9 { 1 } else { N })
-        },
+        enabled: |s| s.current().is_some_and(|w| w.tabs.len() >= if N >= 9 { 1 } else { N }),
         run: |s, _| {
             if let Some(w) = s.current_mut() {
                 w.select_number(N);
@@ -49,7 +47,7 @@ pub const COMMANDS: &[Command] = &[
         title: "New Tab",
         category: "File",
         default_keys: "mod+t",
-        enabled: |s| s.current().is_some_and(|w| w.confirm.is_none()),
+        enabled: |s| s.current().is_some(),
         run: |s, _| {
             if let Some(w) = s.current_mut() {
                 w.open_query_tab();
@@ -61,7 +59,7 @@ pub const COMMANDS: &[Command] = &[
         title: "Reopen Closed Tab",
         category: "File",
         default_keys: "mod+shift+t",
-        enabled: |s| s.current().is_some_and(|w| w.confirm.is_none() && w.can_reopen()),
+        enabled: |s| s.current().is_some_and(Workspace::can_reopen),
         run: |s, _| {
             if let Some(w) = s.current_mut() {
                 w.reopen_closed();
@@ -73,10 +71,7 @@ pub const COMMANDS: &[Command] = &[
         title: "Close Tab",
         category: "File",
         default_keys: "mod+w",
-        enabled: |s| match s.current() {
-            Some(w) => w.confirm.is_none(),
-            None => s.windows.welcome().is_some(),
-        },
+        enabled: |s| s.current().is_some() || s.windows.welcome().is_some(),
         run: close,
     },
     Command {
@@ -115,7 +110,7 @@ pub const COMMANDS: &[Command] = &[
 ];
 
 fn switchable(s: &AppState) -> bool {
-    s.current().is_some_and(|w| w.confirm.is_none() && w.tabs.len() > 1)
+    s.current().is_some_and(|w| w.tabs.len() > 1)
 }
 
 /// Closes the focused workspace's active tab, asking first when it would lose something, and
@@ -124,9 +119,9 @@ fn switchable(s: &AppState) -> bool {
 fn close(s: &mut AppState, tx: &mut Tx) {
     if s.current_mut()
         .map(Workspace::close_active)
-        .is_none_or(|c| c == Closing::Empty)
+        .is_none_or(|c| c == Closing::Window)
     {
-        tx.close_window();
+        windows::close_current(s, tx);
     }
 }
 
@@ -135,9 +130,8 @@ mod tests {
     use rune::TextEdit;
 
     use super::*;
-    use crate::commands::{invoke, is_enabled};
+    use crate::commands::{can_run, invoke, is_enabled};
     use crate::source::Source;
-    use crate::windows;
 
     fn demo() -> AppState {
         let mut s = AppState::new(None);
@@ -190,15 +184,15 @@ mod tests {
         }
         assert!(run(&mut s, CLOSE));
         assert_eq!(titles(&s), ["Query"]);
-        assert!(s.current().is_some_and(|w| w.confirming().is_some()));
+        assert!(s.current().is_some_and(|w| w.confirm.is_some()));
         for id in [NEW, CLOSE, REOPEN, SHOW[0]] {
-            assert!(!is_enabled(&s, id), "{id} runs while a close is asked");
+            assert!(!can_run(&s, id), "{id} runs while a close is asked");
         }
         if let Some(w) = s.current_mut() {
-            assert_eq!(w.confirm_close(), Closing::Empty);
+            assert_eq!(w.confirm_close(), Closing::Window);
         }
         assert!(titles(&s).is_empty());
-        assert!(is_enabled(&s, NEW) && is_enabled(&s, CLOSE));
+        assert!(can_run(&s, NEW) && can_run(&s, CLOSE));
     }
 
     #[test]

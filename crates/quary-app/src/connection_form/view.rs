@@ -284,7 +284,7 @@ fn details(s: &AppState, form: &ConnectionForm, t: &Theme, popups: &mut Vec<El>)
 
 fn connection(form: &ConnectionForm, t: &Theme, popups: &mut Vec<El>) -> El {
     let draft = &form.draft;
-    let fields = draft.driver.fields();
+    let fields = draft.driver.form();
     let driver = Picker {
         part: "driver",
         label: "Kind",
@@ -312,37 +312,34 @@ fn connection(form: &ConnectionForm, t: &Theme, popups: &mut Vec<El>) -> El {
         .suffix("Paste a URL to fill in the fields below.")
         .error_opt(form.url_error.clone())
         .control(
-            input(
-                form,
-                Edit::Url,
-                "URL",
-                "postgres://user@localhost:5432/database",
-                form.url_error.is_some(),
-                t,
-            )
-            .on_blur(|s: &mut AppState, _: &mut Tx| with_form(s, ConnectionForm::settle_url))
-            .build(&t.kit)
-            .key(key("url")),
+            input(form, Edit::Url, "URL", fields.url_example, form.url_error.is_some(), t)
+                .on_blur(|s: &mut AppState, _: &mut Tx| with_form(s, ConnectionForm::settle_url))
+                .build(&t.kit)
+                .key(key("url")),
         )
         .build(&t.kit);
     let name = text_field(form, TextField::Name, "Name", "Local shop", t);
     let mut section = col().w_full().gap(t.space.md).child(pair(name, driver, t)).child(url);
-    if fields.server {
-        let port = text_field(form, TextField::Port, "Port", "", t)
+    if let Some(server) = fields.server {
+        let port = text_field(form, TextField::Port, "Port", &server.default_port.to_string(), t)
             .grow(0.0)
             .w(PORT_WIDTH)
             .min_w(PORT_WIDTH);
         section = section
-            .child(pair(text_field(form, TextField::Host, "Host", "localhost", t), port, t))
             .child(pair(
-                text_field(form, TextField::User, "User", "postgres", t),
+                text_field(form, TextField::Host, "Host", server.default_host, t),
+                port,
+                t,
+            ))
+            .child(pair(
+                text_field(form, TextField::User, "User", server.user_example, t),
                 password(form, t),
                 t,
             ));
     }
     section.child(match fields.database {
-        DatabaseField::Name => text_field(form, TextField::Database, "Database", "postgres", t),
-        DatabaseField::File => file_field(form, TextField::Database, "Database file", "~/data/notes.db", t),
+        DatabaseField::Name { example } => text_field(form, TextField::Database, "Database", example, t),
+        DatabaseField::File { example } => file_field(form, TextField::Database, "Database file", example, t),
     })
 }
 
@@ -366,6 +363,16 @@ fn password(form: &ConnectionForm, t: &Theme) -> El {
         .build(&t.kit)
         .grow(1.0)
         .min_w(0.0)
+}
+
+/// What a connection does with the CA certificate field left empty.
+pub(super) fn ca_placeholder(mode: TlsMode) -> &'static str {
+    match mode {
+        TlsMode::Disable => "Not used without TLS",
+        TlsMode::Prefer | TlsMode::Require => "None: the certificate is not checked",
+        TlsMode::VerifyCa => "Required",
+        TlsMode::VerifyFull => "The system's trusted roots",
+    }
 }
 
 fn tls(form: &ConnectionForm, t: &Theme, popups: &mut Vec<El>) -> El {
@@ -400,7 +407,7 @@ fn tls(form: &ConnectionForm, t: &Theme, popups: &mut Vec<El>) -> El {
             form,
             TextField::CaCert,
             "CA certificate",
-            "The system's trusted roots",
+            ca_placeholder(form.draft.tls_mode),
             t,
         ))
         .child(file_field(form, TextField::ClientCert, "Client certificate", "None", t))
@@ -499,14 +506,16 @@ fn status(form: &ConnectionForm, t: &Theme) -> El {
 }
 
 fn button(s: &AppState, id: &'static str, label: &str, variant: ButtonVariant, t: &Theme) -> El {
-    Button::new(label)
+    let mut button = Button::new(label)
         .variant(variant)
         .disabled(!commands::is_enabled(s, id))
         .on_press(move |s: &mut AppState, tx: &mut Tx| {
             commands::press(s, id, tx);
-        })
-        .build(&t.kit)
-        .key(key(id.trim_start_matches("connection_form.")))
+        });
+    if let Some(reason) = commands::missing(s, id) {
+        button = button.help(reason);
+    }
+    button.build(&t.kit).key(key(id.trim_start_matches("connection_form.")))
 }
 
 fn footer(s: &AppState, form: &ConnectionForm, t: &Theme) -> El {

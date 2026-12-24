@@ -6,6 +6,23 @@ const CASES: &Splits = &[
     ("select E'a\\';b'; select 2", &["select E'a\\';b'", "select 2"]),
     ("select e'\\\\'; select 2", &["select e'\\\\'", "select 2"]),
     ("select E'it''s;'; select 2", &["select E'it''s;'", "select 2"]),
+    (
+        "select E'a'\n'x\\'; y'; select 2",
+        &["select E'a'\n'x\\'; y'", "select 2"],
+    ),
+    (
+        "select e'a' -- b\r\n -- c\n 'b'\r'x\\'; y'; select 2",
+        &["select e'a' -- b\r\n -- c\n 'b'\r'x\\'; y'", "select 2"],
+    ),
+    ("select 'a'\n'x\\'; select 2", &["select 'a'\n'x\\'", "select 2"]),
+    ("select E'a' 'x\\'; select 2", &["select E'a' 'x\\'", "select 2"]),
+    ("select E'a', \n'x\\'; select 2", &["select E'a', \n'x\\'", "select 2"]),
+    (
+        "select E'a' /* b */\n'x\\'; select 2",
+        &["select E'a' /* b */\n'x\\'", "select 2"],
+    ),
+    ("select E'a';\n'x\\'; select 2", &["select E'a'", "'x\\'", "select 2"]),
+    ("select 1 -- a; b\r; select 2", &["select 1", "select 2"]),
     ("select E 'a\\'; select 2", &["select E 'a\\'", "select 2"]),
     ("select fee'a\\'; select 2", &["select fee'a\\'", "select 2"]),
     (
@@ -92,6 +109,28 @@ const CASES: &Splits = &[
         ],
     ),
     (
+        "create function f() returns numeric begin atomic select case when a then 1. end; end; select 2",
+        &[
+            "create function f() returns numeric begin atomic select case when a then 1. end; end",
+            "select 2",
+        ],
+    ),
+    (
+        "create or replace rule r as on delete to v do instead ( delete from a; delete from b where (c); ); delete from d",
+        &[
+            "create or replace rule r as on delete to v do instead ( delete from a; delete from b where (c); )",
+            "delete from d",
+        ],
+    ),
+    (
+        "create rule r as on insert to v do instead nothing; create table rule (a int; select 1",
+        &[
+            "create rule r as on insert to v do instead nothing",
+            "create table rule (a int",
+            "select 1",
+        ],
+    ),
+    (
         "begin; update t set a = 1; end; select 1",
         &["begin", "update t set a = 1", "end", "select 1"],
     ),
@@ -127,6 +166,7 @@ fn postgres_flags_what_the_script_leaves_open() {
         "select $tag$ abc; $ta$ $tag select 2",
         "select 1 /* a /* b */ ; select 2",
         "/* open; select 2",
+        "create rule r as on delete to v do instead (delete from a; select 2",
     ];
     for sql in cases {
         let statement = only(sql, Flavor::Postgres);

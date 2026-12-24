@@ -325,11 +325,19 @@ fn a_menu_open_when_its_script_fails_goes_at_once_and_stays_away() {
 }
 
 #[test]
-fn a_command_that_hides_the_grid_closes_its_menu() {
+fn a_command_waits_while_the_grid_s_menu_is_open_and_a_dismissed_menu_stays_away() {
     let mut screen = Screen::with(5);
-    let tab = active(&screen.rt.state).expect("the query's tab is active").tab;
+    let at = active(&screen.rt.state).expect("the query's tab is active");
+    let tab = at.tab;
     screen.open_menu();
-    screen.rt.update(|s, tx| assert!(registry::invoke(s, "tab.new", tx)));
+    screen.rt.update(|s, tx| assert!(!registry::invoke(s, "tab.new", tx)));
+    screen.draw();
+    assert_eq!(active(&screen.rt.state), Some(at));
+    assert!(screen.draws_menu(), "the menu stays open");
+    screen.rt.update(|s, tx| {
+        dismiss_menu(s, tx);
+        assert!(registry::invoke(s, "tab.new", tx));
+    });
     screen.rt.frame(FRAME);
     assert!(!screen.draws_menu(), "the menu does not fade out");
     screen.rt.update(move |s, _| {

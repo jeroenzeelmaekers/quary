@@ -94,6 +94,25 @@ fn a_client_certificate_and_its_key_come_together() {
 }
 
 #[test]
+fn verify_ca_needs_the_ca_certificate() {
+    let mut draft = postgres();
+    draft.tls_mode = TlsMode::VerifyCa;
+    draft.ca_cert = " ".into();
+    assert_eq!(
+        problems(&draft),
+        [(
+            TextField::CaCert,
+            "Verify CA needs the CA certificate to check against."
+        )]
+    );
+    draft.ca_cert = "ca.pem".into();
+    assert!(problems(&draft).is_empty());
+    draft.ca_cert.clear();
+    draft.tls_mode = TlsMode::VerifyFull;
+    assert!(problems(&draft).is_empty(), "verify-full can use the system's roots");
+}
+
+#[test]
 fn a_tunnel_needs_its_server_and_cannot_reach_a_socket() {
     let mut draft = postgres();
     draft.use_ssh = true;
@@ -321,11 +340,12 @@ fn a_draft_never_holds_a_password() {
 
 #[test]
 fn drivers_declare_their_fields() {
-    assert!(DriverKind::Postgres.fields().server && DriverKind::MySql.fields().ssh);
-    assert_eq!(DriverKind::Postgres.fields().database, DatabaseField::Name);
-    let file = DriverKind::Sqlite.fields();
-    assert!(!file.server && !file.tls && !file.ssh);
-    assert_eq!(file.database, DatabaseField::File);
+    let postgres = DriverKind::Postgres.form();
+    assert!(postgres.server.is_some() && DriverKind::MySql.form().ssh);
+    assert!(!postgres.database.is_file());
+    let file = DriverKind::Sqlite.form();
+    assert!(file.server.is_none() && !file.tls && !file.ssh);
+    assert!(file.database.is_file());
     assert_eq!(TlsMode::VerifyCa.label(), "Verify CA");
     assert_eq!(SafeMode::ReadOnly.label(), "Read only");
 }

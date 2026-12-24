@@ -55,6 +55,7 @@ Drivers are blocking and run on worker threads, as today. No async runtime in th
 pub trait Driver {                       // one per database kind
     fn kind(&self) -> DriverKind;
     fn dialect(&self) -> &'static dyn Dialect;
+    fn capabilities(&self) -> Capabilities;
     fn connect(&self, cfg: &ConnectionConfig, secrets: &Secrets) -> Result<Box<dyn Session>, DbError>;
 }
 pub trait Session: Send {                // one live connection
@@ -76,6 +77,18 @@ pub trait Session: Send {                // one live connection
   extensions), then one table's full structure when it is opened. A `SchemaCache` per workspace
   holds what is loaded and drops it on refresh or after a statement that changes the schema.
   Postgres reads `pg_catalog` with bound parameters, and every name comes back as stored.
+- **`Capabilities`** says what a database supports (schemas, several databases, cancel,
+  transactions, transactional DDL, explain formats, result column origin and which structure
+  changes). The interface reads it and never matches on `DriverKind`: what a database lacks is
+  hidden, or disabled with the reason in its tooltip. It asks `Workspace::capabilities()`, not the
+  driver, so what a session learns of its server after connecting can narrow the answer in one
+  place. A driver with `schemas: false` is asked for `schema_objects(None)` and never for
+  `schemas()`; one whose top level is its databases, as MySQL's is, lists those as schemas.
+- The connection form reads a **`FormDescriptor`** (fields, defaults, examples, and whether there is
+  TLS, or a file instead of a server) from the `DriverKind`, since a connection can be saved before
+  Quary has a driver for it. What addresses a row without a key is not a capability: only
+  `Dialect::row_locator` says it, since one column's name is not enough (Postgres's `ctid` repeats
+  across partitions).
 - A **workspace** owns a small set of sessions for one saved connection: one for metadata, one per
   tab that is running something. Sessions are reused, kept alive, and reconnected on failure.
 - **Cancel** is real: Postgres cancel request, `sqlite3_interrupt`, `KILL QUERY`.
@@ -87,10 +100,17 @@ pub trait Session: Send {                // one live connection
   through the splitter's spans. A driver that can tell sends `Transaction(state)` after each
   statement (idle, open or failed), and finishes a `COMMIT` of a failed transaction as
   `RolledBack`, since the server rolls it back.
+- `quary_core::split` reads a script in memory or from a stream (`StatementReader`), keeps the rows
+  after a Postgres `COPY … FROM stdin` with their statement, marks a statement that may update
+  or delete every row (when unsure, it does), and gives a statement's tokens (`tokens`). The `Dialect` names the flavor, and a
+  `Syntax` adds the server settings that change what a quote or backslash means.
 - **Values stay text** as the server prints them (`Option<Box<str>>`), which is what keeps large
   grids cheap. Each column carries a `TypeClass` (number, text, bool, date-time, json, binary,
   uuid, enum, array, other) plus the server's type name, and that drives alignment, rendering,
   editors and how a literal is written back.
+- Rows are found again by their printed values, so the Postgres driver sets `extra_float_digits`,
+  `DateStyle`, `IntervalStyle` and `bytea_output` on each connection to forms that lose nothing,
+  over the defaults of the role and the connection's `options`. A `SET` in a query tab still works.
 - A `Dialect` owns identifier quoting, literals and casts, `LIMIT`/`OFFSET`, and DDL text. Shared
   SQL generation takes a `&dyn Dialect`; nothing outside a dialect concatenates quotes by hand.
 
@@ -105,15 +125,27 @@ pub trait Session: Send {                // one live connection
   tab that the next open replaces until it is kept.
 - A **query tab** streams results as today, each statement to its own result set, with a row cap
   setting and Stop.
+- **Formatting** (`format` in core) is built on the splitter's tokens, not on the `sqlformat` crate:
+  (0.5) reads `#` as a comment in every dialect, which breaks Postgres's `#>`, lays out the text
+  inside dollar quotes, knows no nested comments and takes `'\'` for an open string. Quary compares
+  the tokens before and after and drops a rewrite that would read differently. Lines break on the
+  width of a list's text, never on where it was typed, so formatting twice gives the same text. It
+  is the exception to "Nothing blocks the UI thread": an ordinary script is far below a megabyte,
+  and a worker needs a phase, a stop and a rule for text edited meanwhile. So a whole script of
+  several megabytes makes the window wait, until later work moves it to a worker.
 
 ### Editing: the change set
 
 Edits never run on keystroke. `ChangeSet` in core records cell updates, inserted rows, deleted rows
 and structure changes for one table tab. The grid paints them (modified, inserted, deleted), ⌘S
 commits them in one transaction, ⇧⌘⌫ discards them, and ⇧⌘P previews the SQL. Rows are addressed
-by primary key, else a unique not-null key, else a driver row id (`ctid`, `rowid`). A table with
-none of these is read-only. `ChangeSet -> Vec<Statement>` is a pure function per dialect and the
-most heavily unit-tested code in the project.
+by primary key, else a unique not-null key, else a driver row id: `rowid`, and in Postgres `ctid`
+with `tableoid`, `xmin` and the table's file node, because `VACUUM` gives a freed `ctid` to a newer
+row and `VACUUM FULL` or `CLUSTER` moves rows to a new file. A Postgres table that others inherit
+from uses the row id even when it has a key, which does not cover their rows. A table with none of
+these is read-only, as is a materialized view, and says why (`query::identity`).
+`ChangeSet -> Vec<Statement>` is a pure function per dialect and the most heavily unit-tested code
+in the project.
 
 ### Connections and secrets
 
@@ -121,23 +153,50 @@ most heavily unit-tested code in the project.
   with groups, a colour, and an environment tag (local, development, staging, production).
 - Passwords and passphrases live only in the macOS Keychain, keyed by connection id.
 - TLS through rustls with the platform verifier; `sslmode`-style choices (disable, prefer, require,
-  verify-ca, verify-full) and optional CA and client certificate files.
+  verify-ca, verify-full) and optional CA and client certificate files. As in libpq, a CA file makes
+  `prefer` and `require` check the chain, and `verify-ca` is refused without one: it accepts any host
+  name, so with the public roots anyone holding a publicly signed certificate could pose as the
+  server. Only `verify-full` uses the macOS trust store, where libpq asks for `sslrootcert=system`.
 - SSH tunnels by running the system `ssh -N -L` as a child process, so `~/.ssh/config`, agents and
-  hardware keys work unchanged. Password auth over SSH comes later.
+  hardware keys work unchanged. Password auth over SSH comes later. The tunnel's socket lives in a
+  private temporary folder that its process holds a lock on; a free lock marks a folder to sweep.
 
 ### Preferences and interface state
 
 - Settings live in `~/Library/Application Support/Quary/settings.json`: table page size (1,000),
-  query row cap (100,000), grid density, editor font size, appearance (system, light, dark) and
-  keymap overrides (command id to shortcut).
+  query row cap (100,000), grid density, editor font size, keyword case for formatting (upper,
+  lower, keep), appearance (system, light, dark) and keymap overrides (command id to shortcut).
 - What the interface remembers per connection lives next to it in `ui-state.json`, keyed by
-  connection id: column widths, hidden columns and column order per table, pinned and recent
-  objects, and sidebar expansion.
+  connection id: column widths, hidden columns and column order per database and table, pinned and
+  recent objects per database, and sidebar expansion.
 - Both are versioned JSON read leniently by `quary_core::prefs`: a missing or mistyped value takes
-  its default on its own, numbers are clamped, unknown keys are written back, and a file that is
-  not JSON is renamed to `<name>.corrupt-<time>` rather than overwritten.
+  its default on its own, numbers are clamped, unknown keys and values this build cannot read are
+  written back until they are changed, and a file that is not JSON is renamed to
+  `<name>.corrupt-<time>` rather than overwritten.
 - The app reads both off the UI thread at start-up and writes them off the UI thread, atomically,
-  half a second after the last change and when it quits.
+  half a second after the last change and when it quits. Quitting waits up to 3 seconds for these
+  files and `connections.json`, and a logout or shutdown half a second. A save that fails is
+  reported once, until a save works, and tried again after a second, then ever less often, up to
+  five minutes apart. Scenes keep
+  preferences in memory, and a headless run leaves the real folder alone.
+- A save first reads the file again and changes only what changed in this run, so edits made by hand
+  or by a second running copy are normally kept, and take effect at the next start. When both
+  changed the same value the last save wins; a list, such as the pinned objects of a database, is
+  one value. Nothing locks the file, so when two copies save at the same moment one change can be
+  lost. `connections.json` is saved whole: the last save wins.
+- These files and `connections.json` share `quary_core::storage`: it writes through a symlink and
+  removes partial files older than an hour that a crash left behind. A symlink into a missing folder
+  is an error, not an empty file, as its disk may not be mounted.
+
+### Diagnostics
+
+- A log in `~/Library/Logs/Quary/` rotates at 1 MB, and a panic writes a crash report beside it.
+  Both stay on the Mac: nothing is sent.
+- Only `Redacted` text can be logged: text fixed in the source, or cleaned by a `Redactor` that
+  knows the connection's password. SQL, server messages about a statement and panic messages with
+  values in them are never written, since they can quote a row.
+- Release builds keep their symbol table (`strip = "debuginfo"`), so a crash report's backtrace
+  names functions.
 
 ### App structure
 

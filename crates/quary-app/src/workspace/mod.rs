@@ -2,12 +2,17 @@
 
 mod catalog;
 mod commands;
+mod confirm;
 mod strip;
 mod tab;
 mod table;
 mod tabs;
 mod view;
 
+#[cfg(test)]
+mod rune_exit_tests;
+
+use quary_core::capabilities::Capabilities;
 use quary_core::driver::ServerInfo;
 use quary_core::error::DbError;
 use quary_core::object::DbObject;
@@ -17,6 +22,7 @@ use quary_core::split::RunScope;
 use rune::AppHandle;
 use rune_kit::shell::TabDragState;
 
+use crate::prefs::Prefs;
 use crate::query_tab::QueryTab;
 use crate::session::{Report, Sessions};
 use crate::sidebar::Sidebar;
@@ -24,6 +30,7 @@ use crate::source::Source;
 use crate::state::AppState;
 
 pub use commands::COMMANDS;
+pub use confirm::{Question, Risk};
 pub use tab::{Tab, TabAt, TabId, TabKind};
 pub use tabs::Closing;
 pub use view::view;
@@ -57,11 +64,13 @@ pub struct Workspace {
     pub active_tab: Option<TabId>,
     /// Counts tabs ever opened, so an id is never used twice.
     next_tab: u64,
-    /// The tab whose closing waits for the user to confirm it.
-    pub confirm: Option<TabId>,
+    /// What the window asks the user to confirm before it is done.
+    pub confirm: Option<Question>,
     /// The tabs closed most recently, the last closed last, for reopening.
     closed: Vec<tabs::Closed>,
     pub tab_drag: TabDragState,
+    /// The app's settings; the defaults until the app hands them over.
+    pub prefs: Prefs,
 }
 
 /// Closing the window stops the connection's SSH tunnel at once, rather than when the last
@@ -92,9 +101,18 @@ impl Workspace {
             confirm: None,
             closed: Vec::new(),
             tab_drag: TabDragState::new(),
+            prefs: Prefs::memory(),
         };
         workspace.open_query_tab();
         workspace
+    }
+
+    /// Whether a dialog or a menu is open over the workspace.
+    pub fn has_overlay(&self) -> bool {
+        self.confirm.is_some()
+            || self.sidebar.menu.is_some()
+            || self.active_table().is_some_and(|table| table.page_sizes.is_open())
+            || crate::grid::has_menu(self)
     }
 
     pub fn tab(&self, id: TabId) -> Option<&Tab> {
@@ -181,6 +199,7 @@ impl Workspace {
                 self.database = Some(info.database.clone());
                 self.conn = Conn::Ready(info.database);
                 self.tables = tables;
+                self.catalog.set_has_schemas(self.capabilities().schemas);
                 self.sync_sidebar();
             }
             Err(err) => self.conn = Conn::Failed(err.message),
@@ -212,11 +231,12 @@ impl Workspace {
     /// whatever its grid shows.
     pub fn run(&mut self, id: TabId, scope: RunScope) {
         let flavor = self.source.driver.dialect().flavor();
-        let Some(job) = self
-            .tab_mut(id)
-            .and_then(Tab::as_query_mut)
-            .and_then(|q| q.start(id, scope, flavor))
-        else {
+        let row_cap = self.prefs.get().query_row_cap as usize;
+        let Some(query) = self.tab_mut(id).and_then(Tab::as_query_mut) else {
+            return;
+        };
+        query.row_cap = row_cap;
+        let Some(job) = query.start(id, scope, flavor) else {
             return;
         };
         if let Err(err) = self.sessions.run(job)
@@ -231,6 +251,18 @@ impl Workspace {
         if let Some(id) = self.active_tab {
             self.run(id, scope);
         }
+    }
+
+    /// What the connected database supports. Everything in the window asks here rather than the
+    /// driver, so that what a session learns of its server can narrow the driver's answer.
+    pub fn capabilities(&self) -> Capabilities {
+        self.source.driver.capabilities()
+    }
+
+    /// Why a run cannot be stopped, for a database that cannot interrupt one.
+    pub fn cannot_stop(&self) -> Option<String> {
+        let label = self.source.driver.kind().label();
+        (!self.capabilities().cancel).then(|| format!("{label} cannot stop a query that is running."))
     }
 
     /// Stops the active tab's run in flight, if any.
@@ -385,6 +417,23 @@ mod tests {
     }
 
     #[test]
+    fn a_run_and_a_new_table_tab_take_their_limits_from_the_settings() {
+        let mut w = demo();
+        w.prefs.update(|settings| {
+            settings.query_row_cap = 200;
+            settings.table_page_size = 50;
+        });
+        if let Some(q) = w.active_query_mut() {
+            q.sql = TextEdit::new("SELECT * FROM products");
+        }
+        w.run_active(RunScope::All);
+        assert_eq!(grid(query(&w)).len(), 200);
+        assert!(matches!(grid(query(&w)).status, Status::Capped(_)));
+        open(&mut w, "products");
+        assert_eq!(w.active_table().map(|t| t.grid.len()), Some(50));
+    }
+
+    #[test]
     fn stopping_and_running_reach_only_the_active_tab() {
         let mut w = demo();
         open(&mut w, "products");
@@ -402,14 +451,10 @@ mod tests {
         );
     }
 
-    /// Needs a server: `QUARY_TEST_POSTGRES_URL=postgres://… cargo test -- --ignored`.
     #[test]
     #[ignore = "needs a Postgres server"]
     fn the_window_connects_and_runs_against_postgres() {
-        let Ok(url) = std::env::var("QUARY_TEST_POSTGRES_URL") else {
-            eprintln!("QUARY_TEST_POSTGRES_URL is not set: skipped");
-            return;
-        };
+        let Some(url) = quary_testkit::pg_url() else { return };
         let mut w = Workspace::new(WorkspaceId(0), Source::postgres(url), None);
         w.connect();
         assert!(matches!(w.conn, Conn::Ready(_)), "{:?}", w.conn);

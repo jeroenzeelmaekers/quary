@@ -193,6 +193,23 @@ pub fn dismiss_menu(s: &mut AppState, tx: &mut Tx) {
     }
 }
 
+/// Closes the context menu open in `w`, which need not be in the focused window.
+pub fn put_menu_away(w: &mut Workspace, tx: &mut Tx) {
+    if !has_menu(w) {
+        return;
+    }
+    let tab = w.active_tab.and_then(|id| w.tab_mut(id));
+    match tab.map(|tab| &mut tab.kind) {
+        Some(TabKind::Table(tab)) => tab.ui.close_menu(tx),
+        Some(TabKind::Query(tab)) => {
+            if let Some(set) = tab.output.shown_set_mut() {
+                set.ui.close_menu(tx);
+            }
+        }
+        None => {}
+    }
+}
+
 /// The active tab of the focused window's workspace.
 fn active(s: &AppState) -> Option<TabAt> {
     let w = s.current()?;

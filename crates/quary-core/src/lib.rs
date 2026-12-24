@@ -1,6 +1,8 @@
 //! Quary's domain, with no UI and no drivers: result sets and SQL helpers.
 
+pub mod capabilities;
 pub mod connection;
+pub mod diagnostics;
 pub mod dialect;
 pub mod driver;
 pub mod error;
@@ -9,6 +11,7 @@ pub mod grid;
 pub mod object;
 pub mod prefs;
 pub mod query;
+pub mod row_format;
 pub mod schema;
 pub mod script;
 pub mod secrets;
@@ -17,4 +20,5 @@ pub mod session;
 pub mod split;
 pub mod sql;
 pub mod ssh;
+pub mod storage;
 pub mod type_class;

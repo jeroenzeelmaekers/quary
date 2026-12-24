@@ -29,7 +29,7 @@ use crate::grid::GridUi;
 use crate::session::{RunJob, RunUpdate, StructureJob, TabJob};
 use crate::workspace::TabId;
 
-pub use commands::{COMMANDS, REFRESH};
+pub use commands::{COMMANDS, REFRESH, missing};
 pub use view::view;
 
 use load::{Effect, Phase};

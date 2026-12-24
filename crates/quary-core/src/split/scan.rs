@@ -1,3 +1,5 @@
+use super::delimiter::Delimiter;
+
 pub(super) struct Scan {
     pub end: usize,
     pub closed: bool,
@@ -18,6 +20,14 @@ pub(super) fn is_space(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)
 }
 
+pub(super) fn skip_space(bytes: &[u8], start: usize) -> usize {
+    let mut at = start;
+    while bytes.get(at).is_some_and(|&byte| is_space(byte)) {
+        at += 1;
+    }
+    at
+}
+
 pub(super) fn starts_word(byte: u8) -> bool {
     byte.is_ascii_alphabetic() || byte == b'_' || byte >= 0x80
 }
@@ -26,14 +36,14 @@ fn continues_word(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$' || byte >= 0x80
 }
 
-pub(super) fn word_end(bytes: &[u8], start: usize, delimiter: Option<&[u8]>) -> usize {
+pub(super) fn word_end(bytes: &[u8], start: usize, delimiter: Option<&Delimiter>) -> usize {
     let mut at = start + 1;
     while let Some(&byte) = bytes.get(at) {
         if !continues_word(byte) {
             break;
         }
         if let Some(delimiter) = delimiter
-            && bytes[at..].starts_with(delimiter)
+            && delimiter.matches(bytes, at, start)
         {
             break;
         }
@@ -73,6 +83,14 @@ pub(super) fn line_end(bytes: &[u8], start: usize) -> usize {
     }
 }
 
+pub(super) fn line_comment(bytes: &[u8], start: usize, ends_at_return: bool) -> usize {
+    let ends = |&byte: &u8| byte == b'\n' || (ends_at_return && byte == b'\r');
+    bytes[start..]
+        .iter()
+        .position(ends)
+        .map_or(bytes.len(), |end| start + end)
+}
+
 pub(super) fn block_comment(bytes: &[u8], start: usize, nested: bool) -> Scan {
     let mut depth = 1usize;
     let mut at = start + 2;
@@ -94,7 +112,7 @@ pub(super) fn block_comment(bytes: &[u8], start: usize, nested: bool) -> Scan {
     open(bytes)
 }
 
-pub(super) fn dollar_quote(bytes: &[u8], start: usize) -> Option<Scan> {
+pub(super) fn dollar_quote(bytes: &[u8], start: usize) -> Result<Scan, usize> {
     let mut at = start + 1;
     match bytes.get(at) {
         Some(b'$') => {}
@@ -104,18 +122,18 @@ pub(super) fn dollar_quote(bytes: &[u8], start: usize) -> Option<Scan> {
                 at += 1;
             }
             if bytes.get(at) != Some(&b'$') {
-                return None;
+                return Err(at);
             }
         }
-        _ => return None,
+        _ => return Err(at),
     }
     let tag = &bytes[start..=at];
     at += 1;
     while let Some(&byte) = bytes.get(at) {
         if byte == b'$' && bytes[at..].starts_with(tag) {
-            return Some(closed(at + tag.len()));
+            return Ok(closed(at + tag.len()));
         }
         at += 1;
     }
-    Some(open(bytes))
+    Ok(open(bytes))
 }

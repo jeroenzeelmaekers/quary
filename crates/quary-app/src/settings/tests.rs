@@ -369,7 +369,9 @@ fn no_control_is_cut_off_at_the_window_s_own_and_its_smallest_width() {
 fn the_window_is_titled_after_its_pane() {
     let titled = |rt: &Runtime<AppState>, title: &str| {
         let key = format!("window-title/{title}");
-        rt.elements().iter().any(|e| e.key.as_deref() == Some(key.as_str()))
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(key.as_str()))
     };
     let mut rt = shown(Pane::Appearance);
     assert!(titled(&rt, "Appearance"));
@@ -429,6 +431,7 @@ fn command_w_in_the_settings_window_closes_it_and_no_workspace() {
     let pressed = rt.with_window(SETTINGS, |w| {
         w.frame(0.0);
         w.key(command('w'));
+        w.frame(FRAME);
     });
     assert!(pressed.is_some(), "the settings window is open");
     rt.frame(FRAME);
@@ -456,7 +459,10 @@ fn closing_the_window_stores_the_number_being_typed_and_keeps_the_pane() {
     assert!(!rt.state.settings.font_size.is_focused());
 
     type_in_window(&mut rt, Pane::Editor, "Tab width", "99");
-    let pressed = rt.with_window(SETTINGS, |w| w.key(command('w')));
+    let pressed = rt.with_window(SETTINGS, |w| {
+        w.key(command('w'));
+        w.frame(FRAME);
+    });
     assert!(pressed.is_some(), "the settings window is open");
     rt.frame(FRAME);
     assert!(rt.shared_window_keys().is_empty(), "the settings window closed");
@@ -502,8 +508,11 @@ fn workspace(prepare: fn(&mut Workspace)) -> Runtime<AppState> {
     rt
 }
 
+/// Changes the settings, and draws the window as it is once every colour has faded to its new one.
 fn change(rt: &mut Runtime<AppState>, set: fn(&mut Settings)) {
     rt.update(move |s, _| s.prefs.update(set));
+    rt.frame(FRAME);
+    rt.settle_all();
     rt.frame(FRAME);
 }
 

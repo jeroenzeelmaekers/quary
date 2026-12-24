@@ -4,13 +4,14 @@
 use std::sync::Arc;
 
 use quary_core::connection::{
-    ConnectPlan, ConnectionConfig, DriverKind, Password, format_connection_url, parse_connection_url,
+    ConnectPlan, ConnectionConfig, ConnectionDraft, DriverKind, Password, format_connection_url, parse_connection_url,
 };
 use quary_core::driver::{ConnectionTarget, Driver, Session};
 use quary_core::error::DbError;
 use quary_core::ssh::{SharedTunnel, TunnelOptions};
 
 use crate::demo::DemoDriver;
+use crate::unsaved::Unsaved;
 
 #[derive(Clone)]
 pub struct Source {
@@ -18,6 +19,8 @@ pub struct Source {
     route: Route,
     /// What the window showing it is called.
     pub name: String,
+    /// What to save it from, while a URL is all there is of it.
+    pub unsaved: Option<Unsaved>,
 }
 
 #[derive(Clone)]
@@ -43,7 +46,30 @@ impl Source {
             driver,
             route: Route::Direct(target),
             name: name.to_owned(),
+            unsaved: None,
         }
+    }
+
+    /// The server a URL from outside the app names, as a temporary connection that can be saved.
+    /// A `key=value` connection string opens too, but can't be saved. The error says what is
+    /// wrong without repeating the URL.
+    pub fn from_url(url: &Password) -> Result<Source, String> {
+        let text = url.expose().trim();
+        if !text.contains("://") && text.contains('=') {
+            return Ok(Source::postgres(text.to_owned()));
+        }
+        let mut draft = ConnectionDraft::new(DriverKind::Postgres);
+        let password = draft.apply_url(text).map_err(|err| err.message)?;
+        if draft.driver != DriverKind::Postgres {
+            return Err(format!("Quary cannot open {} databases yet", draft.driver.label()));
+        }
+        let mut source = Source::postgres(text.to_owned());
+        source.unsaved = Some(Unsaved {
+            draft,
+            password,
+            dismissed: false,
+        });
+        Ok(source)
     }
 
     /// The server at `url`, named after its database, else its host.
@@ -93,6 +119,7 @@ impl Source {
             driver,
             route,
             name: config.name.clone(),
+            unsaved: None,
         })
     }
 

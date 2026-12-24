@@ -526,3 +526,26 @@ fn the_empty_ca_field_says_what_its_mode_does_without_one() {
         );
     }
 }
+
+#[test]
+fn a_url_opens_the_form_filled_with_its_password_in_the_password_field() {
+    let mut f = fixture();
+    open_on_url(&mut f.s, Some(format!("postgres://app:{SECRET}@localhost/shop")));
+    let form = form(&f.s);
+    assert_eq!(form.draft.text(TextField::Database), "shop");
+    assert_eq!(form.url.text, "postgres://app@localhost/shop");
+    assert_eq!(form.password.text, SECRET);
+    assert!(form.password_touched && !form.editing);
+    assert!(form.fields[&TextField::Name].focused);
+}
+
+#[test]
+fn without_a_url_or_with_a_broken_one_the_url_field_has_focus() {
+    let mut f = fixture();
+    for (url, problem) in [(None, false), (Some("postgres://localhost:port/shop".to_owned()), true)] {
+        open_on_url(&mut f.s, url);
+        let form = form(&f.s);
+        assert!(form.url.focused && !form.fields[&TextField::Name].focused);
+        assert_eq!(form.url_error.is_some(), problem);
+    }
+}

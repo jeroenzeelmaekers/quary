@@ -18,9 +18,10 @@ const MENUS: &[(&str, &[&[&str]])] = &[
     (
         "File",
         &[
-            &["window.welcome", "welcome.new"],
+            &["window.welcome", "welcome.new", "welcome.new_from_url"],
             &["tab.new", "sidebar.open", "tab.reopen"],
             &["table.keep_open", "tab.close"],
+            &["transfer.import", "transfer.export"],
         ],
     ),
     (
@@ -67,6 +68,7 @@ const MENUS: &[(&str, &[&[&str]])] = &[
                 "connection_form.stop_test",
                 "connection_form.cancel",
             ],
+            &["workspace.save_connection"],
         ],
     ),
     (

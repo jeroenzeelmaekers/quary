@@ -117,7 +117,7 @@ impl Import {
 
     /// The connections in the file that `store` has with other settings.
     pub fn conflicts<'a>(&'a self, store: &'a ConnectionStore) -> impl Iterator<Item = &'a ConnectionConfig> + 'a {
-        self.connections().iter().filter(|config| {
+        self.connections().iter().filter(move |config| {
             store
                 .connection(&config.id)
                 .is_some_and(|saved| portable(saved) != **config)

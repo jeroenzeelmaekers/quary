@@ -9,6 +9,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, TextInput};
 use crate::commands;
 use crate::source::Source;
 use crate::state::AppState;
+use crate::transfer;
 use crate::ui::Theme;
 use crate::ui::icons::Icon;
 use crate::windows;
@@ -69,12 +70,10 @@ fn on_list_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.welcome.step(to);
             true
         }
-        Some(ListKey::Connect) => commands::press(s, CONNECT, tx),
+        Some(ListKey::Connect) => super::open_searched_url(s) || commands::press(s, CONNECT, tx),
         Some(ListKey::Delete) => commands::press(s, DELETE, tx),
         Some(ListKey::ClearSearch) => {
-            s.welcome.search = rune::TextEdit::default();
-            s.welcome.search.focused = true;
-            s.welcome.reselect();
+            s.welcome.clear_search();
             true
         }
         None => false,
@@ -227,7 +226,7 @@ fn search(w: &Welcome, s: &AppState, t: &Theme) -> El {
         .clear_button()
         .width(None)
         .on_edit(|s: &mut AppState| &mut s.welcome.search)
-        .on_change(|s: &mut AppState, _| s.welcome.reselect())
+        .on_change(|s: &mut AppState, _| super::searched(s))
         .on_key(on_list_key)
         .build(&t.kit)
         .key("welcome/search")
@@ -373,6 +372,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     if let Some(notice) = notice(&s.welcome, &t) {
         content = content.child(notice);
     }
+    content = content.children(transfer::note(s, &t));
     let page = col()
         .w_full()
         .h_full()
@@ -388,6 +388,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let mut layer = Vec::new();
     confirm_delete(s, &t, &mut layer);
     crate::connection_form::view(s, &t, &mut layer);
+    transfer::view(s, &t, &mut layer);
     rune_kit::root(page, layer)
 }
 

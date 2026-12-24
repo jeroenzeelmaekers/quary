@@ -276,3 +276,36 @@ fn a_saved_connection_with_ssh_opens_through_a_real_tunnel() {
     w.connect();
     assert!(matches!(w.conn, Conn::Failed(_)), "{:?}", w.conn);
 }
+
+#[test]
+fn a_url_from_outside_opens_a_temporary_connection_that_can_be_saved() {
+    let url = Password::new("postgres://app:generated-test-password@localhost:6543/shop");
+    let source = Source::from_url(&url).expect("the URL opens");
+    assert_eq!(source.name, "shop");
+    assert_eq!(target(&source), url.expose());
+    let unsaved = source.unsaved.expect("it can be saved");
+    assert_eq!(
+        unsaved.draft.url(),
+        "postgres://app@localhost:6543/shop",
+        "the password is kept apart"
+    );
+    assert_eq!(unsaved.password, Some(Password::new("generated-test-password")));
+    let string = Password::new("host=localhost dbname=shop");
+    let source = Source::from_url(&string).expect("a connection string opens");
+    assert_eq!(target(&source), string.expose());
+    assert!(source.unsaved.is_none());
+}
+
+#[test]
+fn a_url_that_does_not_open_says_why_without_its_secrets() {
+    for url in [
+        "postgres://app:hunter2@localhost:port/shop",
+        "mysql://app:hunter2@localhost/shop",
+        "https://app:hunter2@localhost/shop",
+        "postgres://app@localhost/shop?sslpassword=hunter2",
+        "hunter2",
+    ] {
+        let err = Source::from_url(&Password::new(url)).err().expect("it is refused");
+        assert!(!err.contains("hunter2"), "{err}");
+    }
+}

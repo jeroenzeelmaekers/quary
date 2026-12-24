@@ -7,10 +7,12 @@ use rune::{PopupItem, PopupMenu, Tx};
 use crate::commands::Command;
 use crate::source::Source;
 use crate::state::AppState;
+use crate::{connection_form, windows};
 
 use super::Saved;
 
 pub const NEW: &str = "welcome.new";
+pub const NEW_FROM_URL: &str = "welcome.new_from_url";
 pub const FIND: &str = "welcome.find";
 pub const CONNECT: &str = "welcome.connect";
 pub const EDIT: &str = "welcome.edit";
@@ -28,6 +30,14 @@ pub const COMMANDS: &[Command] = &[
         default_keys: "",
         enabled: |s| listed(s) && s.welcome.form.is_none(),
         run: |s, _| super::open_form(s, None),
+    },
+    Command {
+        id: NEW_FROM_URL,
+        title: "New Connection from URL…",
+        category: "File",
+        default_keys: "mod+shift+n",
+        enabled: |s| s.welcome.store().is_some() && !s.welcome.is_asking(),
+        run: new_from_url,
     },
     Command {
         id: FIND,
@@ -100,9 +110,10 @@ const CONTEXT: [Option<&str>; 6] = [
     Some(DELETE),
 ];
 
-/// Whether the welcome window has focus and lists the saved connections.
+/// Whether the welcome window has focus and lists the saved connections, with no export or import
+/// sheet over them.
 fn listed(s: &AppState) -> bool {
-    s.windows.welcome_active() && matches!(s.welcome.saved, Saved::Loaded(_))
+    s.windows.welcome_active() && matches!(s.welcome.saved, Saved::Loaded(_)) && !s.welcome.transfer.is_asking()
 }
 
 fn selected(s: &AppState) -> Option<ConnectionId> {
@@ -117,6 +128,13 @@ fn supported(s: &AppState, id: &ConnectionId) -> bool {
         .store()
         .and_then(|store| store.connection(id))
         .is_some_and(Source::supports)
+}
+
+/// Shows the welcome window, from whichever window this was asked in, with the form's URL field
+/// ready to paste into.
+fn new_from_url(s: &mut AppState, tx: &mut Tx) {
+    windows::show_welcome(s, tx);
+    connection_form::open_on_url(s, None);
 }
 
 fn copy_url(s: &mut AppState, tx: &mut Tx) {

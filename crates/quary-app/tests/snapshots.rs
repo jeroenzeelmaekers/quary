@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use support::image::{Image, compare};
 use support::tree::Tree;
 
-const SCENES: [&str; 34] = [
+const SCENES: [&str; 38] = [
     "demo",
     "table",
     "table-loading",
@@ -36,6 +36,7 @@ const SCENES: [&str; 34] = [
     "tab-overflow",
     "close-tab",
     "connecting",
+    "from-url",
     "unreachable",
     "failed",
     "gallery",
@@ -49,6 +50,9 @@ const SCENES: [&str; 34] = [
     "connection-passed",
     "connection-failed",
     "connection-ssh",
+    "connection-url",
+    "transfer-export",
+    "transfer-conflict",
 ];
 const THEMES: [&str; 2] = ["light", "dark"];
 
@@ -619,6 +623,53 @@ fn the_ssh_page_shows_the_tunnel_once_switched_on() {
         "connection-form/ssh-identity",
     ] {
         assert!(tree.by_key(key).is_some(), "no {key}");
+    }
+}
+
+#[test]
+fn a_connection_opened_from_a_url_offers_to_be_saved() {
+    let dump = tree_json("from-url", "light");
+    let tree = Tree::parse(&dump);
+    let offer = tree.by_key("unsaved").expect("the offer is drawn");
+    assert!(tree.text_within(offer).contains("This connection isn't saved."));
+    assert!(tree.by_key("unsaved/save").is_some() && tree.by_key("unsaved/dismiss").is_some());
+    assert!(!dump.contains("postgres:postgres"), "the password is shown");
+    assert!(scene_tree("connecting", "light").by_key("unsaved").is_none());
+}
+
+#[test]
+fn the_form_opened_from_a_url_is_filled_without_showing_the_password() {
+    let dump = tree_json("connection-url", "light");
+    let tree = Tree::parse(&dump);
+    assert_eq!(
+        tree.by_role("dialog").expect("the form is open")["name"],
+        "New Connection"
+    );
+    assert!(dump.contains("postgres://app@db.example.com/orders"));
+    assert!(!dump.contains("generated-scene-password"));
+}
+
+#[test]
+fn the_transfer_sheets_list_what_they_are_about() {
+    for (scene, title, texts) in [
+        (
+            "transfer-export",
+            "Export Connections",
+            ["All connections", "Shop production", "Export…"],
+        ),
+        (
+            "transfer-conflict",
+            "Some connections are already saved",
+            ["Production (“Shop production” in the file)", "Local shop", "Keep Saved"],
+        ),
+    ] {
+        let tree = scene_tree(scene, "light");
+        let sheet = tree.by_role("dialog").expect("the sheet is open");
+        assert_eq!(sheet["name"], title);
+        let shown = tree.text_within(sheet);
+        for text in texts {
+            assert!(shown.contains(text), "{scene} does not show {text}: {shown}");
+        }
     }
 }
 

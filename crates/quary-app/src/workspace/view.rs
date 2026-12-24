@@ -9,7 +9,7 @@ use crate::commands;
 use crate::query_tab::QueryTab;
 use crate::state::AppState;
 use crate::ui::{self, Theme};
-use crate::{query_tab, sidebar, table_tab};
+use crate::{query_tab, sidebar, table_tab, unsaved};
 
 use super::{Tab, TabAt, TabKind, Workspace, strip};
 
@@ -59,6 +59,7 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
         .child_exit_motion(rune::Anim::INSTANT)
         .child(strip::view(s, w, cx, &t))
         .child(ui::rule(&t))
+        .children(unsaved::offer(s, w, &t))
         .child(pane);
     let title = tab.map_or("", |t| t.title.as_str());
     let loading = w.active_query().is_some_and(QueryTab::is_running);

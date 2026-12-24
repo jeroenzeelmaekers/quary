@@ -1,0 +1,192 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use quary_core::connection::{ConnectionConfig, ConnectionStore, DriverKind, Password};
+use quary_core::secrets::{MemorySecrets, SecretKind, Secrets};
+
+use super::commands::{EXPORT, IMPORT};
+use super::*;
+use crate::commands as registry;
+use crate::welcome::{Saved, Welcome};
+use crate::windows::{MAIN, Role};
+
+const SECRET: &str = "generated-test-secret";
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Scratch {
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        let n = COUNT.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("quary-transfer-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&path).unwrap();
+        Scratch(path)
+    }
+
+    fn file(&self) -> PathBuf {
+        self.0.join("connections.json")
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The welcome window on `store`, with a password in the Keychain for every connection.
+fn app(store: ConnectionStore) -> AppState {
+    let secrets = MemorySecrets::new();
+    for config in store.connections() {
+        let password = Password::new(SECRET);
+        secrets
+            .set(&config.id, SecretKind::DatabasePassword, &password)
+            .unwrap();
+    }
+    let mut s = AppState::new(None);
+    s.welcome = Welcome::with_secrets(Arc::new(secrets));
+    s.windows.opened(MAIN, Role::Welcome);
+    s.welcome.saved = Saved::Loaded(store);
+    s.welcome.reselect();
+    s
+}
+
+fn store() -> ConnectionStore {
+    let mut store = ConnectionStore::new();
+    for name in ["Orders", "Billing"] {
+        let mut config = ConnectionConfig::new(name, DriverKind::Postgres);
+        config.host = "localhost".into();
+        store.create(config).unwrap();
+    }
+    store
+}
+
+fn hosts(s: &AppState) -> Vec<(String, String)> {
+    let store = s.welcome.store().unwrap();
+    let pair = |c: &ConnectionConfig| (c.name.clone(), c.host.clone());
+    store.connections().iter().map(pair).collect()
+}
+
+fn pairs(expected: &[(&str, &str)]) -> Vec<(String, String)> {
+    expected.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+}
+
+fn said(s: &AppState) -> Note {
+    s.welcome.transfer.note.clone().expect("it says how it ended")
+}
+
+fn export_all(store: ConnectionStore, scratch: &Scratch) {
+    let mut s = app(store);
+    start_export(&mut s);
+    toggle_all(&mut s);
+    export_to(&mut s, scratch.file());
+    assert!(!said(&s).failed, "{}", said(&s).text);
+}
+
+/// Exports two connections, moves the saved Orders to another host and imports the file.
+fn import_over_an_edited_connection(scratch: &Scratch) -> AppState {
+    let mut store = store();
+    export_all(store.clone(), scratch);
+    let mut orders = store.connections()[0].clone();
+    orders.host = "db.example.com".into();
+    store.update(orders).unwrap();
+    let mut s = app(store);
+    import_from(&mut s, scratch.file());
+    s
+}
+
+#[test]
+fn the_export_starts_with_the_selected_connection_and_can_take_all_or_none() {
+    let mut s = app(store());
+    assert!(registry::invoke(&mut s, EXPORT, &mut Tx::default()));
+    let ticked = |s: &AppState| s.welcome.transfer.export.as_ref().map(BTreeSet::len);
+    assert_eq!(ticked(&s), Some(1));
+    toggle_all(&mut s);
+    assert_eq!(ticked(&s), Some(2));
+    toggle_all(&mut s);
+    assert_eq!(ticked(&s), Some(0));
+    let id = s.welcome.store().unwrap().connections()[1].id.clone();
+    toggle(&mut s, &id);
+    assert_eq!(ticked(&s), Some(1));
+    for id in [EXPORT, IMPORT, welcome::DELETE, welcome::NEW] {
+        assert!(!registry::is_enabled(&s, id), "{id} while the sheet is open");
+    }
+    close(&mut s);
+    assert!(registry::is_enabled(&s, EXPORT) && registry::is_enabled(&s, IMPORT));
+}
+
+#[test]
+fn an_exported_file_holds_the_ticked_connections_and_no_password() {
+    let scratch = Scratch::new();
+    let mut s = app(store());
+    start_export(&mut s);
+    export_to(&mut s, scratch.file());
+    let text = std::fs::read_to_string(scratch.file()).unwrap();
+    assert!(text.contains("Orders") && !text.contains("Billing"), "{text}");
+    assert!(!text.contains(SECRET) && !text.contains("password"), "{text}");
+    assert_eq!(said(&s).text, "Exported 1 connection, without passwords.");
+    assert!(!s.welcome.transfer.is_asking());
+}
+
+#[test]
+fn importing_new_connections_adds_them_without_asking() {
+    let scratch = Scratch::new();
+    export_all(store(), &scratch);
+    let mut s = app(ConnectionStore::new());
+    import_from(&mut s, scratch.file());
+    assert!(!s.welcome.transfer.is_asking());
+    assert_eq!(hosts(&s), pairs(&[("Orders", "localhost"), ("Billing", "localhost")]));
+    assert_eq!(said(&s).text, "2 connections added.");
+    import_from(&mut s, scratch.file());
+    assert_eq!(said(&s).text, "2 connections already saved.");
+}
+
+#[test]
+fn an_import_never_overwrites_a_saved_connection_without_asking() {
+    let scratch = Scratch::new();
+    let mut s = import_over_an_edited_connection(&scratch);
+    let before = pairs(&[("Orders", "db.example.com"), ("Billing", "localhost")]);
+    assert!(s.welcome.transfer.import.is_some(), "it asks");
+    assert_eq!(hosts(&s), before);
+    close(&mut s);
+    assert_eq!(hosts(&s), before, "cancelling changes nothing");
+    import_from(&mut s, scratch.file());
+    settle(&mut s, OnConflict::KeepSaved);
+    assert_eq!(hosts(&s), before);
+}
+
+#[test]
+fn an_import_replaces_or_keeps_both_once_told_to() {
+    let scratch = Scratch::new();
+    let mut s = import_over_an_edited_connection(&scratch);
+    settle(&mut s, OnConflict::Replace);
+    assert_eq!(hosts(&s), pairs(&[("Orders", "localhost"), ("Billing", "localhost")]));
+    let mut s = import_over_an_edited_connection(&scratch);
+    settle(&mut s, OnConflict::KeepBoth);
+    let both = [
+        ("Orders", "db.example.com"),
+        ("Billing", "localhost"),
+        ("Orders (imported)", "localhost"),
+    ];
+    assert_eq!(hosts(&s), pairs(&both));
+    assert_eq!(said(&s).text, "1 connection added, 1 connection already saved.");
+}
+
+#[test]
+fn a_file_that_does_not_read_says_so_and_changes_nothing() {
+    let scratch = Scratch::new();
+    std::fs::write(scratch.file(), "not json").unwrap();
+    let mut s = app(store());
+    for path in [scratch.file(), scratch.0.join("missing.json")] {
+        import_from(&mut s, path);
+        assert!(said(&s).failed);
+        assert_eq!(hosts(&s), pairs(&[("Orders", "localhost"), ("Billing", "localhost")]));
+    }
+}
+
+#[test]
+fn an_export_is_not_written_over_the_store_itself() {
+    let Some(folder) = prefs::folder() else { return };
+    assert!(is_own_file(&folder.join(CONNECTIONS_FILE)));
+    assert!(!is_own_file(&folder.join("elsewhere.json")));
+}

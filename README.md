@@ -107,6 +107,17 @@ the result grid and a status line.
   URL moves to the password field and out of the URL. A URL with `sslpassword` is refused: Quary
   reads only unencrypted client keys, so decrypt the key and drop the passphrase. Cancel drops the edits; closing the sheet
   with edits asks first.
+- **Opening a URL**: a connection opened from the command line or `DATABASE_URL` is temporary, and
+  its window offers to save it. Save…, or Save This Connection in the Connection menu, opens the
+  form filled from the URL, with the password in its own field. New Connection from URL (⇧⌘N)
+  opens the form ready to paste into, and pasting a URL in the welcome window's search field, or
+  typing one there and pressing <kbd>↩</kbd>, opens it filled.
+- **Export and import**: Export Connections in the File menu writes the connections you tick, with
+  their groups, to a JSON file that never holds passwords or passphrases. Import Connections adds
+  the ones you don't have, matched by id. When a saved connection has other settings than the
+  file, Quary asks first: Keep Saved changes nothing, Keep Both adds the file's as a copy, and
+  Replace takes over the file's settings but keeps the password in the Keychain. The answer goes
+  for every connection that differs, and Cancel imports nothing.
 - **Windows**: a welcome window lists the saved connections and opens the demo database, and
   every connection opened from it gets a window of its own, with its own sessions. Closing a
   connection's window stops its queries and closes its sessions; closing the last one brings the
@@ -128,13 +139,17 @@ cargo run --release -- --demo     # generated data, no database needed
 
 ## Connecting
 
-Quary opens a window on the first of these that is set:
+Quary opens a window on the first of these that is given:
 
 | Source | Example |
 | --- | --- |
 | `--demo` | Generated tables (`customers`, `orders`, `order_lines`, …) instead of a database |
-| `--url <url>` | `--url postgres://user:password@host:5432/db` |
+| `<url>` or `--url <url>` | `quary postgres://user:password@host:5432/db` |
 | `DATABASE_URL` | `DATABASE_URL=postgres://… cargo run` |
+
+A URL on the command line that can't be opened, or an option Quary doesn't know, ends the program with
+an error. A `DATABASE_URL` that can't be opened leaves a notice in the welcome window. Neither message
+repeats the URL, which may hold a password.
 
 With none of them, it opens the welcome window. That lists the saved connections in
 `~/Library/Application Support/Quary/connections.json` and opens the demo database. A saved
@@ -191,6 +206,7 @@ Example: `postgres://app@db.example.com/app?sslmode=verify-full&sslrootcert=/etc
 | <kbd>⌘</kbd> <kbd>1</kbd> … <kbd>⌘</kbd> <kbd>8</kbd> | Show that tab |
 | <kbd>⌘</kbd> <kbd>9</kbd> | Show the last tab |
 | <kbd>⌘</kbd> <kbd>N</kbd> | Show the welcome window |
+| <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>N</kbd> | Start a connection from a URL |
 | <kbd>⌘</kbd> <kbd>`</kbd> | Move to the next window |
 | <kbd>⌘</kbd> <kbd>F</kbd> | Search the saved connections (welcome window) |
 | <kbd>↑</kbd> <kbd>↓</kbd> · <kbd>↩</kbd> | Select a saved connection, connect to it (welcome window) |
@@ -199,8 +215,8 @@ Example: `postgres://app@db.example.com/app?sslmode=verify-full&sslrootcert=/etc
 
 Every action is also in the menu bar, with the keys it has now and disabled while it cannot run:
 
-- **File**: Welcome Window, New Connection, New Tab, Open in New Tab, Reopen Closed Tab, Keep Tab
-  Open and Close Tab.
+- **File**: Welcome Window, New Connection, New Connection from URL, New Tab, Open in New Tab,
+  Reopen Closed Tab, Keep Tab Open, Close Tab, Import Connections and Export Connections.
 - **Edit**, after the system's own items: Copy Name, Copy Qualified Name and Copy SELECT Statement.
 - **View**: Show or Hide Sidebar, Find in Sidebar, Refresh and Refresh All.
 - **Query**: Run, Run Selection, Run All, Stop, Continue on Error (checked while it is on), Jump to
@@ -208,7 +224,7 @@ Every action is also in the menu bar, with the keys it has now and disabled whil
 - **Table**: Previous Page, Next Page, Refresh Rows, Count Rows, Stop Counting, Copy Page SQL and
   Open SQL in Query Tab.
 - **Connection**: Find, Connect, Edit, Duplicate, Copy URL and Delete, and the form's Save, Save and
-  Connect, Test, Stop Testing and Discard while it is open.
+  Connect, Test, Stop Testing and Discard while it is open, and Save This Connection.
 - **Window**, between the system's own items and the list of open windows: Cycle Through Windows,
   Show Next Tab, Show Previous Tab and Show Tab 1 to Show Last Tab.
 - **Help**: Quary Help opens this page, and Report an Issue opens a new issue on GitHub.

@@ -219,14 +219,16 @@ fn question(s: &AppState, id: WorkspaceId) -> Option<Question> {
 
 /// The app with its real close and quit hooks, whose main window shows a workspace.
 fn app() -> (Runtime<AppState>, WorkspaceId) {
-    let spec = AppSpec::new("Quary", SIZE, || AppState::new(None), crate::view::view);
+    let spec = AppSpec {
+        on_key: Some(commands::on_key),
+        ..AppSpec::new("Quary", SIZE, || AppState::new(None), crate::view::view)
+    };
     let mut rt = App::new(spec)
         .keep_running()
         .on_focus(on_focus)
         .on_close_request(on_close_request)
         .on_quit_request(on_quit_request)
         .on_close(on_close)
-        .on_key(commands::on_key)
         .headless_runtime(SIZE, Env::new(false, 2.0));
     let id = rt.state.open(Source::demo());
     rt.state.windows.opened(MAIN, Role::Workspace(id));

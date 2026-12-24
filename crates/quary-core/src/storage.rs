@@ -1,10 +1,19 @@
+//! Where one document's bytes are kept: a file replaced atomically, or memory.
+
+use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// How old a partial file has to be before it counts as left by a run that crashed.
+const STALE_AFTER: Duration = Duration::from_secs(60 * 60);
+/// How many symlinks are followed from one file to the next.
+const MOST_LINKS: usize = 40;
+const BYTE_ORDER_MARK: &[u8] = b"\xef\xbb\xbf";
 
 /// Where one document's bytes are kept.
 pub trait Storage {
@@ -18,7 +27,7 @@ pub trait Storage {
     fn set_aside(&self) -> Result<String, StorageError>;
 }
 
-impl<S: Storage + ?Sized> Storage for std::sync::Arc<S> {
+impl<S: Storage + ?Sized> Storage for Arc<S> {
     fn read(&self) -> Result<Option<Vec<u8>>, StorageError> {
         (**self).read()
     }
@@ -61,7 +70,13 @@ impl fmt::Display for StorageError {
 
 impl std::error::Error for StorageError {}
 
-/// Keeps the document in one file, replacing it atomically on every write.
+/// `bytes` without the byte order mark some editors put in front of UTF-8.
+pub(crate) fn without_byte_order_mark(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(BYTE_ORDER_MARK).unwrap_or(bytes)
+}
+
+/// Keeps the document in one file, replacing it atomically on every write. A symlink is written
+/// through, setting aside moves the file it names and keeps the link, and partial files a crashed run left beside the file are removed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileStorage {
     path: PathBuf,
@@ -88,31 +103,112 @@ impl FileStorage {
         self.path.with_file_name(name)
     }
 
+    /// The file itself, or the one it links to, whether or not that exists.
+    fn destination(&self) -> PathBuf {
+        let mut path = self.path.clone();
+        for _ in 0..MOST_LINKS {
+            let Ok(target) = fs::read_link(&path) else { break };
+            path = match path.parent() {
+                Some(directory) => directory.join(target),
+                None => target,
+            };
+        }
+        path
+    }
+
+    /// The folder a symlink on the way to the file leads to, when it is missing: its disk may not
+    /// be mounted, so nothing can be said about the file and no folder may be made in its place.
+    fn missing_behind_link(&self) -> Option<PathBuf> {
+        let destination = self.destination();
+        let folder = destination.parent().filter(|folder| !folder.as_os_str().is_empty())?;
+        let missing = if destination == self.path {
+            folder.ancestors().any(|above| above.is_symlink() && !above.exists())
+        } else {
+            !folder.is_dir()
+        };
+        missing.then(|| folder.to_path_buf())
+    }
+
     fn write_with(&self, fill: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
-        let directory = self.path.parent().filter(|dir| !dir.as_os_str().is_empty());
+        if let Some(folder) = self.missing_behind_link() {
+            return Err(io::Error::new(io::ErrorKind::NotFound, linked_folder_missing(&folder)));
+        }
+        let destination = FileStorage::new(self.destination());
+        let directory = destination.path.parent().filter(|dir| !dir.as_os_str().is_empty());
         if let Some(directory) = directory {
             fs::create_dir_all(directory)?;
         }
-        let temp = self.sibling(&format!(
-            ".tmp-{}-{}",
-            std::process::id(),
-            TEMP_FILES.fetch_add(1, Ordering::Relaxed)
-        ));
-        let written = create_private(&temp).and_then(|mut file| {
-            fill(&mut file)?;
-            file.sync_all()?;
-            drop(file);
-            fs::rename(&temp, &self.path)
-        });
+        let (temp, mut file) = destination.create_temp()?;
+        let written = fill(&mut file)
+            .and_then(|()| file.sync_all())
+            .and_then(|()| fs::rename(&temp, &destination.path));
         if written.is_err() {
             let _ = fs::remove_file(&temp);
             return written;
         }
         if let Some(directory) = directory {
             let _ = File::open(directory).and_then(|dir| dir.sync_all());
+            destination.sweep_partial_files(directory);
         }
         Ok(())
     }
+
+    fn sweep_partial_files(&self, directory: &Path) {
+        let (Some(name), Ok(entries)) = (self.path.file_name().and_then(OsStr::to_str), fs::read_dir(directory)) else {
+            return;
+        };
+        for entry in entries.filter_map(Result::ok) {
+            let is_partial = entry
+                .file_name()
+                .to_str()
+                .is_some_and(|other| is_temp_name(name, other));
+            if is_partial && is_stale_file(&entry) {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+
+    fn temp_path(&self, number: u64) -> PathBuf {
+        self.sibling(&format!(".tmp-{}-{number}", std::process::id()))
+    }
+
+    fn create_temp(&self) -> io::Result<(PathBuf, File)> {
+        let mut attempts = 0;
+        loop {
+            let temp = self.temp_path(TEMP_FILES.fetch_add(1, Ordering::Relaxed));
+            match create_private(&temp) {
+                Ok(file) => return Ok((temp, file)),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists && attempts < 100 => attempts += 1,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+}
+
+fn linked_folder_missing(folder: &Path) -> String {
+    format!("it links to {}, which is missing", folder.display())
+}
+
+fn is_temp_name(name: &str, other: &str) -> bool {
+    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    other
+        .strip_prefix(name)
+        .and_then(|rest| rest.strip_prefix(".tmp-"))
+        .and_then(|rest| rest.split_once('-'))
+        .is_some_and(|(pid, number)| is_number(pid) && is_number(number))
+}
+
+fn is_stale_file(entry: &fs::DirEntry) -> bool {
+    entry.metadata().is_ok_and(|meta| {
+        let age = meta.modified().ok().and_then(|modified| modified.elapsed().ok());
+        meta.is_file() && age.is_some_and(|age| age >= STALE_AFTER)
+    })
+}
+
+fn unix_millis() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis())
 }
 
 fn create_private(path: &Path) -> io::Result<File> {
@@ -126,17 +222,18 @@ fn create_private(path: &Path) -> io::Result<File> {
     options.open(path)
 }
 
-fn unix_millis() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_millis())
-}
-
 impl Storage for FileStorage {
     fn read(&self) -> Result<Option<Vec<u8>>, StorageError> {
         match fs::read(&self.path) {
             Ok(bytes) => Ok(Some(bytes)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => match self.missing_behind_link() {
+                Some(folder) => Err(StorageError::new(
+                    "read",
+                    self.path.display().to_string(),
+                    linked_folder_missing(&folder),
+                )),
+                None => Ok(None),
+            },
             Err(error) => Err(StorageError::io("read", &self.path, &error)),
         }
     }
@@ -147,11 +244,12 @@ impl Storage for FileStorage {
     }
 
     fn set_aside(&self) -> Result<String, StorageError> {
+        let file = FileStorage::new(self.destination());
         let stamp = unix_millis();
         let aside = (0u32..1000)
             .map(|attempt| match attempt {
-                0 => self.sibling(&format!(".corrupt-{stamp}")),
-                _ => self.sibling(&format!(".corrupt-{stamp}-{attempt}")),
+                0 => file.sibling(&format!(".corrupt-{stamp}")),
+                _ => file.sibling(&format!(".corrupt-{stamp}-{attempt}")),
             })
             .find(|candidate| !candidate.exists())
             .ok_or_else(|| {
@@ -161,7 +259,7 @@ impl Storage for FileStorage {
                     "no free name for the copy",
                 )
             })?;
-        fs::rename(&self.path, &aside).map_err(|error| StorageError::io("set aside", &self.path, &error))?;
+        fs::rename(&file.path, &aside).map_err(|error| StorageError::io("set aside", &self.path, &error))?;
         Ok(aside.display().to_string())
     }
 }
@@ -201,7 +299,7 @@ impl MemoryStorage {
         self.kept().aside.clone()
     }
 
-    fn kept(&self) -> std::sync::MutexGuard<'_, Kept> {
+    fn kept(&self) -> MutexGuard<'_, Kept> {
         self.kept.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -241,22 +339,30 @@ pub(crate) mod test_support {
     impl TempDir {
         pub(crate) fn new(label: &str) -> Self {
             let path = std::env::temp_dir().join(format!(
-                "quary-core-prefs-{label}-{}-{}",
+                "quary-core-{label}-{}-{}",
                 std::process::id(),
                 DIRECTORIES.fetch_add(1, Ordering::Relaxed)
             ));
             let _ = std::fs::remove_dir_all(&path);
-            std::fs::create_dir_all(&path).unwrap();
+            std::fs::create_dir_all(&path).unwrap_or_else(|error| panic!("{error}"));
             Self(path)
         }
 
         pub(crate) fn names(&self) -> Vec<String> {
             let mut names: Vec<String> = std::fs::read_dir(&self.0)
-                .unwrap()
+                .unwrap_or_else(|error| panic!("{error}"))
                 .filter_map(|entry| entry.ok())
                 .map(|entry| entry.file_name().to_string_lossy().into_owned())
                 .collect();
             names.sort();
+            names
+        }
+    }
+
+    impl TempDir {
+        pub(crate) fn forget_names(self) -> Vec<String> {
+            let names = self.names();
+            std::mem::forget(self);
             names
         }
     }
@@ -269,111 +375,5 @@ pub(crate) mod test_support {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::test_support::TempDir;
-    use super::*;
-
-    #[test]
-    fn a_missing_file_reads_as_nothing() {
-        let dir = TempDir::new("missing");
-        let storage = FileStorage::new(dir.0.join("settings.json"));
-        assert_eq!(storage.read(), Ok(None));
-    }
-
-    #[test]
-    fn write_creates_missing_directories_and_replaces_the_file() {
-        let dir = TempDir::new("write");
-        let storage = FileStorage::new(dir.0.join("nested/deeper/settings.json"));
-        assert_eq!(storage.write(b"first"), Ok(()));
-        assert_eq!(storage.read(), Ok(Some(b"first".to_vec())));
-        assert_eq!(storage.write(b"second, longer"), Ok(()));
-        assert_eq!(storage.read(), Ok(Some(b"second, longer".to_vec())));
-        let nested = TempDir(dir.0.join("nested/deeper"));
-        assert_eq!(nested.names(), ["settings.json"]);
-        std::mem::forget(nested);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_file_is_readable_by_its_owner_only() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = TempDir::new("mode");
-        let storage = FileStorage::new(dir.0.join("settings.json"));
-        assert_eq!(storage.write(b"{}"), Ok(()));
-        let mode = fs::metadata(storage.path()).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
-    }
-
-    #[test]
-    fn a_write_that_fails_midway_leaves_the_old_file_and_no_partial_file() {
-        let dir = TempDir::new("midway");
-        let storage = FileStorage::new(dir.0.join("settings.json"));
-        assert_eq!(storage.write(b"the good old contents"), Ok(()));
-
-        let failed = storage.write_with(|file| {
-            file.write_all(b"half of the new cont")?;
-            Err(io::Error::other("disk full"))
-        });
-
-        assert_eq!(failed.map_err(|error| error.to_string()), Err("disk full".to_string()));
-        assert_eq!(storage.read(), Ok(Some(b"the good old contents".to_vec())));
-        assert_eq!(dir.names(), ["settings.json"]);
-    }
-
-    #[test]
-    fn a_write_whose_rename_fails_cleans_up_and_reports_the_path() {
-        let dir = TempDir::new("rename");
-        let target = dir.0.join("settings.json");
-        fs::create_dir_all(target.join("occupied")).unwrap();
-        let storage = FileStorage::new(&target);
-
-        let message = storage.write(b"new").unwrap_err().to_string();
-
-        assert!(message.starts_with("could not write "), "{message}");
-        assert!(message.contains("settings.json"), "{message}");
-        assert_eq!(dir.names(), ["settings.json"]);
-        assert!(target.is_dir());
-    }
-
-    #[test]
-    fn set_aside_keeps_the_bytes_under_a_new_name_each_time() {
-        let dir = TempDir::new("aside");
-        let storage = FileStorage::new(dir.0.join("settings.json"));
-        let mut kept = Vec::new();
-        for contents in [&b"bad one"[..], b"bad two", b"bad three"] {
-            assert_eq!(storage.write(contents), Ok(()));
-            let aside = storage.set_aside().unwrap();
-            assert_eq!(fs::read(&aside).ok().as_deref(), Some(contents));
-            kept.push(aside);
-        }
-        assert_eq!(storage.read(), Ok(None));
-        kept.sort();
-        kept.dedup();
-        assert_eq!(kept.len(), 3);
-        assert!(
-            dir.names()
-                .iter()
-                .all(|name| name.starts_with("settings.json.corrupt-"))
-        );
-    }
-
-    #[test]
-    fn set_aside_of_a_missing_file_is_an_error() {
-        let dir = TempDir::new("aside-missing");
-        let storage = FileStorage::new(dir.0.join("settings.json"));
-        let message = storage.set_aside().unwrap_err().to_string();
-        assert!(message.starts_with("could not set aside "), "{message}");
-    }
-
-    #[test]
-    fn memory_storage_counts_writes_and_keeps_what_is_set_aside() {
-        let storage = MemoryStorage::holding(b"old");
-        assert_eq!(storage.read(), Ok(Some(b"old".to_vec())));
-        assert!(storage.set_aside().is_ok());
-        assert_eq!(storage.read(), Ok(None));
-        assert!(storage.set_aside().is_err());
-        assert_eq!(storage.write(b"new"), Ok(()));
-        assert_eq!(storage.writes(), 1);
-        assert_eq!(storage.aside(), [b"old".to_vec()]);
-    }
-}
+#[path = "storage_tests.rs"]
+mod tests;

@@ -18,4 +18,5 @@ pub mod session;
 pub mod split;
 pub mod sql;
 pub mod ssh;
+pub mod storage;
 pub mod type_class;

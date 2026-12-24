@@ -117,7 +117,7 @@ fn is_report(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::connection::test_support::TempDir;
+    use crate::storage::test_support::TempDir;
 
     fn report() -> CrashReport<'static> {
         CrashReport {

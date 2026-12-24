@@ -1,8 +1,9 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use quary_core::connection::{ConnectionStore, Environment, Storage, StorageError, TlsMode};
+use quary_core::connection::{ConnectionStore, Environment, TlsMode};
 use quary_core::secrets::{MemorySecrets, SecretOp, Secrets, SecretsError};
+use quary_core::storage::{Storage, StorageError};
 use rune::Tx;
 
 use super::commands::{CANCEL, SAVE, SAVE_AND_CONNECT, STOP_TEST, TEST};

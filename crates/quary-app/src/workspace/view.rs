@@ -57,8 +57,14 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
         .h_full()
         .min_h(0.0)
         .child_exit_motion(rune::Anim::INSTANT);
-    if let Some(problem) = &s.prefs_problem {
-        let notice = ui::notice("workspace/prefs", problem, |s| s.prefs_problem = None, &t);
+    if let Some(problem) = s.prefs_notice() {
+        let notice = ui::notice(
+            "workspace/prefs",
+            &problem,
+            "Dismiss the preferences message",
+            |s| s.prefs_problems.clear(),
+            &t,
+        );
         main = main.child(notice.px(t.space.lg).py(t.space.sm)).child(ui::rule(&t));
     }
     let main = main.child(strip::view(s, w, cx, &t)).child(ui::rule(&t)).child(pane);

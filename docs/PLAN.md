@@ -141,12 +141,16 @@ most heavily unit-tested code in the project.
   written back until they are changed, and a file that is not JSON is renamed to
   `<name>.corrupt-<time>` rather than overwritten.
 - The app reads both off the UI thread at start-up and writes them off the UI thread, atomically,
-  half a second after the last change and when it quits. A save that fails is reported once and
-  tried again after a second, then ever less often, up to five minutes apart. Scenes keep
+  half a second after the last change and when it quits. Quitting waits up to 3 seconds for these
+  files and `connections.json`, and a logout or shutdown half a second. A save that fails is
+  reported once, until a save works, and tried again after a second, then ever less often, up to
+  five minutes apart. Scenes keep
   preferences in memory, and a headless run leaves the real folder alone.
 - A save first reads the file again and changes only what changed in this run, so edits made by hand
-  or by a second running copy are kept; when both changed the same value, the last save wins. Such
-  edits take effect at the next start. `connections.json` is saved whole: the last save wins.
+  or by a second running copy are normally kept, and take effect at the next start. When both
+  changed the same value the last save wins; a list, such as the pinned objects of a database, is
+  one value. Nothing locks the file, so when two copies save at the same moment one change can be
+  lost. `connections.json` is saved whole: the last save wins.
 - These files and `connections.json` share `quary_core::storage`: it writes through a symlink and
   removes partial files older than an hour that a crash left behind. A symlink into a missing folder
   is an error, not an empty file, as its disk may not be mounted.

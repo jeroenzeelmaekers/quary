@@ -344,11 +344,23 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .min_h(0.0)
         .max_w(t.size.message)
         .gap(t.space.md);
-    if let Some(problem) = &s.prefs_problem {
-        content = content.child(ui::notice("welcome/prefs", problem, |s| s.prefs_problem = None, &t));
+    if let Some(problem) = s.prefs_notice() {
+        content = content.child(ui::notice(
+            "welcome/prefs",
+            &problem,
+            "Dismiss the preferences message",
+            |s| s.prefs_problems.clear(),
+            &t,
+        ));
     }
     if let Some(notice) = &s.welcome.notice {
-        content = content.child(ui::notice("welcome/notice", notice, |s| s.welcome.notice = None, &t));
+        content = content.child(ui::notice(
+            "welcome/notice",
+            notice,
+            "Dismiss the connections message",
+            |s| s.welcome.notice = None,
+            &t,
+        ));
     }
     let page = col()
         .w_full()

@@ -256,6 +256,26 @@ mod tests {
     }
 
     #[test]
+    fn a_key_removed_by_hand_during_a_run_stays_removed() {
+        let storage =
+            MemoryStorage::holding(br#"{"version": 1, "table_page_size": 250, "note": 1, "keymap": {"a": "b"}}"#);
+        let loaded = load::<Settings>(&storage);
+        let mut settings = loaded.value;
+        storage.write(br#"{"version": 1}"#).unwrap();
+
+        settings.query_row_cap = 5_000;
+        let stored = save(&storage, "settings.json", &settings, &loaded.stored).unwrap();
+        settings.keymap.insert("query.run".to_owned(), "cmd+r".to_owned());
+        assert!(save(&storage, "settings.json", &settings, &stored).is_ok());
+
+        let written: Value = serde_json::from_slice(&storage.read().unwrap().unwrap()).unwrap();
+        assert_eq!(
+            written,
+            json!({"version": 1, "query_row_cap": 5000, "keymap": {"query.run": "cmd+r"}})
+        );
+    }
+
+    #[test]
     fn a_file_that_stopped_being_json_is_not_written_over() {
         let storage = MemoryStorage::holding(b"{ half an edit");
         let error = save(

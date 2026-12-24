@@ -90,16 +90,29 @@ impl Runtime for Arc<Manual> {
 
 /// What the store reported to the user, in order.
 #[derive(Clone, Default)]
-struct Problems(Arc<Mutex<Vec<String>>>);
+struct Problems(Arc<Mutex<Vec<News>>>);
 
 impl Problems {
     fn collect(&self) -> Report {
         let kept = self.0.clone();
-        Box::new(move |problem| lock(&kept).push(problem))
+        Box::new(move |news| lock(&kept).push(news))
     }
 
     fn all(&self) -> Vec<String> {
-        lock(&self.0).clone()
+        let texts = |news: &News| match news {
+            News::Problem(problem) => Some(problem.text.clone()),
+            News::Saved(_) => None,
+        };
+        lock(&self.0).iter().filter_map(texts).collect()
+    }
+
+    /// The files said to be saved again.
+    fn over(&self) -> Vec<&'static str> {
+        let files = |news: &News| match news {
+            News::Problem(_) => None,
+            News::Saved(file) => Some(*file),
+        };
+        lock(&self.0).iter().filter_map(files).collect()
     }
 }
 
@@ -546,9 +559,11 @@ fn a_file_that_cannot_be_read_is_never_written_over() {
     let problems = problems.all();
     assert_eq!(problems.len(), 1);
     assert!(problems[0].contains("permission denied"), "{problems:?}");
+    assert!(problems[0].contains("defaults are in use"), "{problems:?}");
+    assert!(problems[0].contains("not saved until Quary restarts"), "{problems:?}");
 }
 
-const FULL: &str = "could not write settings.json: no space left on device";
+const FULL: &str = "Changes to settings.json are in use but could not be saved. Quary keeps trying. (could not write settings.json: no space left on device)";
 
 #[test]
 fn a_failing_save_is_retried_ever_less_often_and_reported_once() {
@@ -572,9 +587,11 @@ fn a_failing_save_is_retried_ever_less_often_and_reported_once() {
     assert_eq!(left(), 0);
     runtime.advance(3_999);
     assert_eq!(settings.kept.writes(), 0);
+    assert!(problems.over().is_empty());
     runtime.advance(1);
     assert_eq!(settings.kept.writes(), 1);
     assert_eq!(problems.all(), [FULL]);
+    assert_eq!(problems.over(), [SETTINGS_FILE]);
     assert_eq!(runtime.timers(), 0);
     let stored = documents::decode::<Settings>(&settings.kept.read().unwrap().unwrap()).unwrap();
     assert_eq!(stored.value.appearance, Appearance::Dark);

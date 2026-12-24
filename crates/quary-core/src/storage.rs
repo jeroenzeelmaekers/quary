@@ -76,7 +76,7 @@ pub(crate) fn without_byte_order_mark(bytes: &[u8]) -> &[u8] {
 }
 
 /// Keeps the document in one file, replacing it atomically on every write. A symlink is written
-/// through, and partial files a crashed run left beside the file are removed.
+/// through, setting aside moves the file it names and keeps the link, and partial files a crashed run left beside the file are removed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileStorage {
     path: PathBuf,
@@ -244,11 +244,12 @@ impl Storage for FileStorage {
     }
 
     fn set_aside(&self) -> Result<String, StorageError> {
+        let file = FileStorage::new(self.destination());
         let stamp = unix_millis();
         let aside = (0u32..1000)
             .map(|attempt| match attempt {
-                0 => self.sibling(&format!(".corrupt-{stamp}")),
-                _ => self.sibling(&format!(".corrupt-{stamp}-{attempt}")),
+                0 => file.sibling(&format!(".corrupt-{stamp}")),
+                _ => file.sibling(&format!(".corrupt-{stamp}-{attempt}")),
             })
             .find(|candidate| !candidate.exists())
             .ok_or_else(|| {
@@ -258,7 +259,7 @@ impl Storage for FileStorage {
                     "no free name for the copy",
                 )
             })?;
-        fs::rename(&self.path, &aside).map_err(|error| StorageError::io("set aside", &self.path, &error))?;
+        fs::rename(&file.path, &aside).map_err(|error| StorageError::io("set aside", &self.path, &error))?;
         Ok(aside.display().to_string())
     }
 }

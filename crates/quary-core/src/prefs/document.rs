@@ -60,6 +60,8 @@ pub struct Decoded<T> {
 pub struct Stored {
     original: Object,
     read_as: Object,
+    /// Whether there is no file yet, so the first save writes every key.
+    is_new: bool,
 }
 
 impl Stored {
@@ -68,6 +70,7 @@ impl Stored {
         Stored {
             original: Object::new(),
             read_as: T::default().to_object(),
+            is_new: true,
         }
     }
 
@@ -76,6 +79,7 @@ impl Stored {
         Stored {
             original: now.original,
             read_as: self.read_as.clone(),
+            is_new: false,
         }
     }
 
@@ -111,7 +115,11 @@ pub fn decode<T: Document>(bytes: &[u8]) -> Result<Decoded<T>, NotADocument> {
     Ok(Decoded {
         value,
         migrated_from: (found < current).then_some(found),
-        stored: Stored { original, read_as },
+        stored: Stored {
+            original,
+            read_as,
+            is_new: false,
+        },
     })
 }
 
@@ -122,14 +130,15 @@ pub fn encode<T: Document>(value: &T) -> Vec<u8> {
 
 /// Writes a document over what it was read from, changing only what differs from what was read:
 /// a value this build could not read keeps its original until it is set to something else or an
-/// entry holding it is removed as a whole. Also returns what is stored once the bytes are
+/// entry holding it is removed as a whole. A key missing from an existing file stays missing until
+/// it changes, as it may have been removed by hand. Also returns what is stored once the bytes are
 /// written.
 pub fn encode_onto<T: Document>(value: &T, stored: &Stored) -> (Vec<u8>, Stored) {
     let now = value.to_object();
     let mut object = stored.original.clone();
     carry(&stored.read_as, &now, &mut object, Nulls::Remove);
     for (key, value) in &now {
-        if !object.contains_key(key) {
+        if stored.is_new && !object.contains_key(key) {
             object.insert(key.clone(), without_nulls(value));
         }
     }
@@ -138,6 +147,7 @@ pub fn encode_onto<T: Document>(value: &T, stored: &Stored) -> (Vec<u8>, Stored)
     let stored = Stored {
         original: object,
         read_as: now,
+        is_new: false,
     };
     (bytes, stored)
 }
@@ -181,21 +191,20 @@ fn carry(base: &Object, edited: &Object, onto: &mut Object, nulls: Nulls) {
             (Value::Null, _) if nulls == Nulls::Remove => {
                 onto.remove(key);
             }
-            (Value::Object(now), Some(Value::Object(under))) => {
-                let was = match was {
-                    Some(Value::Object(was)) => was,
-                    _ => &nothing,
-                };
-                carry(was, now, under, nulls);
+            (Value::Object(now), under) => {
+                let was = was.and_then(Value::as_object).unwrap_or(&nothing);
+                if let Some(Value::Object(under)) = under {
+                    carry(was, now, under, nulls);
+                    continue;
+                }
+                let mut changed = Object::new();
+                carry(was, now, &mut changed, nulls);
+                if !changed.is_empty() {
+                    onto.insert(key.clone(), Value::Object(changed));
+                }
             }
             _ => {
-                let now = match nulls {
-                    Nulls::Keep => now.clone(),
-                    Nulls::Remove => without_nulls(now),
-                };
-                if now.as_object().is_none_or(|now| !now.is_empty()) {
-                    onto.insert(key.clone(), now);
-                }
+                onto.insert(key.clone(), now.clone());
             }
         }
     }

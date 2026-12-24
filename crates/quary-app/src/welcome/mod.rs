@@ -267,6 +267,21 @@ pub(crate) fn persist(s: &mut AppState) {
     );
 }
 
+/// Runs `done` once the latest change to the connections is written, writing it when no worker
+/// has yet, for the quit hooks.
+pub fn flush_then(s: &AppState, done: impl FnOnce() + Send + 'static) {
+    let w = &s.welcome;
+    let (Some(storage), Some(store)) = (w.storage.clone(), w.store().cloned()) else {
+        done();
+        return;
+    };
+    let (change, written) = (w.issued, Arc::clone(&w.written));
+    let _ = rune::task::spawn("quary.welcome.flush", move || {
+        let _ = write_newest(&written, change, &store, storage.as_ref());
+        done();
+    });
+}
+
 /// Opens a window on a saved connection, with its password read from the Keychain on the way.
 pub fn connect(s: &mut AppState, id: &ConnectionId) {
     let Some(config) = s.welcome.store().and_then(|store| store.connection(id)).cloned() else {

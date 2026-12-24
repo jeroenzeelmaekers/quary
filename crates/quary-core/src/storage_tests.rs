@@ -253,3 +253,24 @@ fn a_folder_that_links_to_a_missing_one_is_an_error_too() {
     assert_eq!(storage.read(), Ok(None));
     assert_eq!(storage.write(b"new"), Ok(()));
 }
+
+#[cfg(unix)]
+#[test]
+fn setting_aside_a_linked_file_keeps_the_link() {
+    let dir = TempDir::new("aside-link");
+    fs::create_dir(dir.0.join("dotfiles")).unwrap();
+    let real = dir.0.join("dotfiles/settings.json");
+    let link = dir.0.join("settings.json");
+    fs::write(&real, b"not json").unwrap();
+    std::os::unix::fs::symlink("dotfiles/settings.json", &link).unwrap();
+    let storage = FileStorage::new(&link);
+
+    let aside = PathBuf::from(storage.set_aside().unwrap());
+    assert_eq!(aside.parent(), real.parent());
+    assert_eq!(fs::read(&aside).unwrap(), b"not json");
+    assert!(link.is_symlink() && !real.exists());
+
+    assert_eq!(storage.write(b"new"), Ok(()));
+    assert!(link.is_symlink());
+    assert_eq!(fs::read(&real).unwrap(), b"new");
+}

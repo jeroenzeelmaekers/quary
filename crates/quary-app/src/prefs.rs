@@ -36,8 +36,35 @@ pub const LONGEST_RETRY: Duration = Duration::from_secs(5 * 60);
 const ROOT: &str = "RUNE_DIRS_ROOT";
 
 type Job = Box<dyn FnOnce() + Send>;
-type Report = Box<dyn Fn(String) + Send + Sync>;
+type Report = Box<dyn Fn(News) + Send + Sync>;
 type Store = Box<dyn Storage + Send + Sync>;
+
+/// Something that went wrong with one of the files, in words for the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Problem {
+    pub file: &'static str,
+    pub text: String,
+    /// Whether it is over once the file is saved.
+    pub until_saved: bool,
+}
+
+impl Problem {
+    pub fn saving(file: &'static str, error: &str) -> Problem {
+        Problem {
+            file,
+            text: format!("Changes to {file} are in use but could not be saved. Quary keeps trying. ({error})"),
+            until_saved: true,
+        }
+    }
+}
+
+/// What the store tells the app about its files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum News {
+    Problem(Problem),
+    /// Saving this file works again.
+    Saved(&'static str),
+}
 
 /// The clock and the worker threads the store runs on.
 pub trait Runtime: Send + Sync {
@@ -135,35 +162,41 @@ impl<T> Kept<T> {
         self.origin.may_save()
     }
 
-    /// Takes the outcome of a save, and returns what to tell the user: the error of the first
-    /// save that fails after one that worked.
-    fn wrote(&mut self, written: Result<Stored, StorageError>, now: Instant) -> Option<String> {
+    /// Takes the outcome of a save, and returns what to tell the user: that saving started to
+    /// fail, or that it works again.
+    fn wrote(&mut self, file: &'static str, written: Result<Stored, StorageError>, now: Instant) -> Option<News> {
+        let was_failing = self.retry.is_failing();
         let error = match written {
             Ok(stored) => {
                 self.stored = stored;
                 self.retry.succeeded();
-                return None;
+                return was_failing.then_some(News::Saved(file));
             }
             Err(error) => error.to_string(),
         };
-        let news = !self.retry.is_failing();
         self.retry.failed(now);
         if !self.unsaved.is_pending() {
             self.unsaved.touch(now);
         }
-        news.then_some(error)
+        (!was_failing).then(|| News::Problem(Problem::saving(file, &error)))
     }
 
-    fn load_problem(&self, file: &str) -> Option<String> {
-        match &self.origin {
+    fn load_problem(&self, file: &'static str) -> Option<News> {
+        let text = match &self.origin {
             Origin::SetAside { to } => Some(format!(
                 "{file} was not valid JSON, so it was moved to {to} and the defaults are in use"
             )),
             Origin::Unreadable { why } => Some(format!(
-                "{file} was left as it is and changes to it are not saved: {why}"
+                "{file} could not be read, so the defaults are in use and changes to it are not saved until \
+                 Quary restarts. ({why})"
             )),
             Origin::Fresh | Origin::Stored | Origin::Migrated { .. } => None,
-        }
+        }?;
+        Some(News::Problem(Problem {
+            file,
+            text,
+            until_saved: false,
+        }))
     }
 }
 
@@ -181,7 +214,7 @@ struct Shared {
     disk: Mutex<()>,
     files: Option<Files>,
     runtime: Box<dyn Runtime>,
-    on_problem: Report,
+    on_news: Report,
 }
 
 /// A handle to the one preferences store. Clones share it, and it can be used from any thread.
@@ -191,15 +224,16 @@ pub struct Prefs {
 }
 
 impl Prefs {
-    /// The store in Application Support. Returns at once with the defaults; `on_loaded` runs on
-    /// a worker thread when the files have been read, which is the moment to redraw, and
-    /// `on_problem` with what went wrong reading them or once when saving starts to fail.
+    /// The store over `files`, or in memory without them. Returns at once with the defaults;
+    /// `on_loaded` runs on a worker thread when the files have been read, which is the moment to
+    /// redraw. `on_news` hears what went wrong reading them, once when saving starts to fail and
+    /// once when it works again; it must not call back into the store.
     pub fn open(
+        files: Option<Files>,
         on_loaded: impl FnOnce() + Send + 'static,
-        on_problem: impl Fn(String) + Send + Sync + 'static,
+        on_news: impl Fn(News) + Send + Sync + 'static,
     ) -> Prefs {
-        let files = folder().map(|folder| Files::in_folder(&folder));
-        Prefs::start(files, Box::new(Workers), Box::new(on_loaded), Box::new(on_problem))
+        Prefs::start(files, Box::new(Workers), Box::new(on_loaded), Box::new(on_news))
     }
 
     /// A store that starts from the defaults and never touches the disk, for headless scenes.
@@ -208,7 +242,7 @@ impl Prefs {
     }
 
     /// A store over `files`, running on `runtime`. Without files it is loaded from the start.
-    pub fn start(files: Option<Files>, runtime: Box<dyn Runtime>, on_loaded: Job, on_problem: Report) -> Prefs {
+    pub fn start(files: Option<Files>, runtime: Box<dyn Runtime>, on_loaded: Job, on_news: Report) -> Prefs {
         let stored = files.is_some();
         let prefs = Prefs {
             shared: Arc::new(Shared {
@@ -222,7 +256,7 @@ impl Prefs {
                 disk: Mutex::new(()),
                 files,
                 runtime,
-                on_problem,
+                on_news,
             }),
         };
         if stored {
@@ -334,7 +368,7 @@ impl Prefs {
         }
     }
 
-    fn load_problems(&self) -> Vec<String> {
+    fn load_problems(&self) -> Vec<News> {
         let state = self.state();
         let settings = state.settings.load_problem(SETTINGS_FILE);
         let ui_state = state.ui_state.load_problem(UI_STATE_FILE);
@@ -360,10 +394,8 @@ impl Prefs {
         on_loaded();
     }
 
-    fn report(&self, problems: Vec<String>) {
-        if !problems.is_empty() {
-            (self.shared.on_problem)(problems.join("\n"));
-        }
+    fn report(&self, news: impl IntoIterator<Item = News>) {
+        news.into_iter().for_each(&self.shared.on_news);
     }
 
     fn load_holding_disk(&self) -> Option<Job> {
@@ -388,7 +420,7 @@ impl Prefs {
         let Some(files) = &self.shared.files else {
             return;
         };
-        let (on_loaded, problems) = {
+        let on_loaded = {
             let _disk = lock(&self.shared.disk);
             let on_loaded = self.load_holding_disk();
             let now = self.shared.runtime.now();
@@ -406,13 +438,13 @@ impl Prefs {
             let ui_state = ui_state
                 .map(|(value, stored)| documents::save(files.ui_state.as_ref(), UI_STATE_FILE, &value, &stored));
             let mut state = self.state();
-            let settings = settings.and_then(|written| state.settings.wrote(written, now));
-            let ui_state = ui_state.and_then(|written| state.ui_state.wrote(written, now));
-            let problems: Vec<String> = settings.into_iter().chain(ui_state).collect();
-            (on_loaded, problems)
+            let settings = settings.and_then(|written| state.settings.wrote(SETTINGS_FILE, written, now));
+            let ui_state = ui_state.and_then(|written| state.ui_state.wrote(UI_STATE_FILE, written, now));
+            drop(state);
+            self.report(settings.into_iter().chain(ui_state));
+            on_loaded
         };
         self.loaded(on_loaded);
-        self.report(problems);
     }
 
     fn arm(&self) {

@@ -18,8 +18,15 @@ pub fn rule(t: &Theme) -> El {
     el().w_full().h(t.size.hairline).fill(t.kit.c.border_weak)
 }
 
-/// Something that went wrong out of sight, with a button that dismisses it.
-pub fn notice(key: &'static str, message: &str, dismiss: fn(&mut AppState), t: &Theme) -> El {
+/// Something that went wrong out of sight, with a button that dismisses it. VoiceOver reads
+/// `dismiss_label` for the button, so that two notices in one window can be told apart.
+pub fn notice(
+    key: &'static str,
+    message: &str,
+    dismiss_label: &'static str,
+    dismiss: fn(&mut AppState),
+    t: &Theme,
+) -> El {
     row()
         .key(key)
         .w_full()
@@ -38,6 +45,7 @@ pub fn notice(key: &'static str, message: &str, dismiss: fn(&mut AppState), t: &
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Small)
                 .on_press(move |s: &mut AppState| dismiss(s))
-                .build(&t.kit),
+                .build(&t.kit)
+                .label(dismiss_label),
         )
 }

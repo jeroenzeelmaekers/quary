@@ -283,8 +283,6 @@ mod tests {
                 "version": 7,
                 "table_page_size": {"rows": 500, "adaptive": true},
                 "query_row_cap": 5000,
-                "grid_density": "regular",
-                "editor_font_size": 13.0,
                 "appearance": "sepia",
                 "keymap": {"query.run": "cmd+e", "tab.close": ["cmd+w", "ctrl+w"]}
             })

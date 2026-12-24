@@ -383,7 +383,7 @@ fn an_edit_made_before_the_file_loaded_keeps_the_rest_of_the_file() {
                     "orders": {"column_widths": {"id": 60, "note": 200}},
                     "customers": {"hidden_columns": ["email"]}
                 }}},
-                "pinned": [{"schema": "public", "name": "customers"}]
+                "pinned": {SHOP: [{"schema": "public", "name": "customers"}]}
             },
             STAGING: {"expanded": ["public"]}
         }

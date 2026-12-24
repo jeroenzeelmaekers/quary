@@ -136,11 +136,13 @@ the result grid and a status line.
   environment tag. Type to filter, move with the arrow keys, press <kbd>↩</kbd> or double-click to
   connect, and right-click to connect, duplicate, copy its URL or delete it. Drag a connection to
   reorder it within its group. A connection's password is read from the Keychain when it connects
-  and deleted from it with the connection. A connection with an SSH tunnel opens the tunnel before
-  its sessions connect and connects only through it: if the tunnel fails, the window shows why and
-  never falls back to the database host. The tunnel restarts when ssh dies and stops when the
-  window closes. A database the SSH server refuses to reach is named as the reason, and opening a
-  tunnel removes the private socket folders a killed Quary left behind.
+  and deleted from it with the connection. When a server asks for a password and none could be sent,
+  the window says so, and whether the connection has none or the Keychain refused it. Quary does not
+  read `~/.pgpass` or `PGPASSWORD`. A connection with an SSH tunnel opens the tunnel before its
+  sessions connect and connects only through it: if the tunnel fails, the window shows why and never
+  falls back to the database host. The tunnel restarts when ssh dies and stops when the window
+  closes. A database the SSH server refuses to reach is named as the reason, and opening a tunnel
+  removes the private socket folders a killed Quary left behind.
 - **The connection form**: New Connection and Edit Connection open a sheet with the name and kind,
   a URL that fills the fields as it is pasted (and follows them as they change), host, port, user,
   password and database; colour, environment, group and safe mode; the TLS mode with CA,
@@ -174,6 +176,8 @@ the result grid and a status line.
   middle when they are long and with a `?` for characters that hide or turn text around. Of an
   address and an SSH tunnel it always shows the whole host and port. A name is
   saved as the file has it, with a space for a line break.
+- **The demo database**: generated tables to look around in without a server. It returns sample rows
+  and does not run SQL, which the Messages tab says once for every run.
 - **Windows**: a welcome window lists the saved connections and opens the demo database, and
   every connection opened from it gets a window of its own, with its own sessions. Closing a
   connection's window stops its queries and closes its sessions, after asking when that would lose

@@ -4,6 +4,7 @@
 
 use std::time::{Duration, Instant};
 
+use quary_core::connection::{Password, format_connection_url, parse_connection_url};
 use quary_core::dialect::Dialect;
 use quary_core::driver::{
     Cancel, ConnectionTarget, Disconnected, Driver, Event, Finish, OnDisconnected, RunOptions, Session, Transaction,
@@ -13,6 +14,7 @@ use quary_core::grid::{Column, Row};
 use quary_core::object::{ObjectKind, ObjectRef};
 use quary_core::type_class::TypeClass;
 use quary_pg::PgDriver;
+use quary_testkit::tls::with_options;
 
 fn session() -> Option<Box<dyn Session>> {
     quary_testkit::pg()
@@ -684,6 +686,49 @@ fn a_terminated_backend_closes_the_session() {
     std::thread::sleep(Duration::from_millis(100));
     assert!(run_with(&mut *victim, "SELECT 1", &RunOptions::default()).is_err());
     assert!(victim.is_closed());
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_dropped_session_leaves_no_connection_on_the_server() {
+    let (Some(url), Some(mut watch)) = (quary_testkit::pg_url(), session()) else {
+        return;
+    };
+    let target = ConnectionTarget::new(with_options(&url, "application_name=quary_dropped_session"));
+    let dropped = PgDriver.connect(&target).expect("the test server answers");
+    let mut open_within_5_s = |expected: &str| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let open = single(
+                &mut *watch,
+                "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'quary_dropped_session'",
+            );
+            if open.as_deref() == Some(expected) || Instant::now() > deadline {
+                return open;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    assert_eq!(open_within_5_s("1").as_deref(), Some("1"));
+    drop(dropped);
+    assert_eq!(open_within_5_s("0").as_deref(), Some("0"));
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_password_the_server_asks_for_and_did_not_get_is_told_from_a_wrong_one() {
+    let Some(url) = quary_testkit::pg_url() else { return };
+    let config = parse_connection_url(&url)
+        .expect("the test server's URL is valid")
+        .config;
+    let refusal = |password: Option<Password>| {
+        let target = ConnectionTarget::new(format_connection_url(&config, password.as_ref()));
+        PgDriver.connect(&target).err().expect("the server asks for a password")
+    };
+    assert!(refusal(None).is_password_not_sent());
+    let wrong = refusal(Some(Password::new("generated-wrong-password")));
+    assert!(!wrong.is_password_not_sent());
+    assert_eq!(wrong.sqlstate.as_deref(), Some("28P01"));
 }
 
 #[test]

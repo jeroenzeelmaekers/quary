@@ -6,6 +6,7 @@ use rune::{
 };
 
 use quary_core::changes::ApplyError;
+use quary_core::connection::ConnectionStore;
 use quary_core::driver::{Event, Transaction};
 use quary_core::error::DbError;
 use quary_core::split::{Flavor, RunScope};
@@ -344,7 +345,8 @@ fn beside(rt: &mut Runtime<AppState>) -> WorkspaceId {
     let spec = SharedWindowSpec::new(key, "Quary", SIZE, crate::view::view)
         .on_focus(on_focus)
         .on_close_request(on_close_request)
-        .on_close(on_close);
+        .on_close(on_close)
+        .on_key(commands::on_key);
     rt.update(move |_, tx| {
         tx.open_shared_window(spec);
     });
@@ -770,4 +772,103 @@ fn a_commit_that_failed_is_said_aloud() {
         text.starts_with("Nothing was closed") && text.contains("Commit not confirmed"),
         "{text}"
     );
+}
+
+/// Whether the button `key` of the window `rt` runs is disabled, as last drawn.
+fn is_disabled(rt: &mut Runtime<AppState>, key: &str) -> bool {
+    rt.frame(1.0 / 60.0);
+    let button = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key));
+    button.unwrap_or_else(|| panic!("no button {key}")).disabled
+}
+
+#[test]
+fn each_window_draws_its_own_workspace_s_toolbar_whichever_is_in_front() {
+    let (mut rt, a) = app();
+    let b = beside(&mut rt);
+    let key = workspace_key(b);
+    if let Some(q) = rt.state.workspace_mut(a).and_then(Workspace::active_query_mut) {
+        q.sql = TextEdit::new("SELECT 1");
+        q.start(TabId(0), RunScope::All, Flavor::Postgres);
+    }
+    bring_to_front(&mut rt, b);
+    assert!(
+        !commands::is_enabled(&rt.state, query_tab::STOP),
+        "nothing runs in front"
+    );
+    assert!(!is_disabled(&mut rt, "stop"));
+    assert_eq!(rt.with_window(&key, |w| is_disabled(w, "run")), Some(false));
+    rt.update(move |s, _| {
+        if let Some(w) = s.workspace_mut(b) {
+            w.tabs.clear();
+            w.active_tab = None;
+        }
+    });
+    assert_eq!(rt.with_window(&key, |w| is_disabled(w, "run")), Some(true));
+    assert!(!is_disabled(&mut rt, "stop"));
+    assert_eq!(rt.state.windows.current_workspace(), Some(b), "drawing moves no focus");
+}
+
+#[test]
+fn a_workspace_window_and_the_welcome_window_keep_their_buttons_behind_the_other() {
+    let (mut rt, _) = app();
+    rt.state.welcome.saved = crate::welcome::Saved::Loaded(ConnectionStore::new());
+    rt.state.windows.opened(WELCOME, Role::Welcome);
+    let spec = SharedWindowSpec::new(WELCOME, "Welcome", SIZE, crate::view::view).on_focus(on_focus);
+    rt.update(move |_, tx| {
+        tx.open_shared_window(spec);
+    });
+    rt.with_window(WELCOME, |w| {
+        w.window_focus(true);
+    });
+    assert_eq!(rt.state.windows.focused(), Some(WELCOME));
+    assert!(!is_disabled(&mut rt, "new-tab"));
+    rt.window_focus(true);
+    assert_eq!(rt.state.windows.focused(), Some(MAIN));
+    assert_eq!(rt.with_window(WELCOME, |w| is_disabled(w, "welcome/new")), Some(false));
+}
+
+#[test]
+fn a_window_counts_as_drawn_only_while_it_is_drawn() {
+    let mut s = welcome();
+    let a = open_workspace(&mut s, Source::demo());
+    let b = open_workspace(&mut s, Source::demo());
+    {
+        let _drawing = s.windows.draw(&workspace_key(a));
+        assert_eq!(s.windows.current_workspace(), Some(a));
+        assert_eq!(s.windows.focused(), Some(workspace_key(b).as_str()));
+    }
+    assert_eq!(s.windows.current_workspace(), Some(b));
+    {
+        let _drawing = s.windows.draw(MAIN);
+        assert!(s.windows.welcome_active() && s.current().is_none());
+    }
+    assert!(!s.windows.welcome_active());
+}
+
+#[test]
+fn one_press_of_the_cycle_key_moves_one_window_on() {
+    let (mut rt, _) = app();
+    let [second, third] = [beside(&mut rt), beside(&mut rt)].map(workspace_key);
+    let press = || KeyEvent {
+        key: Key::Command('`'),
+        mods: Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    };
+    rt.frame(0.0);
+    rt.window_focus(true);
+    rt.key(press());
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.focused_window_key(), Some(second.as_str()));
+    rt.with_window(&second, |w| {
+        w.key(press());
+        w.frame(1.0 / 60.0);
+    });
+    assert_eq!(rt.focused_window_key(), Some(third.as_str()));
+    rt.with_window(&third, |w| {
+        w.key(press());
+        w.frame(1.0 / 60.0);
+    });
+    assert_eq!(rt.focused_window_key(), Some(MAIN));
 }

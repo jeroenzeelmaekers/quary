@@ -8,7 +8,7 @@ use quary_core::split::RunScope;
 use crate::commands::Command;
 use crate::state::AppState;
 
-use super::QueryTab;
+use super::{QueryTab, view};
 
 pub const RUN: &str = "query.run";
 pub const RUN_ALL: &str = "query.run_all";
@@ -76,9 +76,9 @@ pub const COMMANDS: &[Command] = &[
         category: "Query",
         default_keys: "mod+shift+e",
         enabled: |s| active(s).is_some_and(|q| q.error_mark().is_some()),
-        run: |s, _| {
-            if let Some(q) = active_mut(s) {
-                q.jump_to_error();
+        run: |s, tx| {
+            if active_mut(s).is_some_and(QueryTab::jump_to_error) {
+                view::reveal_error(tx);
             }
         },
     },

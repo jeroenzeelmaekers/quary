@@ -576,4 +576,6 @@ fn duration(d: Duration) -> String {
 }
 
 #[cfg(test)]
+mod scroll_tests;
+#[cfg(test)]
 mod tests;

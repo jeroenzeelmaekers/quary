@@ -59,6 +59,25 @@ fn only_a_kind_without_a_driver_gives_a_reason_it_cannot_connect() {
     assert_eq!(reason.as_deref(), Some("Quary cannot connect to SQLite databases yet."));
 }
 
+#[test]
+fn a_password_the_server_asks_for_and_did_not_get_is_explained() {
+    let source = Source::saved(&shop(), None).expect("postgres has a driver");
+    let explained = |source: &Source| source.explained(DbError::password_not_sent()).message;
+    assert_eq!(
+        explained(&source),
+        "The server asks for a password, and Quary sent none: this connection has none."
+    );
+    for reason in ["access denied", "access denied."] {
+        assert_eq!(
+            explained(&source.clone().with_unread_password(reason.into())),
+            "The server asks for a password, and Quary sent none: the saved one could not be read from the Keychain \
+             (access denied)."
+        );
+    }
+    let refused = DbError::new("password authentication failed for user \"app\"");
+    assert_eq!(source.explained(refused.clone()), refused);
+}
+
 struct Scratch(PathBuf);
 
 impl Drop for Scratch {

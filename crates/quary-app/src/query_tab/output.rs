@@ -127,7 +127,7 @@ impl Output {
             })
             .collect();
         self.current = None;
-        self.shown = Shown::Nothing;
+        self.show(Shown::Nothing);
     }
 
     /// The statement at `index` starts; one sent again, after its connection dropped, starts over.
@@ -261,7 +261,7 @@ impl Output {
         }
         self.settle(Outcome::Cancelled);
         if self.has_failure() {
-            self.shown = Shown::Messages;
+            self.show(Shown::Messages);
         } else if self.shown == Shown::Nothing {
             let first = self.sets.iter().find(|set| set.statement.is_some());
             self.shown = first.map_or(Shown::Messages, |set| Shown::Result(set.id));
@@ -306,7 +306,13 @@ impl Output {
         self.shown
     }
 
+    /// Shows `shown`. A result set that leaves the screen loses its open context menu.
     pub fn show(&mut self, shown: Shown) {
+        if shown != self.shown
+            && let Some(set) = self.shown_set_mut()
+        {
+            set.ui.forget_menu();
+        }
         self.shown = shown;
     }
 

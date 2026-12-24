@@ -394,6 +394,14 @@ impl TableTab {
         } else if let Some((attempt, _)) = self.phase.fetching() {
             load::step(&mut self.seq, &mut self.phase, load::Event::Fetched { attempt, error });
         }
+        self.forget_hidden_menu();
+    }
+
+    /// A failure covers the page shown, so the context menu over it closes with it.
+    fn forget_hidden_menu(&mut self) {
+        if self.error().is_some() {
+            self.ui.forget_menu();
+        }
     }
 
     fn step(&mut self, tab: TabId, event: load::Event) -> Vec<TabJob> {
@@ -428,6 +436,7 @@ impl TableTab {
                 }
             }
         }
+        self.forget_hidden_menu();
         jobs
     }
 

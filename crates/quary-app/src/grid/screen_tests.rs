@@ -1,14 +1,20 @@
 //! Tests on a grid as it is laid out and drawn, with the pointer and assistive technology acting
 //! on it.
 
+use quary_core::driver::{Event, Finish};
+use quary_core::error::DbError;
+use quary_core::grid::Column;
 use quary_core::selection::{CellAt, Selection};
-use quary_core::split::RunScope;
+use quary_core::split::{Flavor, RunScope};
+use quary_core::type_class::TypeClass;
 use rune::accesskit::Action;
 use rune::{ElementInfo, Env, Runtime, TextEdit};
 
 use super::*;
+use crate::session::{Report, RunUpdate};
 use crate::source::Source;
-use crate::windows;
+use crate::workspace::TabId;
+use crate::{commands as registry, query_tab, windows};
 
 const FRAME: f64 = 1.0 / 60.0;
 /// Closer than this, in points, two edges are the same.
@@ -120,11 +126,92 @@ impl Screen {
             .expect("one element has the path, the role and the name")
     }
 
+    /// Whether the context menu is drawn, even one on its way out.
+    fn draws_menu(&self) -> bool {
+        self.rt
+            .elements()
+            .iter()
+            .any(|e| e.key.as_deref() == Some("grid-menu/grid.copy_csv"))
+    }
+
+    fn open_menu(&mut self) {
+        self.rt.update(|s, _| {
+            let grid = active(s).and_then(|at| shown_mut(s, at));
+            let (_, ui) = grid.expect("a grid is shown");
+            ui.select(cell(0, 0));
+            ui.menu = Some(PointerPress { x: 560.0, y: 236.0 });
+        });
+        self.draw();
+        assert!(self.draws_menu(), "the menu is open");
+    }
+
     fn click(&mut self, x: f32, y: f32) {
         self.rt.pointer_move(x, y);
         self.rt.pointer_down(x, y);
         self.rt.pointer_up(x, y);
         self.draw();
+    }
+}
+
+/// The first of two statements returned its rows, which are shown, and the second is running.
+struct Script {
+    screen: Screen,
+    tab: TabId,
+    job: u64,
+}
+
+impl Script {
+    fn running() -> Script {
+        let mut screen = Screen::with(5);
+        let tab = active(&screen.rt.state).expect("the query's tab is active").tab;
+        let mut job = 0;
+        screen.rt.update(|s, _| {
+            let q = s.current_mut().and_then(|w| w.active_query_mut());
+            let q = q.expect("a query tab is active");
+            q.sql = TextEdit::new("SELECT 1; SELECT 1/0;");
+            let run = q.start(tab, RunScope::All, Flavor::Postgres);
+            job = run.expect("there is SQL to run").job;
+            for event in [
+                Event::Statement(0),
+                Event::Begin(vec![Column::new(0, "a", "int4", TypeClass::Number)]),
+                Event::Rows(vec![Box::from([Some(Box::from("1"))])]),
+                Event::Finished(Finish::Done(std::time::Duration::ZERO)),
+                Event::Statement(1),
+            ] {
+                q.apply(job, RunUpdate::Event(event));
+            }
+        });
+        screen.draw();
+        Script { screen, tab, job }
+    }
+
+    fn shown(&self) -> query_tab::Shown {
+        let q = self.screen.rt.state.current().and_then(|w| w.active_query());
+        q.expect("a query tab is active").output.shown()
+    }
+
+    fn show(&mut self, shown: query_tab::Shown) {
+        self.screen.rt.update(move |s, _| {
+            let q = s.current_mut().and_then(|w| w.active_query_mut());
+            q.expect("a query tab is active").output.show(shown);
+        });
+        self.screen.draw();
+    }
+
+    /// The second statement fails, and the run ends, as a session reports it.
+    fn fail(&mut self) {
+        let (tab, job) = (self.tab, self.job);
+        self.screen.rt.update(move |s, tx| {
+            let w = s.current_mut().expect("the workspace is open");
+            changing(w, tx, |w| {
+                for update in [
+                    RunUpdate::Event(Event::Failed(DbError::new("division by zero"))),
+                    RunUpdate::Ended(Ok(())),
+                ] {
+                    w.receive(Report::Run { tab, job, update });
+                }
+            });
+        });
     }
 }
 
@@ -184,4 +271,37 @@ fn assistive_technology_selects_a_row_by_pressing_it_and_a_cell_by_pressing_that
     assert!(screen.press("3/c1", "gridcell"), "the cell takes no press");
     screen.draw();
     assert_eq!(screen.selection(), Some(cell(3, 1)));
+}
+
+#[test]
+fn a_menu_open_when_its_script_fails_goes_at_once_and_stays_away() {
+    let mut script = Script::running();
+    let result = script.shown();
+    assert!(matches!(result, query_tab::Shown::Result(_)));
+    script.screen.open_menu();
+    script.fail();
+    script.screen.rt.frame(FRAME);
+    assert_eq!(script.shown(), query_tab::Shown::Messages);
+    assert!(!script.screen.draws_menu(), "the menu does not fade out");
+    script.screen.draw();
+    script.show(result);
+    assert!(!script.screen.draws_menu(), "the menu does not open by itself");
+    assert!(!script.screen.rt.state.current().is_some_and(has_menu));
+}
+
+#[test]
+fn a_command_that_hides_the_grid_closes_its_menu() {
+    let mut screen = Screen::with(5);
+    let tab = active(&screen.rt.state).expect("the query's tab is active").tab;
+    screen.open_menu();
+    screen.rt.update(|s, tx| assert!(registry::invoke(s, "tab.new", tx)));
+    screen.rt.frame(FRAME);
+    assert!(!screen.draws_menu(), "the menu does not fade out");
+    screen.rt.update(move |s, _| {
+        if let Some(w) = s.current_mut() {
+            w.select(tab);
+        }
+    });
+    screen.draw();
+    assert!(!screen.draws_menu(), "the menu does not open by itself");
 }

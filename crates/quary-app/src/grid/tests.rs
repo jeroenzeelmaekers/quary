@@ -1,5 +1,6 @@
 use quary_core::grid::Column;
 use quary_core::selection::{CellAt, GridSize, Move, Selection};
+use quary_core::split::{Flavor, RunScope};
 use quary_core::type_class::TypeClass;
 use rune::{Key, KeyEvent, Mods, Tx};
 
@@ -345,4 +346,42 @@ fn an_open_grid_menu_holds_back_the_commands_of_the_editor_behind_it() {
     }
     assert!(registry::on_key(&mut s, &run, &mut Tx::default()));
     assert_ne!(result(&s), before);
+}
+
+#[test]
+fn a_page_that_fails_or_changes_closes_the_menu_over_the_one_before() {
+    let changes: [fn(&mut Workspace); 2] = [
+        |w| table_tab::scenes::failed(w, "the connection was lost"),
+        |w| w.active_table_do(|table, tab| table.next(tab)),
+    ];
+    for change in changes {
+        let mut s = demo(cell(2, 3));
+        let at = active(&s).expect("the table's tab is active");
+        if let Some((_, ui)) = shown_mut(&mut s, at) {
+            ui.menu = Some(PointerPress { x: 0.0, y: 0.0 });
+        }
+        assert!(s.current().is_some_and(has_menu));
+        if let Some(w) = s.current_mut() {
+            changing(w, &mut Tx::default(), change);
+        }
+        assert!(!s.current().is_some_and(has_menu));
+    }
+}
+
+#[test]
+fn a_new_run_closes_the_menu_of_the_pinned_result_it_leaves() {
+    let mut s = AppState::new(None);
+    windows::open_workspace(&mut s, Source::demo());
+    scenes::rows(&mut s);
+    let at = active(&s).expect("the query's tab is active");
+    if let Some((_, ui)) = shown_mut(&mut s, at) {
+        ui.menu = Some(PointerPress { x: 0.0, y: 0.0 });
+    }
+    let q = s.current_mut().and_then(|w| w.active_query_mut());
+    let q = q.expect("a query tab is active");
+    q.toggle_pin();
+    let pinned = q.output.shown();
+    assert!(q.start(at.tab, RunScope::All, Flavor::Postgres).is_some());
+    q.output.show(pinned);
+    assert!(!s.current().is_some_and(has_menu));
 }

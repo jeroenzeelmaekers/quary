@@ -60,6 +60,7 @@ pub fn checked(s: &AppState, id: &str) -> Option<bool> {
 pub fn invoke(s: &mut AppState, id: &str, tx: &mut Tx) -> bool {
     match find(id) {
         Some(command) if (command.enabled)(s) => {
+            grid::dismiss_menu(s, tx);
             (command.run)(s, tx);
             true
         }

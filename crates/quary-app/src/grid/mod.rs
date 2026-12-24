@@ -57,10 +57,18 @@ impl GridUi {
         self.selection = Some(selection);
     }
 
-    /// Drops the selection, for rows that are no longer the ones it was made on.
+    /// Drops the selection and the context menu, for rows that are no longer the ones they were
+    /// for.
     pub fn clear(&mut self) {
         self.selection = None;
         self.dragging = None;
+        self.forget_menu();
+    }
+
+    /// Drops the context menu of a grid that leaves the screen, so it does not open again when
+    /// the grid is shown again. [`changing`] takes the menu that was drawn away.
+    pub fn forget_menu(&mut self) {
+        self.menu = None;
     }
 
     /// Keeps the selection for the rows of `after`, loaded in place of `before`, only when it
@@ -75,7 +83,7 @@ impl GridUi {
     /// Takes the context menu away at once, as the sidebar's does.
     fn close_menu(&mut self, tx: &mut Tx) {
         tx.instant();
-        self.menu = None;
+        self.forget_menu();
     }
 }
 
@@ -163,6 +171,25 @@ pub fn has_menu(w: &Workspace) -> bool {
         Some(TabKind::Table(tab)) => tab.ui.menu.is_some(),
         Some(TabKind::Query(tab)) => tab.output.shown_set().is_some_and(|set| set.ui.menu.is_some()),
         None => false,
+    }
+}
+
+/// Does `change` to `w`. A context menu whose grid it hides or replaces goes at once, as one the
+/// user closes does.
+pub fn changing(w: &mut Workspace, tx: &mut Tx, change: impl FnOnce(&mut Workspace)) {
+    let open = has_menu(w);
+    change(w);
+    if open && !has_menu(w) {
+        tx.instant();
+    }
+}
+
+/// Closes the context menu open in the focused window, for a command that may hide its grid.
+pub fn dismiss_menu(s: &mut AppState, tx: &mut Tx) {
+    if s.current().is_some_and(has_menu)
+        && let Some((_, ui)) = active(s).and_then(|at| shown_mut(s, at))
+    {
+        ui.close_menu(tx);
     }
 }
 

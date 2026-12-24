@@ -17,10 +17,11 @@ use quary_core::driver::{Event, Transaction};
 use quary_core::error::DbError;
 use quary_core::format::{self, Rewrite};
 use quary_core::grid::{self, Grid, SortDir, Status};
+use quary_core::history::LEFT_OUT;
 use quary_core::prefs::Settings;
 use quary_core::script::OnError;
 use quary_core::session::Stop;
-use quary_core::split::{Flavor, RunScope, run_range, split};
+use quary_core::split::{Flavor, RunScope, Statement, run_range, split};
 use rune::TextEdit;
 use rune::machine::Seq;
 
@@ -33,6 +34,7 @@ pub use commands::{FORMAT, MINIFY, RUN_ALL, RUN_SELECTION};
 pub use output::{Outcome, Output, ResultSet, Shown};
 pub use view::view;
 
+use output::Failure;
 use run::{Effect, Phase};
 
 /// What a query tab is called until it opens a table.
@@ -197,13 +199,17 @@ impl QueryTab {
 
     /// Starts a run of what `scope` takes from the editor, read as `flavor`, one statement at a
     /// time, replacing the result sets that are not pinned, and returns the job for the tab
-    /// `tab`'s session; `None` when there is nothing to run.
+    /// `tab`'s session; `None` when there is nothing to run, or when the history left a password
+    /// out of it: then the messages say so, and the run in flight goes on.
     pub fn start(&mut self, tab: TabId, scope: RunScope, flavor: Flavor) -> Option<RunJob> {
         let (from, to) = self.sql.range();
         let ran = run_range(&self.sql.text, flavor, scope, from..to)?;
         let sql = self.sql.text.get(ran.clone())?.to_owned();
         let statements = split(&sql, flavor);
         let base = ran.start;
+        if self.refuse_left_out(&sql, base, &statements) {
+            return None;
+        }
         let mut job = None;
         for effect in run::step(&mut self.seq, &mut self.phase, run::Event::Start { ran }) {
             match effect {
@@ -225,6 +231,23 @@ impl QueryTab {
             }
         }
         job
+    }
+
+    /// Shows the first of `statements` that holds what the history put in the place of a password,
+    /// if one does, and leaves the run in flight and its results alone.
+    fn refuse_left_out(&mut self, sql: &str, base: usize, statements: &[Statement]) -> bool {
+        let found = statements.iter().enumerate().find_map(|(index, statement)| {
+            let text = sql.get(statement.range.clone())?;
+            Some((index, text, base + statement.range.start, text.find(LEFT_OUT)?))
+        });
+        let Some((index, text, start, at)) = found else {
+            return false;
+        };
+        let error = DbError::new(format!(
+            "Not run: the history left something out here, usually a password. Replace {LEFT_OUT} with what stood there and run it again."
+        ));
+        self.output.refuse(index, text, start, Failure { error, at: Some(at) });
+        true
     }
 
     /// Stops the run in flight, if any, and ignores what it still sends.
@@ -298,7 +321,7 @@ impl QueryTab {
     }
 
     fn messages_line(&self) -> String {
-        if let Some((_, failure)) = self.output.failures().next() {
+        if let Some(failure) = self.output.first_failure() {
             return failure.error.message.clone();
         }
         if self.is_running() {
@@ -334,7 +357,8 @@ fn grid_line(grid: &Grid) -> String {
     }
 }
 
-fn duration(d: Duration) -> String {
+/// A run time as the interface shows it: `12 ms`, `1.25 s`.
+pub fn duration(d: Duration) -> String {
     match d.as_secs_f64() {
         s if s < 1.0 => format!("{:.0} ms", s * 1000.0),
         s => format!("{s:.2} s"),

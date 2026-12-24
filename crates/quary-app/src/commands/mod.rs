@@ -7,7 +7,9 @@ mod menu;
 use rune::{KeyEvent, Tx};
 
 use crate::state::AppState;
-use crate::{connection_form, diagnostics, grid, help, query_tab, sidebar, table_tab, welcome, windows, workspace};
+use crate::{
+    connection_form, diagnostics, grid, help, history, query_tab, sidebar, table_tab, welcome, windows, workspace,
+};
 
 pub use keymap::Keymap;
 pub use menu::MenuSync;
@@ -38,6 +40,7 @@ const REGISTRY: &[&[Command]] = &[
     query_tab::COMMANDS,
     table_tab::COMMANDS,
     grid::COMMANDS,
+    history::COMMANDS,
     help::COMMANDS,
     diagnostics::COMMANDS,
 ];
@@ -78,6 +81,7 @@ const HELD_BACK: &[&[Command]] = &[
     query_tab::COMMANDS,
     table_tab::COMMANDS,
     grid::COMMANDS,
+    history::COMMANDS,
 ];
 
 /// Whether a dialog or a menu open over the focused window holds the command `id` back.
@@ -353,9 +357,17 @@ mod tests {
     fn a_dialog_or_a_menu_holds_back_the_commands_behind_it() {
         use crate::workspace::Workspace;
 
-        let behind = [sidebar::TOGGLE, query_tab::RUN, "tab.close", table_tab::REFRESH];
-        let overlays: [fn(&mut Workspace); 3] = [
+        let behind = [
+            sidebar::TOGGLE,
+            query_tab::RUN,
+            "tab.close",
+            table_tab::REFRESH,
+            history::TOGGLE,
+            history::CLEAR,
+        ];
+        let overlays: [fn(&mut Workspace); 4] = [
             |w| w.confirm = Some(workspace::Question::Window),
+            |w| w.history.ask_to_clear(),
             |w| w.sidebar.menu = Some(("schema/public".into(), rune::PointerPress { x: 0.0, y: 0.0 })),
             |w| {
                 w.open_table(0);

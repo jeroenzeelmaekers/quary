@@ -8,7 +8,7 @@ use rune::{AppHandle, MenuItem, Shortcut, Tx};
 use quary_core::script::OnError;
 
 use crate::state::AppState;
-use crate::{query_tab, sidebar};
+use crate::{history, query_tab, sidebar};
 
 use super::{Command, Keymap};
 
@@ -35,6 +35,7 @@ const MENUS: &[(&str, &[&[&str]])] = &[
         "View",
         &[
             &["sidebar.toggle", "sidebar.search"],
+            &["history.toggle"],
             &["sidebar.refresh", "sidebar.refresh_all"],
         ],
     ),
@@ -45,6 +46,8 @@ const MENUS: &[(&str, &[&[&str]])] = &[
             &["query.continue_on_error", "query.jump_to_error"],
             &["query.pin_result"],
             &["query.format", "query.uppercase_keywords", "query.minify"],
+            &["history.insert", "history.open", "history.delete"],
+            &["history.record", "history.clear"],
         ],
     ),
     (
@@ -132,6 +135,8 @@ fn title(s: &AppState, command: &Command) -> &'static str {
     match command.id {
         sidebar::TOGGLE if w.sidebar.pane.is_open() => "Hide Sidebar",
         sidebar::TOGGLE => "Show Sidebar",
+        history::TOGGLE if w.history.pane.is_open() => "Hide Query History",
+        history::TOGGLE => "Show Query History",
         query_tab::PIN_RESULT
             if w.active_query()
                 .and_then(|q| q.output.shown_set())
@@ -145,11 +150,15 @@ fn title(s: &AppState, command: &Command) -> &'static str {
 
 /// Whether the command `id` shows a checkmark, for a command that switches a setting.
 fn checked(s: &AppState, id: &str) -> Option<bool> {
-    if id != query_tab::CONTINUE_ON_ERROR {
-        return super::checked(s, id);
+    match id {
+        query_tab::CONTINUE_ON_ERROR => Some(
+            s.current()
+                .and_then(|w| w.active_query())
+                .is_some_and(|q| q.on_error == OnError::Continue),
+        ),
+        history::RECORD => Some(s.current().is_some_and(|w| w.history.journal.is_recording())),
+        _ => super::checked(s, id),
     }
-    let query = s.current().and_then(|w| w.active_query());
-    Some(query.is_some_and(|q| q.on_error == OnError::Continue))
 }
 
 /// The key equivalent a menu shows for `id`: its first keys, when the menu bar can show them.
@@ -379,6 +388,19 @@ mod tests {
         assert!(item.invoke(&mut s, &mut Tx::default()));
         assert_eq!(find(&s, query_tab::CONTINUE_ON_ERROR).checked_state(), Some(true));
         assert_eq!(find(&s, query_tab::RUN).checked_state(), None);
+    }
+
+    #[test]
+    fn the_history_items_say_whether_the_panel_shows_and_recording_is_on() {
+        let mut s = demo();
+        let toggle = find(&s, history::TOGGLE);
+        assert_eq!(toggle.title(), "Show Query History");
+        assert!(toggle.invoke(&mut s, &mut Tx::default()));
+        assert_eq!(find(&s, history::TOGGLE).title(), "Hide Query History");
+        let record = find(&s, history::RECORD);
+        assert_eq!(record.checked_state(), Some(true));
+        assert!(record.invoke(&mut s, &mut Tx::default()));
+        assert_eq!(find(&s, history::RECORD).checked_state(), Some(false));
     }
 
     #[test]

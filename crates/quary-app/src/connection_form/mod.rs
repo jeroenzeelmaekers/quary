@@ -569,11 +569,14 @@ pub fn save(s: &mut AppState, connect: bool) {
 
 fn store(s: &mut AppState, connect: bool) {
     let Some(form) = form_mut(s) else { return };
-    let Ok(config) = form.draft.to_config() else { return };
+    let Ok(mut config) = form.draft.to_config() else { return };
     let (editing, change, persistence) = (form.editing, form.secret_change(), form.persistence());
     let password = Password::new(form.password.text.clone());
     let Some(store) = s.welcome.store_mut() else { return };
     let id = config.id.clone();
+    if let Some(saved) = store.connection(&id) {
+        config.no_history = saved.no_history;
+    }
     let stored = match editing {
         true => store.update(config),
         false => store.create(config),

@@ -273,3 +273,16 @@ fn a_saved_connection_with_ssh_opens_through_a_real_tunnel() {
     w.connect();
     assert!(matches!(w.conn, Conn::Failed(_)), "{:?}", w.conn);
 }
+
+#[test]
+fn a_source_knows_the_database_it_asks_for_before_it_connects() {
+    let asked = |config: &ConnectionConfig| Source::saved(config, None).and_then(|source| source.database);
+    let mut config = shop();
+    assert_eq!(asked(&config).as_deref(), Some("shop"));
+    config.database = None;
+    assert_eq!(asked(&config).as_deref(), Some("app"));
+    config.user = None;
+    assert_eq!(asked(&config), None);
+    let url = Source::postgres("postgres://app@localhost/orders".to_owned());
+    assert_eq!(url.database.as_deref(), Some("orders"));
+}

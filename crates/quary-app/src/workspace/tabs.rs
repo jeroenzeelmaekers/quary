@@ -47,6 +47,14 @@ impl Workspace {
         id
     }
 
+    /// Opens a query tab whose editor holds `sql`.
+    pub fn open_query_with(&mut self, sql: String) {
+        self.open_query_tab();
+        if let Some(query) = self.active_query_mut() {
+            query.sql = rune::TextEdit::new(sql);
+        }
+    }
+
     pub(super) fn next_id(&mut self) -> TabId {
         let id = TabId(self.next_tab);
         self.next_tab += 1;
@@ -126,7 +134,7 @@ impl Workspace {
         match self.tab(id) {
             Some(tab) if tab.asks_before_closing() => {
                 self.active_tab = Some(id);
-                self.confirm = Some(Question::Tab(id));
+                self.ask(Question::Tab(id));
                 Closing::Asked
             }
             _ => self.close_tab(id),
@@ -136,6 +144,7 @@ impl Workspace {
     /// Closes the tab `id` without asking, stopping its run in flight and letting its session
     /// go without waiting for either. The tab after it shows, else the one before.
     pub fn close_tab(&mut self, id: TabId) -> Closing {
+        self.stop_query(id);
         if let Some(index) = self.index_of(id) {
             let tab = self.tabs.remove(index);
             self.remember(tab, index);

@@ -198,6 +198,65 @@ in the project.
 - Release builds keep their symbol table (`strip = "debuginfo"`), so a crash report's backtrace
   names functions.
 
+### Query history
+
+- Every statement a query tab ran goes into its connection's history: text, start time, duration,
+  row count (and whether the row cap cut it short), error, whether it was stopped or rolled back, and
+  database, never results. Metadata queries and table tabs are left out; the
+  console log is where they will show.
+- A saved connection's history is `history/<connection id>.jsonl` beside `connections.json`, one
+  JSON object per line, readable by its owner only (`0600`, in a `0700` folder). `quary_core::history`
+  keeps at most 5,000 entries and 4 MB, oldest dropped first, and leaves out a statement over 256 KB.
+- One worker thread does all the reading and writing, in order. A run adds lines at the end; the
+  file is replaced as a whole, through the same atomic storage as the other files, when an entry is
+  deleted or a tenth of it is over the caps. Dropped entries can stay in the file until then.
+- Reading a file never changes its contents. Lines this version cannot read, and fields it does not
+  know, are written back with every rewrite; clearing deletes them too.
+- A write or delete that failed is tried again with the next change and when the app quits. At a
+  logout, restart or shutdown Rune skips `on_quit_cleanup`, so `on_quit` waits for the files, for
+  500 ms at most.
+- Two copies of Quary running at once do not see each other's changes. Added lines all reach the
+  file, but a rewrite by one copy (a delete, or a file over the caps) drops what the other added
+  since the first read it, and can bring back what the other deleted or cleared. This is a known limit.
+- Clearing the history or deleting the connection deletes the file and any partial copy of it. `no_history` on a saved
+  connection turns recording off. The demo, connections opened from a URL and scenes keep their
+  history in memory only.
+- Lines this version cannot read are kept apart from the entries: a rewrite puts them at the top, so
+  a newer version later reads them as the oldest, and they count toward neither cap. This is a
+  known limit; clearing the history deletes them.
+- Passwords are taken out before an entry is recorded. `quary_core::history::hide_passwords` replaces
+  each with a mark of one length, `[password-left-out-by-quary]`, and `Cleaned::message` takes them
+  out of the server's message. Whatever else keeps SQL that ran uses the same two. The work grows with
+  the statement's length; SQL over 256 KB is left out whole.
+  - A statement about rows (`SELECT`, `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `REPLACE`, `VALUES`,
+    `TABLE`, `WITH`, and `EXPLAIN` of them) keeps its data, whatever its columns are called. Hidden in
+    it are the passwords in connection strings, a value `set_config` gives a setting named like a
+    secret, a literal right after `PASSWORD` or `IDENTIFIED BY`, and the same in SQL inside a literal
+    or a comment. `key=value` counts as a connection string when a key such as `host`, `user` or
+    `dbname` stands beside the secret, and in an argument of `dblink` and its like without one; a URL
+    does when it has a user or a database's scheme.
+  - Any other statement that names a secret anywhere, in a word, a name, a literal or a comment, keeps
+    its words and names and loses every literal and number, and a password without quotes with all
+    that follows it. So `CREATE TABLE` with a `password` column loses its lengths and defaults: a
+    harmless value lost is better than a password kept. The first word alone says what a statement
+    is, and `;` parts the statements in a routine, each judged by itself.
+  - A placeholder such as `:password` is no secret. A statement whose secrets are all placeholders
+    is kept as it is, and the server's message about any statement with placeholders is left out, as
+    it can repeat a value.
+  - A quote or comment left open next to a secret hides the rest of the SQL and the whole message.
+  - Not covered, by kind: a misspelled keyword the server refuses, beyond one wrong letter in
+    `PASSWORD` or `IDENTIFIED`; the arguments of `crypt`, `PASSWORD()` and other functions in a
+    statement about rows; the parameters of an ordinary web address, such as `?token=…`; a password
+    that a stray `;` splits over two statements, or a script puts together from pieces; one without
+    quotes in a table's or routine's definition; and one in a literal that nothing there or around
+    it calls a secret, such as `mysql -p…` in `COPY … PROGRAM`.
+  - An error that still shares four characters in a row with a value left out is left out whole. A
+    value of one or two characters, or one that shares four letters with a common word, does that to
+    nearly every error. Messages in the tab still shows the full error.
+  - A query tab refuses to run SQL that holds the mark, so opening an entry again cannot set the
+    mark as the password. It says so on the statement that has it, before a run in flight is stopped
+    or any result is cleared.
+
 ### App structure
 
 ```
@@ -208,7 +267,7 @@ App
    ├─ Sidebar: object tree with search, pinned and recent
    ├─ Tab strip: Table · Query · Structure tabs
    ├─ Content: filter bar + grid, or editor + results, or structure
-   ├─ Right panel: row detail
+   ├─ Right panel: row detail, query history
    ├─ Console: log of every statement Quary ran
    └─ Bottom bar: Data/Structure switch, counts, pagination, timing
 ```

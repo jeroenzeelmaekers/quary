@@ -9,7 +9,7 @@ use crate::commands;
 use crate::query_tab::QueryTab;
 use crate::state::AppState;
 use crate::ui::{self, Theme};
-use crate::{diagnostics, query_tab, sidebar, table_tab};
+use crate::{diagnostics, history, query_tab, sidebar, table_tab};
 
 use super::{Tab, TabAt, TabKind, Workspace, confirm, strip};
 
@@ -83,12 +83,18 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
     let action = command_button(s, command, k).key(key);
     diagnostics::prompt(s, cx.window_key(), &t, &mut layer);
     confirm::view(s, w, &t, &mut layer);
+    history::confirm(w, &t, &mut layer);
     let sidebar = sidebar::view(s, w, &t, &mut layer);
     let window = SplitView::new(main)
         .sidebar(
             &w.sidebar.pane,
             move |s: &mut AppState| sidebar::pane_mut(s, id),
             sidebar,
+        )
+        .inspector(
+            &w.history.pane,
+            move |s: &mut AppState| history::pane_mut(s, id),
+            history::view(s, w, &t),
         )
         .toolbar(Toolbar::new().title(title).trailing(action))
         .titlebar_inset(cx.titlebar_inset())

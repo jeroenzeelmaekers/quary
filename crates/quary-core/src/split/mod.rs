@@ -10,6 +10,7 @@
 
 mod delimiter;
 mod draft;
+pub(crate) mod pieces;
 mod reader;
 mod rows;
 mod rules;

@@ -4,6 +4,7 @@ mod demo;
 mod diagnostics;
 mod grid;
 mod help;
+mod history;
 mod keychain;
 mod prefs;
 mod query_tab;
@@ -312,7 +313,7 @@ fn freeze_run_time(w: &mut Workspace) {
     }
 }
 
-/// A script that ran in a new tab of the demo, through `scene`.
+/// The demo's workspace as `scene` leaves it.
 fn script_run(s: &mut AppState, scene: fn(&mut Workspace)) {
     demo(s);
     if let Some(w) = main_workspace(s) {
@@ -368,8 +369,10 @@ fn open_prefs(app: AppHandle<AppState>, files: Option<Files>) -> Prefs {
 /// Writes everything that is not written yet. Each kind of file holds a clone of `waiting` until
 /// it is done, so the last one dropped says all are.
 fn flush_all<T: Clone + Send + 'static>(s: &mut AppState, waiting: T) {
-    let prefs = waiting.clone();
+    history::stop_runs(s);
+    let (prefs, histories) = (waiting.clone(), waiting.clone());
     s.prefs.flush_then(move || drop(prefs));
+    s.histories.flush(move || drop(histories));
     welcome::flush_then(s, move || drop(waiting));
 }
 
@@ -415,6 +418,7 @@ fn started(app: App<AppState>, host: Host, source: Option<Source>, files: Option
             ready.update(|s, tx| {
                 tx.instant();
                 diagnostics::look_for_crash(s);
+                history::start(s);
                 welcome::load(s);
                 if let Some(Role::Workspace(id)) = s.windows.role(MAIN)
                     && let Some(w) = s.workspace_mut(id)
@@ -466,6 +470,10 @@ fn main() {
             ("messages", |s| script_run(s, query_tab::scenes::messages)),
             ("error-position", |s| script_run(s, query_tab::scenes::error_position)),
             ("transaction", |s| script_run(s, query_tab::scenes::transaction)),
+            ("history", |s| script_run(s, history::scenes::populated)),
+            ("history-search", |s| script_run(s, history::scenes::searching)),
+            ("history-empty", |s| script_run(s, history::scenes::empty)),
+            ("history-clear", |s| script_run(s, history::scenes::clearing)),
             ("gallery", |s| s.gallery = true),
             ("welcome", welcome::scenes::welcome),
             ("welcome-empty", welcome::scenes::empty),

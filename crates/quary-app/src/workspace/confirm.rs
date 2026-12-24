@@ -66,6 +66,12 @@ impl Workspace {
         self.at_risk().next().is_some()
     }
 
+    /// Asks `question`, in place of any other the window was asking.
+    pub(super) fn ask(&mut self, question: Question) {
+        self.history.keep_entries();
+        self.confirm = Some(question);
+    }
+
     /// Asks before the window closes when a tab would lose something; without one the window can
     /// close. While a question waits for an answer, asking another changes nothing.
     pub fn request_close_window(&mut self) -> Closing {
@@ -75,13 +81,13 @@ impl Workspace {
         if !self.is_at_risk() {
             return Closing::Window;
         }
-        self.confirm = Some(Question::Window);
+        self.ask(Question::Window);
         Closing::Asked
     }
 
     /// Asks in this window whether to quit, in place of any question it was asking.
     pub fn ask_to_quit(&mut self) {
-        self.confirm = Some(Question::Quit);
+        self.ask(Question::Quit);
     }
 
     /// The user confirmed what the window asked.

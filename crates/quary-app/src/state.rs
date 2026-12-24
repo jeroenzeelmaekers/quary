@@ -8,6 +8,7 @@ use rune_kit::{SelectState, TableState, TreeModel};
 use crate::commands::Keymap;
 use crate::diagnostics::Diagnostics;
 use crate::grid::Copying;
+use crate::history::{Histories, Panel};
 use crate::prefs::{News, Prefs, Problem};
 use crate::query_tab::QueryTab;
 use crate::sidebar::Node;
@@ -24,6 +25,8 @@ pub struct AppState {
     next_workspace: u64,
     pub windows: Windows,
     pub welcome: Welcome,
+    /// The query histories of the connections with a window open.
+    pub histories: Histories,
     pub diagnostics: Diagnostics,
     pub detached: Detached,
     pub keymap: Keymap,
@@ -55,6 +58,7 @@ impl AppState {
             next_workspace: 0,
             windows: Windows::default(),
             welcome: Welcome::default(),
+            histories: Histories::default(),
             diagnostics: Diagnostics::default(),
             detached: Detached {
                 pane: PaneState::new(0.0),
@@ -102,7 +106,13 @@ impl AppState {
         let id = WorkspaceId(self.next_workspace);
         self.next_workspace += 1;
         let handle = self.host.as_ref().map(|host| host.app.clone());
+        let connection = source.connection.as_ref();
+        let recording = connection
+            .and_then(|id| self.welcome.store()?.connection(id))
+            .is_none_or(|config| !config.no_history);
+        let journal = self.histories.journal(connection, recording);
         let mut workspace = Workspace::new(id, source, handle);
+        workspace.history = Panel::new(journal);
         workspace.prefs = self.prefs.clone();
         self.workspaces.push(workspace);
         id

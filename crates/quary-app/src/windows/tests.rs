@@ -309,6 +309,32 @@ fn the_question_takes_the_place_of_an_open_context_menu() {
     assert!(s.workspace(id).is_some_and(|w| w.sidebar.menu.is_none()));
 }
 
+#[test]
+fn a_question_takes_the_place_of_the_one_about_clearing_the_history() {
+    let ask_to_close_the_tab = |s: &mut AppState, id: WorkspaceId| {
+        if let Some(w) = s.workspace_mut(id) {
+            w.close_active();
+        }
+    };
+    let asks: [fn(&mut AppState, WorkspaceId); 3] = [
+        |s, _| assert_eq!(on_close_request(s, &mut tx()), CloseResponse::Defer),
+        |s, _| assert_eq!(on_quit_request(s, &mut tx()), QuitResponse::Defer),
+        ask_to_close_the_tab,
+    ];
+    for ask in asks {
+        let mut s = AppState::new(None);
+        let id = s.open(Source::demo());
+        s.windows.opened(MAIN, Role::Workspace(id));
+        edit(&mut s, id);
+        if let Some(w) = s.workspace_mut(id) {
+            w.history.ask_to_clear();
+        }
+        ask(&mut s, id);
+        assert!(question(&s, id).is_some());
+        assert!(s.workspace(id).is_some_and(|w| !w.history.is_clearing()));
+    }
+}
+
 /// Opens another workspace window with the real hooks beside those of `rt`.
 fn beside(rt: &mut Runtime<AppState>) -> WorkspaceId {
     let id = rt.state.open(Source::demo());

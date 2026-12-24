@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use quary_core::connection::{
-    ConnectionConfig, ConnectionFilter, ConnectionId, ConnectionStore, GroupId, Step, StoreError, Timestamp,
+    ConnectionConfig, ConnectionFilter, ConnectionId, ConnectionStore, GroupId, Password, Step, StoreError, Timestamp,
     after_removing, format_connection_url, keep, reachable, sections, step,
 };
 use quary_core::diagnostics::{Level, Redacted};
@@ -327,11 +327,21 @@ pub fn connect(s: &mut AppState, id: &ConnectionId) {
                     None
                 }
             };
-            if let Some(source) = Source::saved(&config, password.as_ref()) {
-                windows::open_workspace(s, source);
-            }
+            open_saved(s, &config, password.as_ref());
         },
     );
+}
+
+/// Opens a window on `config`, unless the connection was deleted while the Keychain was asked: its
+/// history would get a file that nothing deletes.
+fn open_saved(s: &mut AppState, config: &ConnectionConfig, password: Option<&Password>) {
+    let is_saved = s
+        .welcome
+        .store()
+        .is_some_and(|store| store.connection(&config.id).is_some());
+    if is_saved && let Some(source) = Source::saved(config, password) {
+        windows::open_workspace(s, source);
+    }
 }
 
 /// Deletes a connection's secrets off the UI thread, then the connection itself. When the
@@ -369,6 +379,7 @@ fn remove(s: &mut AppState, id: &ConnectionId) {
         w.selected = after_removing(&before, id);
     }
     w.reselect();
+    s.histories.forget(id);
     persist(s);
     s.prefs.forget_connection(id);
 }

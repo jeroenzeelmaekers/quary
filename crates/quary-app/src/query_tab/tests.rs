@@ -439,6 +439,53 @@ fn a_worker_that_could_not_start_ends_the_run_as_failed() {
 }
 
 #[test]
+fn sql_the_history_left_a_password_out_of_is_refused_where_it_was() {
+    let script = format!("SELECT 1;\nALTER ROLE app PASSWORD '{LEFT_OUT}';\nSELECT 2");
+    let mut t = holding(&script);
+    t.transaction = Transaction::Open;
+    assert!(t.start(TAB, RunScope::All, Flavor::Postgres).is_none());
+    assert!(!t.is_running());
+    assert!(t.status_line().starts_with("Not run"), "{}", t.status_line());
+    assert_eq!(t.output.shown(), Shown::Messages);
+    assert!(t.output.has_messages() && t.output.has_failure());
+    assert_eq!(t.transaction, Transaction::Open);
+    assert!(t.output.take_ran().is_empty());
+    assert_eq!(t.output.refused.as_ref().map(|refused| refused.index), Some(1));
+
+    let mark = script.find(LEFT_OUT).expect("the mark is in the script");
+    let (range, at) = t.error_mark().expect("the statement is marked");
+    assert!(script[range].starts_with("ALTER ROLE"));
+    assert_eq!(at, Some(mark));
+    assert!(t.jump_to_error());
+    assert_eq!(t.sql.range(), (mark, mark));
+
+    t.sql = TextEdit::new("ALTER ROLE app PASSWORD 'typed again'");
+    assert_eq!(t.error_mark(), None);
+    assert!(t.start(TAB, RunScope::All, Flavor::Postgres).is_some());
+    assert!(t.output.refused.is_none());
+}
+
+#[test]
+fn a_refused_run_leaves_the_one_in_flight_and_its_rows_alone() {
+    let (mut t, job) = running();
+    t.apply(job, statement(0));
+    t.apply(job, begin());
+    t.apply(job, rows("a"));
+    t.sql = TextEdit::new(format!("ALTER ROLE app PASSWORD '{LEFT_OUT}'"));
+    assert!(t.start(TAB, RunScope::All, Flavor::Postgres).is_none());
+    assert!(t.is_running());
+    assert_eq!(t.output.sets.len(), 1);
+
+    t.apply(job, rows("b"));
+    t.apply(job, finished(Finish::Done(Duration::ZERO)));
+    t.apply(job, ended());
+    assert!(!t.is_running());
+    assert_eq!(t.output.sets[0].grid.len(), 2);
+    assert!(matches!(outcomes(&t)[..], [Outcome::Rows { rows: 2, .. }]));
+    assert!(t.output.refused.is_some());
+}
+
+#[test]
 fn edits_make_the_tab_dirty_until_they_are_saved_or_undone() {
     let mut t = QueryTab::restored("SELECT 1".into(), "SELECT 1".into());
     assert!(!t.is_dirty());

@@ -15,6 +15,7 @@ mod rune_exit_tests;
 use quary_core::capabilities::Capabilities;
 use quary_core::driver::ServerInfo;
 use quary_core::error::DbError;
+use quary_core::history::Entry;
 use quary_core::object::DbObject;
 use quary_core::schema::SchemaCache;
 use quary_core::session::Health;
@@ -22,6 +23,7 @@ use quary_core::split::RunScope;
 use rune::AppHandle;
 use rune_kit::shell::TabDragState;
 
+use crate::history::{Journal, Panel};
 use crate::prefs::Prefs;
 use crate::query_tab::QueryTab;
 use crate::session::{Report, Sessions};
@@ -60,6 +62,7 @@ pub struct Workspace {
     /// What the database's catalog holds, as far as the sidebar has read it.
     pub catalog: SchemaCache,
     pub sidebar: Sidebar,
+    pub history: Panel,
     pub tabs: Vec<Tab>,
     pub active_tab: Option<TabId>,
     /// Counts tabs ever opened, so an id is never used twice.
@@ -77,6 +80,7 @@ pub struct Workspace {
 /// session lets go of it.
 impl Drop for Workspace {
     fn drop(&mut self) {
+        self.stop_queries();
         self.source.close();
     }
 }
@@ -95,6 +99,7 @@ impl Workspace {
             tables: Vec::new(),
             catalog: SchemaCache::default(),
             sidebar: Sidebar::default(),
+            history: Panel::new(Journal::in_memory()),
             tabs: Vec::new(),
             active_tab: None,
             next_tab: 0,
@@ -110,6 +115,7 @@ impl Workspace {
     /// Whether a dialog or a menu is open over the workspace.
     pub fn has_overlay(&self) -> bool {
         self.confirm.is_some()
+            || self.history.is_clearing()
             || self.sidebar.menu.is_some()
             || self.active_table().is_some_and(|table| table.page_sizes.is_open())
             || crate::grid::has_menu(self)
@@ -165,7 +171,10 @@ impl Workspace {
             }
             Report::Health { .. } | Report::Opened { .. } | Report::Described { .. } => {}
             Report::Run { tab, job, update } => match self.tab_mut(tab).map(|t| &mut t.kind) {
-                Some(TabKind::Query(query)) => query.apply(job, update),
+                Some(TabKind::Query(query)) => {
+                    query.apply(job, update);
+                    self.record_runs(tab);
+                }
                 Some(TabKind::Table(table)) => {
                     let jobs = table.apply(tab, job, update);
                     self.submit(tab, jobs);
@@ -244,6 +253,7 @@ impl Workspace {
         {
             query.worker_failed(err);
         }
+        self.record_runs(id);
         self.drain();
     }
 
@@ -267,8 +277,40 @@ impl Workspace {
 
     /// Stops the active tab's run in flight, if any.
     pub fn cancel_active(&mut self) {
-        if let Some(query) = self.active_query_mut() {
+        if let Some(id) = self.active_tab {
+            self.stop_query(id);
+        }
+    }
+
+    /// Stops the run in flight of the query tab `id`, if any.
+    fn stop_query(&mut self, id: TabId) {
+        if let Some(query) = self.tab_mut(id).and_then(Tab::as_query_mut) {
             query.cancel();
+            self.record_runs(id);
+        }
+    }
+
+    /// Stops every query tab's run in flight.
+    pub fn stop_queries(&mut self) {
+        let tabs: Vec<TabId> = self.tabs.iter().map(|tab| tab.id).collect();
+        for id in tabs {
+            self.stop_query(id);
+        }
+    }
+
+    /// Adds what the query tab `id` ran since the last call to the connection's history, without
+    /// the passwords in it.
+    fn record_runs(&mut self, id: TabId) {
+        let Some(query) = self.tab_mut(id).and_then(Tab::as_query_mut) else {
+            return;
+        };
+        let ran = query.output.take_ran();
+        let flavor = self.source.driver.dialect().flavor();
+        for entry in ran.into_iter().filter_map(|entry| entry.without_passwords(flavor)) {
+            self.history.journal.record(Entry {
+                database: self.database.clone().or_else(|| self.source.database.clone()),
+                ..entry
+            });
         }
     }
 }

@@ -290,6 +290,11 @@ pub fn on_close(s: &mut AppState, tx: &mut Tx) {
         host.closed(&key);
     }
     closed(s, &key, tx);
+    if !rune::quitting()
+        && let Some(host) = &s.host
+    {
+        host.sync_menu(s);
+    }
 }
 
 pub fn on_focus(s: &mut AppState, focused: bool, tx: &mut Tx) {

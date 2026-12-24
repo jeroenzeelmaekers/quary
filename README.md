@@ -88,7 +88,13 @@ the result grid and a status line.
   half a second at most for the file. Turn off Record history there to stop recording a connection;
   a saved connection remembers it. A saved connection keeps its 5,000 most recent statements, up to
   4 MB, in a file only you can read, until you delete them or the connection; statements over 256 KB
-  are left out. The SQL is kept as you wrote it, so a password in a statement is in the file too.
+  are left out. Passwords are left out: `[password-left-out-by-quary]` stands
+  in their place, in the server's error too, and Quary refuses to run a statement that still has it
+  until you type the password again. That covers the statements that set a password (`CREATE USER`,
+  `ALTER ROLE`, `IDENTIFIED BY`, `SET PASSWORD`, …), secret options of servers and user mappings,
+  and connection strings in quotes. A value for a column of your own, such as
+  `WHERE password = '…'` or `INSERT INTO users (password) …`, is data and is kept, and so is a
+  password you give a function such as `crypt` or put together from pieces.
   The demo and connections opened from a URL keep their history in memory until the window closes.
 - **Grid**: sort by clicking a column header (numbers sort as numbers), select cells,
   and see `NULL` shown apart from empty text. Values are shown as the text the server sends.
@@ -196,7 +202,7 @@ Example: `postgres://app@db.example.com/app?sslmode=verify-full&sslrootcert=/etc
 | <kbd>⌘</kbd> <kbd>R</kbd> (sidebar, its filter or a row's menu focused) | Read the schema under the cursor again |
 | <kbd>⌘</kbd> <kbd>Y</kbd> | Show or hide the query history |
 | <kbd>↑</kbd> <kbd>↓</kbd> · <kbd>↩</kbd> · <kbd>⌘</kbd> <kbd>↩</kbd> | In the history: move, insert the statement at the caret, open it in a new tab |
-| <kbd>⌘</kbd> <kbd>⌫</kbd> · <kbd>⎋</kbd> | In the history: delete the statement the arrows, a click or a search chose (search empty), clear the search or close the panel |
+| <kbd>⌘</kbd> <kbd>⌫</kbd> · <kbd>⎋</kbd> | In the history: delete the statement the arrows, a click or a search chose, or the one next to the last deleted (search empty), clear the search or close the panel |
 | <kbd>⌘</kbd> <kbd>T</kbd> | Open a new query tab |
 | <kbd>⌘</kbd> <kbd>W</kbd> | Close the tab, and the window with its last tab |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>T</kbd> | Reopen the tab closed last |

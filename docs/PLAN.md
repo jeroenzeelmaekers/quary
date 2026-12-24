@@ -165,7 +165,22 @@ most heavily unit-tested code in the project.
 - Clearing the history or deleting the connection deletes the file and any partial copy of it. `no_history` on a saved
   connection turns recording off. The demo, connections opened from a URL and scenes keep their
   history in memory only.
-- SQL is stored as written, secrets in it included: nothing is redacted.
+- Lines this version cannot read are kept apart from the entries: a rewrite puts them at the top, so
+  a newer version later reads them as the oldest, and they count toward neither cap. This is a
+  known limit; clearing the history deletes them.
+- Passwords never reach the history. `quary_core::history::hide_passwords` replaces each, before the
+  entry is recorded, with a mark of one length, `[password-left-out-by-quary]`, and takes it out of
+  the error; an error that still shares four characters with a password is left out whole. It reads
+  the statement with the splitter's scanners and hides too much when in doubt, such as everything
+  after a password whose quoting is off. The rest of the SQL is stored as typed.
+  - Covered: `CREATE`/`ALTER` `ROLE`, `USER` and `GROUP`; `IDENTIFIED …`, `REPLACE` and
+    `SET PASSWORD`; MySQL replication passwords; secret options of servers, foreign data wrappers and
+    user mappings; SQLCipher keys; `key=value` and URL connection strings in literals and comments;
+    and the same in SQL inside a literal, such as a `DO` block.
+  - Not covered: values of ordinary columns, whatever their name; arguments of functions such as
+    `crypt`; and a password a script puts together from pieces or splits over two statements.
+  - A query tab refuses to run SQL that holds the mark, so opening an entry again cannot set the
+    mark as the password.
 
 ### App structure
 

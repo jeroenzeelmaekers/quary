@@ -438,6 +438,21 @@ fn a_worker_that_could_not_start_ends_the_run_as_failed() {
 }
 
 #[test]
+fn sql_the_history_left_a_password_out_of_does_not_run() {
+    let mut t = holding(&format!("SELECT 1; ALTER ROLE app PASSWORD '{LEFT_OUT}'"));
+    t.transaction = Transaction::Open;
+    assert!(t.start(TAB, RunScope::All, Flavor::Postgres).is_none());
+    assert!(!t.is_running());
+    assert!(t.status_line().contains(LEFT_OUT), "{}", t.status_line());
+    assert_eq!(t.output.shown(), Shown::Messages);
+    assert_eq!(t.transaction, Transaction::Open);
+    assert!(t.output.take_ran().is_empty());
+
+    t.sql = TextEdit::new("ALTER ROLE app PASSWORD 'typed again'");
+    assert!(t.start(TAB, RunScope::All, Flavor::Postgres).is_some());
+}
+
+#[test]
 fn edits_make_the_tab_dirty_until_they_are_saved_or_undone() {
     let mut t = QueryTab::restored("SELECT 1".into(), "SELECT 1".into());
     assert!(!t.is_dirty());

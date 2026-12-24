@@ -16,6 +16,7 @@ use std::time::Duration;
 use quary_core::driver::{Event, Transaction};
 use quary_core::error::DbError;
 use quary_core::grid::{self, Grid, SortDir, Status};
+use quary_core::history::LEFT_OUT;
 use quary_core::prefs::Settings;
 use quary_core::script::OnError;
 use quary_core::session::Stop;
@@ -176,7 +177,8 @@ impl QueryTab {
 
     /// Starts a run of what `scope` takes from the editor, read as `flavor`, one statement at a
     /// time, replacing the result sets that are not pinned, and returns the job for the tab
-    /// `tab`'s session; `None` when there is nothing to run.
+    /// `tab`'s session; `None` when there is nothing to run, or when the history left a password
+    /// out of it: then the messages say so.
     pub fn start(&mut self, tab: TabId, scope: RunScope, flavor: Flavor) -> Option<RunJob> {
         let (from, to) = self.sql.range();
         let ran = run_range(&self.sql.text, flavor, scope, from..to)?;
@@ -202,6 +204,14 @@ impl QueryTab {
                     });
                 }
             }
+        }
+        if sql.contains(LEFT_OUT) {
+            let transaction = self.transaction;
+            self.never_ran(DbError::new(format!(
+                "Not run: the history leaves passwords out. Replace {LEFT_OUT} with the password and run it again."
+            )));
+            self.transaction = transaction;
+            return None;
         }
         job
     }
@@ -256,10 +266,14 @@ impl QueryTab {
 
     /// Shows that the thread a job needed could not be started.
     pub fn worker_failed(&mut self, err: impl Display) {
+        self.never_ran(DbError::new(format!("could not start a worker thread: {err}")));
+    }
+
+    /// Shows why the run just started never reached the server.
+    fn never_ran(&mut self, error: DbError) {
         let attempt = self.phase.running();
         self.cancel();
         if attempt.is_some() {
-            let error = DbError::new(format!("could not start a worker thread: {err}"));
             self.output.ended(Err(error));
         }
     }

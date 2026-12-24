@@ -5,6 +5,7 @@
 //! them, and nothing more: there is no syntax tree and invalid SQL is split as written. One pass
 //! over the bytes, no allocation besides the returned `Vec`.
 
+mod pieces;
 mod rows;
 mod rules;
 mod run;
@@ -17,6 +18,7 @@ mod tests;
 
 use std::ops::Range;
 
+pub(crate) use pieces::{Piece, PieceKind, Quoting, pieces};
 pub use run::{RunScope, run_range};
 
 /// The lexical family a script is written in.

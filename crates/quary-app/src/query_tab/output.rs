@@ -13,9 +13,6 @@ use quary_core::history::Entry;
 use quary_core::script::error_offset;
 use rune_kit::TableState;
 
-/// How much of an error the history keeps, in characters.
-const NOTED_ERROR: usize = 2_000;
-
 /// One statement of the last run.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Statement {
@@ -308,7 +305,7 @@ impl Output {
             _ => (elapsed, None),
         };
         let error = match &statement.outcome {
-            Outcome::Failed(failure) => Some(failure.error.message.chars().take(NOTED_ERROR).collect()),
+            Outcome::Failed(failure) => Some(failure.error.message.clone()),
             _ => None,
         };
         let entry = Entry {

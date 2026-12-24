@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use quary_core::connection::{ConnectionConfig, ConnectionId, ConnectionStore, DriverKind, Timestamp};
 use quary_core::driver::Finish;
 use quary_core::error::DbError;
-use quary_core::history::Entry;
+use quary_core::history::{Entry, LEFT_OUT};
 use quary_core::split::{Flavor, RunScope};
 use rune::{App, AppSpec, Env, Key, KeyEvent, Mods, QuitReason};
 
@@ -198,12 +198,12 @@ fn a_statement_run_before_the_server_named_its_database_has_the_one_asked_for() 
     assert_eq!(newest.entry.database.as_deref(), Some("asked"));
 }
 
-/// Leaves a statement running in the query in front.
-fn leave_running(s: &mut AppState) {
+/// Leaves `sql` running in the query in front.
+fn leave_running(s: &mut AppState, sql: &str) {
     let w = front(s);
     let tab = w.active_tab.expect("a tab is open");
     if let Some(query) = w.active_query_mut() {
-        query.sql = TextEdit::new("SELECT * FROM events");
+        query.sql = TextEdit::new(sql);
         query.start(tab, RunScope::All, Flavor::Postgres);
         query.output.statement(0);
     }
@@ -218,7 +218,7 @@ fn written(folder: &Folder, id: &ConnectionId) -> Vec<Entry> {
 #[test]
 fn closing_a_tab_records_the_statement_it_stops() {
     let mut s = demo();
-    leave_running(&mut s);
+    leave_running(&mut s, "SELECT * FROM events");
     let w = front(&mut s);
     let journal = w.history.journal.clone();
     let tab = w.active_tab.expect("a tab is open");
@@ -233,7 +233,7 @@ fn closing_a_window_records_the_statement_it_stops() {
     let mut s = AppState::new(None);
     s.histories.keep_in_place(folder.0.clone());
     let open = saved(&mut s, &id);
-    leave_running(&mut s);
+    leave_running(&mut s, "SELECT * FROM events");
     assert!(written(&folder, &id).is_empty());
     windows::closed(&mut s, &windows::workspace_key(open), &mut Tx::default());
     assert!(s.workspace(open).is_none());
@@ -243,7 +243,7 @@ fn closing_a_window_records_the_statement_it_stops() {
 }
 
 /// Quits the app for `reason`, with the hooks `main` gives it, while a statement runs and after
-/// the write of another failed.
+/// the write of another failed. The running one has a password.
 fn quit(name: &str, reason: QuitReason) {
     let folder = Folder::new(name);
     let id = ConnectionId::generate();
@@ -258,11 +258,51 @@ fn quit(name: &str, reason: QuitReason) {
     run(s, "SELECT 1");
     assert!(front(s).history.journal.lock().notice.is_some());
     fs::remove_file(&folder.0).expect("the file is ours");
-    leave_running(s);
+    leave_running(s, "CREATE ROLE web PASSWORD 'hunter2'");
     rt.request_quit(reason);
     let entries = written(&folder, &id);
     let kept: Vec<(&str, bool)> = entries.iter().map(|e| (e.sql.as_str(), e.cancelled)).collect();
-    assert_eq!(kept, [("SELECT 1", false), ("SELECT * FROM events", true)]);
+    let hidden = format!("CREATE ROLE web PASSWORD '{LEFT_OUT}'");
+    assert_eq!(kept, [("SELECT 1", false), (hidden.as_str(), true)]);
+}
+
+#[test]
+fn no_password_reaches_the_history_or_its_file() {
+    let folder = Folder::new("passwords");
+    let id = ConnectionId::generate();
+    let mut s = AppState::new(None);
+    s.histories.keep_in_place(folder.0.clone());
+    saved(&mut s, &id);
+    run(&mut s, "ALTER ROLE app PASSWORD 'hunter2'");
+
+    leave_running(&mut s, "ALTER ROLE app PASSWORD 'hunter2");
+    let error = DbError::new("unterminated quoted string at or near \"'hunter2\"");
+    let query = front(&mut s).active_query_mut().expect("a query is in front");
+    query.output.failed(error);
+    front(&mut s).stop_queries();
+    s.histories.flush(|| {});
+
+    let text = fs::read_to_string(folder.file(&id)).expect("the file is written");
+    assert_eq!(text.lines().count(), 2);
+    assert!(!text.contains("hunter2"), "{text}");
+    let journal = front(&mut s).history.journal.clone();
+    let shared = journal.lock();
+    assert_eq!(shared.ledger.history().search("hunter2").count(), 0);
+    assert_eq!(shared.ledger.history().search("password-left-out").count(), 2);
+}
+
+#[test]
+fn a_statement_whose_password_was_left_out_opens_and_does_not_run() {
+    let mut s = demo();
+    run(&mut s, "ALTER ROLE app PASSWORD 'hunter2'");
+    front(&mut s).history.pane.toggle();
+    front(&mut s).open_from_history();
+    let expected = format!("ALTER ROLE app PASSWORD '{LEFT_OUT}'");
+    assert_eq!(editor(&mut s), expected);
+    front(&mut s).run_active(RunScope::All);
+    let query = front(&mut s).active_query().expect("a query is in front");
+    assert!(query.status_line().starts_with("Not run"), "{}", query.status_line());
+    assert_eq!(sql(&front(&mut s).history.journal).len(), 1);
 }
 
 #[test]

@@ -157,7 +157,7 @@ impl Panel {
     }
 
     /// Whether the current entry was chosen, by the arrows, a click or a search, rather than
-    /// being the newest for want of a choice.
+    /// being the newest for want of a choice. After a delete its neighbour counts as chosen.
     fn is_chosen(&self) -> bool {
         self.selected.is_some() && self.selected == self.current()
     }

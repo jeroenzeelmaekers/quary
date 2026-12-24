@@ -3,6 +3,7 @@
 
 mod file;
 mod ledger;
+mod passwords;
 
 #[cfg(test)]
 mod tests;
@@ -13,9 +14,14 @@ use std::collections::vec_deque;
 use serde::{Deserialize, Serialize};
 
 use crate::connection::{Timestamp, UnknownFields};
+use crate::split::Flavor;
 
 pub use file::{HistoryFile, Stored};
 pub use ledger::{Ledger, Write};
+pub use passwords::{Cleaned, LEFT_OUT, MESSAGE_LEFT_OUT, hide_passwords};
+
+/// How much of a server's message an entry keeps, in characters.
+const MESSAGE: usize = 2_000;
 
 /// One statement that ran. Its results are never part of it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,6 +68,21 @@ impl Entry {
             capped: false,
             unknown: UnknownFields::new(),
         }
+    }
+
+    /// The entry as a history may keep it: without the passwords in its SQL and its error, and
+    /// with the start of a long error. `None` for SQL too long for any history.
+    pub fn without_passwords(self, flavor: Flavor) -> Option<Entry> {
+        if self.sql.len() > Limits::default().line {
+            return None;
+        }
+        let clean = hide_passwords(&self.sql, flavor);
+        let error = self.error.map(|error| clean.message(&error));
+        Some(Entry {
+            error: error.map(|error| error.chars().take(MESSAGE).collect()),
+            sql: clean.sql,
+            ..self
+        })
     }
 
     /// The entry as one line of the history file, with its line feed.

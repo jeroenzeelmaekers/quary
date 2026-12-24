@@ -225,6 +225,7 @@ impl Workspace {
             .and_then(Tab::as_query_mut)
             .and_then(|q| q.start(id, scope, flavor))
         else {
+            self.record_runs(id);
             return;
         };
         if let Err(err) = self.sessions.run(job)
@@ -265,12 +266,15 @@ impl Workspace {
         }
     }
 
-    /// Adds what the query tab `id` ran since the last call to the connection's history.
+    /// Adds what the query tab `id` ran since the last call to the connection's history, without
+    /// the passwords in it.
     fn record_runs(&mut self, id: TabId) {
         let Some(query) = self.tab_mut(id).and_then(Tab::as_query_mut) else {
             return;
         };
-        for entry in query.output.take_ran() {
+        let ran = query.output.take_ran();
+        let flavor = self.source.driver.dialect().flavor();
+        for entry in ran.into_iter().filter_map(|entry| entry.without_passwords(flavor)) {
             self.history.journal.record(Entry {
                 database: self.database.clone().or_else(|| self.source.database.clone()),
                 ..entry

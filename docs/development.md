@@ -62,8 +62,8 @@ optimization and no debug info, so a cold build is quicker. The cargo cache is k
 `Cargo.lock`, so a run that changes no dependency skips compiling Rune.
 
 `.github/workflows/bundle.yml` runs the `bundle` step on a macOS runner, only for a pull request that
-changes `packaging/macos/`, `scripts/bundle`, `scripts/bundle-check` or the workflow itself, or when
-started by hand. It turns the release profile's optimizer and LTO off through `CARGO_PROFILE_RELEASE_*`
+changes `packaging/macos/`, `scripts/bundle`, `scripts/bundle-check`, `scripts/check`, the root or
+`quary-app` `Cargo.toml`, `rust-toolchain.toml` or the workflow itself, or when started by hand. It turns the release profile's optimizer and LTO off through `CARGO_PROFILE_RELEASE_*`
 to keep that build short, so it checks the bundle, not the optimized binary.
 
 `.github/workflows/audit.yml` runs the `audit` step every Monday, so an advisory published
@@ -79,9 +79,10 @@ scripts/bundle                 # target/bundle/Quary.app, from an arm64 release 
 with `packaging/macos/Info.plist` and `AppIcon.icns` into `Quary.app`, takes the version from
 `Cargo.toml`, signs the bundle ad hoc and runs `scripts/bundle-check` on it. That fails when the
 binary is not arm64, needs a newer macOS than the `Info.plist` says, links anything outside
-`/usr/lib` and `/System/Library` (so a `/nix/store` path fails it), or when an icon size or the
-version is missing. With `--launch` it also opens the app, waits for its first window and checks its
-name and that macOS lists it for each URL scheme, then quits it.
+`/usr/lib` and `/System/Library` (so a `/nix/store` path fails it), when an icon size or the version
+is missing, or when the links and file types differ from the table below. With `--launch` it also
+opens the app, waits for its first window and checks its name and that macOS lists it for each URL
+scheme. It then quits the copy it opened, also when no window appeared.
 
 An ad-hoc signature is enough to run the app on the Mac that built it. It is no developer identity:
 Gatekeeper stops a copy downloaded elsewhere, and the Keychain asks again after each rebuild.
@@ -92,7 +93,7 @@ Gatekeeper stops a copy downloaded elsewhere, and the Keychain asks again after 
 | --- | --- |
 | Bundle id | `dev.quary.app` |
 | Minimum macOS | 13.0, the oldest Rune's Metal backend runs on |
-| URL schemes | `quary`, `postgres`, `postgresql`, `mysql` |
+| URL schemes | `quary`; `postgres`, `postgresql` and `mysql` as an alternate handler, so another client that claims them by default comes first |
 | File types | `.sql` (`org.iso.sql`); `.sqlite`, `.sqlite3`, `.db`, `.db3` (`org.sqlite.sqlite`), both as an alternate handler, so Quary shows under Open With without becoming the default |
 
 The app is listed for those links and files but does not act on them yet: opening one only brings

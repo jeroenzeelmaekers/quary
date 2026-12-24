@@ -4,9 +4,13 @@ on:
   pull_request:
     paths:
       - .github/workflows/bundle.yml
+      - Cargo.toml
+      - crates/quary-app/Cargo.toml
       - packaging/macos/**
+      - rust-toolchain.toml
       - scripts/bundle
       - scripts/bundle-check
+      - scripts/check
   workflow_dispatch:
 
 permissions: {}

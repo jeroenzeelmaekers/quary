@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
+unset CDPATH
 cd "$(dirname "$0")/.."
 
 source_plist=packaging/macos/Info.plist
 MACOSX_DEPLOYMENT_TARGET=$(/usr/bin/plutil -extract LSMinimumSystemVersion raw -o - "$source_plist")
 export MACOSX_DEPLOYMENT_TARGET
 
-cargo build --release --locked -p quary-app --bin quary
+triple=aarch64-apple-darwin
+cargo build --release --locked --target "$triple" -p quary-app --bin quary
 
 package=$(cargo pkgid --locked -p quary-app)
 version=${package##*[#@]}
@@ -15,7 +17,7 @@ target=${CARGO_TARGET_DIR:-target}
 app="$target/bundle/Quary.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-install -m 755 "$target/release/quary" "$app/Contents/MacOS/quary"
+install -m 755 "$target/$triple/release/quary" "$app/Contents/MacOS/quary"
 install -m 644 packaging/macos/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 
 plist="$app/Contents/Info.plist"

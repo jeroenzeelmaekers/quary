@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
+unset CDPATH
 
 launch=false
 if [ "${1:-}" = --launch ]; then launch=true; shift; fi
 [ $# -eq 1 ] || { echo "usage: scripts/bundle-check [--launch] <path to Quary.app>" >&2; exit 2; }
-app=$(cd "$1" && pwd)
+app=$(cd -- "$1" && pwd -P)
 plist="$app/Contents/Info.plist"
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 
@@ -16,7 +17,34 @@ expect() { [ "$2" = "$3" ] || fail "$1 is '$2', expected '$3'"; }
 expect "bundle id" "$(value CFBundleIdentifier)" dev.quary.app
 expect "bundle name" "$(value CFBundleName)" Quary
 [[ "$(value CFBundleVersion)" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "CFBundleVersion is not three numbers"
-[ "$(value CFBundleVersion)" != 0.0.0 ] || fail "the version from Cargo.toml is missing"
+for key in CFBundleShortVersionString CFBundleVersion; do
+  [ "$(value "$key")" != 0.0.0 ] || fail "$key lacks the version from Cargo.toml"
+done
+
+claims=$(/usr/bin/osascript -l JavaScript -e '
+  ObjC.import("Foundation");
+  function run([path]) {
+    const plist = ObjC.deepUnwrap($.NSDictionary.dictionaryWithContentsOfFile(path));
+    const extensions = type => plist.UTImportedTypeDeclarations
+      .filter(declared => declared.UTTypeIdentifier === type)
+      .flatMap(declared => declared.UTTypeTagSpecification["public.filename-extension"]);
+    const claim = (names, entry) => names.map(name => `${name} ${entry.LSHandlerRank || "Default"}`);
+    return [
+      ...plist.CFBundleURLTypes.flatMap(entry =>
+        claim(entry.CFBundleURLSchemes.map(scheme => `${scheme}:`), entry)),
+      ...plist.CFBundleDocumentTypes.flatMap(entry =>
+        claim(entry.LSItemContentTypes.flatMap(extensions).map(extension => `.${extension}`), entry)),
+    ].join("\n");
+  }' "$plist")
+expect "the list of links and file types" "$claims" "quary: Default
+postgres: Alternate
+postgresql: Alternate
+mysql: Alternate
+.sql Alternate
+.sqlite Alternate
+.sqlite3 Alternate
+.db Alternate
+.db3 Alternate"
 
 binary="$app/Contents/MacOS/$(value CFBundleExecutable)"
 [ -x "$binary" ] || fail "the executable is missing"
@@ -50,6 +78,21 @@ $launch || exit 0
 
 script() { /usr/bin/osascript -l JavaScript -e "ObjC.import('AppKit'); $1"; }
 
+running_from_bundle() {
+  /bin/ps -axww -o pid=,comm= | while read -r id path; do
+    if [ "$path" = "$binary" ]; then echo "$id"; fi
+  done
+}
+already_running=$(running_from_bundle)
+quit_launched() {
+  local id
+  for id in $(running_from_bundle); do
+    grep -qx "$id" <<< "$already_running" || kill "$id" 2>/dev/null || true
+  done
+  rm -rf "$work"
+}
+trap quit_launched EXIT
+
 mkdir "$work/ready"
 /usr/bin/open -n --env "RUNE_READY_DIR=$work/ready" "$app"
 pid=
@@ -61,7 +104,6 @@ for _ in $(seq 60); do
   sleep 1
 done
 [ -n "$pid" ] || fail "Quary drew no window within a minute"
-trap 'kill "$pid" 2>/dev/null || true; rm -rf "$work"' EXIT
 
 running="\$.NSRunningApplication.runningApplicationWithProcessIdentifier($pid)"
 expect "name in the Dock" "$(script "$running.localizedName.js")" Quary

@@ -10,7 +10,7 @@ use crate::workspace::TabAt;
 
 use super::commands::COPY;
 use super::layout::Layout;
-use super::{GridUi, shown_mut};
+use super::{GridUi, shown_mut, speech};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Press {
@@ -22,9 +22,13 @@ pub(super) enum Press {
     },
 }
 
-/// Handles `ev` for the focused grid; `false` leaves the key to whatever is around it. A motion
+/// Handles `ev` for the focused grid; `false` leaves the key to whatever is around it, or to a
+/// text field inside the grid, whose keys all are its own. A motion
 /// key it has no use for is swallowed, since the table under it would move a cursor of its own.
 pub(super) fn on_key(s: &mut AppState, at: TabAt, layout: &Layout, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if tx.text_focused() {
+        return false;
+    }
     let Some((grid, ui)) = shown_mut(s, at) else {
         return false;
     };
@@ -35,7 +39,10 @@ pub(super) fn on_key(s: &mut AppState, at: TabAt, layout: &Layout, ev: &KeyEvent
             true
         }
         Some(Press::Select { selection, reveal }) => {
-            ui.select(selection);
+            let changed = ui.selection.replace(selection) != Some(selection);
+            if changed {
+                speech::announce(grid, ui, tx);
+            }
             if reveal {
                 let (found, lead) = (layout.clone(), selection.lead());
                 layout.placed(tx, move |_, placed, tx| {

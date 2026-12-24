@@ -9,7 +9,7 @@ use crate::windows;
 use crate::workspace::TabAt;
 
 use super::layout::{Hit, Layout, Placed};
-use super::{shown, shown_mut};
+use super::{ROW_NUMBER, shown, shown_mut, speech};
 
 /// The share of the distance a drag is outside the grid that it scrolls by on each frame.
 const DRAG_SCROLL: f32 = 0.2;
@@ -48,13 +48,16 @@ pub(super) fn on_drag(s: &mut AppState, at: TabAt, layout: &Layout, d: &Drag, tx
             tx.focus(layout.key(), false);
             let extend = d.press_mods().shift;
             let found = layout.clone();
-            layout.placed(tx, move |s, placed, _| {
+            layout.placed(tx, move |s, placed, tx| {
                 let Some((grid, ui)) = shown_mut(s, at) else { return };
                 let size = grid.size();
                 let hit = found.hit(placed, point, size);
                 if let Some(selection) = hit.and_then(|hit| pressed(ui.selection, hit, extend, size)) {
                     ui.selection = Some(selection);
                     ui.dragging = (hit != Some(Hit::Corner)).then_some(placed);
+                    if ui.dragging.is_none() {
+                        speech::announce(grid, ui, tx);
+                    }
                 }
             });
         }
@@ -70,12 +73,36 @@ pub(super) fn on_drag(s: &mut AppState, at: TabAt, layout: &Layout, d: &Drag, tx
             layout.placed(tx, move |s, placed, tx| extend_to(s, at, &found, placed, point, tx));
         }
         Phase::Up => {
-            if let Some((_, ui)) = shown_mut(s, at) {
-                ui.dragging = None;
+            if let Some((grid, ui)) = shown_mut(s, at)
+                && ui.dragging.take().is_some()
+            {
+                speech::announce(grid, ui, tx);
             }
             tx.live_only();
         }
     }
+}
+
+/// Selects row `row`, or its cell in the column `column`, for assistive technology, which presses
+/// an element and not a point.
+pub(super) fn on_press(s: &mut AppState, at: TabAt, row: usize, column: Option<&str>, tx: &mut Tx) -> bool {
+    windows::adopt(s, tx);
+    if let Some(grid) = shown(s, at) {
+        tx.focus(grid.key(), false);
+    }
+    let Some((grid, ui)) = shown_mut(s, at) else {
+        return false;
+    };
+    let hit = match column {
+        None | Some(ROW_NUMBER) => Hit::RowNumber(row),
+        Some(id) => match grid.column_index(id) {
+            Some(column) => Hit::Cell(CellAt::new(row, column)),
+            None => return false,
+        },
+    };
+    ui.selection = pressed(None, hit, false, grid.size());
+    speech::announce(grid, ui, tx);
+    true
 }
 
 fn extend_to(s: &mut AppState, at: TabAt, layout: &Layout, placed: Placed, point: [f32; 2], tx: &mut Tx) {

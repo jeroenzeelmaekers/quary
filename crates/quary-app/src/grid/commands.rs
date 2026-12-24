@@ -7,7 +7,7 @@ use crate::commands::Command;
 use crate::state::AppState;
 
 use super::copy::{Copied, copy};
-use super::{active, shown, shown_mut};
+use super::{active, shown, shown_mut, speech};
 
 pub const COPY: &str = "grid.copy";
 pub const COPY_CSV: &str = "grid.copy_csv";
@@ -55,9 +55,9 @@ pub const COMMANDS: &[Command] = &[
     copying(COPY_COLUMN_NAME, "Copy Column Name", |s, tx| {
         copy(s, Copied::ColumnName, tx);
     }),
-    copying(SELECT_ROW, "Select Row", |s, _| widen(s, Selection::whole_rows)),
-    copying(SELECT_COLUMN, "Select Column", |s, _| {
-        widen(s, Selection::whole_columns);
+    copying(SELECT_ROW, "Select Row", |s, tx| widen(s, Selection::whole_rows, tx)),
+    copying(SELECT_COLUMN, "Select Column", |s, tx| {
+        widen(s, Selection::whole_columns, tx);
     }),
 ];
 
@@ -72,9 +72,10 @@ fn has_selection(s: &AppState) -> bool {
         .is_some_and(|grid| grid.ui.area(grid.grid).is_some())
 }
 
-fn widen(s: &mut AppState, widen: fn(Selection) -> Selection) {
-    if let Some((_, ui)) = active(s).and_then(|at| shown_mut(s, at)) {
+fn widen(s: &mut AppState, widen: fn(Selection) -> Selection, tx: &mut Tx) {
+    if let Some((grid, ui)) = active(s).and_then(|at| shown_mut(s, at)) {
         ui.selection = ui.selection.map(widen);
+        speech::announce(grid, ui, tx);
     }
 }
 

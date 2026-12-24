@@ -86,7 +86,7 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let menu_open = match sidebar::menu_key(s, ev, tx) {
         Some(true) => return true,
         Some(false) => true,
-        None => false,
+        None => s.current().is_some_and(grid::has_menu),
     };
     let bound: Vec<&'static str> = s.keymap.commands_for(|chord| chord.matches_tx(ev, tx)).collect();
     let chosen = bound

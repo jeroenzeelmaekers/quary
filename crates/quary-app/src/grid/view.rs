@@ -1,5 +1,6 @@
 //! What a selection draws over a grid's rows, and the context menu.
 
+use rune::accesskit::Action;
 use rune::{Drag, El, KeyEvent, PointerPress, Tx, el};
 use rune_kit::{Cell, MenuItem, State, TableStyle, context_menu};
 
@@ -10,7 +11,7 @@ use crate::workspace::TabAt;
 
 use super::commands::{COPY, MENU, checked};
 use super::layout::Layout;
-use super::{keys, pointer, shown, shown_mut};
+use super::{keys, pointer, shown, shown_mut, speech};
 
 /// The key of the ring around the active cell.
 const ACTIVE: &str = "active-cell";
@@ -36,7 +37,14 @@ pub fn decorate(at: TabAt, layout: &Layout, t: &Theme) -> impl Fn(&AppState, usi
     move |s, i, row| {
         let (drag, press) = (layout.clone(), layout.clone());
         let mut row = row
-            .on_press(|_: &mut AppState, _: &mut Tx| {})
+            .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                if tx.press_point().is_none() {
+                    pointer::on_press(s, at, i, None, tx);
+                }
+            })
+            .on_a11y_action(move |s: &mut AppState, column: &str, action: Action, tx: &mut Tx| {
+                action == Action::Click && pointer::on_press(s, at, i, Some(column), tx)
+            })
             .on_drag(move |s: &mut AppState, d: &mut Drag, tx: &mut Tx| pointer::on_drag(s, at, &drag, d, tx))
             .on_secondary_press(move |s: &mut AppState, point: PointerPress, tx: &mut Tx| {
                 pointer::on_secondary_press(s, at, &press, point, tx);
@@ -52,8 +60,10 @@ pub fn decorate(at: TabAt, layout: &Layout, t: &Theme) -> impl Fn(&AppState, usi
                 .a11y_hidden()
         };
         if area.rows.contains(&i) {
-            let whole = area.columns.len() == grid.grid.columns.len();
-            row = row.a11y_selected(whole);
+            row = match speech::columns(&area, grid.grid) {
+                None => row.a11y_selected(true),
+                Some(columns) => row.a11y_selected(false).description(columns),
+            };
             if let Some(span) = layout.span(area.columns) {
                 row = row.child(over(SELECTED, span).fill(tint).paint_order(-1));
             }

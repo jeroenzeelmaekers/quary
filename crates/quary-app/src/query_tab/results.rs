@@ -5,12 +5,12 @@ use std::borrow::Cow;
 
 use quary_core::grid;
 use quary_core::script::OnError;
-use rune::{Align, Cx, El, Tx, row};
+use rune::{Cx, El, Tx, row};
 use rune_kit::shell::{TabItem, TabOrientation, TabOverflow, TabStrip};
-use rune_kit::{Cell, Checkbox, IconButton, IconButtonVariant, Table, TableColumn, TableState};
+use rune_kit::{Cell, Checkbox, IconButton, IconButtonVariant, Table, TableState};
 
 use crate::commands;
-use crate::grid::{Layout, decorate, finish, header_menu, number_cell};
+use crate::grid::{Layout, ROW_NUMBER, columns, decorate, finish, header_menu, number_cell};
 use crate::state::AppState;
 use crate::ui::Theme;
 use crate::ui::icons::Icon;
@@ -21,7 +21,6 @@ use super::{QueryTab, Shown, sort_dir};
 
 const STRIP: &str = "result-tabs";
 const MESSAGES: &str = "messages";
-const ROW_NUMBER: &str = "#";
 const OVERFLOW: TabOverflow = TabOverflow::ShrinkThenScroll {
     min_width: 96.0,
     max_width: 176.0,
@@ -138,7 +137,8 @@ fn table_mut(s: &mut AppState, at: TabAt) -> &mut TableState {
 pub fn grid(s: &AppState, q: &QueryTab, at: TabAt, t: &Theme) -> Option<El> {
     let set = q.output.shown_set()?;
     let null = t.types.null;
-    let layout = Layout::new(&set.table_key(), &set.grid, &set.table, set.grid.len() as u64, t);
+    let columns = columns(&set.grid, set.grid.len() as u64, t);
+    let layout = Layout::new(&set.table_key(), &columns, &set.table, t);
     let mut table = Table::new(
         move |s: &AppState| table(s, at),
         move |s: &mut AppState| table_mut(s, at),
@@ -153,23 +153,12 @@ pub fn grid(s: &AppState, q: &QueryTab, at: TabAt, t: &Theme) -> Option<El> {
     .virtual_columns(true)
     .frozen_columns(1)
     .scroll_bar(true)
-    .zebra(true)
-    .column(
-        TableColumn::new(ROW_NUMBER, ROW_NUMBER)
-            .label("Row")
-            .width(layout.numbers())
-            .align(Align::End)
-            .resizable(false),
-    );
-    for c in &set.grid.columns {
-        let column = TableColumn::new(c.id.clone(), c.name.clone())
-            .width(c.width)
-            .min(t.size.column_min)
-            .sortable();
-        table = table.column(if c.is_numeric() {
-            column.align(Align::End)
-        } else {
+    .zebra(true);
+    for column in columns {
+        table = table.column(if column.id() == ROW_NUMBER {
             column
+        } else {
+            column.sortable()
         });
     }
     let table = table

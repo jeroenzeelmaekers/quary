@@ -6,11 +6,33 @@ use std::rc::Rc;
 
 use quary_core::grid::Grid;
 use quary_core::selection::{CellAt, GridSize};
-use rune::Tx;
-use rune_kit::{TableState, TableStyle};
+use rune::{Align, Tx};
+use rune_kit::{TableColumn, TableState, TableStyle};
 
 use crate::state::AppState;
 use crate::ui::Theme;
+
+/// The id and the title of the column of row numbers.
+pub const ROW_NUMBER: &str = "#";
+
+/// The columns of the table that shows `grid`: the row numbers, which go up to `last`, and then
+/// the grid's own. [`Layout`] reads the widths from them, so give the table these.
+pub fn columns(grid: &Grid, last: u64, t: &Theme) -> Vec<TableColumn> {
+    let digits = last.max(1).ilog10() as f32 + 1.0;
+    let numbers = TableColumn::new(ROW_NUMBER, ROW_NUMBER)
+        .label("Row")
+        .width(digits * t.size.mono_digit + t.space.xxl)
+        .min(t.size.column_min)
+        .align(Align::End)
+        .resizable(false);
+    let values = grid.columns.iter().map(|c| {
+        TableColumn::new(c.id.clone(), c.name.clone())
+            .width(c.width)
+            .min(t.size.column_min)
+            .align(if c.is_numeric() { Align::End } else { Align::Start })
+    });
+    std::iter::once(numbers).chain(values).collect()
+}
 
 /// The size and place of a grid's rows and columns, in points from its top-left cell.
 #[derive(Clone)]
@@ -42,22 +64,16 @@ pub enum Hit {
 }
 
 impl Layout {
-    /// The layout of `grid` in the table keyed `key`, with the widths `table` gave its columns,
-    /// after a column of row numbers up to `last`.
-    pub fn new(key: &str, grid: &Grid, table: &TableState, last: u64, t: &Theme) -> Layout {
+    /// The layout of the table keyed `key` that shows `columns`, the row numbers first, at the
+    /// widths `table` gave them.
+    pub fn new(key: &str, columns: &[TableColumn], table: &TableState, t: &Theme) -> Layout {
         let style = TableStyle::from_kit(&t.kit);
-        let digits = last.max(1).ilog10() as f32 + 1.0;
-        let widths = grid
-            .columns
-            .iter()
-            .map(|c| table.column_width(&c.id).unwrap_or(c.width).max(t.size.column_min));
-        Layout::of(
-            key,
-            style.row_height,
-            style.header_height,
-            digits * t.size.mono_digit + t.space.xxl,
-            widths,
-        )
+        let mut widths = columns.iter().map(|c| {
+            let width = table.column_width(c.id()).or(c.fixed_width());
+            c.clamp(width.unwrap_or_default())
+        });
+        let numbers = widths.next().unwrap_or_default();
+        Layout::of(key, style.row_height, style.header_height, numbers, widths)
     }
 
     pub(super) fn of(key: &str, row: f32, header: f32, numbers: f32, widths: impl Iterator<Item = f32>) -> Layout {
@@ -108,7 +124,7 @@ impl Layout {
     }
 
     /// The width of the column of row numbers.
-    pub fn numbers(&self) -> f32 {
+    fn numbers(&self) -> f32 {
         self.edges.first().copied().unwrap_or(0.0)
     }
 

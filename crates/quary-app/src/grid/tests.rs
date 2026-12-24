@@ -1,4 +1,6 @@
+use quary_core::grid::Column;
 use quary_core::selection::{CellAt, GridSize, Move, Selection};
+use quary_core::type_class::TypeClass;
 use rune::{Key, KeyEvent, Mods, Tx};
 
 use super::commands::{COPY, COPY_HEADERS, SELECT_COLUMN, SELECT_ROW};
@@ -236,9 +238,111 @@ fn other_rows_drop_the_selection_and_the_same_page_keeps_it() {
 #[test]
 fn a_copy_replaced_by_a_later_one_never_reaches_the_clipboard() {
     let mut copying = Copying::default();
-    let first = copying.start();
-    let second = copying.start();
-    assert!(!copying.arrived(first));
-    assert!(copying.arrived(second));
-    assert!(!copying.arrived(second));
+    let first = copying.start(Some(4));
+    let second = copying.start(Some(4));
+    assert!(!copying.arrived(first, Some(4)));
+    assert!(copying.arrived(second, Some(4)));
+    assert!(!copying.arrived(second, Some(4)));
+}
+
+#[test]
+fn a_copy_written_after_something_else_was_copied_leaves_the_clipboard_alone() {
+    let mut copying = Copying::default();
+    let slow = copying.start(Some(4));
+    assert!(!copying.arrived(slow, Some(5)));
+    assert!(!copying.arrived(slow, Some(4)), "it was dropped");
+}
+
+/// A grid of `rows`, each an id and a name.
+fn people(rows: &[(&str, &str)]) -> Grid {
+    let value = |v: &str| -> Option<Box<str>> { Some(v.into()) };
+    let mut grid = Grid::default();
+    grid.begin(vec![
+        Column::new(0, "id", "int4", TypeClass::Number),
+        Column::new(1, "name", "text", TypeClass::Text),
+    ]);
+    grid.push(
+        rows.iter()
+            .map(|&(id, name)| Box::from([value(id), value(name)]))
+            .collect(),
+    );
+    grid
+}
+
+#[test]
+fn a_few_cells_with_large_values_are_not_a_small_copy() {
+    let mut s = demo(cell(0, 0).extended_to(CellAt::new(1, 1)));
+    let small = |s: &AppState| job(s, Copied::Json).expect("something is selected").is_small();
+    assert!(small(&s));
+    let large = "x".repeat(600_000);
+    if let Some(table) = s.current_mut().and_then(|w| w.active_table_mut()) {
+        table.grid = people(&[("1", large.as_str()), ("2", large.as_str())]);
+    }
+    assert!(!small(&s));
+}
+
+#[test]
+fn a_reload_keeps_the_selection_only_on_the_same_rows() {
+    let before = people(&[("1", "Ada"), ("2", "Bo"), ("3", "Cy")]);
+    let kept = |selection, rows: &[(&str, &str)], key: &[usize]| {
+        let mut ui = ui(Some(selection));
+        ui.reloaded(&before, &people(rows), key);
+        ui.selection().is_some()
+    };
+    let renamed = [("1", "Ada"), ("2", "Bob"), ("3", "Cy")];
+    assert!(kept(cell(1, 1), &renamed, &[0]), "the key still tells it is row 2");
+    assert!(!kept(cell(1, 1), &renamed, &[]));
+    assert!(kept(cell(0, 1), &renamed, &[]), "row 1 did not change");
+    let inserted = [("0", "Zoe"), ("1", "Ada"), ("2", "Bo"), ("3", "Cy")];
+    assert!(!kept(cell(1, 1), &inserted, &[0]));
+    let added = [("1", "Ada"), ("2", "Bo"), ("3", "Cy"), ("4", "Di")];
+    assert!(kept(cell(1, 1), &added, &[0]));
+    assert!(!kept(Selection::column(1), &added, &[0]), "it would cover a row more");
+    assert!(!kept(cell(2, 1), &[("1", "Ada")], &[0]));
+}
+
+#[test]
+fn a_screen_reader_hears_how_much_is_selected() {
+    let extent = |selection: Selection| speech::extent(&selection.area(SIZE).expect("the grid has cells"), SIZE);
+    assert_eq!(extent(cell(3, 1)), None);
+    let range = cell(3, 1).extended_to(CellAt::new(5, 2));
+    assert_eq!(extent(range).as_deref(), Some("3 rows by 2 columns selected"));
+    assert_eq!(extent(Selection::row(3)).as_deref(), Some("1 row selected"));
+    assert_eq!(extent(range.whole_columns()).as_deref(), Some("2 columns selected"));
+    let all = Selection::all(SIZE).and_then(extent);
+    assert_eq!(all.as_deref(), Some("Everything selected, 100 rows by 5 columns"));
+}
+
+#[test]
+fn a_row_says_which_of_its_cells_are_selected() {
+    let grid = people(&[("1", "Ada")]);
+    let columns =
+        |selection: Selection| speech::columns(&selection.area(grid.size()).expect("the grid has cells"), &grid);
+    assert_eq!(columns(cell(0, 1)).as_deref(), Some("name selected"));
+    assert_eq!(columns(Selection::row(0)), None);
+}
+
+#[test]
+fn an_open_grid_menu_holds_back_the_commands_of_the_editor_behind_it() {
+    let mut s = AppState::new(None);
+    windows::open_workspace(&mut s, Source::demo());
+    scenes::rows(&mut s);
+    let at = active(&s).expect("the query's tab is active");
+    let result = |s: &AppState| shown(s, at).and_then(|grid| Some(grid.result?.id));
+    let run = KeyEvent {
+        key: Key::Command('r'),
+        mods: CMD,
+    };
+    let before = result(&s);
+    assert!(before.is_some());
+    if let Some((_, ui)) = shown_mut(&mut s, at) {
+        ui.menu = Some(PointerPress { x: 0.0, y: 0.0 });
+    }
+    assert!(registry::on_key(&mut s, &run, &mut Tx::default()), "the key is taken");
+    assert_eq!(result(&s), before, "nothing ran");
+    if let Some((_, ui)) = shown_mut(&mut s, at) {
+        ui.menu = None;
+    }
+    assert!(registry::on_key(&mut s, &run, &mut Tx::default()));
+    assert_ne!(result(&s), before);
 }

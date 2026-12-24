@@ -322,7 +322,8 @@ impl TableTab {
                 };
                 let from = self.paging.offset_of(page);
                 if from == self.shown_from {
-                    self.ui.keep_within(&grid);
+                    let key = self.key_columns(&grid);
+                    self.ui.reloaded(&self.grid, &grid, &key);
                 } else {
                     self.ui.clear();
                 }
@@ -340,6 +341,19 @@ impl TableTab {
             }
         }
         Vec::new()
+    }
+
+    /// Where the columns of the primary key are in `grid`; none when it has no key or lacks a
+    /// column of it.
+    fn key_columns(&self, grid: &Grid) -> Vec<usize> {
+        let key = self.structure.as_ref().and_then(|t| t.primary_key.as_ref());
+        key.and_then(|key| {
+            key.columns
+                .iter()
+                .map(|name| grid.columns.iter().position(|c| c.name == *name))
+                .collect()
+        })
+        .unwrap_or_default()
     }
 
     fn counted(&mut self, update: RunUpdate) {

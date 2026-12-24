@@ -7,8 +7,11 @@ mod keys;
 mod layout;
 mod pointer;
 pub mod scenes;
+mod speech;
 mod view;
 
+#[cfg(test)]
+mod screen_tests;
 #[cfg(test)]
 mod tests;
 
@@ -19,12 +22,12 @@ use rune::{PointerPress, Tx};
 use crate::query_tab::ResultSet;
 use crate::state::AppState;
 use crate::table_tab::{self, TableTab};
-use crate::workspace::{TabAt, TabKind};
+use crate::workspace::{TabAt, TabKind, Workspace};
 
 pub use commands::{COMMANDS, checked};
 pub use copy::Copying;
-pub use layout::Layout;
 use layout::Placed;
+pub use layout::{Layout, ROW_NUMBER, columns};
 pub use view::{decorate, finish, header_menu, menu, number_cell};
 
 /// What a grid remembers beside its rows and its table's own state.
@@ -60,9 +63,13 @@ impl GridUi {
         self.dragging = None;
     }
 
-    /// Keeps the selection inside `grid`, whose rows were loaded again.
-    pub fn keep_within(&mut self, grid: &Grid) {
-        self.selection = self.selection.and_then(|s| s.kept_within(grid.size()));
+    /// Keeps the selection for the rows of `after`, loaded in place of `before`, only when it
+    /// still covers the same ones: rows with the same values in the columns `key`, or in every
+    /// column when there is no key.
+    pub fn reloaded(&mut self, before: &Grid, after: &Grid, key: &[usize]) {
+        if !self.selection.is_some_and(|s| covers_the_same(s, before, after, key)) {
+            self.clear();
+        }
     }
 
     /// Takes the context menu away at once, as the sidebar's does.
@@ -72,12 +79,33 @@ impl GridUi {
     }
 }
 
+fn covers_the_same(selection: Selection, before: &Grid, after: &Grid, key: &[usize]) -> bool {
+    let Some(area) = selection.area(before.size()) else {
+        return false;
+    };
+    let same_columns = before
+        .columns
+        .iter()
+        .map(|c| (&c.name, &c.ty))
+        .eq(after.columns.iter().map(|c| (&c.name, &c.ty)));
+    let same = |row: usize, column: usize| before.value(row, column) == after.value(row, column);
+    same_columns
+        && selection.area(after.size()).as_ref() == Some(&area)
+        && area.rows.clone().all(|row| {
+            if key.is_empty() {
+                (0..before.columns.len()).all(|column| same(row, column))
+            } else {
+                key.iter().all(|&column| same(row, column))
+            }
+        })
+}
+
 /// The grid on screen in a tab, with what surrounds it.
-struct Shown<'a> {
-    grid: &'a Grid,
-    ui: &'a GridUi,
+pub(crate) struct Shown<'a> {
+    pub(crate) grid: &'a Grid,
+    pub(crate) ui: &'a GridUi,
     /// The query result it is of, or `None` for a table tab's page.
-    result: Option<&'a ResultSet>,
+    pub(crate) result: Option<&'a ResultSet>,
 }
 
 impl Shown<'_> {
@@ -97,7 +125,8 @@ impl Shown<'_> {
     }
 }
 
-fn shown(s: &AppState, at: TabAt) -> Option<Shown<'_>> {
+/// The grid on screen in the tab at `at`, if it shows one.
+pub(crate) fn shown(s: &AppState, at: TabAt) -> Option<Shown<'_>> {
     match &s.tab(at)?.kind {
         TabKind::Table(tab) => Some(Shown {
             grid: &tab.grid,
@@ -125,6 +154,15 @@ fn shown_mut(s: &mut AppState, at: TabAt) -> Option<(&Grid, &mut GridUi)> {
             let set = tab.output.shown_set_mut()?;
             Some((&set.grid, &mut set.ui))
         }
+    }
+}
+
+/// Whether a grid's context menu is open over the workspace.
+pub fn has_menu(w: &Workspace) -> bool {
+    match w.active_tab.and_then(|id| w.tab(id)).map(|tab| &tab.kind) {
+        Some(TabKind::Table(tab)) => tab.ui.menu.is_some(),
+        Some(TabKind::Query(tab)) => tab.output.shown_set().is_some_and(|set| set.ui.menu.is_some()),
+        None => false,
     }
 }
 

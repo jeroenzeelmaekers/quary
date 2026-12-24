@@ -5,14 +5,14 @@ use std::borrow::Cow;
 
 use quary_core::grid::thousands;
 use quary_core::query::page::{PAGE_SIZES, RowCount};
-use rune::{Align, ColorMatrix, El, Tx, col, el, row, text};
+use rune::{ColorMatrix, El, Tx, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, Cell, ControlSize, IconButton, IconButtonVariant, Select, SelectState, Spinner, Table,
-    TableColumn, TableState, glyphs,
+    TableState, glyphs,
 };
 
 use crate::commands;
-use crate::grid::{self, Layout};
+use crate::grid::{self, Layout, ROW_NUMBER};
 use crate::state::AppState;
 use crate::ui::icons::Icon;
 use crate::ui::{Theme, cells, rule};
@@ -21,7 +21,6 @@ use crate::workspace::{Conn, Tab, TabAt, Workspace};
 use super::commands::{COUNT, NEXT, PREVIOUS, REFRESH, STOP_COUNT};
 use super::{GRID, TableTab};
 
-const ROW_NUMBER: &str = "#";
 /// How strongly the rows of the page shown fade while the next one loads.
 const LOADING_OPACITY: f32 = 0.45;
 
@@ -140,7 +139,8 @@ fn rows(s: &AppState, tt: &TableTab, at: TabAt, t: &Theme) -> El {
     let colors = t.types;
     let offset = tt.paging.offset();
     let last = offset + tt.grid.len() as u64;
-    let layout = Layout::new(GRID, &tt.grid, &tt.table, last, t);
+    let columns = grid::columns(&tt.grid, last, t);
+    let layout = Layout::new(GRID, &columns, &tt.table, t);
     let mut table = Table::new(
         move |s: &AppState| grid_state(s, at),
         move |s: &mut AppState| grid_state_mut(s, at),
@@ -152,23 +152,9 @@ fn rows(s: &AppState, tt: &TableTab, at: TabAt, t: &Theme) -> El {
     .virtual_columns(true)
     .frozen_columns(1)
     .scroll_bar(true)
-    .zebra(true)
-    .column(
-        TableColumn::new(ROW_NUMBER, ROW_NUMBER)
-            .label("Row")
-            .width(layout.numbers())
-            .align(Align::End)
-            .resizable(false),
-    );
-    for c in &tt.grid.columns {
-        let column = TableColumn::new(c.id.clone(), c.name.clone())
-            .width(c.width)
-            .min(t.size.column_min);
-        table = table.column(if c.is_numeric() {
-            column.align(Align::End)
-        } else {
-            column
-        });
+    .zebra(true);
+    for column in columns {
+        table = table.column(column);
     }
     let table = table
         .cell(move |s: &AppState, i, id| {

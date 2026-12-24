@@ -9,8 +9,8 @@ use quary_core::format::{self, Delimited, Format, INSERT_BATCH, Insert, Json, Js
 use quary_core::grid::Snapshot;
 use quary_core::object::ObjectRef;
 use quary_core::selection::Area;
-use rune::Tx;
 use rune::machine::{Attempt, Seq};
+use rune::{Tx, clipboard};
 
 use crate::state::AppState;
 
@@ -18,6 +18,8 @@ use super::{active, shown};
 
 /// The most cells written on the UI thread, which takes a millisecond or two.
 const INLINE_CELLS: usize = 10_000;
+/// The most bytes those cells may hold, since one of them can be of any size.
+const INLINE_BYTES: usize = 1 << 20;
 
 /// The table an `INSERT` of a query's result names, since a result can come from anywhere.
 const UNKNOWN_TABLE: &str = "table_name";
@@ -42,7 +44,13 @@ pub struct Copying {
     /// Whether the Copy As formats name the columns.
     pub headers: bool,
     seq: Seq,
-    writing: Option<Attempt>,
+    writing: Option<Writing>,
+}
+
+/// A copy being written, and the clipboard's change count when it was asked for.
+struct Writing {
+    attempt: Attempt,
+    clipboard: Option<u64>,
 }
 
 impl Default for Copying {
@@ -56,18 +64,16 @@ impl Default for Copying {
 }
 
 impl Copying {
-    /// Whether the text written as `attempt` is still the last one asked for.
-    pub(super) fn arrived(&mut self, attempt: Attempt) -> bool {
-        let wanted = self.writing == Some(attempt);
-        if wanted {
-            self.writing = None;
-        }
-        wanted
+    /// Whether the text written as `attempt` goes on the clipboard, whose change count is now
+    /// `clipboard`: not once the user copied something else, here or in another app.
+    pub(super) fn arrived(&mut self, attempt: Attempt, clipboard: Option<u64>) -> bool {
+        let written = self.writing.take_if(|writing| writing.attempt == attempt);
+        written.is_some_and(|writing| writing.clipboard == clipboard)
     }
 
-    pub(super) fn start(&mut self) -> Attempt {
+    pub(super) fn start(&mut self, clipboard: Option<u64>) -> Attempt {
         let attempt = self.seq.next();
-        self.writing = Some(attempt);
+        self.writing = Some(Writing { attempt, clipboard });
         attempt
     }
 }
@@ -94,8 +100,19 @@ impl Job {
         }
     }
 
-    fn cells(&self) -> usize {
-        self.rows.len().saturating_mul(self.rows.columns.len())
+    /// Whether it is written fast enough to do on the UI thread.
+    pub(super) fn is_small(&self) -> bool {
+        let cells = self.rows.len().saturating_mul(self.rows.columns.len());
+        cells <= INLINE_CELLS
+            && self
+                .rows
+                .rows()
+                .flatten()
+                .flatten()
+                .try_fold(0, |bytes: usize, value| {
+                    Some(bytes + value.len()).filter(|&bytes| bytes <= INLINE_BYTES)
+                })
+                .is_some()
     }
 }
 
@@ -158,7 +175,7 @@ pub(super) fn job(s: &AppState, what: Copied) -> Option<Job> {
 }
 
 /// Puts the selection on the clipboard as `what`, at once when it is small and else as soon as
-/// a worker thread has written it, unless another copy is asked for first.
+/// a worker thread has written it, unless something else was copied by then.
 pub(super) fn copy(s: &mut AppState, what: Copied, tx: &mut Tx) {
     if what == Copied::ColumnName {
         if let Some(names) = column_names(s) {
@@ -169,18 +186,18 @@ pub(super) fn copy(s: &mut AppState, what: Copied, tx: &mut Tx) {
     }
     let Some(job) = job(s, what) else { return };
     let app = s.host.as_ref().map(|host| host.app.clone());
-    let Some(app) = app.filter(|_| job.cells() > INLINE_CELLS) else {
+    let Some(app) = app.filter(|_| !job.is_small()) else {
         s.copying.writing = None;
         tx.copy(job.text());
         return;
     };
-    let attempt = s.copying.start();
+    let attempt = s.copying.start(clipboard::revision());
     let job = Arc::new(job);
     let written = Arc::clone(&job);
     let spawned = rune::task::spawn("quary.copy", move || {
         let text = written.text();
         app.update_if(move |s, tx| {
-            if s.copying.arrived(attempt) {
+            if s.copying.arrived(attempt, clipboard::revision()) {
                 tx.copy(text);
             }
             false

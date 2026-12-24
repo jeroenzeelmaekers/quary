@@ -142,7 +142,7 @@ mod tests {
     use quary_core::dialect::Dialect;
     use quary_core::driver::{ConnectionTarget, Driver, DriverKind, Session};
     use quary_core::error::DbError;
-    use quary_core::prefs::KeywordCase;
+    use quary_core::format::KeywordCase;
 
     use super::*;
     use crate::demo::DemoDriver;

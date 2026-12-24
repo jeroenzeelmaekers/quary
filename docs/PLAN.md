@@ -111,8 +111,9 @@ pub trait Session: Send {                // one live connection
 Edits never run on keystroke. `ChangeSet` in core records cell updates, inserted rows, deleted rows
 and structure changes for one table tab. The grid paints them (modified, inserted, deleted), ⌘S
 commits them in one transaction, ⇧⌘⌫ discards them, and ⇧⌘P previews the SQL. Rows are addressed
-by primary key, else a unique not-null key, else a driver row id (`ctid`, `rowid`). A table with
-none of these is read-only. `ChangeSet -> Vec<Statement>` is a pure function per dialect and the
+by primary key, else a unique not-null key, else a driver row id (`rowid`, and in Postgres
+`tableoid, ctid` with `xmin`, so a place another row has taken since never matches). A table with
+none of these is read-only, as is a materialized view, and says why (`query::identity`). `ChangeSet -> Vec<Statement>` is a pure function per dialect and the
 most heavily unit-tested code in the project.
 
 ### Connections and secrets

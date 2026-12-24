@@ -20,7 +20,7 @@
 //! - else (a view with a column the server cannot sort) no order is total, and
 //!   [`StableOrder::total`] is false so the tab can say that pages may repeat or skip rows.
 
-use crate::dialect::Dialect;
+use crate::dialect::{Dialect, RowLocator};
 use crate::grid::{SortDir, thousands};
 use crate::object::ObjectKind;
 use crate::schema::TableStructure;
@@ -62,7 +62,7 @@ pub fn stable_order(structure: &TableStructure, kind: ObjectKind, dialect: &dyn 
         .filter(|column| column.orderable)
         .map(|column| Sort::new(&column.name, SortDir::Ascending))
         .collect();
-    if dialect.row_locator(kind).is_some() && !structure.has_foreign_parts {
+    if row_locator(structure, kind, dialect).is_some() {
         return StableOrder {
             sort,
             tiebreak: Some(kind),
@@ -74,6 +74,12 @@ pub fn stable_order(structure: &TableStructure, kind: ObjectKind, dialect: &dyn 
         tiebreak: None,
         total: !structure.has_foreign_parts && structure.columns.iter().all(|column| column.orderable),
     }
+}
+
+/// The dialect's row locator for a relation of `kind`, `None` when some of its rows live on
+/// another server, whose row places need not be unique.
+pub(super) fn row_locator(structure: &TableStructure, kind: ObjectKind, dialect: &dyn Dialect) -> Option<RowLocator> {
+    dialect.row_locator(kind).filter(|_| !structure.has_foreign_parts)
 }
 
 /// The table's columns as a [`TableQuery`](super::TableQuery) selects them, in table order.
@@ -222,13 +228,14 @@ pub fn approximate(n: u64) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::dialect::AnsiDialect;
     use crate::schema::{ColumnInfo, Key};
     use crate::type_class::TypeClass;
 
-    struct Located;
+    /// Standard SQL for a server that keeps a table's rows at a `ctid`, versioned by `xmin`.
+    pub(in crate::query) struct Located;
 
     impl Dialect for Located {
         fn quote_ident(&self, name: &str) -> String {
@@ -252,12 +259,15 @@ mod tests {
         fn like_ignoring_case(&self, text: &str, pattern: &str) -> String {
             AnsiDialect.like_ignoring_case(text, pattern)
         }
-        fn row_locator(&self, kind: ObjectKind) -> Option<&'static str> {
-            (kind == ObjectKind::Table).then_some("ctid")
+        fn row_locator(&self, kind: ObjectKind) -> Option<RowLocator> {
+            (kind == ObjectKind::Table).then_some(RowLocator {
+                place: &["ctid"],
+                version: Some("xmin"),
+            })
         }
     }
 
-    fn column(name: &str, class: TypeClass, nullable: bool) -> ColumnInfo {
+    pub(in crate::query) fn column(name: &str, class: TypeClass, nullable: bool) -> ColumnInfo {
         ColumnInfo {
             name: name.to_owned(),
             type_name: String::new(),
@@ -272,7 +282,7 @@ mod tests {
         }
     }
 
-    fn key(columns: &[&str]) -> Key {
+    pub(in crate::query) fn key(columns: &[&str]) -> Key {
         Key {
             name: "k".to_owned(),
             columns: columns.iter().map(|c| (*c).to_owned()).collect(),

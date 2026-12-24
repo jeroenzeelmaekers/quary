@@ -1,6 +1,6 @@
 //! How Postgres spells SQL.
 
-use quary_core::dialect::{self, Dialect};
+use quary_core::dialect::{self, Dialect, RowLocator};
 use quary_core::object::ObjectKind;
 use quary_core::split::Flavor;
 use quary_core::type_class::TypeClass;
@@ -60,12 +60,26 @@ impl Dialect for PgDialect {
         format!("{text} ILIKE {pattern}")
     }
 
+    /// Every value is quoted, so the server reads it as the column's own type: a bare `0.1` is a
+    /// `numeric`, which no `real` equals.
+    fn holds(&self, expr: &str, value: &str, class: TypeClass) -> String {
+        let literal = match class {
+            TypeClass::Number => string(value),
+            _ => self.literal(Some(value), class),
+        };
+        format!("{expr} = {literal}")
+    }
+
     /// A heap row's place, `ctid`, is unique within its table; `tableoid` tells apart the
     /// partitions and inheriting tables a query on their parent reads. Views have neither, and a
-    /// foreign table's are the remote server's to give.
-    fn row_locator(&self, kind: ObjectKind) -> Option<&'static str> {
+    /// foreign table's are the remote server's to give. `VACUUM` frees the place of a deleted row for
+    /// another, whose `xmin`, the transaction that wrote it, differs.
+    fn row_locator(&self, kind: ObjectKind) -> Option<RowLocator> {
         match kind {
-            ObjectKind::Table | ObjectKind::PartitionedTable | ObjectKind::MaterializedView => Some("tableoid, ctid"),
+            ObjectKind::Table | ObjectKind::PartitionedTable | ObjectKind::MaterializedView => Some(RowLocator {
+                place: &["tableoid", "ctid"],
+                version: Some("xmin"),
+            }),
             _ => None,
         }
     }
@@ -93,7 +107,12 @@ mod tests {
             ObjectKind::PartitionedTable,
             ObjectKind::MaterializedView,
         ] {
-            assert_eq!(PgDialect.row_locator(kind), Some("tableoid, ctid"));
+            let columns: Vec<&str> = PgDialect
+                .row_locator(kind)
+                .into_iter()
+                .flat_map(RowLocator::columns)
+                .collect();
+            assert_eq!(columns, ["tableoid", "ctid", "xmin"]);
         }
         for kind in [ObjectKind::View, ObjectKind::ForeignTable] {
             assert_eq!(PgDialect.row_locator(kind), None);
@@ -253,6 +272,19 @@ mod tests {
         assert_eq!(PgDialect.comparable("\"id\"", TypeClass::Number, "int4"), "\"id\"");
         assert_eq!(PgDialect.comparable("\"key\"", TypeClass::Uuid, "uuid"), "\"key\"");
         assert_eq!(PgDialect.comparable("\"mood\"", TypeClass::Enum, "money"), "\"mood\"");
+    }
+
+    #[test]
+    fn a_value_read_from_a_column_is_compared_in_the_column_s_own_type() {
+        for (value, class, predicate) in [
+            ("0.1", TypeClass::Number, "c = '0.1'"),
+            ("$1,000.00", TypeClass::Number, "c = '$1,000.00'"),
+            ("t", TypeClass::Bool, "c = true"),
+            ("(0,1)", TypeClass::Other, "c = '(0,1)'"),
+            ("O'Brien \\", TypeClass::Text, "c = E'O''Brien \\\\'"),
+        ] {
+            assert_eq!(PgDialect.holds("c", value, class), predicate);
+        }
     }
 
     #[test]

@@ -5,6 +5,23 @@ use crate::object::{ObjectKind, ObjectRef};
 use crate::split::Flavor;
 use crate::type_class::TypeClass;
 
+/// The system columns that say where the server keeps a row, each written as bare SQL.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowLocator {
+    /// Tell apart any two rows of a relation within one snapshot, and can be sorted.
+    pub place: &'static [&'static str],
+    /// Changes whenever another row, or a new version of the row, takes a place that was in use,
+    /// so a place read earlier never addresses a row that was not there then.
+    pub version: Option<&'static str>,
+}
+
+impl RowLocator {
+    /// The columns of the place, then the version.
+    pub fn columns(self) -> impl Iterator<Item = &'static str> {
+        self.place.iter().copied().chain(self.version)
+    }
+}
+
 pub trait Dialect: Send + Sync {
     /// How the statement splitter reads this dialect's scripts.
     fn flavor(&self) -> Flavor {
@@ -34,10 +51,16 @@ pub trait Dialect: Send + Sync {
     /// either, as far as the database can. Both are finished SQL; an `ESCAPE` clause may follow.
     fn like_ignoring_case(&self, text: &str, pattern: &str) -> String;
 
-    /// The columns that tell apart any two rows of a relation of `kind` within one snapshot,
-    /// written as `ORDER BY` keys, when the database has them: Postgres's `tableoid, ctid`. A row
-    /// that is updated gets a new one, so it can still move between two reads.
-    fn row_locator(&self, _kind: ObjectKind) -> Option<&'static str> {
+    /// The predicate that `expr`, a column of `class`, holds exactly `value`, a value it was read
+    /// with and as the server printed it.
+    fn holds(&self, expr: &str, value: &str, class: TypeClass) -> String {
+        format!("{expr} = {}", self.literal(Some(value), class))
+    }
+
+    /// Where the server keeps a row of a relation of `kind`, when the database can tell:
+    /// Postgres's `tableoid, ctid`. A row that is updated gets a new place, so it can still move
+    /// between two reads.
+    fn row_locator(&self, _kind: ObjectKind) -> Option<RowLocator> {
         None
     }
 

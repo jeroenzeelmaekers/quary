@@ -151,10 +151,7 @@ mod tests {
     #[test]
     #[ignore = "needs a Postgres server"]
     fn a_test_reaches_postgres_and_a_wrong_password_is_refused_without_repeating_it() {
-        let Ok(url) = std::env::var("QUARY_TEST_POSTGRES_URL") else {
-            eprintln!("QUARY_TEST_POSTGRES_URL is not set: skipped");
-            return;
-        };
+        let Some(url) = quary_testkit::pg_url() else { return };
         let parsed = quary_core::connection::parse_connection_url(&url).expect("the test URL parses");
         let version = run(&parsed.config, parsed.password.as_ref());
         assert!(version.as_ref().is_ok_and(|v| !v.is_empty()), "{version:?}");

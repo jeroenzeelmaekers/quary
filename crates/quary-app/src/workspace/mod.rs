@@ -428,14 +428,10 @@ mod tests {
         );
     }
 
-    /// Needs a server: `QUARY_TEST_POSTGRES_URL=postgres://… cargo test -- --ignored`.
     #[test]
     #[ignore = "needs a Postgres server"]
     fn the_window_connects_and_runs_against_postgres() {
-        let Ok(url) = std::env::var("QUARY_TEST_POSTGRES_URL") else {
-            eprintln!("QUARY_TEST_POSTGRES_URL is not set: skipped");
-            return;
-        };
+        let Some(url) = quary_testkit::pg_url() else { return };
         let mut w = Workspace::new(WorkspaceId(0), Source::postgres(url), None);
         w.connect();
         assert!(matches!(w.conn, Conn::Ready(_)), "{:?}", w.conn);

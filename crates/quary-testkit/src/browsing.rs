@@ -7,7 +7,7 @@ use quary_core::object::{ObjectKind, ObjectRef};
 use quary_core::query::TableQuery;
 use quary_core::query::page::{Paging, StableOrder, query_columns, stable_order};
 
-use crate::rows;
+use crate::{rows, scalar};
 
 /// The query of a table tab on `object`, a relation of `kind`, ordered as its pages are, and
 /// whether that order is total.
@@ -59,19 +59,31 @@ pub fn page(
 /// Every page of `query` at `size` rows, until one comes back short.
 ///
 /// # Panics
-/// As [`page`] does.
+/// As [`page`] does, when the rows cannot be counted, and when no page is short by the one that has to
+/// be, going by the count.
 pub fn every_page(session: &mut dyn Session, dialect: &dyn Dialect, query: &TableQuery, size: u64) -> Vec<Row> {
     let paging = Paging::new(size);
+    let count = match query.count_sql(dialect) {
+        Ok(sql) => scalar(session, &sql),
+        Err(err) => panic!("the count could not be written: {err}"),
+    };
+    let Some(count) = count.and_then(|count| count.parse::<u64>().ok()) else {
+        panic!("{query:?} could not be counted");
+    };
     let mut all = Vec::new();
-    for n in 0.. {
+    for n in 0..=count / paging.size {
         let rows = page(session, dialect, query, &paging, n);
-        let short = (rows.len() as u64) < size;
+        let short = (rows.len() as u64) < paging.size;
         all.extend(rows);
         if short {
-            break;
+            return all;
         }
     }
-    all
+    panic!(
+        "{count} rows do not end within {} pages of {}: {query:?}",
+        count / paging.size + 1,
+        paging.size
+    );
 }
 
 /// The first column of each row that holds a whole number there.

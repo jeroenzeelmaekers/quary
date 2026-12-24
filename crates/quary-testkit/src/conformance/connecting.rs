@@ -10,20 +10,26 @@ const REFUSED_WITHIN: Duration = Duration::from_secs(15);
 pub(super) fn refused_connections(bench: &mut Bench<'_>) {
     let fixture = bench.fixture;
     assert!(!fixture.refused.is_empty(), "the fixture has no target that is refused");
+    let named = fixture.refused.iter().any(|refused| !refused.names.is_empty());
+    assert!(named, "the fixture never says what an error has to name");
     for refused in &fixture.refused {
         let why = refused.why;
         let started = Instant::now();
-        let message = match fixture.driver.connect(&refused.target) {
+        let err = match fixture.driver.connect(&refused.target) {
             Ok(_) => panic!("{why}: the driver connected"),
-            Err(err) => err.message,
+            Err(err) => err,
         };
+        let message = &err.message;
         assert!(
             started.elapsed() < REFUSED_WITHIN,
             "{why}: it took {:?}",
             started.elapsed()
         );
         assert!(!message.trim().is_empty(), "{why}: the error says nothing");
-        assert!(!message.contains(SECRET), "{why}: the error repeats the password");
+        assert!(
+            !format!("{err:?}").contains(SECRET),
+            "{why}: the error repeats the password"
+        );
         assert!(
             message.contains(&refused.names),
             "{why}: the error does not name {}: {message}",

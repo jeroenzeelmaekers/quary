@@ -29,7 +29,7 @@ use quary_core::capabilities::Capabilities;
 
 use bench::Bench;
 
-pub use fixture::{Fixture, HOSTILE_TEXT, Refused, SECRET, ScriptCase, TypeCase, standard_change};
+pub use fixture::{Fixture, HOSTILE_TEXT, Refused, Running, SECRET, ScriptCase, TypeCase, standard_change};
 pub use report::{Report, Reported, Verdict};
 
 /// What a case needs the driver to claim.
@@ -41,6 +41,8 @@ enum Needs {
     Cancel,
     Transactions,
     TransactionalDdl,
+    Explain,
+    StructureChanges,
 }
 
 impl Needs {
@@ -53,6 +55,8 @@ impl Needs {
             Needs::Cancel => (capabilities.cancel, "cancel"),
             Needs::Transactions => (capabilities.transactions, "transactions"),
             Needs::TransactionalDdl => (capabilities.transactional_ddl, "transactional_ddl"),
+            Needs::Explain => (!capabilities.explain.is_empty(), "explain"),
+            Needs::StructureChanges => (!capabilities.structure.is_empty(), "structure"),
         };
         (!claimed).then_some(name)
     }
@@ -89,7 +93,7 @@ const CASES: &[Case] = &[
     case("error positions", Needs::Nothing, queries::error_positions),
     case("scripts", Needs::Nothing, queries::scripts),
     case("script quirks", Needs::Nothing, queries::script_quirks),
-    case("explain", Needs::Nothing, queries::explain),
+    case("explain", Needs::Explain, queries::explain),
     case("cancel a long query", Needs::Cancel, queries::cancel_a_long_query),
     case("cancel while streaming", Needs::Cancel, queries::cancel_while_streaming),
     case("cancel while idle", Needs::Cancel, queries::cancel_while_idle),
@@ -126,7 +130,7 @@ const CASES: &[Case] = &[
     case("change set stopped", Needs::Transactions, editing::stopped),
     case("composite keys", Needs::Transactions, editing::composite_keys),
     case("rows without a key", Needs::Transactions, editing::rows_without_a_key),
-    case("structure changes", Needs::Nothing, structure::changes),
+    case("structure changes", Needs::StructureChanges, structure::changes),
 ];
 
 /// The names of the cases, in the order they run.
@@ -164,8 +168,15 @@ fn run_where(fixture: &Fixture<'_>, wanted: impl Fn(&str) -> bool) -> Report {
     cases.extend(set_up("cleanup", fixture, &fixture.cleanup));
     Report {
         driver: format!("{:?}", fixture.driver.kind()),
+        server: server_version(fixture),
         cases,
     }
+}
+
+fn server_version(fixture: &Fixture<'_>) -> String {
+    let session = fixture.driver.connect(&fixture.target);
+    let info = session.and_then(|mut session| session.server_info());
+    info.map(|info| info.version).unwrap_or_default()
 }
 
 /// Runs the fixture's own statements, and reports them only when one fails.

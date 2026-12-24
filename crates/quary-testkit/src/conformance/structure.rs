@@ -50,7 +50,9 @@ fn make(bench: &mut Bench<'_>, change: StructureChange) {
         let sql = bench
             .written(sql)
             .replace("{table}", &dialect.qualified(&table))
+            .replace("{table_name}", &dialect.quote_ident(&table.name))
             .replace("{parent}", &dialect.qualified(&parent))
+            .replace("{parent_name}", &dialect.quote_ident(&parent.name))
             .replace("{renamed}", &dialect.quote_ident(&renamed.name));
         bench.run(&sql);
     }

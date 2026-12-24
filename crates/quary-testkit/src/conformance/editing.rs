@@ -59,6 +59,11 @@ pub(super) fn commit_together(bench: &mut Bench<'_>) {
         [text("6"), text("nobody"), None],
     ];
     assert_eq!(bench.edit(&table).values, expected);
+    assert_eq!(
+        bench.committed(&table),
+        expected.len(),
+        "the rows another connection sees"
+    );
 }
 
 pub(super) fn rollback(bench: &mut Bench<'_>) {
@@ -76,7 +81,6 @@ pub(super) fn rollback(bench: &mut Bench<'_>) {
     assert_eq!(bench.edit(&table).values, untouched(), "nothing changed");
 }
 
-/// Someone else's change is made on the same session, since a database in memory has no other.
 pub(super) fn conflicts(bench: &mut Bench<'_>) {
     let table = people(bench);
     let name = bench.dialect().qualified(&table);
@@ -86,7 +90,7 @@ pub(super) fn conflicts(bench: &mut Bench<'_>) {
     let mut deleted = bench.edit(&table);
     deleted.delete(1);
     let theirs = format!("UPDATE {name} SET name = 'theirs' WHERE id = 2");
-    assert_eq!(bench.changed(&theirs), 1);
+    assert_eq!(bench.changed_elsewhere(&theirs), 1);
     let key = updated.rows[1].key().clone();
     for (changes, index, change) in [
         (&updated.changes, 1, Change::Update(key.clone())),

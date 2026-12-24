@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::ops::Range;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::time::{Duration, Instant};
 
 use quary_core::capabilities::ExplainFormat;
@@ -10,11 +11,15 @@ use quary_core::script::{OnError, error_offset, run_script, script_error_offset}
 use quary_core::split::split;
 use quary_core::type_class::TypeClass;
 
-use super::bench::{Bench, text};
-use crate::BIG_TABLE_ROWS;
+use super::Running;
+use super::bench::{Bench, connect, text};
+use crate::{BIG_TABLE_ROWS, scalar};
 
 const MISSING: &str = "quary_no_such_table";
 const CANCELLED_WITHIN: Duration = Duration::from_secs(1);
+const STARTED_WITHIN: Duration = Duration::from_secs(10);
+const STREAMS_WITHIN: Duration = Duration::from_secs(5);
+const POLL: Duration = Duration::from_millis(20);
 
 pub(super) fn statement_results(bench: &mut Bench<'_>) {
     let table = bench.create("results", "id integer, label varchar(20)");
@@ -85,6 +90,32 @@ pub(super) fn row_cap(bench: &mut Bench<'_>) {
         assert_eq!(said, capped, "a cap of {cap} on 4 rows finished as {:?}", ran.finish);
     }
     assert_eq!(bench.run(&sql).rows.len(), 4, "the session goes on after a capped run");
+
+    let sql = endless(bench);
+    let options = RunOptions {
+        row_cap: Some(100),
+        ..RunOptions::default()
+    };
+    let (mut rows, mut finish) = (0, None);
+    let (ran, in_time) = bench.run_within(STREAMS_WITHIN, &sql, &options, &mut |event| match event {
+        Event::Rows(batch) => rows += batch.len(),
+        Event::Finished(finished) => finish = Some(finished),
+        _ => {}
+    });
+    assert!(in_time, "a cap of 100 did not stop {sql} within {STREAMS_WITHIN:?}");
+    assert_eq!(ran, Ok(()), "{sql}");
+    assert_eq!(rows, 100, "{sql}");
+    assert!(
+        matches!(finish, Some(Finish::Capped(_))),
+        "{sql} finished as {finish:?}"
+    );
+    assert_eq!(bench.run("SELECT 'still open'").firsts(), [text("still open")]);
+}
+
+/// A query with far more rows than anyone can collect, whose first ones come at once.
+fn endless(bench: &Bench<'_>) -> String {
+    let big = bench.dialect().qualified(&bench.fixture_table("big_table"));
+    format!("SELECT a.id, b.label FROM {big} a CROSS JOIN {big} b")
 }
 
 pub(super) fn errors(bench: &mut Bench<'_>) {
@@ -210,9 +241,10 @@ pub(super) fn scripts(bench: &mut Bench<'_>) {
 }
 
 pub(super) fn script_quirks(bench: &mut Bench<'_>) {
-    if bench.fixture.scripts.is_empty() {
-        bench.leave_out("the fixture has no script of its dialect");
-    }
+    assert!(
+        !bench.fixture.scripts.is_empty(),
+        "the fixture has no script with the quirks of its dialect"
+    );
     for quirk in bench.fixture.scripts {
         let script = bench.written(quirk.sql);
         let statements = ranges(bench, &script);
@@ -232,9 +264,6 @@ pub(super) fn script_quirks(bench: &mut Bench<'_>) {
 
 pub(super) fn explain(bench: &mut Bench<'_>) {
     let claimed = bench.fixture.driver.capabilities().explain;
-    if claimed.is_empty() {
-        bench.leave_out("the driver does not claim explain");
-    }
     for format in claimed {
         let spelled = bench.fixture.explain.iter().find(|(known, _)| known == format);
         let Some((_, sql)) = spelled else {
@@ -254,19 +283,63 @@ pub(super) fn explain(bench: &mut Bench<'_>) {
     }
 }
 
+/// Asks the server, on a session of its own, whether the statement of another one still runs.
+struct Watcher {
+    session: Box<dyn Session>,
+    count: String,
+}
+
+impl Watcher {
+    fn over(bench: &mut Bench<'_>) -> Option<Watcher> {
+        let Running { session, count } = bench.fixture.running?;
+        let Some(watched) = scalar(&mut *bench.session, session) else {
+            panic!("{session} does not name the session");
+        };
+        Some(Watcher {
+            session: connect(bench.fixture),
+            count: count.replace("{session}", &watched),
+        })
+    }
+
+    /// Waits until the statement runs, or no longer does, and tells whether that came about in time.
+    fn sees(&mut self, running: bool, limit: Duration) -> bool {
+        let expected = if running { "1" } else { "0" };
+        let started = Instant::now();
+        loop {
+            if scalar(&mut *self.session, &self.count).as_deref() == Some(expected) {
+                return true;
+            }
+            if started.elapsed() > limit {
+                return false;
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+}
+
 pub(super) fn cancel_a_long_query(bench: &mut Bench<'_>) {
     let sql = bench.fixture.slow_query;
+    let mut watcher = Watcher::over(bench);
     let canceller = bench.session.canceller();
     let stopper = std::thread::spawn(move || {
+        let seen = catch_unwind(AssertUnwindSafe(|| {
+            watcher
+                .as_mut()
+                .is_none_or(|watcher| watcher.sees(true, STARTED_WITHIN))
+        }));
         std::thread::sleep(Duration::from_millis(300));
         canceller.cancel();
-        Instant::now()
+        (watcher, seen, Instant::now())
     });
     let ran = bench.attempt(sql, &RunOptions::default());
     let returned = Instant::now();
-    let Ok(cancelled) = stopper.join() else {
+    let Ok((watcher, seen, cancelled)) = stopper.join() else {
         panic!("the canceller panicked");
     };
+    match seen {
+        Ok(seen) => assert!(seen, "the server never showed {sql} running"),
+        Err(why) => resume_unwind(why),
+    }
     let finish = match ran {
         Ok(ran) => ran.finish,
         Err(err) => panic!("a cancelled run is not a failure: {err}"),
@@ -274,22 +347,26 @@ pub(super) fn cancel_a_long_query(bench: &mut Bench<'_>) {
     assert_eq!(finish, Some(Finish::Cancelled), "{sql} was not cancelled");
     let took = returned.saturating_duration_since(cancelled);
     assert!(took < CANCELLED_WITHIN, "{sql} stopped {took:?} after the cancel");
+    if let Some(mut watcher) = watcher {
+        assert!(
+            watcher.sees(false, CANCELLED_WITHIN),
+            "the server still runs {sql} after the cancel"
+        );
+    }
     let after = bench.run("SELECT 'still open'").firsts();
     assert_eq!(after, [text("still open")], "the session goes on after a cancel");
 }
 
 pub(super) fn cancel_while_streaming(bench: &mut Bench<'_>) {
-    let big = bench.fixture_table("big_table");
-    let sql = bench.dialect().select_all(&big);
+    let sql = endless(bench);
     let options = RunOptions {
         first_batch: 10,
         batch: 10,
         ..RunOptions::default()
     };
     let canceller = bench.session.canceller();
-    let mut rows = 0;
-    let mut finish = None;
-    let ran = bench.session.run(&sql, &options, &mut |event| match event {
+    let (mut rows, mut finish) = (0, None);
+    let (ran, in_time) = bench.run_within(STREAMS_WITHIN, &sql, &options, &mut |event| match event {
         Event::Rows(batch) => {
             rows += batch.len();
             canceller.cancel();
@@ -297,21 +374,33 @@ pub(super) fn cancel_while_streaming(bench: &mut Bench<'_>) {
         Event::Finished(finished) => finish = Some(finished),
         _ => {}
     });
+    assert!(
+        in_time,
+        "a cancel at the first rows did not stop {sql} within {STREAMS_WITHIN:?}"
+    );
     assert_eq!(ran, Ok(()), "a cancelled run is not a failure");
     assert_eq!(finish, Some(Finish::Cancelled), "after {rows} rows");
-    assert!(rows < BIG_TABLE_ROWS / 2, "{rows} rows arrived after the cancel");
+    assert!(
+        (1..BIG_TABLE_ROWS).contains(&rows),
+        "{rows} rows arrived around the cancel"
+    );
+    let big = bench.fixture_table("big_table");
     assert_eq!(bench.count(&big), BIG_TABLE_ROWS, "the session goes on after a cancel");
 }
 
+/// Before the session ran anything, and again after a run, whose cancel a driver may still hold.
 pub(super) fn cancel_while_idle(bench: &mut Bench<'_>) {
-    bench.session.canceller().cancel();
-    std::thread::sleep(Duration::from_millis(200));
     let sql = bench.dialect().select_all(&bench.fixture_table("big_table"));
-    let ran = bench.run(&sql);
-    assert!(
-        matches!(ran.finish, Some(Finish::Done(_))),
-        "a cancel while idle reached the next run: {:?}",
-        ran.finish
-    );
-    assert_eq!(ran.rows.len(), BIG_TABLE_ROWS);
+    let canceller = bench.session.canceller();
+    for when in ["before the first run", "after a run"] {
+        canceller.cancel();
+        std::thread::sleep(Duration::from_millis(200));
+        let ran = bench.run(&sql);
+        assert!(
+            matches!(ran.finish, Some(Finish::Done(_))),
+            "a cancel {when} reached the next one: {:?}",
+            ran.finish
+        );
+        assert_eq!(ran.rows.len(), BIG_TABLE_ROWS, "{when}");
+    }
 }

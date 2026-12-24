@@ -44,9 +44,16 @@ pub struct Fixture<'a> {
     pub missing_classes: &'a [TypeClass],
     /// A single query that runs for at least ten seconds unless it is stopped.
     pub slow_query: &'a str,
+    /// How to see on the server that a cancelled statement stopped; `None` only for a database that
+    /// runs inside the process.
+    pub running: Option<Running>,
     /// Whether the server says where in a statement an error is.
     pub error_positions: bool,
-    /// Scripts with what the dialect's splitter has to read right.
+    /// Whether a foreign key can have `ON DELETE CASCADE`, as the one of `orders` then has.
+    pub cascades: bool,
+    /// Whether the database has triggers, as `orders` then has one.
+    pub triggers: bool,
+    /// Scripts with what the dialect's splitter has to read right, at least one.
     pub scripts: &'a [ScriptCase],
     /// How the database spells a structure change its driver claims; [`standard_change`] has the
     /// usual spelling. Empty when it cannot make the change.
@@ -62,6 +69,15 @@ pub struct Refused {
     pub target: ConnectionTarget,
     /// What the error has to name; empty when any message will do.
     pub names: String,
+}
+
+/// Two queries that follow a session's statement on the server.
+#[derive(Clone, Copy, Debug)]
+pub struct Running {
+    /// Returns what tells the session it runs on from the others.
+    pub session: &'static str,
+    /// Counts the statements the session `{session}` is running, asked from another session: 1 or 0.
+    pub count: &'static str,
 }
 
 /// A type and values of it, spelled exactly as the server prints them.
@@ -87,7 +103,8 @@ pub struct ScriptCase {
 /// They act on `{table}`, whose columns are `id integer NOT NULL`, `parent_id integer`, `code
 /// varchar(20) NOT NULL`, `label varchar(20)`, `amount integer` and `note varchar(20)`, without any
 /// key. `{parent}` is a table with the primary key `id`, and `{renamed}` a free name without its
-/// schema. The names in the statements are what the suite looks for afterwards; a trigger has to be
+/// schema. `{table_name}` and `{parent_name}` are the two tables without theirs, for a database that
+/// refuses it there. The names in the statements are what the suite looks for afterwards; a trigger has to be
 /// called `conformance_touch`.
 pub fn standard_change(change: StructureChange) -> &'static [&'static str] {
     match change {

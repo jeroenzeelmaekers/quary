@@ -13,7 +13,7 @@ use quary_core::schema::{SchemaInfo, SchemaObject, TableStructure};
 use quary_core::type_class::TypeClass;
 use quary_pg::PgDriver;
 use quary_testkit::conformance::{
-    Fixture, Refused, SECRET, ScriptCase, TypeCase, case_names, run, run_only, standard_change,
+    Fixture, Refused, Running, SECRET, ScriptCase, TypeCase, case_names, run, run_only, standard_change,
 };
 
 const fn types(class: TypeClass, ty: &'static str, values: &'static [&'static str]) -> TypeCase {
@@ -33,11 +33,11 @@ const TYPES: &[TypeCase] = &[
         &["-12345678.1234", "99999999.9999"],
     ),
     types(TypeClass::Number, "numeric", &["0.10", "NaN"]),
-    types(TypeClass::Number, "real", &["0.1", "-1.5"]),
+    types(TypeClass::Number, "real", &["0.1", "-1.5", "3.4028235e+38"]),
     types(
         TypeClass::Number,
         "double precision",
-        &["-2.25", "-0", "1e-07", "1.7e+308"],
+        &["-2.25", "-0", "1e-07", "1.7e+308", "0.30000000000000004"],
     ),
     types(TypeClass::Text, "text", &["", " two  spaces ", "émoji 🦀"]),
     types(TypeClass::Text, "varchar(40)", &["O'Brien"]),
@@ -106,6 +106,20 @@ fn elsewhere(url: &str, database: &str) -> String {
     }
 }
 
+/// `url` with [`SECRET`] as the password.
+fn with_wrong_password(url: &str) -> String {
+    let parts = url
+        .split_once("://")
+        .and_then(|(scheme, rest)| Some((scheme, rest.rsplit_once('@')?)));
+    match parts {
+        Some((scheme, (login, server))) => {
+            let user = login.split(':').next().unwrap_or_default();
+            format!("{scheme}://{user}:{SECRET}@{server}")
+        }
+        None => panic!("the server's URL names no user"),
+    }
+}
+
 /// The fixture for `driver` on the server at `url`, with a scratch schema of its own for each test.
 fn fixture<'a>(driver: &'a dyn Driver, url: &str, scratch: &'a str) -> Fixture<'a> {
     let schema = PgDriver.dialect().quote_ident(scratch);
@@ -122,6 +136,11 @@ fn fixture<'a>(driver: &'a dyn Driver, url: &str, scratch: &'a str) -> Fixture<'
         ],
         cleanup: vec![drop],
         refused: vec![
+            Refused {
+                why: "the password is wrong",
+                target: ConnectionTarget::new(with_wrong_password(url)),
+                names: "password authentication failed".to_owned(),
+            },
             Refused {
                 why: "nothing listens on the port",
                 target: ConnectionTarget::new(format!("postgres://nobody:{SECRET}@127.0.0.1:1/none")),
@@ -141,7 +160,13 @@ fn fixture<'a>(driver: &'a dyn Driver, url: &str, scratch: &'a str) -> Fixture<'
         types: TYPES,
         missing_classes: &[],
         slow_query: "SELECT pg_sleep(30)",
+        running: Some(Running {
+            session: "SELECT pg_backend_pid()",
+            count: "SELECT count(*) FROM pg_stat_activity WHERE pid = {session} AND state = 'active'",
+        }),
         error_positions: true,
+        cascades: true,
+        triggers: true,
         scripts: SCRIPTS,
         change: spelled,
         explain: &[
@@ -157,7 +182,8 @@ fn the_postgres_driver_passes_every_case() {
     let Some(url) = quary_testkit::pg_url() else { return };
     let report = run(&fixture(&PgDriver, &url, "quary \"it\" conformance"));
     report.assert_passed();
-    assert_eq!(report.skipped().count(), 0, "Postgres claims all there is:\n{report}");
+    let nothing: [&str; 0] = [];
+    assert_eq!(report.unchecked(), nothing, "Postgres claims all there is:\n{report}");
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

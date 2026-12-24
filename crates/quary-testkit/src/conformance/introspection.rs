@@ -161,7 +161,11 @@ pub(super) fn table_structure(bench: &mut Bench<'_>) {
     );
     assert_eq!(to_customers.columns, ["customer_id"]);
     assert_eq!(to_customers.referenced_columns, ["id"]);
-    assert_eq!(to_customers.on_delete, ReferentialAction::Cascade);
+    if bench.fixture.cascades {
+        assert_eq!(to_customers.on_delete, ReferentialAction::Cascade);
+    } else {
+        bench.leave_out("the database has no ON DELETE CASCADE");
+    }
     assert!(
         customers.referenced_by.contains(to_customers),
         "customers does not list the key that points at it: {:?}",
@@ -169,12 +173,16 @@ pub(super) fn table_structure(bench: &mut Bench<'_>) {
     );
     let indexed = orders.indexes.iter().any(|index| index.columns == ["customer_id"]);
     assert!(indexed, "orders.customer_id has an index: {:?}", orders.indexes);
-    let trigger = orders.triggers.iter().find(|t| t.name == "orders_touch_updated_at");
-    let Some(trigger) = trigger else {
-        panic!("orders has a trigger: {:?}", orders.triggers);
-    };
-    assert_eq!(trigger.timing, TriggerTiming::Before);
-    assert_eq!(trigger.events, [TriggerEvent::Update]);
+    if bench.fixture.triggers {
+        let trigger = orders.triggers.iter().find(|t| t.name == "orders_touch_updated_at");
+        let Some(trigger) = trigger else {
+            panic!("orders has a trigger: {:?}", orders.triggers);
+        };
+        assert_eq!(trigger.timing, TriggerTiming::Before);
+        assert_eq!(trigger.events, [TriggerEvent::Update]);
+    } else {
+        bench.leave_out("the database has no triggers");
+    }
 
     let lines = bench.structure(&lines_ref);
     let key = lines.primary_key.as_ref().map(|key| key.columns.join(","));

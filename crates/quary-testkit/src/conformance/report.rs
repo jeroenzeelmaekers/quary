@@ -25,6 +25,8 @@ pub struct Reported {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Report {
     pub driver: String,
+    /// The version of the server, empty when it did not say.
+    pub server: String,
     pub cases: Vec<Reported>,
 }
 
@@ -41,6 +43,24 @@ impl Report {
             Verdict::Skipped(why) => Some((case.name, why.as_str())),
             _ => None,
         })
+    }
+
+    /// Everything the suite did not check, as the report shows it: each skipped case and each part of a
+    /// case that was left out. A driver's test pins the list, so that a claim that goes missing shows.
+    pub fn unchecked(&self) -> Vec<String> {
+        self.cases
+            .iter()
+            .flat_map(|case| {
+                let skipped = match &case.verdict {
+                    Verdict::Skipped(why) => Some(why),
+                    _ => None,
+                };
+                skipped
+                    .into_iter()
+                    .chain(&case.notes)
+                    .map(move |why| format!("{}: {why}", case.name))
+            })
+            .collect()
     }
 
     pub fn passed(&self) -> usize {
@@ -61,9 +81,13 @@ impl Report {
 
 impl fmt::Display for Report {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let server = match self.server.as_str() {
+            "" => String::new(),
+            version => format!(" on {version}"),
+        };
         writeln!(
             f,
-            "conformance of the {} driver: {} passed, {} skipped, {} failed",
+            "conformance of the {} driver{server}: {} passed, {} skipped, {} failed",
             self.driver,
             self.passed(),
             self.skipped().count(),

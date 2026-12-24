@@ -93,7 +93,10 @@ fn fixture(driver: &Hollow) -> Fixture<'_> {
         types: &[],
         missing_classes: &[],
         slow_query: "SLOW",
+        running: None,
         error_positions: false,
+        cascades: false,
+        triggers: false,
         scripts: &[],
         change: standard_change,
         explain: &[],
@@ -118,12 +121,19 @@ fn a_report_tells_what_passed_from_what_was_skipped_and_what_failed() {
     assert_eq!(*verdict(&report, "server info"), Verdict::Passed);
     let shown = report.to_string();
     let expected = [
-        "conformance of the Demo driver: 2 passed, 1 skipped, 1 failed",
+        "conformance of the Demo driver on 1.0: 1 passed, 2 skipped, 1 failed",
         "  FAILED   objects: schema_objects(None) failed: this database does not describe its schema",
-        "  left out explain: the driver does not claim explain",
+        "  skipped  explain: the driver does not claim explain",
         "  skipped  cancel a long query: the driver does not claim cancel",
     ];
     assert_eq!(shown.lines().collect::<Vec<_>>(), expected);
+    assert_eq!(
+        report.unchecked(),
+        [
+            "explain: the driver does not claim explain",
+            "cancel a long query: the driver does not claim cancel",
+        ]
+    );
 }
 
 #[test]

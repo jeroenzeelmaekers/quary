@@ -150,12 +150,20 @@ Connections use TLS through rustls, set with libpq's options in the URL:
 | Option | Does |
 | --- | --- |
 | `sslmode=disable` | Never uses TLS |
-| `sslmode=prefer` | The default. Uses TLS without checking the certificate; connects unencrypted only when the server answers that it has no TLS |
+| `sslmode=prefer` | The default. Uses TLS without checking the certificate, or checks it as `verify-ca` does when `sslrootcert` is set; connects unencrypted only when the server answers that it has no TLS |
 | `sslmode=require` | Requires TLS without checking the certificate, or checks it as `verify-ca` does when `sslrootcert` is set |
-| `sslmode=verify-ca` | Requires TLS and a certificate signed by a trusted CA, for any host name |
-| `sslmode=verify-full` | Also requires the certificate to name the host connected to |
+| `sslmode=verify-ca` | Requires TLS and a certificate signed by the CA in `sslrootcert`, for any host name; refused without `sslrootcert` |
+| `sslmode=verify-full` | Requires TLS and a certificate that is signed by a trusted CA and names the host, or lists the IP address, connected to |
 | `sslrootcert=<file>` | The PEM file of the CA to trust instead of the macOS trust store; `system` means the trust store and `verify-full` |
 | `sslcert=<file>`, `sslkey=<file>` | A client certificate and its unencrypted PEM key, for servers that ask for one |
+
+Where Quary is stricter than libpq:
+
+- `prefer` never retries unencrypted after a failed TLS handshake.
+- A `sslrootcert` file that is missing is an error in every mode but `disable`.
+- A server that uses a CA certificate as its own, as a self-signed one from `openssl req -x509` often
+  is, is refused whenever the certificate is checked, even with that certificate in `sslrootcert`. Give
+  the server a certificate signed by the CA instead.
 
 Example: `postgres://app@db.example.com/app?sslmode=verify-full&sslrootcert=/etc/ssl/db-ca.pem`.
 

@@ -1,6 +1,6 @@
-//! The `postgres-tls` fixture: a Postgres that speaks TLS with a certificate for `localhost` from
-//! a throwaway CA that `scripts/tls-fixture` makes, and the role `quary_cert`, which logs in only
-//! with the client certificate that CA signed.
+//! The `postgres-tls` fixture: a Postgres that speaks TLS with a certificate for `localhost` and
+//! `127.0.0.1` from a throwaway CA that `scripts/tls-fixture` makes, and the role `quary_cert`, which
+//! logs in only with the client certificate that CA signed.
 
 use std::path::{Path, PathBuf};
 

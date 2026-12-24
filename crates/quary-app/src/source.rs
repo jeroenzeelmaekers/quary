@@ -27,6 +27,8 @@ pub struct Source {
 enum Route {
     Direct(ConnectionTarget),
     Tunnel(Arc<Tunnelled>),
+    /// Nowhere, and why.
+    Refused(String),
 }
 
 /// A saved connection behind its tunnel, shared by every session of the workspace.
@@ -51,11 +53,17 @@ impl Source {
     }
 
     /// The server a URL from outside the app names, as a temporary connection that can be saved.
-    /// A `key=value` connection string opens too, but can't be saved. The error says what is
-    /// wrong without repeating the URL.
+    /// A `key=value` connection string, or a URL with an option the form has a field for, opens
+    /// as it is but can't be saved. The error says what is wrong without repeating the URL.
     pub fn from_url(url: &Password) -> Result<Source, String> {
         let text = url.expose().trim();
-        if !text.contains("://") && text.contains('=') {
+        let sends_elsewhere = |url: &str| {
+            parse_connection_url(url).is_ok_and(|parsed| {
+                parsed.config.driver == DriverKind::Postgres && parsed.config.overriding_option().is_some()
+            })
+        };
+        if (!text.contains("://") && text.contains('=')) || sends_elsewhere(text) {
+            quary_pg::check(&ConnectionTarget::new(text)).map_err(|err| err.message)?;
             return Ok(Source::postgres(text.to_owned()));
         }
         let mut draft = ConnectionDraft::new(DriverKind::Postgres);
@@ -114,6 +122,10 @@ impl Source {
                 plan: plan.clone(),
                 password: password.cloned(),
             })),
+            ConnectPlan::Refused { option } => Route::Refused(format!(
+                "Quary did not connect: this connection has the option {option}, which could send it elsewhere \
+                 than its fields say. Edit the connection and remove the option from its URL."
+            )),
         };
         Some(Source {
             driver,
@@ -144,6 +156,7 @@ impl Source {
                     self.driver.connect(&target)
                 })
                 .map_err(|err| DbError::new(err.to_string()))?,
+            Route::Refused(why) => Err(DbError::new(why.clone())),
         }
     }
 
@@ -152,7 +165,7 @@ impl Source {
     pub fn target(&self) -> Option<&ConnectionTarget> {
         match &self.route {
             Route::Direct(target) => Some(target),
-            Route::Tunnel(_) => None,
+            Route::Tunnel(_) | Route::Refused(_) => None,
         }
     }
 
@@ -160,7 +173,7 @@ impl Source {
     #[cfg(test)]
     pub fn tunnel_pid(&self) -> Option<u32> {
         match &self.route {
-            Route::Direct(_) => None,
+            Route::Direct(_) | Route::Refused(_) => None,
             Route::Tunnel(tunnelled) => tunnelled.tunnel.pid(),
         }
     }

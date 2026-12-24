@@ -933,3 +933,16 @@ fn a_password_given_to_the_parser_never_reaches_the_serialised_store() {
         assert!(!format_connection_url(config, None).contains(secret));
     }
 }
+
+#[test]
+fn an_option_that_names_a_field_loads_but_is_not_saved_again() {
+    let on_disk = r#"{"version": 1, "connections": [{"id": "22222222-2222-4222-8222-222222222222", "name": "n", "driver": "postgres", "host": "localhost", "created_at": 1, "options": {"HostAddr": "192.0.2.1"}}]}"#;
+    let mut store = ConnectionStore::from_bytes(on_disk.as_bytes()).unwrap();
+    let mut edited = store.connections()[0].clone();
+    edited.name = "renamed".into();
+    let refused = StoreError::OverridingOption("hostaddr");
+    assert!(refused.to_string().contains("hostaddr"));
+    assert_eq!(store.update(edited.clone()), Err(refused));
+    edited.options.clear();
+    assert_eq!(store.update(edited), Ok(()));
+}

@@ -111,11 +111,15 @@ the result grid and a status line.
   its window offers to save it. Save…, or Save This Connection in the Connection menu, opens the
   form filled from the URL, with the password in its own field. New Connection from URL (⇧⌘N)
   opens the form ready to paste into, and pasting a URL in the welcome window's search field, or
-  typing one there and pressing <kbd>↩</kbd>, opens it filled.
+  typing one there and pressing <kbd>↩</kbd>, opens it filled. When you change the server, user,
+  database or tunnel while saving, the window stays on the old one, so it keeps its name and the
+  offer. A URL option that names something with a field of its own, or that sends the connection
+  elsewhere, such as `hostaddr`, can't be saved, and a saved connection that has one doesn't connect.
 - **Export and import**: Export Connections in the File menu writes the connections you tick, with
   their groups, to a JSON file that never holds passwords or passphrases. Import Connections adds
-  the ones you don't have, matched by id. When a saved connection has other settings than the
-  file, Quary asks first: Keep Saved changes nothing, Keep Both adds the file's as a copy, and
+  the ones you don't have, matched by id, from a file of at most 1 MB. When a saved connection has
+  other settings than the file, Quary asks first, with the old and the new address of each and
+  whether its TLS or SSH settings change or get weaker: Keep Saved changes nothing, Keep Both adds the file's as a copy, and
   Replace takes over the file's settings but keeps the password in the Keychain. The answer goes
   for every connection that differs, and Cancel imports nothing.
 - **Windows**: a welcome window lists the saved connections and opens the demo database, and
@@ -147,8 +151,11 @@ Quary opens a window on the first of these that is given:
 | `<url>` or `--url <url>` | `quary postgres://user:password@host:5432/db` |
 | `DATABASE_URL` | `DATABASE_URL=postgres://… cargo run` |
 
+Each also takes a libpq connection string, such as `"host=localhost dbname=shop"`. That opens without
+the offer to save it, and so does a URL with an option like `hostaddr`.
+
 A URL on the command line that can't be opened, or an option Quary doesn't know, ends the program with
-an error. A `DATABASE_URL` that can't be opened leaves a notice in the welcome window. Neither message
+an error and exit status 2. A `DATABASE_URL` that can't be opened leaves a notice in the welcome window. Neither message
 repeats the URL, which may hold a password.
 
 With none of them, it opens the welcome window. That lists the saved connections in

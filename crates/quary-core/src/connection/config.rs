@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use super::id::{ConnectionId, GroupId, Timestamp};
+use super::percent;
 use crate::driver::DriverKind;
 
 /// JSON fields this version does not know, kept so that saving does not drop them.
@@ -199,6 +200,16 @@ impl ConnectionConfig {
         self.port.or(self.driver.default_port())
     }
 
+    /// The first extra option that names something the connection has a field for, or that would
+    /// send or secure it otherwise than its fields say; see [`OVERRIDING_OPTIONS`]. A connection
+    /// with one is neither saved, imported nor opened.
+    pub fn overriding_option(&self) -> Option<&'static str> {
+        self.options.keys().find_map(|key| {
+            let name = canonical_name(key);
+            OVERRIDING_OPTIONS.into_iter().find(|option| *option == name)
+        })
+    }
+
     /// The first option or unknown field whose name says it carries a secret, which a config
     /// must not hold.
     pub fn secret_field(&self) -> Option<&str> {
@@ -222,34 +233,77 @@ pub struct ConnectionGroup {
     pub unknown: UnknownFields,
 }
 
-const SECRET_OPTIONS: [&str; 17] = [
-    "accesstoken",
-    "apikey",
-    "clientsecret",
-    "hexkey",
-    "key",
-    "keypassphrase",
+/// What a secret's name contains, in the spelling of [`canonical_name`].
+const SECRET_PARTS: [&str; 8] = [
     "pass",
-    "passphrase",
-    "passwd",
-    "password",
     "pwd",
     "secret",
-    "sshpassphrase",
-    "sshpassword",
-    "sslpassword",
-    "textkey",
     "token",
+    "credential",
+    "bearer",
+    "jwt",
+    "privatekey",
 ];
 
-/// Whether an option name is, ignoring case, `-` and `_`, exactly one that carries a secret.
-pub fn is_secret_option(key: &str) -> bool {
-    let normalised: String = key
-        .chars()
-        .filter(|c| !matches!(c, '-' | '_'))
+/// Names that read like a secret's and hold none: a file's path, or a switch.
+const HARMLESS_OPTIONS: [&str; 3] = ["allowcleartextpasswords", "passfile", "sslkey"];
+
+/// Names that say where a connection goes, as whom, or how it is secured, in the spelling of
+/// [`canonical_name`]. A connection has fields of its own for these, or Quary does not support
+/// them, so as an extra option each could only contradict what the connection shows. They are
+/// libpq's, with the other spellings that connection URLs use.
+pub(super) const OVERRIDING_OPTIONS: [&str; 26] = [
+    "host",
+    "hostname",
+    "hostaddr",
+    "port",
+    "socket",
+    "unixsocket",
+    "user",
+    "username",
+    "password",
+    "passfile",
+    "dbname",
+    "database",
+    "service",
+    "servicefile",
+    "ssl",
+    "sslmode",
+    "requiressl",
+    "sslrootcert",
+    "sslca",
+    "sslcapath",
+    "sslcert",
+    "sslcertmode",
+    "sslkey",
+    "sslpassword",
+    "sslcrl",
+    "sslcrldir",
+];
+
+/// An option name in the one spelling every reader of it could take it for: percent-escapes
+/// undone, and only its letters and digits, in lower case.
+fn canonical_name(name: &str) -> String {
+    let mut name = name.to_owned();
+    while let Ok(decoded) = percent::decode(&name)
+        && decoded != name
+    {
+        name = decoded;
+    }
+    name.chars()
+        .filter(char::is_ascii_alphanumeric)
         .map(|c| c.to_ascii_lowercase())
-        .collect();
-    SECRET_OPTIONS.contains(&normalised.as_str())
+        .collect()
+}
+
+/// Whether an option name could be a secret's: it contains a word that names one, or ends in
+/// `key` or `pw`. A doubtful name counts as one, except the few known to hold none.
+pub fn is_secret_option(key: &str) -> bool {
+    let name = canonical_name(key);
+    if HARMLESS_OPTIONS.contains(&name.as_str()) || name.ends_with("publickey") {
+        return false;
+    }
+    SECRET_PARTS.iter().any(|part| name.contains(part)) || name.ends_with("key") || name.ends_with("pw")
 }
 
 #[cfg(test)]
@@ -326,7 +380,7 @@ mod tests {
     }
 
     #[test]
-    fn secret_option_names_are_matched_whole() {
+    fn secret_option_names_are_told_by_what_they_contain() {
         let cases = [
             ("password", true),
             ("Password", true),
@@ -338,6 +392,14 @@ mod tests {
             ("key", true),
             ("hexkey", true),
             ("token", true),
+            ("oauth_client_secret", true),
+            ("db_password", true),
+            ("DbPass", true),
+            ("db_pw", true),
+            ("awsSecretAccessKeyId", true),
+            ("session-token-v2", true),
+            ("pass%77ord", true),
+            ("pass word", true),
             ("allowCleartextPasswords", false),
             ("passfile", false),
             ("sslkey", false),
@@ -350,6 +412,38 @@ mod tests {
         ];
         for (key, secret) in cases {
             assert_eq!(is_secret_option(key), secret, "{key}");
+        }
+    }
+
+    #[test]
+    fn options_that_name_a_field_are_found_however_they_are_spelled() {
+        let mut config = ConnectionConfig::new("x", DriverKind::Postgres);
+        for (key, value) in [
+            ("application_name", "quary"),
+            ("options", "-c search_path=shop"),
+            ("connect_timeout", "5"),
+            ("keepalives", "1"),
+            ("target_session_attrs", "any"),
+        ] {
+            config.options.insert(key.into(), value.into());
+        }
+        assert_eq!(config.overriding_option(), None);
+        for name in OVERRIDING_OPTIONS {
+            let escaped = format!("%{:02x}{}", name.as_bytes()[0], &name[1..]);
+            let twice = escaped.replace('%', "%25");
+            let split = format!("{}_{}", &name[..2], &name[2..]);
+            for spelled in [
+                name.to_owned(),
+                name.to_uppercase(),
+                escaped,
+                twice,
+                split,
+                format!(" {name}"),
+            ] {
+                let mut config = config.clone();
+                config.options.insert(spelled.clone(), "x".into());
+                assert_eq!(config.overriding_option(), Some(name), "{spelled:?}");
+            }
         }
     }
 

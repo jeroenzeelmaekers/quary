@@ -1,7 +1,7 @@
 //! The sheets over the welcome window that pick what to export and settle an import, and the
 //! line that says how either ended.
 
-use quary_core::connection::{ConnectionConfig, ConnectionStore, Import, OnConflict, format_connection_url};
+use quary_core::connection::{Conflict, ConnectionConfig, ConnectionStore, OnConflict, Review, format_connection_url};
 use rune::{El, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, Dialog};
 
@@ -82,27 +82,50 @@ fn answer(label: &str, variant: ButtonVariant, on_conflict: OnConflict, part: &s
         .key(key(part))
 }
 
-fn conflicts(import: &Import, store: &ConnectionStore, t: &Theme, layer: &mut Vec<El>) {
-    let names = import.conflicts(store).map(|config| {
-        let saved = store.connection(&config.id).map_or("", |saved| saved.name.as_str());
-        let line = match saved == config.name {
-            true => config.name.clone(),
-            false => format!("{saved} (“{}” in the file)", config.name),
-        };
-        text(line).font(t.ty.body).truncate()
+/// One saved connection the file has other settings for: its name, where it goes now and in the
+/// file, and what gets weaker or changes about its security.
+fn difference(at: usize, conflict: &Conflict, t: &Theme) -> El {
+    let name = match conflict.name == conflict.name_in_file {
+        true => conflict.name.clone(),
+        false => format!("{} (“{}” in the file)", conflict.name, conflict.name_in_file),
+    };
+    let detail = |line: String| text(line).font(t.ty.secondary).color(t.kit.c.text_muted).wrap();
+    let addresses = match conflict.moves() {
+        true => vec![
+            detail(format!("Saved: {}", conflict.address)),
+            detail(format!("In the file: {}", conflict.address_in_file)),
+        ],
+        false => vec![detail(conflict.address.clone())],
+    };
+    let notes = conflict.notes.iter().map(|note| {
+        let line = text(note.text.clone()).font(t.ty.secondary).wrap();
+        line.color(match note.weaker {
+            true => t.change.deleted.text,
+            false => t.kit.c.text,
+        })
     });
-    let effect = text(
-        "Keep Both adds the file's under a new name. Replace takes the file's settings, and the \
-         password saved for the connection then goes to the server the file names.",
-    )
-    .font(t.ty.secondary)
-    .color(t.kit.c.text_muted)
-    .wrap();
-    let body = col()
+    col()
+        .key(key(&format!("conflict/{at}")))
         .w_full()
-        .gap(t.space.md)
-        .child(col().w_full().gap(t.space.xs).children(names))
-        .child(effect);
+        .gap(t.space.xs)
+        .child(text(name).font(t.ty.body).wrap())
+        .children(addresses)
+        .children(notes)
+}
+
+fn conflicts(review: &Review, t: &Theme, layer: &mut Vec<El>) {
+    let conflicts = review.conflicts();
+    let differences = conflicts
+        .iter()
+        .enumerate()
+        .map(|(at, conflict)| difference(at, conflict, t));
+    let body = col().w_full().gap(t.space.md).children(differences);
+    let effect = format!(
+        "The file has other settings for {}. Keep Saved changes nothing. Keep Both adds the file's under a \
+         new name. Replace takes the file's settings, and the password saved for the connection then goes to \
+         the server the file names.",
+        super::count(conflicts.len())
+    );
     let footer = row()
         .w_full()
         .gap(t.space.md)
@@ -134,7 +157,7 @@ fn conflicts(import: &Import, store: &ConnectionStore, t: &Theme, layer: &mut Ve
         );
     Dialog::new(key("import-sheet"), "Some connections are already saved")
         .open(true)
-        .description("The file has other settings for these connections:")
+        .description(effect)
         .width(WIDTH)
         .fit()
         .body_padded(true)
@@ -149,8 +172,8 @@ fn conflicts(import: &Import, store: &ConnectionStore, t: &Theme, layer: &mut Ve
 pub fn view(s: &AppState, t: &Theme, layer: &mut Vec<El>) {
     let Some(store) = s.welcome.store() else { return };
     export(s, store, t, layer);
-    if let Some(import) = &s.welcome.transfer.import {
-        conflicts(import, store, t, layer);
+    if let Some(review) = &s.welcome.transfer.import {
+        conflicts(review, t, layer);
     }
 }
 

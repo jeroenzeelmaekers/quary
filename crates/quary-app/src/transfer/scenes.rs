@@ -3,7 +3,10 @@
 
 use std::collections::BTreeSet;
 
-use quary_core::connection::{Import, export_connections};
+use quary_core::connection::{
+    ConnectionConfig, ConnectionStore, DriverKind, Import, ImportError, Merged, SshSettings, TlsMode,
+    export_connections,
+};
 
 use crate::state::AppState;
 use crate::welcome::scenes::{populated, show};
@@ -31,7 +34,60 @@ pub fn conflict(s: &mut AppState) {
         }
     }
     show(s, store);
-    if let Some(import) = file.ok().and_then(|bytes| Import::read(&bytes).ok()) {
-        super::take(s, import);
+    if let Ok(bytes) = file {
+        ask(s, &bytes);
     }
+}
+
+/// Imports `bytes` into what is saved, as if they were read from a file.
+fn ask(s: &mut AppState, bytes: &[u8]) {
+    let store = s.welcome.store().cloned();
+    if let (Some(store), Ok(import)) = (store, Import::read(bytes)) {
+        super::take(s, import.review(store));
+    }
+}
+
+/// An import of more connections with other settings than fit, one with a very long name, that
+/// also drops their TLS and tunnels.
+pub fn many_conflicts(s: &mut AppState) {
+    let (mut saved, mut file) = (ConnectionStore::new(), ConnectionStore::new());
+    for n in 1..=24 {
+        let mut config = ConnectionConfig::new(format!("Shop {n}"), DriverKind::Postgres);
+        if n == 1 {
+            config.name = "The reporting replica of the shop ".repeat(6).trim().to_owned();
+        }
+        config.host = format!("shop-{n}.example.com");
+        config.tls.mode = TlsMode::VerifyFull;
+        config.ssh = Some(SshSettings {
+            host: "bastion.example.com".to_owned(),
+            ..SshSettings::default()
+        });
+        let _ = saved.create(config.clone());
+        config.host = format!("moved-{n}.example.com");
+        config.tls.mode = TlsMode::Prefer;
+        config.ssh = config.ssh.filter(|_| n % 2 == 0);
+        let _ = file.create(config);
+    }
+    show(s, saved);
+    if let Ok(bytes) = file.to_bytes() {
+        ask(s, &bytes);
+    }
+}
+
+/// The line that says what an import did.
+pub fn imported(s: &mut AppState) {
+    show(s, populated());
+    let outcome = Merged {
+        added: 2,
+        kept: 1,
+        ..Merged::default()
+    };
+    super::say(s, Ok(super::summary(outcome)));
+}
+
+/// The line that says why an import was refused.
+pub fn refused(s: &mut AppState) {
+    show(s, populated());
+    let why = ImportError::OverridingOption("hostaddr");
+    super::say(s, Err(format!("Nothing was imported: {why}.")));
 }

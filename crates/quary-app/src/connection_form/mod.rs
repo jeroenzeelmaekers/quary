@@ -17,7 +17,7 @@ use rune::machine::Seq;
 use rune_kit::SelectState;
 
 use crate::state::AppState;
-use crate::unsaved::Unsaved;
+use crate::unsaved::{self, Unsaved};
 use crate::welcome::{self, Vault};
 use crate::workspace::WorkspaceId;
 
@@ -612,7 +612,7 @@ fn store(s: &mut AppState, connect: bool) {
     let Ok(config) = form.draft.to_config() else { return };
     let (editing, change, persistence) = (form.editing, form.secret_change(), form.persistence());
     let password = Password::new(form.password.text.clone());
-    let (workspace, name) = (form.workspace, config.name.clone());
+    let (workspace, saved) = (form.workspace, form.draft.clone());
     let Some(store) = s.welcome.store_mut() else { return };
     let id = config.id.clone();
     let stored = match editing {
@@ -627,8 +627,7 @@ fn store(s: &mut AppState, connect: bool) {
     }
     discard(s);
     if let Some(w) = workspace.and_then(|id| s.workspace_mut(id)) {
-        w.source.unsaved = None;
-        w.source.name = name;
+        unsaved::saved_as(&mut w.source, &saved);
     }
     s.welcome.select(&id);
     s.welcome.reselect();

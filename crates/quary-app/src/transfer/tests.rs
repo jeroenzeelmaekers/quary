@@ -79,7 +79,7 @@ fn export_all(store: ConnectionStore, scratch: &Scratch) {
     let mut s = app(store);
     start_export(&mut s);
     toggle_all(&mut s);
-    export_to(&mut s, scratch.file());
+    export_to(&mut s, scratch.file(), None);
     assert!(!said(&s).failed, "{}", said(&s).text);
 }
 
@@ -120,7 +120,7 @@ fn an_exported_file_holds_the_ticked_connections_and_no_password() {
     let scratch = Scratch::new();
     let mut s = app(store());
     start_export(&mut s);
-    export_to(&mut s, scratch.file());
+    export_to(&mut s, scratch.file(), None);
     let text = std::fs::read_to_string(scratch.file()).unwrap();
     assert!(text.contains("Orders") && !text.contains("Billing"), "{text}");
     assert!(!text.contains(SECRET) && !text.contains("password"), "{text}");
@@ -186,7 +186,44 @@ fn a_file_that_does_not_read_says_so_and_changes_nothing() {
 
 #[test]
 fn an_export_is_not_written_over_the_store_itself() {
-    let Some(folder) = prefs::folder() else { return };
-    assert!(is_own_file(&folder.join(CONNECTIONS_FILE)));
-    assert!(!is_own_file(&folder.join("elsewhere.json")));
+    let scratch = Scratch::new();
+    std::fs::write(scratch.file(), "what is saved").unwrap();
+    let link = scratch.0.join("link.json");
+    std::os::unix::fs::symlink(scratch.file(), &link).unwrap();
+    for path in [scratch.file(), link] {
+        let mut s = app(store());
+        start_export(&mut s);
+        export_to(&mut s, path, Some(&scratch.file()));
+        assert!(said(&s).failed, "{}", said(&s).text);
+        assert_eq!(std::fs::read_to_string(scratch.file()).unwrap(), "what is saved");
+    }
+}
+
+#[test]
+fn a_file_over_the_limit_is_not_imported() {
+    let scratch = Scratch::new();
+    let file = File::create(scratch.file()).unwrap();
+    file.set_len(Import::MAX_BYTES as u64 + 1).unwrap();
+    let mut s = app(store());
+    import_from(&mut s, scratch.file());
+    assert!(
+        said(&s).failed && said(&s).text.contains("larger than 1 MB"),
+        "{}",
+        said(&s).text
+    );
+}
+
+#[test]
+fn an_answer_to_an_outdated_question_asks_again_and_loses_no_edit() {
+    let scratch = Scratch::new();
+    let mut s = import_over_an_edited_connection(&scratch);
+    let store = s.welcome.store_mut().unwrap();
+    let mut billing = store.connections()[1].clone();
+    billing.host = "billing.example.com".into();
+    store.update(billing).unwrap();
+    settle(&mut s, OnConflict::Replace);
+    let asked = s.welcome.transfer.import.as_ref().expect("it asks again");
+    assert_eq!(asked.conflicts().len(), 2);
+    let edited = [("Orders", "db.example.com"), ("Billing", "billing.example.com")];
+    assert_eq!(hosts(&s), pairs(&edited));
 }

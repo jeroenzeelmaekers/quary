@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use support::image::{Image, compare};
 use support::tree::Tree;
 
-const SCENES: [&str; 38] = [
+const SCENES: [&str; 41] = [
     "demo",
     "table",
     "table-loading",
@@ -53,6 +53,9 @@ const SCENES: [&str; 38] = [
     "connection-url",
     "transfer-export",
     "transfer-conflict",
+    "transfer-conflicts",
+    "transfer-imported",
+    "transfer-refused",
 ];
 const THEMES: [&str; 2] = ["light", "dark"];
 
@@ -670,6 +673,52 @@ fn the_transfer_sheets_list_what_they_are_about() {
         for text in texts {
             assert!(shown.contains(text), "{scene} does not show {text}: {shown}");
         }
+    }
+}
+
+fn rect(json: &str, key: &str) -> [f64; 4] {
+    let dump: serde_json::Value = serde_json::from_str(json).expect("the tree is JSON");
+    let elements = dump["elements"].as_array().expect("the tree lists its elements");
+    let element = elements.iter().find(|e| e["key"] == key);
+    let element = element.unwrap_or_else(|| panic!("{key} is not drawn"));
+    std::array::from_fn(|n| element["rect"][n].as_f64().expect("a rect is four numbers"))
+}
+
+#[test]
+fn a_question_about_many_conflicts_keeps_its_explanation_and_answers_on_screen() {
+    let dump = tree_json("transfer-conflicts", "light");
+    let tree = Tree::parse(&dump);
+    let shown = tree.text_within(tree.by_role("dialog").expect("it asks"));
+    for text in [
+        "for 24 connections",
+        "Replace takes the file's settings",
+        "Saved: postgres://shop-1.example.com",
+        "In the file: postgres://moved-1.example.com",
+        "Weaker TLS: verify-full → prefer",
+        "No SSH tunnel any more",
+    ] {
+        assert!(shown.contains(text), "{text} is missing: {shown}");
+    }
+    let [left, top, width, _] = rect(&dump, "transfer/conflict/0");
+    for part in ["cancel", "replace", "keep-both", "keep-saved"] {
+        let [_, y, _, height] = rect(&dump, &format!("transfer/{part}"));
+        assert!(y > top && y + height <= 720.0, "{part} is off screen at {y}");
+    }
+    assert!(
+        left > 0.0 && left + width < 1180.0,
+        "the long name widens the sheet to {width}"
+    );
+}
+
+#[test]
+fn the_welcome_window_says_how_an_import_ended() {
+    for (scene, text) in [
+        ("transfer-imported", "2 connections added, 1 connection kept as saved."),
+        ("transfer-refused", "sets hostaddr as an extra option"),
+    ] {
+        let tree = scene_tree(scene, "light");
+        let note = tree.text_within(tree.by_key("transfer/note").expect("the note shows"));
+        assert!(note.contains(text), "{note}");
     }
 }
 

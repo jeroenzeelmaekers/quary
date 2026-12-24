@@ -21,13 +21,13 @@ pub use config::{
 };
 pub use draft::{ConnectionDraft, DatabaseField, DriverFields, Problem, TextField, is_socket_host};
 pub use id::{ConnectionId, GroupId, InvalidId, Timestamp};
-pub use launch::{Launch, LaunchError};
+pub use launch::{LAUNCH_USAGE, Launch, LaunchError};
 pub use list::{ConnectionFilter, ListSection, Step, after_removing, keep, reachable, sections, step};
 pub use plan::ConnectPlan;
 pub use storage::{FileStorage, Storage, StorageError};
 pub use store::{ConnectionStore, Migration, Schema, StoreError};
 pub use tls::CertificateCheck;
-pub use transfer::{Import, ImportError, Merged, OnConflict, export_connections};
+pub use transfer::{Conflict, Import, ImportError, Merged, Note, OnConflict, Review, export_connections};
 pub use url::{
     ParsedUrl, Password, UrlError, UrlPart, format_connection_url, looks_like_connection_url, parse_connection_url,
 };

@@ -348,3 +348,33 @@ fn drivers_declare_their_fields() {
     assert_eq!(TlsMode::VerifyCa.label(), "Verify CA");
     assert_eq!(SafeMode::ReadOnly.label(), "Read only");
 }
+
+#[test]
+fn a_url_option_that_names_a_field_is_refused_and_changes_nothing() {
+    let mut draft = postgres();
+    let before = draft.clone();
+    let error = draft
+        .apply_url("postgres://app@db.example.com/shop?hostaddr=192.0.2.1")
+        .unwrap_err();
+    assert!(error.message.contains("hostaddr"), "{}", error.message);
+    assert_eq!(draft, before);
+}
+
+#[test]
+fn a_draft_goes_where_another_does_whatever_it_is_called() {
+    let draft = postgres();
+    let mut named = draft.clone();
+    named.set_text(TextField::Name, "Another name");
+    named.set_environment(Environment::Production);
+    named.renew_id();
+    assert_ne!(named.id(), draft.id());
+    assert!(draft.goes_where(&named));
+    for field in [TextField::Host, TextField::Port, TextField::User, TextField::Database] {
+        let mut moved = draft.clone();
+        moved.set_text(field, "1234");
+        assert!(!draft.goes_where(&moved), "{field:?}");
+    }
+    let mut tunnelled = draft.clone();
+    tunnelled.use_ssh = true;
+    assert!(!draft.goes_where(&tunnelled));
+}

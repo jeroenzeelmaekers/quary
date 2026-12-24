@@ -74,6 +74,8 @@ pub enum StoreError {
         connection: ConnectionId,
         field: String,
     },
+    /// An extra option names something the connection has a field for.
+    OverridingOption(&'static str),
 }
 
 fn unrecognised(reason: String) -> StoreError {
@@ -118,6 +120,11 @@ impl fmt::Display for StoreError {
             Self::SecretField { connection, field } => write!(
                 f,
                 "'{field}' of connection {connection} holds a secret; secrets belong in the keychain"
+            ),
+            Self::OverridingOption(option) => write!(
+                f,
+                "the option {option} could send the connection elsewhere than its fields say; remove it from \
+                 the URL"
             ),
         }
     }
@@ -311,7 +318,10 @@ impl ConnectionStore {
                 connection: config.id.clone(),
                 field: field.to_string(),
             }),
-            None => Ok(()),
+            None => match config.overriding_option() {
+                Some(option) => Err(StoreError::OverridingOption(option)),
+                None => Ok(()),
+            },
         }
     }
 

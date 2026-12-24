@@ -2,7 +2,8 @@ use std::fmt;
 
 use super::url::Password;
 
-const USAGE: &str = "usage: quary [--demo | <url> | --url <url>]";
+/// How the command line is used, for an error to end with.
+pub const LAUNCH_USAGE: &str = "usage: quary [--demo | <url> | --url <url>]";
 /// Prefixes of the `-Name value` arguments macOS reads as preferences.
 const SYSTEM_OPTIONS: [&str; 2] = ["-NS", "-Apple"];
 
@@ -25,7 +26,7 @@ pub struct LaunchError(String);
 
 impl fmt::Display for LaunchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}\n{USAGE}", self.0)
+        write!(f, "{}\n{LAUNCH_USAGE}", self.0)
     }
 }
 

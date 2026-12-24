@@ -6,6 +6,7 @@ use rune::{El, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize};
 
 use crate::commands::{self, Command};
+use crate::source::Source;
 use crate::state::AppState;
 use crate::ui::{self, Theme};
 use crate::workspace::Workspace;
@@ -42,6 +43,19 @@ fn save(s: &mut AppState, tx: &mut Tx) {
     let Some((id, Some(unsaved))) = current else { return };
     windows::show_welcome(s, tx);
     connection_form::open_unsaved(s, &unsaved, id);
+}
+
+/// Follows a save of the temporary connection `source`: once saved as it is, it takes the saved
+/// name and offers nothing more. Saved with another server or tunnel, what the window is on is
+/// still saved nowhere, so it keeps its name and its offer.
+pub fn saved_as(source: &mut Source, saved: &ConnectionDraft) {
+    match &mut source.unsaved {
+        Some(unsaved) if !unsaved.draft.goes_where(saved) => unsaved.draft.renew_id(),
+        _ => {
+            source.unsaved = None;
+            source.name = saved.name.trim().to_owned();
+        }
+    }
 }
 
 /// The offer above the active tab, until it is taken up or waved away.
@@ -96,7 +110,6 @@ mod tests {
     use quary_core::secrets::{MemorySecrets, SecretKind, Secrets};
 
     use super::*;
-    use crate::source::Source;
     use crate::welcome::{Saved, Welcome};
     use crate::windows::{MAIN, Role};
     use crate::workspace::WorkspaceId;
@@ -123,6 +136,11 @@ mod tests {
     fn saving_a_temporary_connection_keeps_its_password_only_in_the_keychain() {
         let (mut s, id, secrets) = opened();
         assert!(commands::invoke(&mut s, SAVE, &mut Tx::default()));
+        s.windows.focus(MAIN);
+        assert!(
+            s.current().is_some_and(|w| w.id == id),
+            "the connection's window is in front again"
+        );
         assert!(!commands::is_enabled(&s, SAVE), "the form is open already");
         connection_form::with_form(&mut s, |form| {
             assert_eq!(form.draft.text(TextField::Database), "orders");
@@ -138,6 +156,25 @@ mod tests {
         assert_eq!(password, Some(Password::new(SECRET)));
         let written = String::from_utf8(store.to_bytes().unwrap()).unwrap();
         assert!(written.contains("Orders") && !written.contains(SECRET), "{written}");
+    }
+
+    #[test]
+    fn saving_another_server_leaves_the_window_named_and_offered_as_it_was() {
+        for (field, value) in [(TextField::Host, "db.example.com"), (TextField::Port, "6543")] {
+            let (mut s, id, _) = opened();
+            for name in ["Elsewhere", "Elsewhere again"] {
+                assert!(commands::invoke(&mut s, SAVE, &mut Tx::default()));
+                connection_form::with_form(&mut s, |form| {
+                    form.set_field(TextField::Name, name.into());
+                    form.set_field(field, value.into());
+                });
+                connection_form::save(&mut s, false);
+                assert!(save_offered(&s, id));
+                assert_eq!(s.workspace(id).map(|w| w.source.name.as_str()), Some("orders"));
+                s.windows.focus(MAIN);
+            }
+            assert_eq!(s.welcome.store().unwrap().connections().len(), 2);
+        }
     }
 
     #[test]

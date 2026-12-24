@@ -7,9 +7,13 @@ pub mod scenes;
 mod view;
 
 use std::collections::BTreeSet;
+use std::fs::File;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use quary_core::connection::{ConnectionId, FileStorage, Import, Merged, OnConflict, Storage, export_connections};
+use quary_core::connection::{
+    ConnectionId, FileStorage, Import, ImportError, Merged, OnConflict, Review, Storage, export_connections,
+};
 use rune::{FileDialogOptions, Tx};
 
 use crate::prefs;
@@ -27,7 +31,7 @@ pub struct Transfer {
     /// The connections ticked for export, while the sheet that picks them is open.
     pub export: Option<BTreeSet<ConnectionId>>,
     /// A file that differs from what is saved, waiting for an answer.
-    pub import: Option<Import>,
+    pub import: Option<Review>,
     pub note: Option<Note>,
 }
 
@@ -100,27 +104,29 @@ fn choose_destination(tx: &mut Tx) {
     }
     .filter("JSON", &["json"]);
     tx.save_file(options, |s: &mut AppState, chosen, _| match chosen {
-        Ok(Some(path)) => export_to(s, path),
+        Ok(Some(path)) => export_to(s, path, own_file().as_deref()),
         Ok(None) => {}
         Err(err) => say(s, Err(err.to_string())),
     });
 }
 
-/// Whether `path` is the file Quary keeps the connections in, which an export would cut short.
-fn is_own_file(path: &Path) -> bool {
-    let Some(own) = prefs::folder().map(|folder| folder.join(CONNECTIONS_FILE)) else {
-        return false;
-    };
-    own == path || matches!((own.canonicalize(), path.canonicalize()), (Ok(own), Ok(path)) if own == path)
+/// The file Quary keeps the connections in, which an export would cut short.
+fn own_file() -> Option<PathBuf> {
+    prefs::folder().map(|folder| folder.join(CONNECTIONS_FILE))
 }
 
-/// Closes the sheet and writes the ticked connections to `path`, off the UI thread.
-fn export_to(s: &mut AppState, path: PathBuf) {
+fn is_same_file(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
+/// Closes the sheet and writes the ticked connections to `path`, off the UI thread, unless it
+/// is `own`, Quary's own file.
+fn export_to(s: &mut AppState, path: PathBuf, own: Option<&Path>) {
     let Some(ids) = s.welcome.transfer.export.take() else {
         return;
     };
     s.welcome.search.focused = true;
-    if is_own_file(&path) {
+    if own.is_some_and(|own| is_same_file(own, &path)) {
         let why = "Nothing was exported: Quary keeps your connections in that file. Choose another one.";
         return say(s, Err(why.to_owned()));
     }
@@ -157,11 +163,20 @@ fn choose_file(tx: &mut Tx) {
     });
 }
 
-fn read(path: PathBuf) -> Result<Import, String> {
-    let bytes = FileStorage::new(path)
-        .read()
-        .map_err(|err| err.to_string())?
-        .ok_or("the file is gone")?;
+/// Reads the file's connections, and of a file that is or grows too large no more than it takes
+/// to know.
+fn read(path: &Path) -> Result<Import, String> {
+    let limit = Import::MAX_BYTES as u64;
+    let explain = |err: io::Error| match err.kind() {
+        io::ErrorKind::NotFound => "the file is gone".to_owned(),
+        _ => err.to_string(),
+    };
+    let file = File::open(path).map_err(explain)?;
+    if file.metadata().map_err(explain)?.len() > limit {
+        return Err(ImportError::TooLarge.to_string());
+    }
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes).map_err(explain)?;
     Import::read(&bytes).map_err(|err| err.to_string())
 }
 
@@ -169,37 +184,57 @@ fn read(path: PathBuf) -> Result<Import, String> {
 /// it holds one that is saved with other settings.
 fn import_from(s: &mut AppState, path: PathBuf) {
     s.welcome.transfer.note = None;
+    compare(s, move || read(&path));
+}
+
+/// Compares what `import` gives with the saved connections, off the UI thread, and goes on with
+/// the result.
+fn compare(s: &mut AppState, import: impl FnOnce() -> Result<Import, String> + Send + 'static) {
+    let Some(store) = s.welcome.store().cloned() else {
+        return;
+    };
     welcome::off_ui(
         s,
         "quary.transfer.import",
-        move || read(path),
-        |s, import| match import {
-            Ok(import) => take(s, import),
+        move || import().map(|import| import.review(store)),
+        |s, review| match review {
+            Ok(review) => take(s, review),
             Err(err) => say(s, Err(format!("Nothing was imported: {err}."))),
         },
     );
 }
 
-fn take(s: &mut AppState, import: Import) {
-    let Some(store) = s.welcome.store() else { return };
-    if import.conflicts(store).next().is_none() {
-        return merge(s, &import, OnConflict::KeepSaved);
+/// Whether what is saved changed since the comparison, which then no longer holds.
+fn is_outdated(s: &AppState, review: &Review) -> bool {
+    s.welcome.store().is_some_and(|store| !review.is_current(store))
+}
+
+fn take(s: &mut AppState, review: Review) {
+    if is_outdated(s, &review) {
+        return compare(s, move || Ok(review.into_import()));
     }
-    s.welcome.transfer.import = Some(import);
+    if review.conflicts().is_empty() {
+        return merge(s, &review, OnConflict::KeepSaved);
+    }
+    s.welcome.transfer.import = Some(review);
     s.welcome.search.focused = false;
 }
 
-/// Answers the question an import asked.
+/// Answers the question an import asked, or asks again when what is saved changed meanwhile.
 fn settle(s: &mut AppState, on_conflict: OnConflict) {
-    if let Some(import) = s.welcome.transfer.import.take() {
-        s.welcome.search.focused = true;
-        merge(s, &import, on_conflict);
+    let Some(review) = s.welcome.transfer.import.take() else {
+        return;
+    };
+    s.welcome.search.focused = true;
+    match is_outdated(s, &review) {
+        true => take(s, review),
+        false => merge(s, &review, on_conflict),
     }
 }
 
-fn merge(s: &mut AppState, import: &Import, on_conflict: OnConflict) {
+fn merge(s: &mut AppState, review: &Review, on_conflict: OnConflict) {
     let Some(store) = s.welcome.store_mut() else { return };
-    match import.merge(store, on_conflict) {
+    match review.merge(on_conflict) {
         Ok((merged, outcome)) => {
             *store = merged;
             s.welcome.reselect();

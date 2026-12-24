@@ -354,6 +354,9 @@ fn main() {
             ("connection-url", connection_form::scenes::from_url),
             ("transfer-export", transfer::scenes::export),
             ("transfer-conflict", transfer::scenes::conflict),
+            ("transfer-conflicts", transfer::scenes::many_conflicts),
+            ("transfer-imported", transfer::scenes::imported),
+            ("transfer-refused", transfer::scenes::refused),
         ],
         ..AppSpec::new(
             "Quary",

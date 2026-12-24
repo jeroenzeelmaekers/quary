@@ -17,10 +17,13 @@ const CATEGORY: &str = "Connection";
 pub const COMMANDS: &[Command] = &[
     Command {
         id: RETRY,
-        title: "Connect Again",
+        title: "Retry Connection",
         category: CATEGORY,
         default_keys: "",
-        enabled: |s| s.current().is_some_and(|w| w.conn.is_down()),
+        enabled: |s| {
+            s.current()
+                .is_some_and(|w| w.conn.is_down() || matches!(w.conn, Conn::Reconnecting { .. }))
+        },
         run: |s, _| {
             if let Some(w) = s.current_mut() {
                 w.connect_again(Again::Retry);
@@ -32,10 +35,7 @@ pub const COMMANDS: &[Command] = &[
         title: "Cancel Connecting",
         category: CATEGORY,
         default_keys: "",
-        enabled: |s| {
-            s.current()
-                .is_some_and(|w| matches!(w.conn, Conn::Connecting(_)) && !w.has_transaction())
-        },
+        enabled: |s| s.current().is_some_and(|w| is_waiting(w) && w.in_use().is_none()),
         run: |s, _| {
             if let Some(w) = s.current_mut() {
                 w.cancel_connecting();
@@ -47,10 +47,15 @@ pub const COMMANDS: &[Command] = &[
         title: "Edit This Window's Connection…",
         category: CATEGORY,
         default_keys: "",
-        enabled: |s| s.current().is_some_and(|w| w.conn.is_down()) && cannot_edit(s).is_none(),
+        enabled: |s| s.current().is_some_and(|w| !w.conn.is_ready()) && cannot_edit(s).is_none(),
         run: edit,
     },
 ];
+
+/// Whether the window waits for a connection by itself, which Cancel ends.
+fn is_waiting(w: &Workspace) -> bool {
+    matches!(w.conn, Conn::Connecting(_) | Conn::Reconnecting { .. })
+}
 
 /// Opens the form on the window's connection, which connects the window again once it is saved.
 fn edit(s: &mut AppState, tx: &mut Tx) {
@@ -73,17 +78,14 @@ fn cannot_edit(s: &AppState) -> Option<String> {
     if s.welcome.form.is_some() {
         return Some("Finish the connection open in the welcome window first.".to_owned());
     }
-    w.has_transaction()
-        .then(|| "A tab holds a transaction open: commit it or roll it back first.".to_owned())
+    w.in_use().map(str::to_owned)
 }
 
 /// Why the window's connection cannot be edited or cancelled now.
 pub fn missing(s: &AppState, id: &str) -> Option<String> {
     match id {
         EDIT => cannot_edit(s),
-        CANCEL if s.current().is_some_and(Workspace::has_transaction) => {
-            Some("A tab holds a transaction open: commit it or roll it back first.".to_owned())
-        }
+        CANCEL => s.current().and_then(Workspace::in_use).map(str::to_owned),
         _ => None,
     }
 }

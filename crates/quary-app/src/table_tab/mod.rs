@@ -290,7 +290,7 @@ impl TableTab {
         match update {
             RunUpdate::Event(Event::Begin(columns)) => self.incoming.begin(columns),
             RunUpdate::Event(Event::Rows(rows)) => self.incoming.push(rows),
-            RunUpdate::Event(Event::Notice(_) | Event::Statement(_) | Event::Transaction(_)) => {}
+            RunUpdate::Event(Event::Notice(_) | Event::Statement(_) | Event::Transaction(_)) | RunUpdate::Lost(_) => {}
             RunUpdate::Event(Event::Finished(finish)) => self.finished = Some(finish.into()),
             RunUpdate::Event(Event::Failed(err)) | RunUpdate::Ended(Err(err)) => {
                 self.incoming = Grid::default();
@@ -339,7 +339,7 @@ impl TableTab {
                 self.counting = None;
                 self.count_error = Some(err.message);
             }
-            RunUpdate::Event(_) => {}
+            RunUpdate::Event(_) | RunUpdate::Lost(_) => {}
             RunUpdate::Ended(Ok(())) => {
                 self.counting = None;
                 match self.counted {
@@ -429,6 +429,7 @@ fn one_statement(tab: TabId, job: u64, sql: String, stop: Arc<Stop>, row_cap: Op
         on_error: OnError::Stop,
         stop,
         row_cap,
+        heard: None,
     }
 }
 

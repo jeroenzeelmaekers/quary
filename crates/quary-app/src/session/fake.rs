@@ -27,6 +27,8 @@ struct State {
     dead: AtomicUsize,
     drops: AtomicUsize,
     refuses: AtomicBool,
+    refuses_next: AtomicUsize,
+    refusals: AtomicUsize,
     refuses_schemas: AtomicBool,
     schema_reads: AtomicUsize,
     ran: Mutex<Vec<String>>,
@@ -51,6 +53,16 @@ impl Server {
 
     pub fn refuse(&self, refuses: bool) {
         self.0.refuses.store(refuses, Ordering::Relaxed);
+    }
+
+    /// Refuses the next `times` connections.
+    pub fn refuse_next(&self, times: usize) {
+        self.0.refuses_next.store(times, Ordering::Relaxed);
+    }
+
+    /// How many connections were refused.
+    pub fn refusals(&self) -> usize {
+        self.0.refusals.load(Ordering::Relaxed)
     }
 
     pub fn refuse_schemas(&self, refuses: bool) {
@@ -86,7 +98,10 @@ impl Driver for Server {
     }
 
     fn connect(&self, _target: &ConnectionTarget) -> Result<Box<dyn Session>, DbError> {
-        if self.0.refuses.load(Ordering::Relaxed) {
+        let next = self.0.refuses_next.load(Ordering::Relaxed);
+        self.0.refuses_next.store(next.saturating_sub(1), Ordering::Relaxed);
+        if next > 0 || self.0.refuses.load(Ordering::Relaxed) {
+            self.0.refusals.fetch_add(1, Ordering::Relaxed);
             return Err(DbError::new("connection refused"));
         }
         Ok(Box::new(Connection {
@@ -181,6 +196,10 @@ impl Session for Connection {
 
     fn is_closed(&self) -> bool {
         self.closed
+    }
+
+    fn was_ended(&mut self) -> bool {
+        self.alive().is_err()
     }
 }
 

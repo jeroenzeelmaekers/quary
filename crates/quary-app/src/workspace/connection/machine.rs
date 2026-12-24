@@ -81,7 +81,7 @@ pub enum Event {
     Health(Health),
     /// The metadata session read the server and its objects, or could not.
     Opened(Result<String, DbError>),
-    /// The user stopped opening the workspace.
+    /// The user stopped opening the workspace, or waiting for it to come back.
     Cancel,
     /// The user asked to try again.
     Retry {
@@ -97,8 +97,10 @@ pub enum Effect {
     Close,
     /// Read the catalog again: it may have changed while there was no connection.
     Reload,
-    /// Read what the sidebar still waits for.
+    /// Read what the sidebar still waits for, and what it could not read.
     Resume,
+    /// Reconnect now instead of after the next wait.
+    Hurry,
 }
 
 pub fn step(state: &mut Conn, event: Event) -> Effects<Effect> {
@@ -123,10 +125,14 @@ pub fn step(state: &mut Conn, event: Event) -> Effects<Effect> {
             Effects::none()
         }
         Event::Cancel => {
-            if !matches!(state, Conn::Connecting(_)) {
-                return Effects::none();
-            }
-            *state = Conn::Cancelled;
+            *state = match &*state {
+                Conn::Connecting(_) => Conn::Cancelled,
+                Conn::Reconnecting { database } => Conn::Lost {
+                    database: database.clone(),
+                    error: DbError::new("Reconnecting was cancelled."),
+                },
+                Conn::Ready(_) | Conn::Failed(_) | Conn::Lost { .. } | Conn::Cancelled => return Effects::none(),
+            };
             Effects::one(Effect::Close)
         }
         Event::Retry { tunnel } => {
@@ -135,7 +141,8 @@ pub fn step(state: &mut Conn, event: Event) -> Effects<Effect> {
                 Conn::Lost { database, .. } => Conn::Reconnecting {
                     database: database.clone(),
                 },
-                Conn::Connecting(_) | Conn::Ready(_) | Conn::Reconnecting { .. } => return Effects::none(),
+                Conn::Reconnecting { .. } => return Effects::one(Effect::Hurry),
+                Conn::Connecting(_) | Conn::Ready(_) => return Effects::none(),
             };
             Effects::one(Effect::Open)
         }
@@ -158,6 +165,10 @@ fn heard(state: &mut Conn, health: Health) -> Effects<Effect> {
             database: database.clone(),
         },
         (Conn::Connecting(_), Health::Lost(_)) => return Effects::none(),
+        (Conn::Reconnecting { .. }, Health::Stopped(error)) => {
+            down(state, error);
+            return Effects::none();
+        }
         (_, Health::Lost(error)) => {
             down(state, error);
             return Effects::none();
@@ -260,11 +271,14 @@ mod tests {
     }
 
     #[test]
-    fn cancelling_ends_the_sessions_and_only_works_while_opening() {
+    fn cancelling_ends_the_sessions_and_only_works_while_there_is_something_to_wait_for() {
         let connecting = Conn::Connecting(Stage::Tunnel);
         assert_eq!(after(connecting, Event::Cancel), (Conn::Cancelled, vec![Effect::Close]));
+        let (state, effects) = after(reconnecting(), Event::Cancel);
+        assert_eq!(effects, [Effect::Close]);
+        assert!(matches!(&state, Conn::Lost { database, .. } if database == "shop"));
         for state in every() {
-            if !matches!(state, Conn::Connecting(_)) {
+            if !matches!(state, Conn::Connecting(_) | Conn::Reconnecting { .. }) {
                 assert_eq!(after(state.clone(), Event::Cancel), (state, vec![]));
             }
         }
@@ -294,6 +308,23 @@ mod tests {
             after(state, Event::Opened(Ok("shop".into()))),
             (ready(), vec![Effect::Reload])
         );
+    }
+
+    #[test]
+    fn a_retry_while_reconnecting_tries_now() {
+        assert_eq!(
+            after(reconnecting(), Event::Retry { tunnel: false }),
+            (reconnecting(), vec![Effect::Hurry])
+        );
+    }
+
+    #[test]
+    fn a_run_that_stops_waiting_takes_only_a_window_down_that_is_not_connected() {
+        let stopped = || Event::Health(Health::Stopped(refused()));
+        assert_eq!(after(reconnecting(), stopped()), (lost(), vec![]));
+        for state in [ready(), Conn::Connecting(Stage::Server), Conn::Cancelled] {
+            assert_eq!(after(state.clone(), stopped()), (state, vec![]));
+        }
     }
 
     #[test]

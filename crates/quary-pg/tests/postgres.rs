@@ -5,7 +5,7 @@
 use std::time::{Duration, Instant};
 
 use quary_core::dialect::Dialect;
-use quary_core::driver::{ConnectionTarget, Driver, Event, Finish, RunOptions, Session};
+use quary_core::driver::{ConnectionTarget, Driver, Event, Finish, RunOptions, Session, Transaction};
 use quary_core::error::DbError;
 use quary_core::grid::{Column, Row};
 use quary_core::object::{ObjectKind, ObjectRef};
@@ -365,6 +365,7 @@ fn cancelling_stops_a_streaming_query_at_the_next_fetch() {
     };
     let mut rows = 0;
     let mut finishes = Vec::new();
+    let mut transaction = None;
     session
         .run(
             "SELECT generate_series(1, 100000)",
@@ -375,11 +376,13 @@ fn cancelling_stops_a_streaming_query_at_the_next_fetch() {
                     canceller.cancel();
                 }
                 Event::Finished(finish) => finishes.push(finish),
+                Event::Transaction(now) => transaction = Some(now),
                 _ => {}
             },
         )
         .expect("a cancelled run is not a failure");
     assert_eq!(rows, 10);
+    assert_eq!(transaction, Some(Transaction::Idle), "its connection was let go");
     assert_eq!(finishes, [Finish::Cancelled]);
     assert_eq!(run(&mut *session, "SELECT generate_series(1, 30)").rows.len(), 30);
 }

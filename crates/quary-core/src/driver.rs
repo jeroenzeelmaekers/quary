@@ -97,6 +97,19 @@ pub trait Session: Send {
     fn is_closed(&self) -> bool {
         false
     }
+    /// Whether the server has ended the connection, looked up without sending it anything, so it
+    /// is safe inside a transaction. A server that went away without a word goes unnoticed.
+    fn was_ended(&mut self) -> bool {
+        self.is_closed()
+    }
+    /// Asks the server for a sign of life and waits for it no longer than `limit`; afterwards the
+    /// connection counts as closed. Only for a session that holds no transaction.
+    fn check(&mut self, _limit: Duration) -> Result<(), DbError> {
+        if self.was_ended() {
+            return Err(DbError::new("the connection closed"));
+        }
+        Ok(())
+    }
 }
 
 fn not_described() -> DbError {

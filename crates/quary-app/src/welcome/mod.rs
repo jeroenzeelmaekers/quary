@@ -312,16 +312,25 @@ pub fn connect(s: &mut AppState, id: &ConnectionId) {
 /// `or_open` says whether a window of its own opens instead.
 pub fn reconnect(s: &mut AppState, id: &ConnectionId, workspace: WorkspaceId, or_open: bool) {
     with_source(s, id, move |s, source| {
-        let taken = s.workspace(workspace).is_some_and(|w| w.takes(&source));
-        match s.workspace_mut(workspace).filter(|_| taken) {
-            Some(w) => {
-                w.connect_again(Again::With(source));
-                windows::show_workspace(s, workspace);
-            }
-            None if or_open => {
-                windows::open_workspace(s, source);
-            }
-            None => {}
+        let taken = s.workspace(workspace).map(|w| w.takes(&source));
+        if let Some(w) = s.workspace_mut(workspace).filter(|_| taken == Some(true)) {
+            w.connect_again(Again::With(Box::new(source)));
+            windows::show_workspace(s, workspace);
+            return;
+        }
+        let name = source.name.clone();
+        if or_open {
+            windows::open_workspace(s, source);
+        }
+        if taken == Some(false) {
+            let instead = if or_open {
+                "The changed connection opened in a window of its own."
+            } else {
+                "Connect again to use what changed."
+            };
+            s.welcome.notice = Some(format!(
+                "{name} was saved, but the window it was edited from is in use and kept its connection. {instead}"
+            ));
         }
     });
 }

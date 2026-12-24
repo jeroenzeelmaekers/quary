@@ -597,3 +597,17 @@ fn a_window_closed_while_its_connection_was_edited_opens_anew_only_when_asked() 
         assert_eq!(f.s.workspaces.len(), windows);
     }
 }
+
+#[test]
+fn a_window_in_use_again_keeps_its_connection_and_the_welcome_window_says_so() {
+    for (save, windows) in [(SAVE, 1), (SAVE_AND_CONNECT, 2)] {
+        let mut f = fixture();
+        let window = failed_window(&mut f);
+        assert!(registry::invoke(&mut f.s, "connection.edit", &mut tx()));
+        f.s.workspace_mut(window).expect("the window is open").conn = crate::workspace::Conn::Ready("orders".into());
+        assert!(registry::invoke(&mut f.s, save, &mut tx()));
+        assert_eq!(f.s.workspaces.len(), windows);
+        let notice = f.s.welcome.notice.clone().expect("it says what happened");
+        assert!(notice.contains("kept its connection"), "{notice}");
+    }
+}

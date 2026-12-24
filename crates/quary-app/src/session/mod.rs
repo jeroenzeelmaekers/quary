@@ -2,10 +2,11 @@
 //! runs SQL. Each has a worker thread that takes its jobs in order and posts what comes back to
 //! the window; a driver that answers at once, or a workspace with no window, runs them in place.
 
+mod drops;
 mod machine;
 mod runner;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -24,7 +25,8 @@ use crate::workspace::{TabId, WorkspaceId};
 
 pub use runner::{Describe, Job, RunJob, StructureJob, TabJob};
 
-use runner::{Drops, Runner};
+use drops::{Drops, Link};
+use runner::Runner;
 
 /// What a session sends back to its workspace. Health and the opening carry the
 /// [`Sessions::generation`] they came from, so sessions that were replaced change nothing.
@@ -57,6 +59,10 @@ pub enum Report {
         job: u64,
         result: Result<TableStructure, DbError>,
     },
+    /// The connection that held the tab's transaction is gone, found out between its runs.
+    TransactionLost {
+        tab: TabId,
+    },
 }
 
 /// A piece of the catalog read on the metadata session, with the ticket it was asked for under.
@@ -78,6 +84,9 @@ impl Described {
 #[derive(Debug)]
 pub enum RunUpdate {
     Event(Event),
+    /// What the tab kept on its session is gone with the connection, as the end of this run says.
+    /// The tab gives the number back with its next run, which shows that it has heard.
+    Lost(u64),
     /// The run returned: the only end of a run, whatever events came before.
     Ended(Result<(), DbError>),
 }
@@ -96,7 +105,15 @@ pub struct Sessions {
     tabs: HashMap<TabId, Lane>,
     /// The second session a table tab counts its rows on, opened for its first count.
     counts: HashMap<TabId, Lane>,
+    /// The tabs whose session in an earlier set held settings they were not told are gone.
+    forgotten: HashSet<TabId>,
     drops: Drops,
+}
+
+impl Drop for Sessions {
+    fn drop(&mut self) {
+        self.drops.close();
+    }
 }
 
 enum Mode {
@@ -109,6 +126,7 @@ enum Mode {
 struct Lane {
     kind: LaneKind,
     current: Option<Arc<Stop>>,
+    link: Arc<Link>,
 }
 
 enum LaneKind {
@@ -142,6 +160,23 @@ impl Sessions {
         }
     }
 
+    /// Sessions that take the place of `before`, whose tabs are told what they lose with it.
+    pub fn replacing(
+        before: &Sessions,
+        source: Source,
+        handle: Option<AppHandle<AppState>>,
+        id: WorkspaceId,
+    ) -> Sessions {
+        let mut sessions = Sessions::new(source, handle, id);
+        let owed = before
+            .tabs
+            .iter()
+            .filter(|(_, lane)| lane.link.owes.load(Ordering::Relaxed));
+        sessions.forgotten = owed.map(|(tab, _)| *tab).collect();
+        sessions.forgotten.extend(before.forgotten.iter().copied());
+        sessions
+    }
+
     /// Sessions whose workers hand every report to `deliver`.
     #[cfg(test)]
     pub fn with_workers(source: Source, deliver: Deliver) -> Sessions {
@@ -156,6 +191,7 @@ impl Sessions {
             metadata: None,
             tabs: HashMap::new(),
             counts: HashMap::new(),
+            forgotten: HashSet::new(),
             drops: Drops::default(),
         }
     }
@@ -177,7 +213,7 @@ impl Sessions {
     fn metadata(&mut self, job: Job) -> std::io::Result<()> {
         let lane = match self.metadata.take() {
             Some(lane) => lane,
-            None => self.lane("quary.session.metadata")?,
+            None => self.lane("quary.session.metadata", false)?,
         };
         let submitted = submit(self.metadata.insert(lane), job);
         if submitted.is_err() {
@@ -202,11 +238,12 @@ impl Sessions {
         };
         let lane = match existing {
             Some(lane) => lane,
-            None => self.lane(if counting {
-                "quary.session.count"
-            } else {
-                "quary.session.tab"
-            })?,
+            None if counting => self.lane("quary.session.count", false)?,
+            None => {
+                let lane = self.lane("quary.session.tab", self.forgotten.contains(&tab))?;
+                self.forgotten.remove(&tab);
+                lane
+            }
         };
         let lanes = if counting { &mut self.counts } else { &mut self.tabs };
         let lane = lanes.entry(tab).or_insert(lane);
@@ -222,6 +259,26 @@ impl Sessions {
     pub fn close_tab(&mut self, tab: TabId) {
         self.tabs.remove(&tab);
         self.counts.remove(&tab);
+        self.forgotten.remove(&tab);
+    }
+
+    /// Whether the tab's session has a connection, as far as it knows.
+    pub fn is_open(&self, tab: TabId) -> bool {
+        self.tabs
+            .get(&tab)
+            .is_some_and(|lane| lane.link.open.load(Ordering::Relaxed))
+    }
+
+    /// Looks whether the connection that holds the tab's transaction is still there.
+    pub fn check_transaction(&mut self, tab: TabId) {
+        if let Some(lane) = self.tabs.get_mut(&tab) {
+            let _ = submit(lane, Job::Check(tab));
+        }
+    }
+
+    /// Lets the sessions that wait to reconnect try now.
+    pub fn hurry(&self) {
+        self.drops.hurry();
     }
 
     /// The tabs that have a session of their own.
@@ -238,16 +295,21 @@ impl Sessions {
         }
     }
 
-    fn lane(&self, name: &str) -> std::io::Result<Lane> {
+    /// A new session; `forgets` when it takes the place of one whose settings its tab may count on.
+    fn lane(&self, name: &str, forgets: bool) -> std::io::Result<Lane> {
+        let link = Arc::<Link>::default();
+        let runner = |deliver: Deliver| {
+            let (drops, link) = (self.drops.clone(), link.clone());
+            let mut runner = Runner::new(self.source.clone(), deliver, self.generation, drops, link);
+            if forgets {
+                runner.forget();
+            }
+            runner
+        };
         let kind = match &self.mode {
             Mode::Workers(deliver) => {
                 let (jobs, queue) = mpsc::channel();
-                let mut runner = Runner::new(
-                    self.source.clone(),
-                    deliver.clone(),
-                    self.generation,
-                    self.drops.clone(),
-                );
+                let mut runner = runner(deliver.clone());
                 rune::task::serve(name, queue, move |job: Job| {
                     runner.handle(&job);
                     ControlFlow::Continue(())
@@ -259,15 +321,14 @@ impl Sessions {
                 let deliver: Deliver = Arc::new(move |report| {
                     reports.lock().unwrap_or_else(PoisonError::into_inner).push(report);
                 });
-                LaneKind::InPlace(Box::new(Runner::new(
-                    self.source.clone(),
-                    deliver,
-                    self.generation,
-                    self.drops.clone(),
-                )))
+                LaneKind::InPlace(Box::new(runner(deliver)))
             }
         };
-        Ok(Lane { kind, current: None })
+        Ok(Lane {
+            kind,
+            current: None,
+            link,
+        })
     }
 }
 

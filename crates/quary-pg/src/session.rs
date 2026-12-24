@@ -1,9 +1,10 @@
 //! One Postgres connection. Every call blocks and is meant for a worker thread.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use postgres::error::{ErrorPosition, SqlState};
+use postgres::fallible_iterator::FallibleIterator;
 use postgres::{CancelToken, Client, Config, SimpleQueryMessage, SimpleQueryRow};
 use quary_core::connection::TlsSettings;
 use tokio_postgres_rustls::MakeRustlsConnect;
@@ -39,8 +40,23 @@ const LIST_OBJECTS: &str = "SELECT n.nspname, c.relname, c.relkind, c.reltuples:
 const PRINT_EXACTLY: &str = "SET extra_float_digits = 1; SET DateStyle = 'ISO'; \
     SET IntervalStyle = 'postgres'; SET bytea_output = 'hex'";
 
-/// How long opening a connection may take, a cancel request's included, unless the target says.
+/// How long reaching a host may take, a cancel request's included, unless the target says. TLS and
+/// login together get as long again.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// When a silent connection is asked for a sign of life, how often again, and how many silences
+/// end it, unless the target says. The system's own two hours would leave a tab waiting after the
+/// Mac slept or a VPN closed.
+const KEEPALIVE_IDLE: Duration = Duration::from_secs(30);
+const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(10);
+const KEEPALIVE_RETRIES: u32 = 3;
+
+/// What the driver library takes `keepalives_idle` to be when the target does not say.
+const UNSET_KEEPALIVE_IDLE: Duration = Duration::from_secs(2 * 60 * 60);
+
+/// How long to listen for the end of a connection the server closed earlier: long enough to read
+/// what has already arrived.
+const LISTEN: Duration = Duration::from_millis(50);
 
 pub struct PgSession {
     config: Config,
@@ -65,6 +81,7 @@ impl PgSession {
         if config.get_connect_timeout().is_none() {
             config.connect_timeout(CONNECT_TIMEOUT);
         }
+        keep_alive(&mut config);
         let connector = tls::connector(&tls, key_passphrase)?;
         let notices = Notices::default();
         let heard = notices.clone();
@@ -82,13 +99,20 @@ impl PgSession {
         Ok(session)
     }
 
+    /// Opens a connection on a thread of its own, since the library limits only reaching the host:
+    /// a server that accepts and then says nothing would hold the caller for ever. The thread it
+    /// is given up on ends with its connection.
     fn open(&self) -> Result<Client, DbError> {
-        let mut client = self.config.connect(self.connector.clone()).map_err(|err| {
-            let host = self.config.get_hosts().first().map(host_name).unwrap_or_default();
-            tls::explain(&err, &self.tls, &host).unwrap_or_else(|| hint::connect_failure(err, self.tls.mode))
-        })?;
-        client.batch_execute(PRINT_EXACTLY).map_err(describe)?;
-        Ok(client)
+        let limit = open_limit(&self.config);
+        let (config, connector, tls) = (self.config.clone(), self.connector.clone(), self.tls.clone());
+        let (opened, answer) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("quary.pg.connect".into())
+            .spawn(move || {
+                let _ = opened.send(open(&config, connector, &tls));
+            })
+            .map_err(|err| DbError::new(format!("could not start a worker thread: {err}")))?;
+        answer.recv_timeout(limit).unwrap_or_else(|_| Err(no_answer(limit)))
     }
 
     /// The open connection, opening a new one when the last was retired.
@@ -311,6 +335,8 @@ impl Session for PgSession {
         let cancelled = self.runs.end();
         if cancelled {
             self.client = None;
+            self.transaction = Transaction::Idle;
+            sink(Event::Transaction(Transaction::Idle));
         } else if let Some(transaction) = self.transaction() {
             self.transaction = transaction;
             sink(Event::Transaction(transaction));
@@ -335,6 +361,81 @@ impl Session for PgSession {
     /// Also when a new connection was needed and could not be opened.
     fn is_closed(&self) -> bool {
         self.client.as_ref().is_none_or(Client::is_closed)
+    }
+
+    fn was_ended(&mut self) -> bool {
+        let Some(client) = self.client.as_mut() else {
+            return false;
+        };
+        let mut notifications = client.notifications();
+        let mut arriving = notifications.timeout_iter(LISTEN);
+        while let Ok(Some(_)) = arriving.next() {}
+        drop(arriving);
+        drop(notifications);
+        client.is_closed()
+    }
+
+    /// Sends an empty query, which takes no snapshot. A connection that stays silent is let go on
+    /// a thread of its own, since closing it waits for the answer.
+    fn check(&mut self, limit: Duration) -> Result<(), DbError> {
+        let Some(client) = self.client.as_mut() else {
+            return Ok(());
+        };
+        let Err(err) = client.is_valid(limit) else {
+            return Ok(());
+        };
+        if !client.is_closed()
+            && let Some(silent) = self.client.take()
+        {
+            let _ = std::thread::Builder::new()
+                .name("quary.pg.retire".into())
+                .spawn(move || drop(silent));
+        }
+        Err(describe(err))
+    }
+}
+
+/// Asks for signs of life sooner than the system would, where the target does not say.
+fn keep_alive(config: &mut Config) {
+    if config.get_keepalives_idle() == UNSET_KEEPALIVE_IDLE {
+        config.keepalives_idle(KEEPALIVE_IDLE);
+    }
+    if config.get_keepalives_interval().is_none() {
+        config.keepalives_interval(KEEPALIVE_INTERVAL);
+    }
+    if config.get_keepalives_retries().is_none() {
+        config.keepalives_retries(KEEPALIVE_RETRIES);
+    }
+}
+
+/// How long opening may take from start to end: the time to reach each host, and as long again for
+/// TLS and login.
+fn open_limit(config: &Config) -> Duration {
+    let hosts = u32::try_from(config.get_hosts().len()).unwrap_or(1).max(1);
+    let reach = config.get_connect_timeout().copied().unwrap_or(CONNECT_TIMEOUT);
+    reach.saturating_mul(hosts).saturating_mul(2)
+}
+
+fn open(config: &Config, connector: MakeRustlsConnect, tls: &TlsSettings) -> Result<Client, DbError> {
+    let mut client = config.connect(connector).map_err(|err| {
+        let host = config.get_hosts().first().map(host_name).unwrap_or_default();
+        tls::explain(&err, tls, &host).unwrap_or_else(|| hint::connect_failure(err, tls.mode))
+    })?;
+    client.batch_execute(PRINT_EXACTLY).map_err(describe)?;
+    Ok(client)
+}
+
+fn no_answer(limit: Duration) -> DbError {
+    DbError {
+        hint: Some(
+            "The server may be paused or overloaded, or something on the way to it accepts connections without \
+             passing them on."
+                .to_owned(),
+        ),
+        ..DbError::new(format!(
+            "the server did not finish connecting within {} seconds",
+            limit.as_secs()
+        ))
     }
 }
 
@@ -505,6 +606,38 @@ mod tests {
         for sql in ["ROLLBACK", "SELECT 'commit'", "COMMENT ON TABLE t IS 'x'", ""] {
             assert!(!is_commit(sql), "{sql}");
         }
+    }
+
+    #[test]
+    fn a_server_that_accepts_and_then_says_nothing_is_given_up_on() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+        let port = listener.local_addr().expect("it listens").port();
+        for sslmode in ["disable", "require"] {
+            let asked = Instant::now();
+            let target = format!("postgresql://quary@127.0.0.1:{port}/quary?connect_timeout=1&sslmode={sslmode}");
+            let failed = PgSession::connect(&ConnectionTarget::new(target));
+            let err = failed.err().expect("nobody answers");
+            assert!(err.message.contains("within 2 seconds"), "{sslmode}: {err}");
+            assert!(asked.elapsed() < Duration::from_secs(5), "{sslmode}");
+        }
+    }
+
+    #[test]
+    fn a_silent_connection_is_noticed_within_a_minute_unless_the_target_says_otherwise() {
+        let kept = |target: &str| {
+            let mut config: Config = target.parse().expect("a valid target");
+            keep_alive(&mut config);
+            (
+                config.get_keepalives_idle(),
+                config.get_keepalives_interval(),
+                config.get_keepalives_retries(),
+            )
+        };
+        assert_eq!(
+            kept("host=localhost"),
+            (KEEPALIVE_IDLE, Some(KEEPALIVE_INTERVAL), Some(KEEPALIVE_RETRIES))
+        );
+        assert_eq!(kept("host=localhost keepalives_idle=300").0, Duration::from_secs(300));
     }
 
     #[test]

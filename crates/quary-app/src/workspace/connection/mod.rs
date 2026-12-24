@@ -11,10 +11,11 @@ use quary_core::error::DbError;
 use quary_core::object::DbObject;
 use quary_core::session::Health;
 
+use crate::query_tab::QueryTab;
 use crate::session::Sessions;
 use crate::source::Source;
 
-use super::{Tab, TabKind, Workspace};
+use super::{Tab, TabId, TabKind, Workspace};
 
 pub use commands::{COMMANDS, missing};
 pub use machine::Conn;
@@ -29,7 +30,7 @@ pub enum Again {
     /// With the sessions it has: one that is still open keeps its transaction.
     Retry,
     /// With new sessions to this source, which ends the ones before.
-    With(Source),
+    With(Box<Source>),
 }
 
 impl Workspace {
@@ -44,17 +45,18 @@ impl Workspace {
         self.drain();
     }
 
-    /// The one way an open window connects again: Retry, Reconnect and Edit Connection.
+    /// The one way an open window connects again: Retry and Edit Connection.
     pub fn connect_again(&mut self, how: Again) {
         match how {
             Again::Retry => {
                 let tunnel = self.source.has_tunnel();
                 self.connection(Event::Retry { tunnel });
+                self.look_at_transactions();
                 self.drain();
             }
             Again::With(source) => {
                 self.source.close();
-                self.source = source;
+                self.source = *source;
                 self.connect();
             }
         }
@@ -66,15 +68,27 @@ impl Workspace {
         self.drain();
     }
 
-    /// Whether a query tab's session holds a transaction that ending the session would roll back.
-    pub fn has_transaction(&self) -> bool {
-        let mut queries = self.tabs.iter().filter_map(Tab::as_query);
-        queries.any(|query| query.transaction != Transaction::Idle)
+    /// What ending every session would take from the user, and how to go on: a transaction, or a
+    /// query running on a connection that still works. One that waits for a connection runs
+    /// nowhere yet.
+    pub fn in_use(&self) -> Option<&'static str> {
+        let holds = |tab: &Tab| {
+            tab.as_query()
+                .is_some_and(|query| query.transaction != Transaction::Idle)
+        };
+        let runs = |tab: &Tab| tab.as_query().is_some_and(QueryTab::is_running) && self.sessions.is_open(tab.id);
+        if self.tabs.iter().any(holds) {
+            return Some("A tab holds a transaction open: commit it or roll it back first.");
+        }
+        self.tabs
+            .iter()
+            .any(runs)
+            .then_some("A tab is still running a query: wait for it or stop it first.")
     }
 
     /// Whether `source` may take the place of the workspace's own under its open tabs.
     pub fn takes(&self, source: &Source) -> bool {
-        !self.conn.is_ready() && !self.has_transaction() && self.source.driver.kind() == source.driver.kind()
+        !self.conn.is_ready() && self.in_use().is_none() && self.source.driver.kind() == source.driver.kind()
     }
 
     pub(super) fn opened(&mut self, result: Result<(ServerInfo, Vec<DbObject>), DbError>) {
@@ -89,8 +103,25 @@ impl Workspace {
         self.connection(Event::TunnelOpened);
     }
 
+    /// A drop in one session says that the others may be gone too, with the transactions they
+    /// held, so those are looked at.
     pub(super) fn health(&mut self, health: Health) {
+        let dropped = matches!(health, Health::Reconnecting | Health::Lost(_));
         self.connection(Event::Health(health));
+        if dropped {
+            self.look_at_transactions();
+        }
+    }
+
+    fn look_at_transactions(&mut self) {
+        let held = |tab: &Tab| {
+            let query = tab.as_query()?;
+            (query.transaction != Transaction::Idle && !query.is_running()).then_some(tab.id)
+        };
+        let holding: Vec<TabId> = self.tabs.iter().filter_map(held).collect();
+        for tab in holding {
+            self.sessions.check_transaction(tab);
+        }
     }
 
     fn connection(&mut self, event: Event) {
@@ -111,7 +142,11 @@ impl Workspace {
                     self.catalog.set_has_schemas(self.capabilities().schemas);
                     self.refresh_catalog();
                 }
-                Effect::Resume => self.sync_sidebar(),
+                Effect::Resume => {
+                    self.catalog.forget_failures();
+                    self.sync_sidebar();
+                }
+                Effect::Hurry => self.sessions.hurry(),
             }
         }
     }
@@ -124,7 +159,7 @@ impl Workspace {
                 TabKind::Table(table) => table.disconnected(),
             }
         }
-        self.sessions = Sessions::new(self.source.clone(), self.handle.clone(), self.id);
+        self.sessions = Sessions::replacing(&self.sessions, self.source.clone(), self.handle.clone(), self.id);
     }
 }
 

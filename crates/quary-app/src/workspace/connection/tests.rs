@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use quary_core::connection::{ConnectionConfig, DriverKind, SshSettings};
 use quary_core::schema::Load;
 use quary_core::split::RunScope;
@@ -98,16 +96,109 @@ fn another_source_takes_over_under_the_tabs_unless_a_transaction_is_open() {
     run(&mut w, "BEGIN");
     assert!(!w.takes(&second.source()), "an open window keeps its connection");
     w.health(Health::Lost(DbError::new("connection refused")));
-    assert!(w.has_transaction() && !w.takes(&second.source()));
-    if let Some(q) = w.active_query_mut() {
-        q.transaction = Transaction::Idle;
-    }
+    assert!(w.in_use().is_some() && !w.takes(&second.source()));
+    first.restart();
+    w.health(Health::Lost(DbError::new("connection refused")));
+    w.drain();
+    let label = w.active_query().and_then(QueryTab::transaction_label);
+    assert_eq!(label, Some("Transaction lost with its connection"));
     assert!(w.takes(&second.source()));
-    w.connect_again(Again::With(second.source()));
+    w.connect_again(Again::With(Box::new(second.source())));
     assert_eq!((w.conn.clone(), sql(&w)), (shop(), Some("BEGIN")));
     assert_eq!(second.connects(), 1);
     run(&mut w, "SELECT 1");
+    assert!(status(&w).contains("not run"), "{}", status(&w));
+    run(&mut w, "SELECT 1");
     assert_eq!(second.ran(), ["SELECT 1"]);
+}
+
+fn status(w: &Workspace) -> String {
+    w.active_query().map(QueryTab::status_line).unwrap_or_default()
+}
+
+#[test]
+fn a_window_whose_server_stays_away_for_a_while_keeps_its_tabs_and_runs_a_change_once() {
+    let server = Server::default();
+    let mut w = open(&server);
+    let first = w.active_tab.expect("a workspace opens with a tab");
+    run(&mut w, "SELECT 1");
+    let second = w.open_query_tab();
+    run(&mut w, "SELECT 2");
+
+    server.restart();
+    server.refuse_next(2);
+    run(&mut w, "SELECT 3");
+    assert_eq!((w.conn.clone(), server.refusals()), (shop(), 2));
+    assert_eq!(server.ran().last().map(String::as_str), Some("SELECT 3 (read-only)"));
+
+    let changes = |server: &Server| server.ran().iter().filter(|sql| sql.starts_with("INSERT")).count();
+    w.select(first);
+    run(&mut w, "INSERT INTO orders VALUES (1)");
+    assert!(status(&w).contains("not run"), "{}", status(&w));
+    assert_eq!((w.conn.clone(), changes(&server)), (shop(), 0));
+    run(&mut w, "INSERT INTO orders VALUES (1)");
+    assert_eq!((w.conn.clone(), changes(&server)), (shop(), 1));
+    assert_eq!(w.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>(), [first, second]);
+    assert_eq!(sql(&w), Some("INSERT INTO orders VALUES (1)"));
+}
+
+#[test]
+fn a_restart_ends_another_tabs_transaction_and_the_tab_says_so() {
+    let server = Server::default();
+    let mut w = open(&server);
+    let first = w.active_tab.expect("a workspace opens with a tab");
+    run(&mut w, "BEGIN");
+    w.open_query_tab();
+    run(&mut w, "SELECT 1");
+    server.restart();
+    run(&mut w, "SELECT 1");
+    w.select(first);
+    let label = w.active_query().and_then(QueryTab::transaction_label);
+    assert_eq!(label, Some("Transaction lost with its connection"));
+    run(&mut w, "COMMIT");
+    assert!(status(&w).contains("not run"), "{}", status(&w));
+    assert!(!server.ran().contains(&"COMMIT".to_owned()));
+}
+
+#[test]
+fn a_window_keeps_its_sessions_while_a_query_runs_on_one() {
+    let server = Server::default();
+    let mut w = open(&server);
+    run(&mut w, "SELECT 1");
+    let id = w.active_tab.expect("a workspace opens with a tab");
+    if let Some(q) = w.active_query_mut() {
+        q.start(id, RunScope::All, quary_core::split::Flavor::Postgres);
+    }
+    w.health(Health::Reconnecting);
+    assert!(w.in_use().is_some_and(|why| why.contains("running")));
+    assert!(!w.takes(&server.source()));
+    w.close_tab(id);
+    assert!(w.in_use().is_none() && w.takes(&server.source()));
+}
+
+#[test]
+fn cancelling_a_reconnect_ends_the_sessions_and_a_retry_opens_new_ones() {
+    let server = Server::default();
+    let mut w = open(&server);
+    let before = w.sessions.generation();
+    w.health(Health::Reconnecting);
+    w.cancel_connecting();
+    assert!(matches!(w.conn, Conn::Lost { .. }));
+    assert_ne!(w.sessions.generation(), before);
+    w.connect_again(Again::Retry);
+    assert_eq!(w.conn, shop());
+}
+
+#[test]
+fn what_the_sidebar_could_not_read_is_read_again_once_the_connection_is_back() {
+    let server = Server::default();
+    server.refuse_schemas(true);
+    let mut w = open(&server);
+    assert!(matches!(w.catalog.schemas(), Some(Load::Failed(_))));
+    server.refuse_schemas(false);
+    w.health(Health::Reconnecting);
+    w.health(Health::Connected);
+    assert!(matches!(w.catalog.schemas(), Some(Load::Loaded(_))));
 }
 
 #[test]
@@ -151,6 +242,15 @@ fn the_commands_follow_the_connection() {
     let mut s = AppState::new(None);
     windows::open_workspace(&mut s, server.source());
     assert!(is_enabled(&s, RETRY) && !is_enabled(&s, CANCEL));
+    if let Some(w) = s.current_mut() {
+        w.conn = Conn::Reconnecting {
+            database: "shop".into(),
+        };
+    }
+    assert!(is_enabled(&s, RETRY) && is_enabled(&s, CANCEL));
+    if let Some(w) = s.current_mut() {
+        w.conn = Conn::Failed(DbError::new("connection refused"));
+    }
     assert!(!is_enabled(&s, EDIT));
     assert!(missing(&s, EDIT).is_some_and(|why| why.contains("saved connection")));
     server.refuse(false);
@@ -192,7 +292,7 @@ fn a_failure_fills_an_empty_window_and_is_a_banner_over_a_written_query() {
 
     let (keys, texts) = drawn(scenes::tunnel, "");
     assert!(has(&keys, CANCEL) && !has(&keys, RETRY));
-    assert!(has(&texts, "Starting the SSH tunnel"));
+    assert!(has(&keys, EDIT) && has(&texts, "Starting the SSH tunnel"));
 }
 
 /// The whole window against a real server that restarts. Ignored by default, and it runs only
@@ -220,12 +320,13 @@ fn a_window_recovers_when_postgres_restarts_under_it() {
     w.select(first);
     run(&mut w, "INSERT INTO restarts VALUES (1)");
     assert_eq!(w.conn, Conn::Ready("quary".into()));
-    std::thread::sleep(Duration::from_millis(100));
+    assert!(status(&w).contains("not run"), "{}", status(&w));
+    run(&mut w, "INSERT INTO restarts VALUES (1)");
     let mut session = server.connect();
     assert_eq!(
         quary_testkit::scalar(&mut *session, "SELECT count(*) FROM restarts").as_deref(),
         Some("1"),
-        "the insert waited for the server and ran once"
+        "the insert ran once, when it was asked for again"
     );
     assert_eq!(w.tabs.iter().map(|t| t.id).collect::<Vec<_>>(), [first, second]);
 }

@@ -145,6 +145,11 @@ impl Workspace {
                 }
                 None => {}
             },
+            Report::TransactionLost { tab } => {
+                if let Some(query) = self.tab_mut(tab).and_then(Tab::as_query_mut) {
+                    query.lose_transaction();
+                }
+            }
             Report::Structure { tab, job, result } => {
                 if let Some(table) = self.tab_mut(tab).and_then(Tab::as_table_mut) {
                     let jobs = table.described(tab, job, result);

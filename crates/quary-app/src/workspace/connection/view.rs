@@ -51,10 +51,18 @@ fn edit() -> Action {
     }
 }
 
-fn retry(label: &'static str) -> Action {
+fn cancel() -> Action {
+    Action {
+        id: CANCEL,
+        label: "Cancel",
+        variant: ButtonVariant::Outline,
+    }
+}
+
+fn retry() -> Action {
     Action {
         id: RETRY,
-        label,
+        label: "Retry",
         variant: ButtonVariant::Submit,
     }
 }
@@ -67,38 +75,37 @@ fn notice(w: &Workspace) -> Option<Notice> {
             title: format!("Opening {name}"),
             detail: vec![("stage", stage(*at).to_owned())],
             busy: true,
-            actions: vec![Action {
-                id: CANCEL,
-                label: "Cancel",
-                variant: ButtonVariant::Outline,
-            }],
+            actions: vec![edit(), cancel()],
         },
         Conn::Reconnecting { .. } => Notice {
             title: "Reconnecting…".to_owned(),
             detail: vec![(
                 "note",
-                format!("The connection to {name} dropped. A query you run now waits for it."),
+                format!(
+                    "The connection to {name} dropped. A query that only reads waits for it; anything else stops \
+                     and has to be run again."
+                ),
             )],
             busy: true,
-            actions: Vec::new(),
+            actions: vec![edit(), cancel(), retry()],
         },
         Conn::Failed(error) => Notice {
             title: format!("Could not connect to {name}"),
             detail: explained(error),
             busy: false,
-            actions: vec![edit(), retry("Retry")],
+            actions: vec![edit(), retry()],
         },
         Conn::Lost { error, .. } => Notice {
             title: format!("The connection to {name} was lost"),
             detail: explained(error),
             busy: false,
-            actions: vec![edit(), retry("Reconnect")],
+            actions: vec![edit(), retry()],
         },
         Conn::Cancelled => Notice {
             title: format!("{name} is not connected"),
             detail: vec![("note", "Connecting was cancelled.".to_owned())],
             busy: false,
-            actions: vec![edit(), retry("Retry")],
+            actions: vec![edit(), retry()],
         },
     })
 }

@@ -60,18 +60,23 @@ the result grid and a status line.
   a script), and keeps the rows that have already loaded. The tab's next run opens a new connection,
   so a late cancel can never reach it. Running a new query replaces the one in flight.
 - **Sessions**: each tab keeps its own connection open between runs, beside one for the sidebar.
-  When a connection drops, Quary opens a new one after 0.25 s, 1 s and 4 s, runs the query again,
-  read-only, if it was a single query, and shows the connection as lost once every try has failed.
-  Work whose new connection drops too fails with the reason instead of repeating again. A run asked
-  for on a connection found dead after another one dropped waits for the new connection and runs
-  once, whatever it does; Stop ends the wait. Nothing repeats or waits when its tab had a
-  transaction open, since that is gone with the connection.
+  When a connection drops, Quary opens a new one after 0.25 s, 1 s and 4 s, and shows the connection
+  as lost once every try has failed. Only a query that just reads waits for the new connection and
+  runs on it by itself, read-only and once at most; Stop ends the wait. A run that may change data
+  stops at once and says that the connection was replaced: Run sends it again. So does every run in
+  a tab that had settings, temporary tables or a transaction on the old connection, or ran something
+  that may have, since those are gone; a call to a function Quary does not know counts as that.
 - **Connection states**: a window opens at once and shows what it waits for: the SSH tunnel, the
   server, then the schema, with Cancel, which also ends the tunnel. When it cannot connect it shows
-  the error and a hint on what to try, with Retry and Edit Connection. Edit Connection opens the
+  the error and a hint on what to try, with Retry and Edit Connection. A server that accepts a
+  connection and then says nothing is given up on after twice the connect timeout, 20 s in all
+  unless the connection sets `connect_timeout`. Edit Connection opens the
   form of a saved connection, and saving it connects the same window again under the tabs it has. A
-  connection that drops later shows a banner over the tabs, which keep their SQL and rows, and offers
-  Reconnect once every try has failed.
+  connection that drops later shows a banner over the tabs, which keep their SQL and rows, with
+  Cancel, Retry, which tries now instead of after the next wait, and Edit Connection. Cancel and Edit
+  Connection end every tab's connection, so they are unavailable while a tab holds a transaction or
+  runs a query on a connection that still works. A tab whose transaction went with its connection
+  says so in the status line.
 - **Result tabs**: each statement that returns rows gets a result tab of its own under the editor,
   with its own row cap notice and time in the status line. Pin a result tab with the pin button or
   Pin Result in the Query menu, and the next run keeps it.

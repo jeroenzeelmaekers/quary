@@ -289,6 +289,24 @@ fn refreshing_one_schema_keeps_the_others_and_restarts_loads_in_flight() {
 }
 
 #[test]
+fn only_what_could_not_be_read_loads_again_once_failures_are_forgotten() {
+    let mut cache = SchemaCache::default();
+    let Some(ticket) = cache.load_schemas() else {
+        panic!("the schemas load");
+    };
+    cache.store_schemas(ticket, Err(DbError::new("connection closed")));
+    let Some(ticket) = cache.load_objects(Some("sales")) else {
+        panic!("sales loads");
+    };
+    cache.store_objects(ticket, Some("sales"), Ok(Vec::new()));
+    let _in_flight = cache.load_objects(Some("ops"));
+    cache.forget_failures();
+    assert!(cache.schemas().is_none());
+    assert!(cache.objects(Some("sales")).and_then(Load::loaded).is_some());
+    assert!(cache.objects(Some("ops")).is_some());
+}
+
+#[test]
 fn a_refresh_remembers_that_the_database_has_no_schemas() {
     let mut cache = SchemaCache::default();
     assert!(cache.has_schemas());

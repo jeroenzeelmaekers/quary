@@ -23,7 +23,18 @@
 //! when it connects. A script in a query tab can change them, so before its result is edited the
 //! session that read it has to be the one that writes, with those settings as they were when the
 //! rows were read and none of them lossy (in Postgres `extra_float_digits` below 1 or a
-//! `DateStyle` other than ISO); otherwise the result is read-only.
+//! `DateStyle` other than ISO); otherwise the result is read-only. In Postgres two settings the
+//! driver leaves alone have to be the same as well: `search_path`, which decides whether a
+//! `regclass` prints with its schema and which table or type a bare name means, and `lc_monetary`,
+//! which says how `money` prints and is read.
+//!
+//! # A place reused within one transaction
+//!
+//! A transaction that created or already truncated a table empties it in place when it truncates it
+//! again, so in Postgres a row it inserts next can repeat the whole locator of one it read before.
+//! Only the session that ran those statements can have read such a row. A table tab never does, but
+//! a script in a query tab can, so before the result of a keyless table is edited, `DELETE`
+//! included, the statement also needs [`QueryColumn::unchanged`] for every column of the result.
 
 use std::fmt;
 
@@ -54,8 +65,10 @@ pub enum ReadOnly {
     ForeignParts,
     /// No key, and the database has no row id for the relation.
     NoIdentity,
-    /// The result leaves out these columns of the table's identity.
+    /// The result leaves out these columns of the table's key.
     MissingColumns(Vec<String>),
+    /// The table's rows are only addressed by their place, which the result leaves out.
+    MissingLocator,
 }
 
 /// The values that address one row, as the server printed them when the row was read. No two rows
@@ -114,10 +127,12 @@ impl RowIdentity {
             }
         }
         if missing.is_empty() {
-            Ok(KeyReader { columns })
-        } else {
-            Err(ReadOnly::MissingColumns(missing))
+            return Ok(KeyReader { columns });
         }
+        Err(match self {
+            RowIdentity::Key(_) => ReadOnly::MissingColumns(missing),
+            RowIdentity::Locator(_) => ReadOnly::MissingLocator,
+        })
     }
 
     /// The condition of a `WHERE` that the row read as `key` passes, without the keyword.
@@ -195,6 +210,9 @@ impl fmt::Display for ReadOnly {
             ReadOnly::NoIdentity => {
                 f.write_str("Read-only: the table has no primary key and no unique key without NULLs")
             }
+            ReadOnly::MissingLocator => f.write_str(
+                "Read-only: the table has no key for all its rows, and the result does not say which row is which",
+            ),
             ReadOnly::MissingColumns(names) => {
                 let names: Vec<String> = names.iter().map(|name| format!("\"{name}\"")).collect();
                 write!(
@@ -458,6 +476,16 @@ mod tests {
             missing.to_string(),
             "Read-only: the result leaves out \"id\", which the table's rows are told apart by"
         );
+    }
+
+    #[test]
+    fn a_result_of_a_keyless_table_never_names_the_locator_s_columns() {
+        let missing = resolved(&structure())
+            .locate(|name| (name == "ctid").then_some(0))
+            .expect_err("the locator is not complete");
+        assert_eq!(missing, ReadOnly::MissingLocator);
+        let message = missing.to_string();
+        assert!(!message.contains("ctid") && !message.contains("file"), "{message}");
     }
 
     #[test]

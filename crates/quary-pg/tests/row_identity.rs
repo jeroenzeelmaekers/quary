@@ -6,7 +6,8 @@ use quary_core::driver::{ConnectionTarget, Driver, Event, Finish, RunOptions, Se
 use quary_core::grid::{Row, Value};
 use quary_core::object::{ObjectKind, ObjectRef};
 use quary_core::query::page::query_columns;
-use quary_core::query::{KeyReader, RowIdentity, RowKey, TableQuery};
+use quary_core::query::{KeyReader, QueryColumn, RowIdentity, RowKey, TableQuery};
+use quary_core::type_class::TypeClass;
 use quary_pg::PgDriver;
 use quary_testkit::{Server, rows, scalar};
 
@@ -333,6 +334,45 @@ fn a_value_of_any_type_is_recognised_as_unchanged() {
             assert_eq!(scalar(session, &sql), Some(same.to_string()), "{sql}");
         }
     }
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn functions_and_operators_a_user_defined_never_stand_in_for_the_server_s() {
+    let Some(mut session) = quary_testkit::pg() else { return };
+    let session = &mut *session;
+    begin(
+        session,
+        "CREATE FUNCTION public.format(text, int) RETURNS text LANGUAGE sql AS 'SELECT ''shadowed''::text'; \
+         CREATE FUNCTION public.pg_relation_filenode(oid) RETURNS oid LANGUAGE sql VOLATILE \
+           AS 'SELECT (random() * 1000000000)::bigint::oid'; \
+         CREATE FUNCTION public.never_equal(varchar, varchar) RETURNS boolean LANGUAGE sql AS 'SELECT false'; \
+         CREATE OPERATOR public.= (LEFTARG = varchar, RIGHTARG = varchar, FUNCTION = public.never_equal); \
+         CREATE TABLE {schema}.keyless (n int); INSERT INTO {schema}.keyless VALUES (7); \
+         CREATE TABLE {schema}.keyed (code varchar(4) PRIMARY KEY); INSERT INTO {schema}.keyed VALUES ('a')",
+    );
+    let shadowed = scalar(session, "SELECT format('%s', 7)");
+    assert_eq!(shadowed.as_deref(), Some("shadowed"));
+    assert_eq!(
+        scalar(session, "SELECT 'a'::varchar = 'a'::varchar").as_deref(),
+        Some("f")
+    );
+    let dialect = PgDriver.dialect();
+    let keyless = open(session, scratch("keyless"), ObjectKind::Table);
+    assert_eq!(keyless.update(session, "n = n", &keyless.key(0)), 1);
+    let number = QueryColumn::new("n", "integer", TypeClass::Number);
+    let unchanged = match number.unchanged(Some("7"), dialect) {
+        Ok(condition) => condition,
+        Err(err) => panic!("{err}"),
+    };
+    let sql = format!(
+        "SELECT count(*) FROM {} WHERE {unchanged}",
+        dialect.qualified(&keyless.object)
+    );
+    assert_eq!(scalar(session, &sql).as_deref(), Some("1"));
+    let keyed = open(session, scratch("keyed"), ObjectKind::Table);
+    assert_eq!(keyed.update(session, "code = 'b'", &keyed.key(0)), 1);
+    rows(session, "ROLLBACK");
 }
 
 #[test]

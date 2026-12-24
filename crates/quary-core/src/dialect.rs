@@ -25,7 +25,8 @@ pub struct RowLocator {
     /// The `ORDER BY` keys that tell apart any two rows of a relation within one snapshot.
     pub place: &'static [&'static str],
     /// What addresses a row read earlier: the place and whatever else changes when the place is
-    /// given to another row. Together they match the row as it was read or nothing.
+    /// given to another row. Together they match the row as it was read or nothing, but for the case
+    /// the docs of [`query::identity`](crate::query::identity) describe.
     pub columns: &'static [LocatorColumn],
 }
 

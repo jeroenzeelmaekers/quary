@@ -83,6 +83,14 @@ pub(super) fn line_end(bytes: &[u8], start: usize) -> usize {
     }
 }
 
+pub(super) fn line_comment(bytes: &[u8], start: usize, ends_at_return: bool) -> usize {
+    let ends = |&byte: &u8| byte == b'\n' || (ends_at_return && byte == b'\r');
+    bytes[start..]
+        .iter()
+        .position(ends)
+        .map_or(bytes.len(), |end| start + end)
+}
+
 pub(super) fn block_comment(bytes: &[u8], start: usize, nested: bool) -> Scan {
     let mut depth = 1usize;
     let mut at = start + 2;

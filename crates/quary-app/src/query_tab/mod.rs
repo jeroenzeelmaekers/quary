@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use quary_core::driver::{Event, Transaction};
 use quary_core::error::DbError;
+use quary_core::format::{self, Rewrite};
 use quary_core::grid::{self, Grid, SortDir, Status};
 use quary_core::prefs::Settings;
 use quary_core::script::OnError;
@@ -28,8 +29,8 @@ use crate::workspace::TabId;
 
 pub use commands::{COMMANDS, CONTINUE_ON_ERROR, PIN_RESULT, RUN, STOP, missing};
 #[cfg(test)]
-pub use commands::{RUN_ALL, RUN_SELECTION};
-pub use output::{Outcome, Output, Shown};
+pub use commands::{FORMAT, MINIFY, RUN_ALL, RUN_SELECTION};
+pub use output::{Outcome, Output, ResultSet, Shown};
 pub use view::view;
 
 use run::{Effect, Phase};
@@ -174,6 +175,26 @@ impl QueryTab {
         from < to
     }
 
+    /// Lays out the selection, or all of the SQL when nothing is selected, as one undo step.
+    pub fn rewrite(&mut self, flavor: Flavor, how: Rewrite) {
+        let (from, to) = self.sql.range();
+        let part = if from < to { from..to } else { 0..self.sql.text.len() };
+        let Some(new) = format::rewrite(&self.sql.text, flavor, part.clone(), how) else {
+            return;
+        };
+        let (start, end) = if from < to {
+            (from, from + new.len())
+        } else {
+            let caret = format::caret_after(&self.sql.text, &new, flavor, from);
+            (caret, caret)
+        };
+        self.sql.undo_group(|sql| {
+            sql.set_selection(part.start, part.end);
+            sql.insert(&new);
+            sql.set_selection(start, end);
+        });
+    }
+
     /// Starts a run of what `scope` takes from the editor, read as `flavor`, one statement at a
     /// time, replacing the result sets that are not pinned, and returns the job for the tab
     /// `tab`'s session; `None` when there is nothing to run.
@@ -249,8 +270,8 @@ impl QueryTab {
 
     /// Sorts the result set on screen.
     pub fn sort(&mut self, column: &str, dir: SortDir) {
-        if let Some(grid) = self.grid_mut() {
-            output::sort_grid(grid, column, dir);
+        if let Some(set) = self.output.shown_set_mut() {
+            set.sort(column, dir);
         }
     }
 

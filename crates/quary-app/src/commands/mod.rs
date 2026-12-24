@@ -7,7 +7,10 @@ mod menu;
 use rune::{KeyEvent, Tx};
 
 use crate::state::AppState;
-use crate::{connection_form, diagnostics, help, query_tab, sidebar, table_tab, welcome, windows, workspace};
+use crate::{
+    connection_form, diagnostics, grid, help, query_tab, sidebar, table_tab, transfer, unsaved, welcome, windows,
+    workspace,
+};
 
 pub use keymap::Keymap;
 pub use menu::MenuSync;
@@ -33,11 +36,14 @@ const REGISTRY: &[&[Command]] = &[
     windows::COMMANDS,
     workspace::COMMANDS,
     welcome::COMMANDS,
+    transfer::COMMANDS,
     connection_form::COMMANDS,
+    unsaved::COMMANDS,
     sidebar::COMMANDS,
     query_tab::COMMANDS,
     table_tab::COMMANDS,
     table_tab::structure::COMMANDS,
+    grid::COMMANDS,
     help::COMMANDS,
     diagnostics::COMMANDS,
 ];
@@ -64,15 +70,23 @@ pub fn missing(s: &AppState, id: &str) -> Option<String> {
         .or_else(|| table_tab::missing(s, id))
 }
 
+/// Whether the setting the command `id` toggles is on; `None` for a command that toggles none.
+pub fn checked(s: &AppState, id: &str) -> Option<bool> {
+    grid::checked(s, id)
+}
+
 /// The commands that act on what a window shows, which a dialog or a menu open over it holds
 /// back. The others act on the windows themselves, or on the dialog.
 const HELD_BACK: &[&[Command]] = &[
     workspace::COMMANDS,
     welcome::COMMANDS,
+    transfer::COMMANDS,
+    unsaved::COMMANDS,
     sidebar::COMMANDS,
     query_tab::COMMANDS,
     table_tab::COMMANDS,
     table_tab::structure::COMMANDS,
+    grid::COMMANDS,
 ];
 
 /// Whether a dialog or a menu open over the focused window holds the command `id` back.
@@ -95,6 +109,7 @@ pub fn can_run(s: &AppState, id: &str) -> bool {
 pub fn invoke(s: &mut AppState, id: &str, tx: &mut Tx) -> bool {
     match find(id) {
         Some(command) if can_run(s, id) => {
+            grid::dismiss_menu(s, tx);
             (command.run)(s, tx);
             true
         }
@@ -144,6 +159,7 @@ mod tests {
     use quary_core::dialect::Dialect;
     use quary_core::driver::{ConnectionTarget, Driver, DriverKind, Session};
     use quary_core::error::DbError;
+    use quary_core::format::KeywordCase;
 
     use super::*;
     use crate::demo::DemoDriver;
@@ -243,6 +259,27 @@ mod tests {
     }
 
     #[test]
+    fn formatting_needs_sql_and_changes_the_editor() {
+        let mut s = demo();
+        let sql = |s: &AppState| s.current()?.active_query().map(|q| q.sql.text.clone());
+        let edit = |s: &mut AppState, text: &str| {
+            if let Some(q) = s.current_mut().and_then(|w| w.active_query_mut()) {
+                q.sql = rune::TextEdit::new(text);
+            }
+        };
+        edit(&mut s, "");
+        assert!(!is_enabled(&s, query_tab::FORMAT));
+        edit(&mut s, "select 1 from t");
+        assert!(invoke(&mut s, query_tab::FORMAT, &mut Tx::default()));
+        assert_eq!(sql(&s).as_deref(), Some("SELECT 1\nFROM t"));
+        assert!(invoke(&mut s, query_tab::MINIFY, &mut Tx::default()));
+        assert_eq!(sql(&s).as_deref(), Some("SELECT 1 FROM t"));
+        s.prefs.update(|settings| settings.keyword_case = KeywordCase::Lower);
+        assert!(invoke(&mut s, query_tab::FORMAT, &mut Tx::default()));
+        assert_eq!(sql(&s).as_deref(), Some("select 1\nfrom t"));
+    }
+
+    #[test]
     fn toggling_the_sidebar_reaches_the_focused_workspace() {
         let mut s = demo();
         let before = s.current().map(|w| w.sidebar.pane);
@@ -331,6 +368,9 @@ mod tests {
             "tab.close",
             table_tab::REFRESH,
             table_tab::structure::SHOW,
+            unsaved::SAVE,
+            "transfer.export",
+            "transfer.import",
         ];
         let overlays: [fn(&mut Workspace); 3] = [
             |w| w.confirm = Some(workspace::Question::Window),

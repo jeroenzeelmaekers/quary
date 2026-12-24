@@ -99,8 +99,17 @@ pub struct TableStructure {
     pub indexes: Vec<Index>,
     /// Keys this table holds that point at another table.
     pub foreign_keys: Vec<ForeignKey>,
-    /// Keys other tables hold that point at this one.
+    /// Every key that points at this table or at one of its partitions or inheriting tables, its own
+    /// included. A driver has to list them all: [`changes`](crate::changes) takes a missing one to
+    /// mean that deleting a row leaves the others alone.
     pub referenced_by: Vec<ForeignKey>,
+    /// The partitioned tables this table is a partition of, at any depth. A key that points at one
+    /// of them can point at a row of this table.
+    pub partition_of: Vec<ObjectRef>,
+    /// The partitions of this table and the tables that inherit from it, at any depth. Their rows are
+    /// rows of this table too, so a key that one of them holds and that points at another, or at
+    /// itself, can point from one row of this table at another.
+    pub parts: Vec<ObjectRef>,
     pub checks: Vec<Check>,
     pub triggers: Vec<Trigger>,
     pub comment: Option<String>,
@@ -118,6 +127,25 @@ pub struct TableStructure {
 impl TableStructure {
     pub fn column(&self, name: &str) -> Option<&ColumnInfo> {
         self.columns.iter().find(|c| c.name == name)
+    }
+
+    /// Whether the column `name` is part of the primary key.
+    pub fn in_primary_key(&self, name: &str) -> bool {
+        self.primary_key
+            .as_ref()
+            .is_some_and(|key| key.columns.iter().any(|c| c == name))
+    }
+
+    /// How many kinds of key the column `name` is part of, each marked in its header.
+    pub fn keys_of(&self, name: &str) -> usize {
+        usize::from(self.in_primary_key(name)) + usize::from(self.in_foreign_key(name))
+    }
+
+    /// Whether the column `name` is part of a key that points at another table.
+    pub fn in_foreign_key(&self, name: &str) -> bool {
+        self.foreign_keys
+            .iter()
+            .any(|key| key.columns.iter().any(|c| c == name))
     }
 
     /// The columns that address one row of this table itself, the rows of [inheriting

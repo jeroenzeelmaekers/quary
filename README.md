@@ -78,6 +78,16 @@ the result grid and a status line.
   semicolons in strings, comments and dollar quotes don't end it. ⇧⌘↩ runs the whole script, and
   Run Selection in the Query menu runs only the selection. A script runs one statement at a time,
   and the statement that is running is marked in the editor.
+- **Formatting**: Format (⌃⌥F) lays the selection, or the whole editor when nothing is selected,
+  out with one clause per line, indented lists and subqueries, and keywords in capitals, or as the
+  `keyword_case` setting says. Uppercase
+  Keywords changes only the keywords, and Minify to One Line puts each statement on one line, all
+  in the Query menu and each one undo step. A `CASE`, a list in parentheses or an
+  `ALTER TABLE` of more than 100 characters gets several lines. Names, strings and comments stay as they are, except that minifying
+  turns `--` comments into `/* … */`. MySQL and SQLite name a result column without an alias after
+  its text, so that name follows the new spacing and case. A statement whose meaning a new layout
+  could change is left alone, a routine body with a `;` in it keeps its lines, and a selection that
+  starts inside a word, a string or a comment changes nothing.
 - **Streaming results**: a single `SELECT`, `WITH`, `VALUES` or `TABLE` query that changes no data
   is read through a server-side cursor in a transaction that commits when the run ends, so
   `FOR UPDATE` and functions such as `nextval()` behave as they would on their own. The first 500
@@ -107,8 +117,20 @@ the result grid and a status line.
   ending it. A "Transaction open" badge in the status line shows a transaction a run left open
   until a `COMMIT` or `ROLLBACK` ends it, and a `COMMIT` of a failed transaction reads as
   ROLLBACK in Messages, as the server rolled it back.
-- **Grid**: sort by clicking a column header (numbers sort as numbers), select cells,
-  and see `NULL` shown apart from empty text. Values are shown as the text the server sends.
+- **Grid**: sort a query's result by clicking a column header (numbers sort as numbers), and see
+  `NULL`, empty text and values told apart. JSON is shown on one line, a boolean as `true` or
+  `false`, and a binary value as its size and first bytes. A long value is cut short with `…`. A
+  line break shows as `↵`, a tab as `⇥`, a carriage return as `␍`, and other characters that show as
+  nothing or as a space, such as a zero-width or a no-break space, as their code. These marks are
+  dimmed, which tells them from the same text typed out. Joiners and variation selectors that a
+  script or an emoji uses are not marked. A table tab marks the columns of its primary and foreign
+  keys.
+- **Selecting and copying**: click a cell, a row number or, in a table tab, a column header; drag
+  or <kbd>⇧</kbd>-click for a range, and click the corner over the row numbers for everything.
+  <kbd>⌘</kbd> <kbd>C</kbd> copies tab-separated text, and a single cell as it is. The context menu
+  and the Edit menu copy as CSV, JSON, a Markdown table, a SQL `INSERT` or a SQL `IN (…)` list,
+  with or without headers, and copy a row as JSON or a column's name. A large copy is written in
+  the background.
 - **Status line**: row and column counts, how long the query took, and the server's error
   message when a query fails.
 - **Tabs**: each window holds query and table tabs, each with its own connection, and each query
@@ -129,13 +151,36 @@ the result grid and a status line.
 - **The connection form**: New Connection and Edit Connection open a sheet with the name and kind,
   a URL that fills the fields as it is pasted (and follows them as they change), host, port, user,
   password and database; colour, environment, group and safe mode; the TLS mode with CA,
-  certificate and key files; and an SSH tunnel. Problems show beside their fields when saving.
+  certificate and key files; and an SSH tunnel. Problems show beside their fields when saving, and
+  a URL that is refused has to be put right before the form saves or tests.
   Test Connection connects on a worker, through the tunnel when there is one, and shows the server
   version or the error; Stop drops a test still running. The password goes only to the Keychain,
   or with "Don't save in the Keychain" stays in memory until Quary quits. A password in a pasted
   URL moves to the password field and out of the URL. A URL with `sslpassword` is refused: Quary
   reads only unencrypted client keys, so decrypt the key and drop the passphrase. Cancel drops the edits; closing the sheet
   with edits asks first.
+- **Opening a URL**: a connection opened from the command line or `DATABASE_URL` is temporary, and
+  its window offers to save it. Save…, or Save This Connection in the Connection menu, opens the
+  form filled from the URL, with the password in its own field. New Connection from URL (⇧⌘N)
+  opens the form ready to paste into, and pasting a URL in the welcome window's search field, or
+  typing one there and pressing <kbd>↩</kbd>, opens it filled. When you change the server, user,
+  database or tunnel while saving, the window stays on the old one, so it keeps its name and the
+  offer. Options such as `sslmode` fill their fields. One that Quary has no field for and that could
+  send the connection elsewhere, such as `hostaddr`, can't be saved. A saved connection that has one
+  doesn't connect until you edit it and remove the option from its URL.
+- **Export and import**: Export Connections in the File menu writes the connections you tick, with
+  their groups, to a JSON file that never holds passwords or passphrases. Import Connections adds
+  the ones you don't have, matched by id, from a file of at most 1 MB. When a saved connection has
+  other settings than the file, Quary asks first. It lists the old and the new address of each and
+  every other setting that changes, and says for how many the TLS checks, the SSH tunnel, the safe
+  mode or the channel binding would get weaker. Those come first. Of the extra options it shows the
+  names, and the values only of a few known ones, such as `connect_timeout`. Keep Saved changes
+  nothing, Keep Both adds the file's as a copy, and Replace takes over the file's settings but keeps
+  the password in the Keychain. The answer goes for every connection that differs, and Cancel
+  imports nothing. The question shows names and paths from the file on one line, without their
+  middle when they are long and with a `?` for characters that hide or turn text around. Of an
+  address and an SSH tunnel it always shows the whole host and port. A name is
+  saved as the file has it, with a space for a line break.
 - **Windows**: a welcome window lists the saved connections and opens the demo database, and
   every connection opened from it gets a window of its own, with its own sessions. Closing a
   connection's window stops its queries and closes its sessions, after asking when that would lose
@@ -164,20 +209,36 @@ cargo run --release -- --url postgres://user:password@localhost:5432/mydb
 cargo run --release -- --demo     # generated data, no database needed
 ```
 
+`scripts/bundle` builds the same binary into `target/bundle/Quary.app`, an app to double-click or
+move to `/Applications`. It needs macOS 13 or later.
+
 ## Connecting
 
-Quary opens a window on the first of these that is set:
+Quary opens a window on the first of these that is given:
 
 | Source | Example |
 | --- | --- |
 | `--demo` | Generated tables (`customers`, `orders`, `order_lines`, …) instead of a database |
-| `--url <url>` | `--url postgres://user:password@host:5432/db` |
+| `<url>` or `--url <url>` | `quary postgres://user:password@host:5432/db` |
 | `DATABASE_URL` | `DATABASE_URL=postgres://… cargo run` |
+
+The URL can also be a libpq connection string, such as `"host=localhost dbname=shop"`. That opens without
+the offer to save it, and so does a URL with an option like `hostaddr`.
+
+A URL on the command line that can't be opened, such as one with an option Quary doesn't know, or an
+unknown flag ends the program with an error and exit status 2. A `DATABASE_URL` that can't be opened
+leaves a notice in the welcome window. Neither message repeats the URL, which may hold a password.
 
 With none of them, it opens the welcome window. That lists the saved connections in
 `~/Library/Application Support/Quary/connections.json` and opens the demo database. A saved
 connection connects with the password stored for it in the Keychain, if any. New Connection adds
 one there.
+
+Quary reads its settings from `settings.json` in the same folder when it starts. `table_page_size`
+(1,000) is the rows a new table tab loads per page, `query_row_cap` (100,000) the most rows a
+query keeps per result set, and `keyword_case` (`upper`, `lower` or `keep`) how Format writes
+keywords. An edit made while Quary runs is kept and takes effect at the next start.
+If the settings cannot be read or saved, every window says why.
 
 The URL is a standard
 [libpq connection URI](https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING-URIS).
@@ -214,9 +275,15 @@ Example: `postgres://app@db.example.com/app?sslmode=verify-full&sslrootcert=/etc
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>↩</kbd> | Run every statement in the editor |
 | <kbd>⌘</kbd> <kbd>.</kbd> | Stop the query that is running |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>E</kbd> | Put the caret where the last run failed |
+| <kbd>⌃</kbd> <kbd>⌥</kbd> <kbd>F</kbd> | Format the selection, or the whole editor |
 | <kbd>⌘</kbd> <kbd>[</kbd> · <kbd>⌘</kbd> <kbd>]</kbd> | In a table tab: show the previous or the next page |
 | <kbd>⌘</kbd> <kbd>R</kbd> (table tab in front) | Load the table tab's page again, or its structure while that is shown |
 | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>]</kbd> · <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>[</kbd> | In a table tab: show its structure or its data |
+| <kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd> · <kbd>⇥</kbd> | In a grid: move by a cell, or to the next cell; with <kbd>⇧</kbd> the arrows extend the selection and <kbd>⇥</kbd> goes back |
+| <kbd>⌘</kbd> <kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd> · <kbd>Home</kbd> <kbd>End</kbd> | In a grid: move to the edge, or to the start or end of the row; <kbd>⌘</kbd> <kbd>Home</kbd> and <kbd>⌘</kbd> <kbd>End</kbd> go to the first and last cell |
+| <kbd>Page Up</kbd> <kbd>Page Down</kbd> | In a grid: move by a screen of rows |
+| <kbd>⇧</kbd> <kbd>Space</kbd> · <kbd>⌃</kbd> <kbd>Space</kbd> | In a grid: select the whole rows or columns of the selection |
+| <kbd>⌘</kbd> <kbd>A</kbd> · <kbd>⌘</kbd> <kbd>C</kbd> · <kbd>⎋</kbd> | In a grid: select everything, copy the selection, go back to one cell |
 | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>S</kbd> · <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>B</kbd> | Show or hide the sidebar |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>F</kbd> | Filter the sidebar's objects |
 | <kbd>↑</kbd> <kbd>↓</kbd> · <kbd>←</kbd> <kbd>→</kbd> · <kbd>↩</kbd> | In the sidebar: move, close or open a schema or group, open a table or view in the preview tab |
@@ -230,6 +297,7 @@ Example: `postgres://app@db.example.com/app?sslmode=verify-full&sslrootcert=/etc
 | <kbd>⌘</kbd> <kbd>1</kbd> … <kbd>⌘</kbd> <kbd>8</kbd> | Show that tab |
 | <kbd>⌘</kbd> <kbd>9</kbd> | Show the last tab |
 | <kbd>⌘</kbd> <kbd>N</kbd> | Show the welcome window |
+| <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>N</kbd> | Start a connection from a URL |
 | <kbd>⌘</kbd> <kbd>`</kbd> | Move to the next window |
 | <kbd>⌘</kbd> <kbd>F</kbd> | Search the saved connections (welcome window) |
 | <kbd>↑</kbd> <kbd>↓</kbd> · <kbd>↩</kbd> | Select a saved connection, connect to it (welcome window) |
@@ -238,16 +306,18 @@ Example: `postgres://app@db.example.com/app?sslmode=verify-full&sslrootcert=/etc
 
 Every action is also in the menu bar, with the keys it has now and disabled while it cannot run:
 
-- **File**: Welcome Window, New Connection, New Tab, Open in New Tab, Reopen Closed Tab, Keep Tab
-  Open and Close Tab.
-- **Edit**, after the system's own items: Copy Name, Copy Qualified Name and Copy SELECT Statement.
+- **File**: Welcome Window, New Connection, New Connection from URL, New Tab, Open in New Tab,
+  Reopen Closed Tab, Keep Tab Open, Close Tab, Import Connections and Export Connections.
+- **Edit**, after the system's own items: Copy Name, Copy Qualified Name, Copy SELECT Statement, Copy
+  Cells, the Copy as formats, Include Headers in Copy As (checked while it is on), Copy Row as JSON,
+  Copy Column Name, Select Row and Select Column.
 - **View**: Show or Hide Sidebar, Find in Sidebar, Refresh and Refresh All.
 - **Query**: Run, Run Selection, Run All, Stop, Continue on Error (checked while it is on), Jump to
-  Error, and Pin or Unpin Result.
+  Error, Pin or Unpin Result, Format, Uppercase Keywords and Minify to One Line.
 - **Table**: Previous Page, Next Page, Refresh Rows, Refresh Structure, Count Rows, Stop Counting,
   Show Structure, Show Data, Copy Page SQL, Copy CREATE Statement and Open SQL in Query Tab.
 - **Connection**: Find, Connect, Edit, Duplicate, Copy URL and Delete, and the form's Save, Save and
-  Connect, Test, Stop Testing and Discard while it is open.
+  Connect, Test, Stop Testing and Discard while it is open, and Save This Connection.
 - **Window**, between the system's own items and the list of open windows, except that the system's
   Bring All to Front comes after them: Cycle Through Windows, Show Next Tab, Show Previous Tab and
   Show Tab 1 to Show Last Tab.
@@ -302,11 +372,18 @@ the build profiles that every crate shares.
 
 | File | What it holds |
 | --- | --- |
-| `crates/quary-core/src/grid.rs` | The result set: columns, rows, sorting and column widths |
+| `crates/quary-core/src/grid.rs` | The result set: columns, rows and sorting |
+| `crates/quary-core/src/display.rs` | How a cell writes a value of each type on one line |
+| `crates/quary-core/src/marks.rs` | The marks for characters that would not show |
+| `crates/quary-core/src/widths.rs` | How wide a column starts out |
+| `crates/quary-core/src/selection.rs` | What is selected in a grid, and how keys and clicks move it |
+| `crates/quary-core/src/row_format.rs` | Rows written as tab-separated text, CSV, JSON, Markdown, `INSERT` statements and `IN` lists |
 | `crates/quary-core/src/query/` | The `TableQuery` behind a table tab, and in `page.rs` the order that keeps its pages stable and what it knows of the row count, and in `identity.rs` how a row is addressed |
 | `crates/quary-core/src/schema/create.rs` | The `CREATE` statements of a table or view, from the server's text for each part |
 | `crates/quary-pg/src/introspect/source.rs` | That text, read from Postgres as `pg_dump` reads it, and what the statements leave out |
+| `crates/quary-core/src/changes/` | The `ChangeSet`: edits staged on a table with their undo history, the SQL they become, and committing it in one transaction |
 | `crates/quary-core/src/sql.rs` | SQL text helpers: quoting identifiers, telling queries from other statements |
+| `crates/quary-core/src/format/` | Formatting SQL: which words are keywords, where lines break, and the check that a new layout reads the same |
 | `crates/quary-core/src/session.rs` | What keeps sessions open: their health, reconnect waits, the stop handle of a run |
 | `crates/quary-pg/src/lib.rs` | Postgres access on worker threads: listing tables, streaming results |
 | `crates/quary-pg/src/tls.rs` | TLS through rustls: the certificate checks each `sslmode` asks for, and handshake errors |
@@ -323,6 +400,7 @@ the build profiles that every crate shares.
 | `crates/quary-app/src/workspace/` | One open connection: connecting, its tables, its tabs and their commands, the tab strip, and the toolbar around the active tab |
 | `crates/quary-app/src/sidebar/` | The object tree: its outline of the catalog, filter, context menu and commands |
 | `crates/quary-core/src/script.rs` | Running a script one statement at a time, and mapping a server's error position into it |
+| `crates/quary-app/src/grid/` | Selecting in a grid and copying from it: keys, pointer, context menu, commands and scenes |
 | `crates/quary-app/src/table_tab/` | The tab that pages through a table: its loading state machine, paging, counting, bottom bar, commands and scenes |
 | `crates/quary-app/src/table_tab/structure/` | A table tab's structure side: its loading state machine, sections, definition, commands and scenes |
 | `crates/quary-app/src/query_tab/` | The tab with the editor, result tabs, messages and status line: what each run command sends, the run's state machine, error marks, pinning, cancelling, sorting and its scenes |

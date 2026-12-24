@@ -2,8 +2,10 @@ mod commands;
 mod connection_form;
 mod demo;
 mod diagnostics;
+mod grid;
 mod help;
 mod keychain;
+mod launch;
 mod prefs;
 mod query_tab;
 mod session;
@@ -11,19 +13,24 @@ mod sidebar;
 mod source;
 mod state;
 mod table_tab;
+mod transfer;
 mod ui;
+mod unsaved;
 mod view;
 mod welcome;
 mod windows;
 mod workspace;
 
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
+use quary_core::connection::Password;
 use quary_core::error::DbError;
 use quary_core::grid::Status;
 use quary_core::split::{Flavor, RunScope};
-use rune::{App, AppSpec, TextEdit};
+use rune::{App, AppHandle, AppSpec, QuitCleanup, TextEdit, Tx};
 
+use prefs::{Files, Prefs, Problem};
 use query_tab::Outcome;
 use session::RunUpdate;
 use source::Source;
@@ -34,24 +41,8 @@ use workspace::{Conn, Workspace};
 /// The run time the `demo` scene shows, so its snapshot does not change with the machine.
 const SCENE_RUN_TIME: Duration = Duration::from_millis(12);
 
-/// What the scenes that show a workspace connect to when no `--demo` or `--url` is given.
+/// What the scenes that show a workspace connect to unless they show the demo.
 const SCENE_URL: &str = "postgres://postgres:postgres@localhost:5432/postgres";
-
-/// The workspace the main window opens on: `--demo` for generated data, else `--url <url>` or
-/// `DATABASE_URL`; without any, the main window is the welcome window.
-fn source() -> Option<Source> {
-    let args: Vec<String> = std::env::args().collect();
-    if args.iter().any(|a| a == "--demo") {
-        return Some(Source::demo());
-    }
-    let flag = args
-        .iter()
-        .position(|a| a == "--url")
-        .and_then(|at| args.get(at + 1))
-        .cloned();
-    flag.or_else(|| std::env::var("DATABASE_URL").ok())
-        .map(Source::postgres)
-}
 
 /// Shows `source` in the main window, in place of what it showed.
 fn open_in_main(s: &mut AppState, source: Source) {
@@ -89,6 +80,15 @@ fn table(s: &mut AppState) {
     demo(s);
     if let Some(w) = main_workspace(s) {
         table_tab::scenes::paged(w);
+        freeze_run_time(w);
+    }
+}
+
+/// Part of a grid selected, through `scene`.
+fn selected(s: &mut AppState, scene: fn(&mut AppState)) {
+    demo(s);
+    scene(s);
+    if let Some(w) = main_workspace(s) {
         freeze_run_time(w);
     }
 }
@@ -262,12 +262,21 @@ fn running(s: &mut AppState) {
 /// The row cap stopped reading a result set.
 fn capped(s: &mut AppState) {
     let Some(w) = script(s) else { return };
+    w.prefs.update(|settings| settings.query_row_cap = 1_000);
     if let Some(q) = w.active_query_mut() {
-        q.row_cap = 1_000;
         q.sql.set_caret(SCRIPT.len());
     }
     w.run_active(RunScope::Current);
     freeze_run_time(w);
+}
+
+/// Saving the preferences failed, said above the tabs.
+fn save_failed(s: &mut AppState) {
+    demo(s);
+    s.prefs_problems.push(Problem::saving(
+        "settings.json",
+        "could not write ~/Library/Application Support/Quary/settings.json: No space left on device (os error 28)",
+    ));
 }
 
 fn freeze_run_time(w: &mut Workspace) {
@@ -303,6 +312,14 @@ fn connecting(s: &mut AppState) {
     main_workspace(s);
 }
 
+/// A connection opened from a URL, with the offer to save it.
+fn from_url(s: &mut AppState) {
+    welcome::scenes::empty(s);
+    if let Ok(source) = Source::from_url(&Password::new(SCENE_URL)) {
+        open_in_main(s, source);
+    }
+}
+
 fn unreachable(s: &mut AppState) {
     if let Some(w) = main_workspace(s) {
         w.conn = Conn::Failed("connection refused (os error 61)".into());
@@ -322,7 +339,103 @@ fn failed(s: &mut AppState) {
     }
 }
 
+/// What the command line and `DATABASE_URL` ask for. A command line that asks for nothing Quary
+/// can open ends the program, as any command would.
+fn opening() -> launch::Opening {
+    match launch::opening(rune::extra_args(), std::env::var("DATABASE_URL").ok()) {
+        Ok(opening) => opening,
+        Err(err) => {
+            eprintln!("quary: {err}");
+            std::process::exit(2);
+        }
+    }
+}
+
+/// How long quitting waits for what is not written yet.
+const QUIT_WAIT: Duration = Duration::from_secs(3);
+/// The same at a logout, restart or shutdown, which holds up the whole system.
+const SESSION_END_WAIT: Duration = Duration::from_millis(500);
+
+/// The files the preferences are kept in, none when this run renders a scene.
+fn saved_files() -> Option<Files> {
+    if ui::fonts::renders_scene(&std::env::args().collect::<Vec<_>>()) {
+        return None;
+    }
+    prefs::folder().map(|folder| Files::in_folder(&folder))
+}
+
+fn open_prefs(app: AppHandle<AppState>, files: Option<Files>) -> Prefs {
+    let redraw = app.clone();
+    Prefs::open(
+        files,
+        move || redraw.update(|_, _| {}),
+        move |news| app.update(move |s, tx| s.prefs_news(news, tx)),
+    )
+}
+
+/// Writes everything that is not written yet. Each kind of file holds a clone of `waiting` until
+/// it is done, so the last one dropped says all are.
+fn flush_all<T: Clone + Send + 'static>(s: &mut AppState, waiting: T) {
+    let prefs = waiting.clone();
+    s.prefs.flush_then(move || drop(prefs));
+    welcome::flush_then(s, move || drop(waiting));
+}
+
+/// The app quits, and waits for the files.
+fn on_quit(s: &mut AppState, cleanup: QuitCleanup, _: &mut Tx) {
+    flush_all(s, Arc::new(cleanup));
+}
+
+/// A logout, restart or shutdown, for which [`on_quit`] is not called and the app ends as soon as
+/// this returns: the same, waiting for the files here, and not for long.
+fn on_session_end(s: &mut AppState, _: &mut Tx) {
+    if rune::session_ending() {
+        let (waiting, done) = mpsc::channel::<()>();
+        flush_all(s, waiting);
+        let _ = done.recv_timeout(SESSION_END_WAIT);
+    }
+}
+
+/// The app with the hooks its windows and files need. Rune keeps only the last hook of each kind,
+/// so whatever else has to be written at quit is added to [`flush_all`].
+fn hooked(app: App<AppState>) -> App<AppState> {
+    app.on_focus(windows::on_focus)
+        .on_close(windows::on_close)
+        .on_reopen(windows::on_reopen)
+        .on_quit(on_session_end)
+        .on_quit_cleanup(QUIT_WAIT, on_quit)
+}
+
+/// The app as it starts, on what `opening` asks for, with its preferences in `files`.
+fn started(app: App<AppState>, host: Host, opening: launch::Opening, files: Option<Files>) -> App<AppState> {
+    let (ready, saved) = (app.handle(), app.handle());
+    hooked(app)
+        .init(move || {
+            let mut state = AppState::new(Some(host));
+            state.prefs = open_prefs(saved, files);
+            state.welcome.notice = opening.notice;
+            match opening.source {
+                Some(source) => open_in_main(&mut state, source),
+                None => state.windows.opened(MAIN, Role::Welcome),
+            }
+            state
+        })
+        .on_ready(move |_| {
+            ready.update(|s, tx| {
+                tx.instant();
+                diagnostics::look_for_crash(s);
+                welcome::load(s);
+                if let Some(Role::Workspace(id)) = s.windows.role(MAIN)
+                    && let Some(w) = s.workspace_mut(id)
+                {
+                    w.connect();
+                }
+            })
+        })
+}
+
 fn main() {
+    let opening = opening();
     rune::prewarm_gpu();
     let args: Vec<String> = std::env::args().collect();
     diagnostics::start(&args);
@@ -356,6 +469,10 @@ fn main() {
                 script_run(s, table_tab::structure::scenes::empty)
             }),
             ("structure-long", |s| script_run(s, table_tab::structure::scenes::long)),
+            ("grid-range", |s| selected(s, grid::scenes::range)),
+            ("grid-rows", |s| selected(s, grid::scenes::rows)),
+            ("grid-column", |s| selected(s, grid::scenes::column)),
+            ("grid-menu", |s| selected(s, grid::scenes::menu)),
             ("tabs", tabs),
             ("tab-overflow", tab_overflow),
             ("close-tab", close_tab),
@@ -367,16 +484,19 @@ fn main() {
             ("sidebar-no-match", sidebar_no_match),
             ("sidebar-large", sidebar_large),
             ("connecting", connecting),
+            ("from-url", from_url),
             ("unreachable", unreachable),
             ("failed", failed),
             ("query", query),
             ("running", running),
             ("capped", capped),
+            ("save-failed", save_failed),
             ("results", |s| script_run(s, query_tab::scenes::results)),
             ("messages", |s| script_run(s, query_tab::scenes::messages)),
             ("error-position", |s| script_run(s, query_tab::scenes::error_position)),
             ("transaction", |s| script_run(s, query_tab::scenes::transaction)),
-            ("gallery", |s| s.gallery = true),
+            ("gallery", |s| s.gallery = Some(ui::Gallery::Components)),
+            ("cells", |s| s.gallery = Some(ui::Gallery::Cells)),
             ("welcome", welcome::scenes::welcome),
             ("welcome-empty", welcome::scenes::empty),
             ("welcome-search", welcome::scenes::searching),
@@ -388,6 +508,12 @@ fn main() {
             ("connection-passed", connection_form::scenes::passed),
             ("connection-failed", connection_form::scenes::failed),
             ("connection-ssh", connection_form::scenes::ssh),
+            ("connection-url", connection_form::scenes::from_url),
+            ("transfer-export", transfer::scenes::export),
+            ("transfer-conflict", transfer::scenes::conflict),
+            ("transfer-conflicts", transfer::scenes::many_conflicts),
+            ("transfer-imported", transfer::scenes::imported),
+            ("transfer-refused", transfer::scenes::refused),
         ],
         ..AppSpec::new(
             "Quary",
@@ -401,34 +527,13 @@ fn main() {
         .chrome(windows::chrome())
         .standard_menus()
         .keep_running()
-        .on_focus(windows::on_focus)
         .on_close_request(windows::on_close_request)
-        .on_quit_request(windows::on_quit_request)
-        .on_close(windows::on_close)
-        .on_reopen(windows::on_reopen);
-    let (host, ready) = (Host::new(app.handle()), app.handle());
+        .on_quit_request(windows::on_quit_request);
+    let host = Host::new(app.handle());
     let menus = host.clone();
     let app = app.on_frame_drawn(move |rt| menus.sync_menu(&rt.state));
-    let source = source();
-    app.init(move || {
-        let mut state = AppState::new(Some(host));
-        match source {
-            Some(source) => open_in_main(&mut state, source),
-            None => state.windows.opened(MAIN, Role::Welcome),
-        }
-        state
-    })
-    .on_ready(move |_| {
-        ready.update(|s, tx| {
-            tx.instant();
-            diagnostics::look_for_crash(s);
-            welcome::load(s);
-            if let Some(Role::Workspace(id)) = s.windows.role(MAIN)
-                && let Some(w) = s.workspace_mut(id)
-            {
-                w.connect();
-            }
-        })
-    })
-    .run();
+    started(app, host, opening, saved_files()).run();
 }
+
+#[cfg(test)]
+mod launch_tests;

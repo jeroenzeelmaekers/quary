@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+set -euo pipefail
+unset CDPATH
+cd "$(dirname "$0")/../packaging/macos"
+
+work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+mkdir "$work/AppIcon.iconset"
+
+render() {
+  /usr/bin/osascript -l JavaScript - "$PWD/$1" "$work/AppIcon.iconset/$2.png" "$3" <<'JS'
+ObjC.import('AppKit');
+function run([source, target, size]) {
+  const side = Number(size);
+  const icon = $.NSImage.alloc.initWithContentsOfFile(source);
+  if (icon.isNil()) throw new Error(`cannot read ${source}`);
+  const bitmap = $.NSBitmapImageRep.alloc
+    .initWithBitmapDataPlanesPixelsWidePixelsHighBitsPerSampleSamplesPerPixelHasAlphaIsPlanarColorSpaceNameBytesPerRowBitsPerPixel(
+      null, side, side, 8, 4, true, false, $.NSDeviceRGBColorSpace, 0, 0)
+    .bitmapImageRepByRetaggingWithColorSpace($.NSColorSpace.sRGBColorSpace);
+  $.NSGraphicsContext.setCurrentContext($.NSGraphicsContext.graphicsContextWithBitmapImageRep(bitmap));
+  icon.drawInRectFromRectOperationFraction(
+    $.NSMakeRect(0, 0, side, side), $.NSZeroRect, $.NSCompositingOperationCopy, 1);
+  const png = bitmap.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $({}));
+  if (!png.writeToFileAtomically(target, true)) throw new Error(`cannot write ${target}`);
+}
+JS
+}
+
+for points in 16 32; do
+  render AppIcon-small.svg "icon_${points}x${points}" "$points"
+  render AppIcon-small.svg "icon_${points}x${points}@2x" $((points * 2))
+done
+for points in 128 256 512; do
+  render AppIcon.svg "icon_${points}x${points}" "$points"
+  render AppIcon.svg "icon_${points}x${points}@2x" $((points * 2))
+done
+
+/usr/bin/iconutil --convert icns --output AppIcon.icns "$work/AppIcon.iconset"
+echo "wrote packaging/macos/AppIcon.icns"

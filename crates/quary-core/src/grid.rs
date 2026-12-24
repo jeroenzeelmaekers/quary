@@ -2,10 +2,13 @@
 //! rows are displayed in.
 
 use std::cmp::Ordering;
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::driver::Finish;
+use crate::selection::{Area, GridSize};
 use crate::type_class::TypeClass;
+use crate::widths;
 
 /// One value as text, or `None` for SQL `NULL`.
 pub type Value = Option<Box<str>>;
@@ -29,7 +32,7 @@ impl Column {
             name: name.to_owned(),
             ty: ty.to_owned(),
             class,
-            width: header_width(name),
+            width: widths::header(name, 0),
         }
     }
 
@@ -84,22 +87,15 @@ impl From<Finish> for Status {
 #[derive(Default)]
 pub struct Grid {
     pub columns: Vec<Column>,
-    rows: Vec<Row>,
+    /// Shared, so a [`Snapshot`] of many rows costs no copy of their values.
+    rows: Vec<Arc<Row>>,
     /// Display order: `order[i]` is the index into `rows` shown at position `i`.
     order: Vec<u32>,
     pub status: Status,
 }
 
-const CHAR_W: f32 = 7.2;
-const CELL_PAD: f32 = 22.0;
-const MIN_W: f32 = 64.0;
-const MAX_W: f32 = 360.0;
 /// Rows of the first batch measured to size the columns.
 const MEASURED: usize = 200;
-
-fn header_width(name: &str) -> f32 {
-    (name.chars().count() as f32 * CHAR_W + CELL_PAD + 14.0).clamp(MIN_W, MAX_W)
-}
 
 impl Grid {
     pub fn begin(&mut self, columns: Vec<Column>) {
@@ -110,23 +106,32 @@ impl Grid {
         };
     }
 
-    /// Appends rows in arrival order. The first batch also sizes the columns to their content.
+    /// Appends rows in arrival order. The first batch also sizes the columns to what their cells
+    /// write.
     pub fn push(&mut self, batch: Vec<Row>) {
         if self.rows.is_empty() {
             for (c, col) in self.columns.iter_mut().enumerate() {
                 let widest = batch
                     .iter()
                     .take(MEASURED)
-                    .filter_map(|r| r.get(c)?.as_deref())
-                    .map(|v| v.chars().take(64).count())
-                    .max()
-                    .unwrap_or(4);
-                col.width = col.width.max((widest as f32 * CHAR_W + CELL_PAD).clamp(MIN_W, MAX_W));
+                    .filter_map(|r| r.get(c))
+                    .map(|v| widths::cell(v.as_deref().into(), col.class))
+                    .fold(col.width, f32::max);
+                col.width = widest;
             }
         }
         let start = self.rows.len() as u32;
         self.order.extend(start..start + batch.len() as u32);
-        self.rows.extend(batch);
+        self.rows.extend(batch.into_iter().map(Arc::new));
+    }
+
+    /// Widens the columns whose names stand behind key glyphs in their headers: `keys` says how
+    /// many the column of a name has.
+    pub fn fit_keys(&mut self, keys: impl Fn(&str) -> usize) {
+        for column in &mut self.columns {
+            let header = widths::header(&column.name, keys(&column.name));
+            column.width = column.width.max(header);
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -144,6 +149,25 @@ impl Grid {
 
     pub fn value(&self, i: usize, column: usize) -> Option<&str> {
         self.rows[self.order[i] as usize].get(column)?.as_deref()
+    }
+
+    pub fn size(&self) -> GridSize {
+        GridSize::new(self.len(), self.columns.len())
+    }
+
+    /// The cells of `area` as they are shown now, to read on another thread while the grid goes
+    /// on changing.
+    pub fn snapshot(&self, area: &Area) -> Snapshot {
+        let rows = area.rows.start.min(self.len())..area.rows.end.min(self.len());
+        let columns = area.columns.start.min(self.columns.len())..area.columns.end.min(self.columns.len());
+        Snapshot {
+            columns: self.columns[columns.clone()].to_vec(),
+            first_column: columns.start,
+            rows: self.order[rows]
+                .iter()
+                .map(|&i| Arc::clone(&self.rows[i as usize]))
+                .collect(),
+        }
     }
 
     pub fn column_index(&self, id: &str) -> Option<usize> {
@@ -169,29 +193,37 @@ impl Grid {
     }
 }
 
+/// Some cells of a [`Grid`], in the order they were shown.
+#[derive(Clone, Debug)]
+pub struct Snapshot {
+    pub columns: Vec<Column>,
+    first_column: usize,
+    rows: Vec<Arc<Row>>,
+}
+
+impl Snapshot {
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    /// The rows, each as one value per column of [`Snapshot::columns`].
+    pub fn rows(&self) -> impl Iterator<Item = impl Iterator<Item = Option<&str>>> {
+        let columns = self.first_column..self.first_column + self.columns.len();
+        self.rows
+            .iter()
+            .map(move |row| columns.clone().map(move |c| row.get(c)?.as_deref()))
+    }
+}
+
 fn compare(a: &str, b: &str, numeric: bool) -> Ordering {
     if numeric && let (Ok(x), Ok(y)) = (a.parse::<f64>(), b.parse::<f64>()) {
         return x.total_cmp(&y);
     }
     a.cmp(b)
-}
-
-/// A value as one grid line: line breaks shown as `⏎` and long values cut short.
-pub fn display(value: &str) -> String {
-    const MAX: usize = 240;
-    let mut out = String::with_capacity(value.len().min(MAX + 4));
-    for (n, ch) in value.chars().enumerate() {
-        if n == MAX {
-            out.push('…');
-            break;
-        }
-        out.push(match ch {
-            '\n' => '⏎',
-            '\r' | '\t' => ' ',
-            ch => ch,
-        });
-    }
-    out
 }
 
 pub fn thousands(n: u64) -> String {
@@ -297,14 +329,55 @@ mod tests {
         let before = g.columns[0].width;
         g.push(vec![row(&[Some("a considerably longer value than the header")])]);
         assert!(g.columns[0].width > before);
-        assert!(g.columns[0].width <= MAX_W);
+        assert!(g.columns[0].width <= widths::MAX);
     }
 
     #[test]
-    fn display_flattens_line_breaks_and_cuts_long_values() {
-        assert_eq!(display("a\nb\tc"), "a⏎b c");
-        let long = "x".repeat(1000);
-        assert_eq!(display(&long).chars().count(), 241);
+    fn a_column_is_as_wide_as_the_widest_of_what_its_cells_write() {
+        let mut g = Grid::default();
+        g.begin(vec![Column::new(0, "b", "bytea", TypeClass::Binary)]);
+        g.push(vec![row(&[None]), row(&[Some("\\x89504e47")]), row(&[Some("\\xff")])]);
+        let widest = widths::cell(Some("\\x89504e47").into(), TypeClass::Binary);
+        assert_eq!(g.columns[0].width, widest);
+    }
+
+    #[test]
+    fn a_column_of_a_key_widens_for_its_glyphs_and_never_narrows() {
+        let mut g = Grid::default();
+        g.begin(vec![
+            Column::new(0, "order_id", "int8", TypeClass::Number),
+            Column::new(1, "quantity", "int4", TypeClass::Number),
+        ]);
+        g.push(vec![row(&[Some("1"), Some("2")])]);
+        let plain = g.columns[1].width;
+        for _ in 0..2 {
+            g.fit_keys(|name| if name == "order_id" { 2 } else { 0 });
+            assert_eq!(g.columns[0].width, widths::header("order_id", 2));
+            assert_eq!(g.columns[1].width, plain);
+        }
+        g.columns[0].width = widths::MAX;
+        g.fit_keys(|_| 2);
+        assert_eq!(g.columns[0].width, widths::MAX);
+    }
+
+    #[test]
+    fn a_snapshot_holds_the_cells_as_shown_while_the_grid_changes() {
+        let mut g = grid();
+        g.sort(0, SortDir::Ascending);
+        let snapshot = g.snapshot(&Area {
+            rows: 0..2,
+            columns: 1..2,
+        });
+        g.unsort();
+        let cells: Vec<Vec<Option<&str>>> = snapshot.rows().map(Iterator::collect).collect();
+        assert_eq!(cells, [[None], [Some("b")]]);
+        assert_eq!(snapshot.columns[0].name, "name");
+        assert_eq!(snapshot.len(), 2);
+        let beyond = g.snapshot(&Area {
+            rows: 3..9,
+            columns: 0..9,
+        });
+        assert_eq!((beyond.len(), beyond.columns.len()), (1, 2));
     }
 
     #[test]

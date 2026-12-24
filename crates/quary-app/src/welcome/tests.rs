@@ -1,7 +1,9 @@
 use std::sync::Mutex;
 
-use quary_core::connection::{DriverKind, Environment, Password, StorageError};
+use quary_core::connection::{DriverKind, Environment, Password};
+use quary_core::object::ObjectRef;
 use quary_core::secrets::{MemorySecrets, SecretOp, SecretsError};
+use quary_core::storage::StorageError;
 use rune::Tx;
 
 use super::*;
@@ -166,10 +168,14 @@ fn deleting_asks_first_then_removes_the_connection_and_its_secrets() {
             &Password::new("generated-secret"),
         )
         .unwrap();
+    let orders = ObjectRef::new(Some("public"), "orders");
+    f.s.prefs
+        .update_connection(&f.ids[1], |state| state.pin("shop", &orders));
     f.s.welcome.select(&f.ids[1]);
     assert!(registry::invoke(&mut f.s, DELETE, &mut tx()));
     assert_eq!(f.s.welcome.confirm_delete, Some(f.ids[1].clone()));
     assert_eq!(f.s.welcome.store().unwrap().connections().len(), 3);
+    assert!(f.s.prefs.connection(&f.ids[1]).is_pinned("shop", &orders));
     assert!(!registry::is_enabled(&f.s, DELETE));
 
     delete(&mut f.s, &f.ids[1]);
@@ -177,6 +183,7 @@ fn deleting_asks_first_then_removes_the_connection_and_its_secrets() {
     assert!(f.s.welcome.store().unwrap().connection(&f.ids[1]).is_none());
     assert!(f.storage.stored().connection(&f.ids[1]).is_none());
     assert!(f.secrets.is_empty());
+    assert!(!f.s.prefs.connection(&f.ids[1]).is_pinned("shop", &orders));
     assert_eq!(f.s.welcome.selected, Some(f.ids[2].clone()));
 }
 
@@ -328,4 +335,56 @@ fn a_connection_with_no_stored_secrets_deletes_cleanly() {
     assert!(f.s.welcome.store().unwrap().connection(&id).is_none());
     assert!(f.storage.stored().connection(&id).is_none());
     assert!(f.s.welcome.notice.is_none());
+}
+
+fn search(s: &mut AppState, text: &str) {
+    s.welcome.search.replace_text(text);
+    searched(s);
+}
+
+#[test]
+fn a_url_pasted_in_the_search_opens_the_form_and_leaves_no_password_behind() {
+    let mut f = fixture();
+    search(&mut f.s, " postgres://app:generated-secret@localhost/shop\n");
+    let form = f.s.welcome.form.as_ref().expect("the form is open");
+    assert_eq!(form.url.text, "postgres://app@localhost/shop");
+    assert_eq!(form.password.text, "generated-secret");
+    assert_eq!(f.s.welcome.search.text, "");
+    crate::connection_form::discard(&mut f.s);
+    search(&mut f.s, "postgres://localhost/other");
+    assert!(f.s.welcome.form.is_some(), "a second paste opens it again");
+}
+
+#[test]
+fn a_url_typed_in_the_search_waits_for_return() {
+    let mut f = fixture();
+    let url = "postgres://localhost/shop";
+    for end in 1..=url.len() {
+        search(&mut f.s, &url[..end]);
+        assert!(f.s.welcome.form.is_none(), "{}", &url[..end]);
+    }
+    assert!(open_searched_url(&mut f.s));
+    assert!(f.s.welcome.form.is_some());
+}
+
+#[test]
+fn searching_for_a_name_never_opens_the_form() {
+    let mut f = fixture();
+    for text in ["bill", "https://example.com/shop", "postgres://"] {
+        search(&mut f.s, text);
+        assert!(!open_searched_url(&mut f.s), "{text}");
+        f.s.welcome.clear_search();
+    }
+    assert!(f.s.welcome.form.is_none());
+}
+
+#[test]
+fn a_connection_from_a_url_starts_from_any_window() {
+    let mut f = fixture();
+    windows::open_workspace(&mut f.s, Source::demo());
+    assert!(!registry::is_enabled(&f.s, NEW), "a workspace is in front");
+    assert!(registry::invoke(&mut f.s, NEW_FROM_URL, &mut Tx::default()));
+    assert!(f.s.windows.welcome_active());
+    assert!(f.s.welcome.form.as_ref().is_some_and(|form| form.url.focused));
+    assert!(!registry::is_enabled(&f.s, NEW_FROM_URL), "a form is open");
 }

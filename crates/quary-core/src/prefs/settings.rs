@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::document::{Document, Fields, Migration, Object};
+use crate::format::KeywordCase;
 
 /// How tall the grid's rows are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -35,6 +36,8 @@ pub struct Settings {
     pub grid_density: Density,
     /// In points, in steps of half a point.
     pub editor_font_size: f32,
+    /// How formatting SQL writes keywords.
+    pub keyword_case: KeywordCase,
     pub appearance: Appearance,
     /// Command id to shortcut, for the commands whose default shortcut the user replaced.
     pub keymap: BTreeMap<String, String>,
@@ -74,6 +77,7 @@ impl Default for Settings {
             query_row_cap: Self::QUERY_ROW_CAP,
             grid_density: Density::default(),
             editor_font_size: Self::EDITOR_FONT_SIZE,
+            keyword_case: KeywordCase::default(),
             appearance: Appearance::default(),
             keymap: BTreeMap::new(),
             unknown: Object::new(),
@@ -85,6 +89,7 @@ const TABLE_PAGE_SIZE: &str = "table_page_size";
 const QUERY_ROW_CAP: &str = "query_row_cap";
 const GRID_DENSITY: &str = "grid_density";
 const EDITOR_FONT_SIZE: &str = "editor_font_size";
+const KEYWORD_CASE: &str = "keyword_case";
 const APPEARANCE: &str = "appearance";
 const KEYMAP: &str = "keymap";
 
@@ -106,6 +111,7 @@ impl Document for Settings {
             editor_font_size: fields
                 .take::<f64>(EDITOR_FONT_SIZE)
                 .map_or(Self::EDITOR_FONT_SIZE, font_size),
+            keyword_case: fields.take(KEYWORD_CASE).unwrap_or_default(),
             appearance: fields.take(APPEARANCE).unwrap_or_default(),
             keymap: fields
                 .take_object(KEYMAP)
@@ -126,6 +132,7 @@ impl Document for Settings {
         put(QUERY_ROW_CAP, Value::from(self.query_row_cap));
         put(GRID_DENSITY, name(&self.grid_density));
         put(EDITOR_FONT_SIZE, Value::from(f64::from(self.editor_font_size)));
+        put(KEYWORD_CASE, name(&self.keyword_case));
         put(APPEARANCE, name(&self.appearance));
         put(
             KEYMAP,
@@ -148,7 +155,7 @@ fn name(choice: &impl Serialize) -> Value {
 mod tests {
     use serde_json::json;
 
-    use super::super::document::{decode, encode};
+    use super::super::document::{decode, encode, encode_onto};
     use super::*;
 
     fn read(value: Value) -> Settings {
@@ -166,6 +173,7 @@ mod tests {
         assert_eq!(settings.query_row_cap, 100_000);
         assert_eq!(settings.grid_density, Density::Regular);
         assert_eq!(settings.editor_font_size, 13.0);
+        assert_eq!(settings.keyword_case, KeywordCase::Upper);
         assert_eq!(settings.appearance, Appearance::System);
         assert!(settings.keymap.is_empty());
     }
@@ -180,6 +188,7 @@ mod tests {
                 "query_row_cap": 100000,
                 "grid_density": "regular",
                 "editor_font_size": 13.0,
+                "keyword_case": "upper",
                 "appearance": "system",
                 "keymap": {}
             })
@@ -198,6 +207,7 @@ mod tests {
             query_row_cap: 5_000,
             grid_density: Density::Compact,
             editor_font_size: 15.5,
+            keyword_case: KeywordCase::Lower,
             appearance: Appearance::Dark,
             ..Settings::default()
         };
@@ -220,6 +230,7 @@ mod tests {
             "query_row_cap": 100000,
             "grid_density": "regular",
             "editor_font_size": 13.0,
+            "keyword_case": "upper",
             "appearance": "system",
             "keymap": {},
             "telemetry": {"enabled": false, "sample": [1, 2, 3]},
@@ -256,10 +267,54 @@ mod tests {
 
     #[test]
     fn an_unknown_choice_falls_back_alone() {
-        let settings = read(json!({"grid_density": "roomy", "appearance": "sepia", "table_page_size": 50}));
+        let settings = read(
+            json!({"grid_density": "roomy", "keyword_case": "title", "appearance": "sepia", "table_page_size": 50}),
+        );
         assert_eq!(settings.grid_density, Density::Regular);
+        assert_eq!(settings.keyword_case, KeywordCase::Upper);
         assert_eq!(settings.appearance, Appearance::System);
         assert_eq!(settings.table_page_size, 50);
+    }
+
+    #[test]
+    fn a_value_from_a_newer_version_stays_until_the_setting_changes() {
+        let newer = json!({
+            "version": 7,
+            "table_page_size": {"rows": 500, "adaptive": true},
+            "appearance": "sepia",
+            "keymap": {"query.run": "cmd+r", "tab.close": ["cmd+w", "ctrl+w"]}
+        });
+        let decoded = decode::<Settings>(newer.to_string().as_bytes()).unwrap();
+        let mut settings = decoded.value;
+        assert_eq!(settings.appearance, Appearance::System);
+
+        settings.query_row_cap = 5_000;
+        settings.keymap.insert("query.run".to_owned(), "cmd+e".to_owned());
+        let (bytes, stored) = encode_onto(&settings, &decoded.stored);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).unwrap(),
+            json!({
+                "version": 7,
+                "table_page_size": {"rows": 500, "adaptive": true},
+                "query_row_cap": 5000,
+                "appearance": "sepia",
+                "keymap": {"query.run": "cmd+e", "tab.close": ["cmd+w", "ctrl+w"]}
+            })
+        );
+
+        settings.appearance = Appearance::Dark;
+        let (bytes, stored) = encode_onto(&settings, &stored);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).unwrap()["appearance"],
+            json!("dark")
+        );
+
+        settings.appearance = Appearance::System;
+        let (bytes, _) = encode_onto(&settings, &stored);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).unwrap()["appearance"],
+            json!("system")
+        );
     }
 
     #[test]

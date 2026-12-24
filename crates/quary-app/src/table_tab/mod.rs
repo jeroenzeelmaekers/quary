@@ -27,6 +27,7 @@ use quary_core::session::Stop;
 use rune::machine::{Attempt, Seq};
 use rune_kit::{SelectState, TableState};
 
+use crate::grid::GridUi;
 use crate::session::{RunJob, RunUpdate, StructureJob, TabJob};
 use crate::workspace::TabId;
 
@@ -51,9 +52,12 @@ pub struct TableTab {
     pub paging: Paging,
     /// The page shown.
     pub grid: Grid,
+    /// How many of the table's rows come before those in [`TableTab::grid`].
+    shown_from: u64,
     /// The page arriving, shown once it all has.
     incoming: Grid,
     pub table: TableState,
+    pub ui: GridUi,
     pub page_sizes: SelectState,
     seq: Seq,
     phase: Phase,
@@ -72,8 +76,11 @@ pub struct TableTab {
     dialect: &'static dyn Dialect,
 }
 
+/// The key of the grid's table, which holds the keyboard focus.
+pub const GRID: &str = "page-rows";
+
 fn table_state() -> TableState {
-    TableState::new().key("rows").multi_select(true)
+    TableState::new().key(GRID)
 }
 
 impl TableTab {
@@ -88,8 +95,10 @@ impl TableTab {
             stable: StableOrder::default(),
             paging: Paging::new(page_size),
             grid: Grid::default(),
+            shown_from: 0,
             incoming: Grid::default(),
             table: table_state(),
+            ui: GridUi::default(),
             page_sizes: SelectState::default(),
             seq: Seq::default(),
             phase: Phase::Idle,
@@ -312,11 +321,22 @@ impl TableTab {
             RunUpdate::Ended(Ok(())) => {
                 let mut grid = std::mem::take(&mut self.incoming);
                 keep_widths(&self.grid, &mut grid);
+                if let Some(structure) = &self.structure {
+                    grid.fit_keys(|name| structure.keys_of(name));
+                }
                 grid.status = self.finished.take().unwrap_or(Status::Done(Duration::ZERO));
                 self.took = match grid.status {
                     Status::Done(took) | Status::Capped(took) => Some(took),
                     _ => None,
                 };
+                let from = self.paging.offset_of(page);
+                if from == self.shown_from {
+                    let key = self.key_columns(&grid);
+                    self.ui.reloaded(&self.grid, &grid, &key);
+                } else {
+                    self.ui.clear();
+                }
+                self.shown_from = from;
                 self.paging.arrived(page, grid.len() as u64);
                 self.grid = grid;
                 let mut jobs = self.step(tab, load::Event::Fetched { attempt, error: None });
@@ -330,6 +350,19 @@ impl TableTab {
             }
         }
         Vec::new()
+    }
+
+    /// Where the columns of the primary key are in `grid`; none when it has no key or lacks a
+    /// column of it.
+    fn key_columns(&self, grid: &Grid) -> Vec<usize> {
+        let key = self.structure.as_ref().and_then(|t| t.primary_key.as_ref());
+        key.and_then(|key| {
+            key.columns
+                .iter()
+                .map(|name| grid.columns.iter().position(|c| c.name == *name))
+                .collect()
+        })
+        .unwrap_or_default()
     }
 
     fn counted(&mut self, update: RunUpdate) {
@@ -370,6 +403,14 @@ impl TableTab {
         } else if let Some((attempt, _)) = self.phase.fetching() {
             load::step(&mut self.seq, &mut self.phase, load::Event::Fetched { attempt, error });
         }
+        self.forget_hidden_menu();
+    }
+
+    /// A failure covers the page shown, so the context menu over it closes with it.
+    fn forget_hidden_menu(&mut self) {
+        if self.error().is_some() {
+            self.ui.forget_menu();
+        }
     }
 
     fn step(&mut self, tab: TabId, event: load::Event) -> Vec<TabJob> {
@@ -404,6 +445,7 @@ impl TableTab {
                 }
             }
         }
+        self.forget_hidden_menu();
         jobs
     }
 

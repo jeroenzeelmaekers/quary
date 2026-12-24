@@ -65,8 +65,19 @@ WITH RECURSIVE part(oid) AS (
   UNION
   SELECT i.inhrelid FROM pg_inherits i JOIN part ON i.inhparent = part.oid
 )
-SELECT EXISTS (SELECT 1 FROM part JOIN pg_class c ON c.oid = part.oid WHERE c.relkind = 'f'),
-  EXISTS (SELECT 1 FROM part) AND (SELECT relkind FROM pg_class WHERE oid = $1) <> 'p'";
+SELECT n.nspname::text, c.relname::text, c.relkind::text
+FROM part
+JOIN pg_class c ON c.oid = part.oid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+ORDER BY n.nspname, c.relname";
+
+pub const PARTITION_OF: &str = "\
+SELECT n.nspname::text, c.relname::text
+FROM pg_partition_ancestors($1::oid) a
+JOIN pg_class c ON c.oid = a.relid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE c.oid <> $1::oid
+ORDER BY n.nspname, c.relname";
 
 pub const COLUMNS: &str = "\
 SELECT a.attname::text, format_type(a.atttypid, a.atttypmod), a.attnotnull,
@@ -116,18 +127,22 @@ WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped
 ORDER BY a.attnum";
 
 pub const CONSTRAINTS: &str = "\
-WITH related AS (
+WITH RECURSIVE part(oid) AS (
+  SELECT $1::oid
+  UNION
+  SELECT i.inhrelid FROM pg_inherits i JOIN part ON i.inhparent = part.oid
+), related AS (
   SELECT con.oid,
     con.conrelid = $1 AND con.contype IN ('p', 'u', 'f', 'c') AND NOT EXISTS (
       SELECT 1 FROM pg_constraint parent
       WHERE parent.oid = con.conparentid AND parent.conrelid = con.conrelid
     ) AS outgoing,
-    con.confrelid = $1 AND con.contype = 'f' AND NOT EXISTS (
+    con.confrelid IN (SELECT oid FROM part) AND con.contype = 'f' AND NOT EXISTS (
       SELECT 1 FROM pg_constraint parent
-      WHERE parent.oid = con.conparentid AND parent.confrelid = con.confrelid
+      WHERE parent.oid = con.conparentid AND parent.confrelid IN (SELECT oid FROM part)
     ) AS incoming
   FROM pg_constraint con
-  WHERE con.conrelid = $1 OR con.confrelid = $1
+  WHERE con.conrelid = $1 OR con.confrelid IN (SELECT oid FROM part)
 )
 SELECT con.conname::text, con.contype::text, r.outgoing, r.incoming,
   sn.nspname::text, sc.relname::text,
@@ -150,7 +165,7 @@ LEFT JOIN pg_namespace fn ON fn.oid = fc.relnamespace
 WHERE (r.outgoing OR r.incoming) AND NOT (con.contype IN ('p', 'u') AND EXISTS (
   SELECT 1 FROM pg_index i WHERE i.indexrelid = con.conindid AND NOT i.indisvalid
 ))
-ORDER BY con.conname, sn.nspname, sc.relname";
+ORDER BY con.conname, sn.nspname, sc.relname, fn.nspname, fc.relname";
 
 pub const INDEXES: &str = "\
 SELECT ic.relname::text, i.indisunique, i.indisprimary, am.amname::text,

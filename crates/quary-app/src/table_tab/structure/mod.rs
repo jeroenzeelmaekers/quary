@@ -168,6 +168,7 @@ impl TableTab {
     /// Shows how the table is built. The first time, what the tab already read to page through
     /// it stands in until the rest arrives.
     pub fn show_structure(&mut self, tab: TabId) -> Option<DetailsJob> {
+        self.ui.forget_menu();
         self.pane.shown = true;
         if self.pane.details.is_none() {
             self.pane.details = self.structure.clone().map(|structure| Details {

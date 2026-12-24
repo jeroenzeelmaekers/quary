@@ -1,10 +1,16 @@
 use serde_json::json;
 
-use super::super::document::{decode, encode, rebase};
+use super::super::document::{decode, encode, encode_onto, rebase};
 use super::*;
 
 const LOCAL: &str = "6f1c2d3e-0000-4000-8000-000000000001";
 const STAGING: &str = "6f1c2d3e-0000-4000-8000-000000000002";
+
+const SHOP: &str = "shop";
+
+fn id(text: &str) -> ConnectionId {
+    ConnectionId::parse(text).unwrap()
+}
 
 fn read(value: Value) -> UiState {
     decode::<UiState>(value.to_string().as_bytes()).unwrap().value
@@ -24,14 +30,14 @@ fn customers() -> ObjectRef {
 
 fn arranged_local() -> ConnectionState {
     let mut local = ConnectionState::default();
-    let table = local.table_mut(&orders());
+    let table = local.table_mut(SHOP, &orders());
     table.column_widths.insert("id".to_owned(), 80.0);
     table.column_widths.insert("note".to_owned(), 320.0);
     table.hidden_columns.insert("internal".to_owned());
     table.column_order = vec!["total".to_owned(), "id".to_owned()];
-    local.pin(&orders());
-    local.opened(&customers());
-    local.opened(&orders());
+    local.pin(SHOP, &orders());
+    local.opened(SHOP, &customers());
+    local.opened(SHOP, &orders());
     local.expanded.insert("public".to_owned());
     local
 }
@@ -39,7 +45,7 @@ fn arranged_local() -> ConnectionState {
 #[test]
 fn a_new_state_remembers_nothing_and_writes_an_empty_document() {
     let state = UiState::default();
-    assert_eq!(state.connection(LOCAL), None);
+    assert_eq!(state.connection(&id(LOCAL)), None);
     assert_eq!(written(&state), json!({"version": 1, "connections": {}}));
     assert_eq!(read(json!({})), state);
 }
@@ -47,14 +53,14 @@ fn a_new_state_remembers_nothing_and_writes_an_empty_document() {
 #[test]
 fn a_connection_is_written_under_its_id() {
     let mut state = UiState::default();
-    state.set_connection(LOCAL, arranged_local());
+    state.set_connection(&id(LOCAL), arranged_local());
     assert_eq!(
         written(&state),
         json!({
             "version": 1,
             "connections": {
                 LOCAL: {
-                    "tables": {
+                    "tables": {SHOP: {
                         "public": {
                             "orders": {
                                 "column_widths": {"id": 80.0, "note": 320.0},
@@ -62,12 +68,12 @@ fn a_connection_is_written_under_its_id() {
                                 "column_order": ["total", "id"]
                             }
                         }
-                    },
-                    "pinned": [{"schema": "public", "name": "orders"}],
-                    "recent": [
+                    }},
+                    "pinned": {SHOP: [{"schema": "public", "name": "orders"}]},
+                    "recent": {SHOP: [
                         {"schema": "public", "name": "orders"},
                         {"schema": "public", "name": "customers"}
-                    ],
+                    ]},
                     "expanded": ["public"]
                 }
             }
@@ -78,24 +84,30 @@ fn a_connection_is_written_under_its_id() {
 #[test]
 fn everything_round_trips() {
     let mut state = UiState::default();
-    state.set_connection(LOCAL, arranged_local());
+    state.set_connection(&id(LOCAL), arranged_local());
     let mut staging = ConnectionState::default();
-    staging.pin(&ObjectRef::new(None, "events"));
+    staging.pin(SHOP, &ObjectRef::new(None, "events"));
     staging
-        .table_mut(&ObjectRef::new(None, "events"))
+        .table_mut(SHOP, &ObjectRef::new(None, "events"))
         .hidden_columns
         .insert("payload".to_owned());
-    state.set_connection(STAGING, staging);
+    state.set_connection(&id(STAGING), staging);
 
     let bytes = encode(&state);
     let decoded = decode::<UiState>(&bytes).unwrap();
 
     assert_eq!(decoded.value, state);
     assert_eq!(encode(&decoded.value), bytes);
-    assert_eq!(decoded.value.connection_ids().collect::<Vec<_>>(), [LOCAL, STAGING]);
-    let staging = decoded.value.connection(STAGING).unwrap();
-    assert_eq!(staging.tables().collect::<Vec<_>>(), [ObjectRef::new(None, "events")]);
-    assert_eq!(staging.pinned(), [ObjectRef::new(None, "events")]);
+    assert_eq!(
+        decoded.value.connection_ids().collect::<Vec<_>>(),
+        [&id(LOCAL), &id(STAGING)]
+    );
+    let staging = decoded.value.connection(&id(STAGING)).unwrap();
+    assert_eq!(
+        staging.tables(SHOP).collect::<Vec<_>>(),
+        [ObjectRef::new(None, "events")]
+    );
+    assert_eq!(staging.pinned(SHOP), [ObjectRef::new(None, "events")]);
 }
 
 #[test]
@@ -106,7 +118,7 @@ fn unknown_keys_survive_at_every_level() {
         "connections": {
             LOCAL: {
                 "last_database": "shop",
-                "tables": {
+                "tables": {SHOP: {
                     "public": {
                         "orders": {
                             "column_widths": {"id": 80.0},
@@ -116,18 +128,21 @@ fn unknown_keys_survive_at_every_level() {
                             "row_height": 40
                         }
                     }
-                }
+                }}
             }
         }
     });
     let mut state = read(stored.clone());
     assert_eq!(written(&state), stored);
 
-    let mut local = state.connection(LOCAL).cloned().unwrap();
-    local.table_mut(&orders()).column_widths.insert("id".to_owned(), 96.0);
-    state.set_connection(LOCAL, local);
+    let mut local = state.connection(&id(LOCAL)).cloned().unwrap();
+    local
+        .table_mut(SHOP, &orders())
+        .column_widths
+        .insert("id".to_owned(), 96.0);
+    state.set_connection(&id(LOCAL), local);
     let changed = written(&state);
-    let table = &changed["connections"][LOCAL]["tables"]["public"]["orders"];
+    let table = &changed["connections"][LOCAL]["tables"][SHOP]["public"]["orders"];
     assert_eq!(table["column_widths"], json!({"id": 96.0}));
     assert_eq!(table["frozen_columns"], json!(1));
     assert_eq!(changed["connections"][LOCAL]["last_database"], json!("shop"));
@@ -139,7 +154,7 @@ fn values_of_the_wrong_type_are_dropped_one_by_one() {
     let state = read(json!({
         "connections": {
             LOCAL: {
-                "tables": {
+                "tables": {SHOP: {
                     "public": {
                         "orders": {
                             "column_widths": {"id": 80, "note": "wide", "total": null},
@@ -149,15 +164,15 @@ fn values_of_the_wrong_type_are_dropped_one_by_one() {
                         "broken": 12
                     },
                     "archive": []
-                },
-                "pinned": [
+                }},
+                "pinned": {"archive": 7, SHOP: [
                     {"schema": "public", "name": "orders"},
                     {"schema": 9, "name": "bad_schema"},
                     {"schema": "public"},
                     "orders",
                     {"name": "events"},
                     {"schema": null, "name": "logs"}
-                ],
+                ]},
                 "recent": {"schema": "public", "name": "orders"},
                 "expanded": ["public", 3, null]
             },
@@ -165,18 +180,18 @@ fn values_of_the_wrong_type_are_dropped_one_by_one() {
         }
     }));
 
-    assert_eq!(state.connection(STAGING), None);
-    let local = state.connection(LOCAL).unwrap();
-    assert_eq!(local.tables().collect::<Vec<_>>(), [orders()]);
-    let table = local.table(&orders()).unwrap();
+    assert_eq!(state.connection(&id(STAGING)), None);
+    let local = state.connection(&id(LOCAL)).unwrap();
+    assert_eq!(local.tables(SHOP).collect::<Vec<_>>(), [orders()]);
+    let table = local.table(SHOP, &orders()).unwrap();
     assert_eq!(table.column_widths, BTreeMap::from([("id".to_owned(), 80.0)]));
     assert!(table.hidden_columns.is_empty());
     assert_eq!(table.column_order, ["total", "id"]);
     assert_eq!(
-        local.pinned(),
+        local.pinned(SHOP),
         [orders(), ObjectRef::new(None, "events"), ObjectRef::new(None, "logs")]
     );
-    assert!(local.recent().is_empty());
+    assert!(local.recent(SHOP).is_empty());
     assert_eq!(local.expanded, BTreeSet::from(["public".to_owned()]));
 }
 
@@ -188,11 +203,16 @@ fn connections_of_the_wrong_type_fall_back_to_none() {
 #[test]
 fn column_widths_are_rounded_and_clamped() {
     let state = read(json!({
-        "connections": {LOCAL: {"tables": {"public": {"orders": {
+        "connections": {LOCAL: {"tables": {SHOP: {"public": {"orders": {
             "column_widths": {"tiny": 2, "huge": 1e9, "negative": -40, "fraction": 120.6}
-        }}}}}
+        }}}}}}
     }));
-    let table = state.connection(LOCAL).unwrap().table(&orders()).cloned().unwrap();
+    let table = state
+        .connection(&id(LOCAL))
+        .unwrap()
+        .table(SHOP, &orders())
+        .cloned()
+        .unwrap();
     assert_eq!(
         table.column_widths,
         BTreeMap::from([
@@ -213,20 +233,20 @@ fn column_widths_are_rounded_and_clamped() {
 #[test]
 fn the_recent_list_is_latest_first_without_repeats_and_bounded() {
     let mut local = ConnectionState::default();
-    local.opened(&orders());
-    local.opened(&customers());
-    local.opened(&orders());
-    assert_eq!(local.recent(), [orders(), customers()]);
+    local.opened(SHOP, &orders());
+    local.opened(SHOP, &customers());
+    local.opened(SHOP, &orders());
+    assert_eq!(local.recent(SHOP), [orders(), customers()]);
 
     for index in 0..40 {
-        local.opened(&ObjectRef::new(Some("public"), &format!("t{index}")));
+        local.opened(SHOP, &ObjectRef::new(Some("public"), &format!("t{index}")));
     }
-    assert_eq!(local.recent().len(), ConnectionState::RECENT_LIMIT);
-    assert_eq!(local.recent()[0], ObjectRef::new(Some("public"), "t39"));
+    assert_eq!(local.recent(SHOP).len(), ConnectionState::RECENT_LIMIT);
+    assert_eq!(local.recent(SHOP)[0], ObjectRef::new(Some("public"), "t39"));
 
     let many: Vec<Value> = (0..50).map(|index| json!({"name": format!("t{index}")})).collect();
-    let state = read(json!({"connections": {LOCAL: {"recent": many}}}));
-    let recent = state.connection(LOCAL).unwrap().recent();
+    let state = read(json!({"connections": {LOCAL: {"recent": {SHOP: many}}}}));
+    let recent = state.connection(&id(LOCAL)).unwrap().recent(SHOP);
     assert_eq!(recent.len(), ConnectionState::RECENT_LIMIT);
     assert_eq!(recent[0], ObjectRef::new(None, "t0"));
 }
@@ -234,22 +254,22 @@ fn the_recent_list_is_latest_first_without_repeats_and_bounded() {
 #[test]
 fn pinning_twice_keeps_one_pin_and_unpinning_removes_it() {
     let mut local = ConnectionState::default();
-    local.pin(&orders());
-    local.pin(&customers());
-    local.pin(&orders());
-    assert_eq!(local.pinned(), [orders(), customers()]);
-    assert!(local.is_pinned(&customers()));
-    local.unpin(&orders());
-    assert_eq!(local.pinned(), [customers()]);
-    assert!(!local.is_pinned(&orders()));
+    local.pin(SHOP, &orders());
+    local.pin(SHOP, &customers());
+    local.pin(SHOP, &orders());
+    assert_eq!(local.pinned(SHOP), [orders(), customers()]);
+    assert!(local.is_pinned(SHOP, &customers()));
+    local.unpin(SHOP, &orders());
+    assert_eq!(local.pinned(SHOP), [customers()]);
+    assert!(!local.is_pinned(SHOP, &orders()));
 }
 
 #[test]
 fn a_table_nothing_is_remembered_about_reads_as_none() {
     let local = arranged_local();
-    assert_eq!(local.table(&customers()), None);
-    assert_eq!(local.table(&ObjectRef::new(None, "orders")), None);
-    assert_eq!(local.table(&ObjectRef::new(Some("sales"), "orders")), None);
+    assert_eq!(local.table(SHOP, &customers()), None);
+    assert_eq!(local.table(SHOP, &ObjectRef::new(None, "orders")), None);
+    assert_eq!(local.table(SHOP, &ObjectRef::new(Some("sales"), "orders")), None);
 }
 
 #[test]
@@ -257,28 +277,34 @@ fn state_for_a_table_that_no_longer_exists_is_kept_until_the_objects_are_known()
     let mut state = UiState::default();
     let mut local = arranged_local();
     let dropped = ObjectRef::new(Some("public"), "dropped_last_week");
-    local.table_mut(&dropped).column_widths.insert("id".to_owned(), 64.0);
-    local.pin(&dropped);
-    local.opened(&dropped);
-    state.set_connection(LOCAL, local);
+    local
+        .table_mut(SHOP, &dropped)
+        .column_widths
+        .insert("id".to_owned(), 64.0);
+    local.pin(SHOP, &dropped);
+    local.opened(SHOP, &dropped);
+    state.set_connection(&id(LOCAL), local);
 
-    let mut local = read(written(&state)).connection(LOCAL).cloned().unwrap();
-    assert_eq!(local.table(&dropped).map(|table| table.column_widths.len()), Some(1));
-    assert!(local.is_pinned(&dropped));
+    let mut local = read(written(&state)).connection(&id(LOCAL)).cloned().unwrap();
+    assert_eq!(
+        local.table(SHOP, &dropped).map(|table| table.column_widths.len()),
+        Some(1)
+    );
+    assert!(local.is_pinned(SHOP, &dropped));
 
     let existing = [orders(), customers()];
-    local.retain_objects(|object| existing.contains(object));
+    local.retain_objects(SHOP, |object| existing.contains(object));
 
-    assert_eq!(local.table(&dropped), None);
-    assert_eq!(local.tables().collect::<Vec<_>>(), [orders()]);
-    assert_eq!(local.pinned(), [orders()]);
-    assert_eq!(local.recent(), [orders(), customers()]);
-    assert_eq!(local.table(&orders()), arranged_local().table(&orders()));
+    assert_eq!(local.table(SHOP, &dropped), None);
+    assert_eq!(local.tables(SHOP).collect::<Vec<_>>(), [orders()]);
+    assert_eq!(local.pinned(SHOP), [orders()]);
+    assert_eq!(local.recent(SHOP), [orders(), customers()]);
+    assert_eq!(local.table(SHOP, &orders()), arranged_local().table(SHOP, &orders()));
 
-    state.set_connection(LOCAL, local);
+    state.set_connection(&id(LOCAL), local);
     let stored = written(&state);
     assert_eq!(
-        stored["connections"][LOCAL]["tables"]["public"]
+        stored["connections"][LOCAL]["tables"][SHOP]["public"]
             .as_object()
             .map(|tables| tables.keys().cloned().collect::<Vec<_>>()),
         Some(vec!["orders".to_owned()])
@@ -289,14 +315,17 @@ fn state_for_a_table_that_no_longer_exists_is_kept_until_the_objects_are_known()
 fn a_connection_whose_last_table_is_gone_is_not_stored() {
     let mut state = UiState::default();
     let mut local = ConnectionState::default();
-    local.table_mut(&orders()).hidden_columns.insert("note".to_owned());
-    state.set_connection(LOCAL, local.clone());
-    assert!(state.connection(LOCAL).is_some());
+    local
+        .table_mut(SHOP, &orders())
+        .hidden_columns
+        .insert("note".to_owned());
+    state.set_connection(&id(LOCAL), local.clone());
+    assert!(state.connection(&id(LOCAL)).is_some());
 
-    local.retain_objects(|_| false);
+    local.retain_objects(SHOP, |_| false);
     assert!(local.is_empty());
-    state.set_connection(LOCAL, local);
-    assert_eq!(state.connection(LOCAL), None);
+    state.set_connection(&id(LOCAL), local);
+    assert_eq!(state.connection(&id(LOCAL)), None);
     assert_eq!(written(&state), json!({"version": 1, "connections": {}}));
 }
 
@@ -304,29 +333,29 @@ fn a_connection_whose_last_table_is_gone_is_not_stored() {
 fn a_table_entry_left_empty_is_not_stored() {
     let mut state = UiState::default();
     let mut local = ConnectionState::default();
-    local.pin(&orders());
-    let _ = local.table_mut(&customers());
-    state.set_connection(LOCAL, local);
+    local.pin(SHOP, &orders());
+    let _ = local.table_mut(SHOP, &customers());
+    state.set_connection(&id(LOCAL), local);
     assert_eq!(
         written(&state)["connections"][LOCAL],
-        json!({"pinned": [{"schema": "public", "name": "orders"}]})
+        json!({"pinned": {SHOP: [{"schema": "public", "name": "orders"}]}})
     );
-    assert_eq!(state.connection(LOCAL).unwrap().tables().count(), 0);
+    assert_eq!(state.connection(&id(LOCAL)).unwrap().tables(SHOP).count(), 0);
 }
 
 #[test]
 fn forgetting_a_connection_removes_only_that_connection() {
     let mut state = UiState::default();
-    state.set_connection(LOCAL, arranged_local());
-    state.set_connection(STAGING, arranged_local());
-    assert!(state.forget_connection(LOCAL));
-    assert!(!state.forget_connection(LOCAL));
-    assert_eq!(state.connection_ids().collect::<Vec<_>>(), [STAGING]);
+    state.set_connection(&id(LOCAL), arranged_local());
+    state.set_connection(&id(STAGING), arranged_local());
+    assert!(state.forget_connection(&id(LOCAL)));
+    assert!(!state.forget_connection(&id(LOCAL)));
+    assert_eq!(state.connection_ids().collect::<Vec<_>>(), [&id(STAGING)]);
 }
 
 #[test]
 fn columns_are_arranged_from_what_the_table_has_now() {
-    let table = arranged_local().table(&orders()).cloned().unwrap();
+    let table = arranged_local().table(SHOP, &orders()).cloned().unwrap();
     assert_eq!(
         table.arrange(&["id", "customer_id", "total", "internal", "created_at"]),
         ["total", "id", "customer_id", "created_at"]
@@ -338,7 +367,7 @@ fn columns_are_arranged_from_what_the_table_has_now() {
 
 #[test]
 fn columns_that_no_longer_exist_can_be_forgotten() {
-    let mut table = arranged_local().table(&orders()).cloned().unwrap();
+    let mut table = arranged_local().table(SHOP, &orders()).cloned().unwrap();
     table.retain_columns(&["id", "created_at"]);
     assert_eq!(table.column_widths, BTreeMap::from([("id".to_owned(), 80.0)]));
     assert!(table.hidden_columns.is_empty());
@@ -350,28 +379,186 @@ fn an_edit_made_before_the_file_loaded_keeps_the_rest_of_the_file() {
     let loaded = read(json!({
         "connections": {
             LOCAL: {
-                "tables": {"public": {
+                "tables": {SHOP: {"public": {
                     "orders": {"column_widths": {"id": 60, "note": 200}},
                     "customers": {"hidden_columns": ["email"]}
-                }},
-                "pinned": [{"schema": "public", "name": "customers"}]
+                }}},
+                "pinned": {SHOP: [{"schema": "public", "name": "customers"}]}
             },
             STAGING: {"expanded": ["public"]}
         }
     }));
     let mut edited = UiState::default();
     let mut local = ConnectionState::default();
-    local.table_mut(&orders()).column_widths.insert("id".to_owned(), 96.0);
-    edited.set_connection(LOCAL, local);
+    local
+        .table_mut(SHOP, &orders())
+        .column_widths
+        .insert("id".to_owned(), 96.0);
+    edited.set_connection(&id(LOCAL), local);
 
     let rebased = rebase(&UiState::default(), &edited, &loaded);
 
-    let local = rebased.connection(LOCAL).unwrap();
+    let local = rebased.connection(&id(LOCAL)).unwrap();
     assert_eq!(
-        local.table(&orders()).map(|table| table.column_widths.clone()),
+        local.table(SHOP, &orders()).map(|table| table.column_widths.clone()),
         Some(BTreeMap::from([("id".to_owned(), 96.0), ("note".to_owned(), 200.0)]))
     );
-    assert!(local.table(&customers()).is_some());
-    assert_eq!(local.pinned(), [customers()]);
-    assert_eq!(rebased.connection(STAGING), loaded.connection(STAGING));
+    assert!(local.table(SHOP, &customers()).is_some());
+    assert_eq!(local.pinned(SHOP), [customers()]);
+    assert_eq!(rebased.connection(&id(STAGING)), loaded.connection(&id(STAGING)));
+}
+
+#[test]
+fn tables_of_the_same_name_in_two_databases_are_remembered_apart() {
+    let mut local = ConnectionState::default();
+    local
+        .table_mut(SHOP, &orders())
+        .hidden_columns
+        .insert("note".to_owned());
+    assert_eq!(local.table("archive", &orders()), None);
+    local
+        .table_mut("archive", &orders())
+        .column_widths
+        .insert("id".to_owned(), 64.0);
+
+    let mut state = UiState::default();
+    state.set_connection(&id(LOCAL), local);
+    let mut local = read(written(&state)).connection(&id(LOCAL)).cloned().unwrap();
+    assert!(local.table(SHOP, &orders()).unwrap().column_widths.is_empty());
+    assert!(local.table("archive", &orders()).unwrap().hidden_columns.is_empty());
+
+    local.retain_objects("archive", |_| false);
+    assert_eq!(local.table("archive", &orders()), None);
+    assert!(local.table(SHOP, &orders()).is_some());
+}
+
+#[test]
+fn what_this_build_cannot_read_stays_when_something_else_changes() {
+    let stored = json!({
+        "version": 7,
+        "connections": {
+            LOCAL: {
+                "tables": {SHOP: {"public": {"orders": {"column_widths": {"id": "auto", "note": 80}}}}},
+                "expanded": {"public": "all"}
+            },
+            "by-name": {"expanded": ["public"]}
+        }
+    });
+    let decoded = decode::<UiState>(stored.to_string().as_bytes()).unwrap();
+    let mut state = decoded.value;
+    assert_eq!(state.connection_ids().collect::<Vec<_>>(), [&id(LOCAL)]);
+
+    let mut local = state.connection(&id(LOCAL)).cloned().unwrap();
+    local
+        .table_mut(SHOP, &orders())
+        .column_widths
+        .insert("note".to_owned(), 96.0);
+    state.set_connection(&id(LOCAL), local);
+    let (bytes, written) = encode_onto(&state, &decoded.stored);
+
+    let mut expected = stored;
+    expected["connections"][LOCAL]["tables"][SHOP]["public"]["orders"]["column_widths"]["note"] = json!(96.0);
+    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), expected);
+
+    assert!(state.forget_connection(&id(LOCAL)));
+    let (bytes, _) = encode_onto(&state, &written);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        json!({"version": 7, "connections": {"by-name": {"expanded": ["public"]}}})
+    );
+}
+
+#[test]
+fn pinned_and_recent_objects_are_remembered_per_database() {
+    let mut local = ConnectionState::default();
+    local.pin(SHOP, &orders());
+    local.pin("archive", &orders());
+    local.pin("archive", &customers());
+    local.opened("archive", &customers());
+    assert!(!local.is_pinned(SHOP, &customers()));
+    assert!(local.recent(SHOP).is_empty());
+
+    local.unpin("archive", &orders());
+    assert_eq!(local.pinned(SHOP), [orders()]);
+
+    let mut state = UiState::default();
+    state.set_connection(&id(LOCAL), local);
+    let mut local = read(written(&state)).connection(&id(LOCAL)).cloned().unwrap();
+    local.retain_objects(SHOP, |_| false);
+    assert!(local.pinned(SHOP).is_empty());
+    assert_eq!(local.pinned("archive"), [customers()]);
+    assert_eq!(local.recent("archive"), [customers()]);
+}
+
+#[test]
+fn emptying_an_entry_keeps_what_this_build_cannot_read_in_it() {
+    let stored = json!({
+        "version": 7,
+        "connections": {
+            LOCAL: {
+                "tables": ["a newer shape"],
+                "pinned": {SHOP: [{"schema": "public", "name": "orders"}]}
+            },
+            STAGING: {
+                "tables": {SHOP: {"public": {
+                    "orders": {"column_widths": {"id": "auto", "note": 80}},
+                    "customers": {"column_widths": {"note": 80}}
+                }}}
+            }
+        }
+    });
+    let decoded = decode::<UiState>(stored.to_string().as_bytes()).unwrap();
+    let mut state = decoded.value;
+
+    let mut local = state.connection(&id(LOCAL)).cloned().unwrap();
+    local.unpin(SHOP, &orders());
+    state.set_connection(&id(LOCAL), local);
+    let mut staging = state.connection(&id(STAGING)).cloned().unwrap();
+    for table in [orders(), customers()] {
+        staging.table_mut(SHOP, &table).column_widths.clear();
+    }
+    state.set_connection(&id(STAGING), staging);
+    assert_eq!(state.connection_ids().count(), 0);
+
+    let (bytes, stored) = encode_onto(&state, &decoded.stored);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        json!({
+            "version": 7,
+            "connections": {
+                LOCAL: {"tables": ["a newer shape"]},
+                STAGING: {"tables": {SHOP: {"public": {"orders": {"column_widths": {"id": "auto"}}}}}}
+            }
+        })
+    );
+
+    assert!(UiState::is_stored(&id(LOCAL), &stored));
+    state.forget_connection(&id(LOCAL));
+    let (bytes, stored) = encode_onto(&state, &stored);
+    let left = serde_json::from_slice::<Value>(&bytes).unwrap();
+    assert!(left["connections"].get(LOCAL).is_none());
+    assert!(left["connections"].get(STAGING).is_some());
+    assert!(!UiState::is_stored(&id(LOCAL), &stored));
+}
+
+#[test]
+fn a_connection_forgotten_before_the_file_is_read_stays_forgotten() {
+    let mut edited = UiState::default();
+    edited.forget_connection(&id(LOCAL));
+    let mut saved = UiState::default();
+    saved.set_connection(&id(LOCAL), arranged_local());
+    saved.set_connection(&id(STAGING), arranged_local());
+    let decoded = decode::<UiState>(&encode(&saved)).unwrap();
+
+    let state = rebase(&UiState::default(), &edited, &decoded.value);
+    assert_eq!(state.connection_ids().collect::<Vec<_>>(), [&id(STAGING)]);
+
+    let (bytes, _) = encode_onto(&state, &decoded.stored);
+    let written = serde_json::from_slice::<Value>(&bytes).unwrap();
+    assert!(written["connections"].get(LOCAL).is_none());
+    assert!(written["connections"].get(STAGING).is_some());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&encode(&edited)).unwrap(),
+        json!({"version": 1, "connections": {}})
+    );
 }

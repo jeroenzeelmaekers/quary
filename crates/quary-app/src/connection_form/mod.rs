@@ -17,7 +17,9 @@ use rune::machine::Seq;
 use rune_kit::SelectState;
 
 use crate::state::AppState;
+use crate::unsaved::{self, Unsaved};
 use crate::welcome::{self, Vault};
+use crate::workspace::WorkspaceId;
 
 pub use commands::{COMMANDS, missing};
 pub use probe::State as Test;
@@ -121,6 +123,8 @@ pub struct ConnectionForm {
     original: ConnectionDraft,
     /// Whether the draft is a saved connection, else a new one.
     pub editing: bool,
+    /// The window whose temporary connection this saves.
+    workspace: Option<WorkspaceId>,
     pub fields: BTreeMap<TextField, TextEdit>,
     pub url: TextEdit,
     /// Why the URL typed does not fill the fields; it never repeats the password.
@@ -154,6 +158,7 @@ impl ConnectionForm {
             original: draft.clone(),
             draft,
             editing,
+            workspace: None,
             fields: BTreeMap::new(),
             url: TextEdit::default(),
             url_error: None,
@@ -271,10 +276,27 @@ impl ConnectionForm {
         }
     }
 
-    /// Shows the problems, and the first page that has one; `false` when there are none.
+    /// Gives `edit` the focus.
+    fn focus(&mut self, edit: Edit) {
+        let texts = TextField::ALL.map(Edit::Field);
+        for each in texts.into_iter().chain([Edit::Url, Edit::Password]) {
+            if let Some(text) = self.edit_mut(each) {
+                text.focused = each == edit;
+            }
+        }
+    }
+
+    /// Whether the form can be used as it stands. If not it shows the problems, and the first
+    /// page that has one. A URL that was refused did not fill the fields, which then still hold
+    /// what they held before, so it is a problem like any other.
     fn check(&mut self) -> bool {
         self.settle_url();
         self.checked = true;
+        if self.url_error.is_some() {
+            self.pane = Pane::Connection;
+            self.focus(Edit::Url);
+            return false;
+        }
         match self.draft.problems().first() {
             Some(problem) => {
                 self.pane = Pane::of(problem.field);
@@ -444,11 +466,46 @@ pub fn open(s: &mut AppState, editing: Option<&ConnectionId>) {
         },
         None => ConnectionDraft::new(DriverKind::Postgres),
     };
-    s.welcome.search.focused = false;
     let never_save = editing.is_some_and(|id| s.welcome.vault.in_session(id, SecretKind::DatabasePassword));
+    show(s, draft, editing.is_some(), never_save);
+}
+
+fn show(s: &mut AppState, draft: ConnectionDraft, editing: bool, never_save: bool) {
+    s.welcome.search.focused = false;
     s.welcome.forms_opened += 1;
-    let form = ConnectionForm::new(draft, editing.is_some(), s.welcome.forms_opened);
+    let form = ConnectionForm::new(draft, editing, s.welcome.forms_opened);
     s.welcome.form = Some(form.kept_for_session(never_save));
+}
+
+/// Opens the form on a new connection filled from `url`, as if it was pasted there; without one,
+/// or when it does not parse, the URL field has focus.
+pub fn open_on_url(s: &mut AppState, url: Option<String>) {
+    open(s, None);
+    with_form(s, |form| {
+        if let Some(url) = url {
+            form.url.replace_text(url);
+            form.typed(Edit::Url);
+            form.settle_url();
+        }
+        let filled = form.is_dirty();
+        form.url.focused = !filled;
+        if let Some(name) = form.fields.get_mut(&TextField::Name) {
+            name.focused = filled;
+        }
+    });
+}
+
+/// Opens the form on the temporary connection of `workspace`, with its password in the password
+/// field. Saving it makes that window's connection a saved one.
+pub fn open_unsaved(s: &mut AppState, unsaved: &Unsaved, workspace: WorkspaceId) {
+    show(s, unsaved.draft.clone(), false, false);
+    with_form(s, |form| {
+        form.workspace = Some(workspace);
+        if let Some(password) = &unsaved.password {
+            form.password.replace_text(password.expose());
+            form.password_touched = true;
+        }
+    });
 }
 
 /// Closes the form and drops its edits.
@@ -572,6 +629,7 @@ fn store(s: &mut AppState, connect: bool) {
     let Ok(config) = form.draft.to_config() else { return };
     let (editing, change, persistence) = (form.editing, form.secret_change(), form.persistence());
     let password = Password::new(form.password.text.clone());
+    let (workspace, saved) = (form.workspace, form.draft.clone());
     let Some(store) = s.welcome.store_mut() else { return };
     let id = config.id.clone();
     let stored = match editing {
@@ -585,6 +643,9 @@ fn store(s: &mut AppState, connect: bool) {
         return;
     }
     discard(s);
+    if let Some(w) = workspace.and_then(|id| s.workspace_mut(id)) {
+        unsaved::saved_as(&mut w.source, &saved);
+    }
     s.welcome.select(&id);
     s.welcome.reselect();
     welcome::persist(s);

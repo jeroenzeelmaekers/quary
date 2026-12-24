@@ -18,6 +18,7 @@ use quary_core::schema::{SchemaInfo, SchemaObject, TableStructure, Ticket};
 use quary_core::session::{Health, Stop};
 use rune::AppHandle;
 
+use crate::grid;
 use crate::source::Source;
 use crate::state::AppState;
 use crate::workspace::{TabId, WorkspaceId};
@@ -131,9 +132,9 @@ impl Sessions {
         match handle {
             Some(handle) if !source.driver.is_immediate() => {
                 let deliver: Deliver = Arc::new(move |report| {
-                    handle.update(move |s, _| {
+                    handle.update(move |s, tx| {
                         if let Some(workspace) = s.workspace_mut(id) {
-                            workspace.receive(report);
+                            grid::changing(workspace, tx, |w| w.receive(report));
                         }
                     })
                 });

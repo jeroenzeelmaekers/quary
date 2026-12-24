@@ -10,11 +10,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use quary_core::connection::{
-    ConnectionConfig, ConnectionFilter, ConnectionId, ConnectionStore, FileStorage, GroupId, Step, Storage, StoreError,
-    Timestamp, after_removing, format_connection_url, keep, reachable, sections, step,
+    ConnectionConfig, ConnectionFilter, ConnectionId, ConnectionStore, GroupId, Step, StoreError, Timestamp,
+    after_removing, format_connection_url, keep, looks_like_connection_url, reachable, sections, step,
 };
 use quary_core::diagnostics::{Level, Redacted};
 use quary_core::secrets::{SecretKind, SecretVault, Secrets};
+use quary_core::storage::{FileStorage, Storage};
 use rune::TextEdit;
 use rune_kit::shell::Reorder;
 
@@ -24,13 +25,14 @@ use crate::keychain::Keychain;
 use crate::prefs;
 use crate::source::Source;
 use crate::state::AppState;
+use crate::transfer::Transfer;
 use crate::windows;
 
 #[cfg(test)]
 pub(crate) use commands::EDIT;
 pub use commands::{COMMANDS, CONNECT, DELETE, FIND, NEW, context_menu};
 #[cfg(test)]
-use commands::{COPY_URL, DUPLICATE};
+use commands::{COPY_URL, DUPLICATE, NEW_FROM_URL};
 pub use view::view;
 
 /// The connection store's file, in the app's folder beside the preferences.
@@ -54,6 +56,9 @@ pub enum Saved {
 pub struct Welcome {
     pub saved: Saved,
     pub search: TextEdit,
+    /// Whether the search held `://` before its last change, which tells a URL that was pasted
+    /// from one being typed.
+    search_had_scheme: bool,
     pub selected: Option<ConnectionId>,
     /// The sections folded shut, by group; `None` is the ungrouped connections.
     pub collapsed: BTreeSet<Option<GroupId>>,
@@ -73,6 +78,7 @@ pub struct Welcome {
     pub forms_opened: u64,
     /// What a form control's handler edits once the form has closed under it.
     pub form_spare: Spare,
+    pub transfer: Transfer,
     issued: u64,
     written: Arc<Mutex<u64>>,
 }
@@ -88,6 +94,7 @@ impl Welcome {
         Welcome {
             saved: Saved::Loading,
             search: TextEdit::default(),
+            search_had_scheme: false,
             selected: None,
             collapsed: BTreeSet::new(),
             confirm_delete: None,
@@ -98,14 +105,15 @@ impl Welcome {
             form: None,
             forms_opened: 0,
             form_spare: Spare::default(),
+            transfer: Transfer::default(),
             issued: 0,
             written: Arc::default(),
         }
     }
 
-    /// Whether the connection form or a question is open over the list.
+    /// Whether a sheet or a question is open over the list.
     pub fn has_overlay(&self) -> bool {
-        self.form.is_some() || self.confirm_delete.is_some()
+        self.form.is_some() || self.confirm_delete.is_some() || self.transfer.is_asking()
     }
 
     pub fn store(&self) -> Option<&ConnectionStore> {
@@ -120,6 +128,14 @@ impl Welcome {
             Saved::Loaded(store) => Some(store),
             Saved::Loading | Saved::Failed(_) => None,
         }
+    }
+
+    /// Empties the search and the memory of what was typed in it.
+    fn clear_search(&mut self) {
+        self.search = TextEdit::default();
+        self.search.focused = true;
+        self.search_had_scheme = false;
+        self.reselect();
     }
 
     pub fn filter(&self) -> ConnectionFilter {
@@ -283,6 +299,21 @@ pub(crate) fn persist(s: &mut AppState) {
     );
 }
 
+/// Runs `done` once the latest change to the connections is written, writing it when no worker
+/// has yet, for the quit hooks.
+pub fn flush_then(s: &AppState, done: impl FnOnce() + Send + 'static) {
+    let w = &s.welcome;
+    let (Some(storage), Some(store)) = (w.storage.clone(), w.store().cloned()) else {
+        done();
+        return;
+    };
+    let (change, written) = (w.issued, Arc::clone(&w.written));
+    let _ = rune::task::spawn("quary.welcome.flush", move || {
+        let _ = write_newest(&written, change, &store, storage.as_ref());
+        done();
+    });
+}
+
 /// Opens a window on a saved connection, with its password read from the Keychain on the way.
 pub fn connect(s: &mut AppState, id: &ConnectionId) {
     let Some(config) = s.welcome.store().and_then(|store| store.connection(id)).cloned() else {
@@ -354,6 +385,7 @@ fn remove(s: &mut AppState, id: &ConnectionId) {
     }
     w.reselect();
     persist(s);
+    s.prefs.forget_connection(id);
 }
 
 /// Copies a connection, right after it, and selects the copy. Its secrets stay with the
@@ -378,6 +410,28 @@ pub fn reorder(s: &mut AppState, group: Option<&GroupId>, from: usize, to: usize
     if from != to && store.move_connection(&id, group, to).is_ok() {
         persist(s);
     }
+}
+
+/// The search text changed: a connection URL pasted into it opens the form, anything else filters
+/// the list. A URL being typed waits for Return.
+fn searched(s: &mut AppState) {
+    let has_scheme = s.welcome.search.text.contains("://");
+    let had_scheme = std::mem::replace(&mut s.welcome.search_had_scheme, has_scheme);
+    if had_scheme || !open_searched_url(s) {
+        s.welcome.reselect();
+    }
+}
+
+/// Opens the form on the connection URL in the search field and empties the field, which may hold
+/// a password; `false` when it holds no URL.
+fn open_searched_url(s: &mut AppState) -> bool {
+    if !looks_like_connection_url(&s.welcome.search.text) || s.welcome.has_overlay() {
+        return false;
+    }
+    let url = s.welcome.search.text.trim().to_owned();
+    s.welcome.clear_search();
+    crate::connection_form::open_on_url(s, Some(url));
+    true
 }
 
 fn find(s: &mut AppState) {

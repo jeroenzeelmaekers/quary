@@ -18,9 +18,10 @@ const MENUS: &[(&str, &[&[&str]])] = &[
     (
         "File",
         &[
-            &["window.welcome", "welcome.new"],
+            &["window.welcome", "welcome.new", "welcome.new_from_url"],
             &["tab.new", "sidebar.open", "tab.reopen"],
             &["table.keep_open", "tab.close"],
+            &["transfer.import", "transfer.export"],
         ],
     ),
     (
@@ -44,6 +45,7 @@ const MENUS: &[(&str, &[&[&str]])] = &[
             &["query.run", "query.run_selection", "query.run_all", "query.stop"],
             &["query.continue_on_error", "query.jump_to_error"],
             &["query.pin_result"],
+            &["query.format", "query.uppercase_keywords", "query.minify"],
         ],
     ),
     (
@@ -73,6 +75,7 @@ const MENUS: &[(&str, &[&[&str]])] = &[
                 "connection_form.stop_test",
                 "connection_form.cancel",
             ],
+            &["workspace.save_connection"],
         ],
     ),
     (
@@ -150,11 +153,11 @@ fn title(s: &AppState, command: &Command) -> &'static str {
 
 /// Whether the command `id` shows a checkmark, for a command that switches a setting.
 fn checked(s: &AppState, id: &str) -> Option<bool> {
-    (id == query_tab::CONTINUE_ON_ERROR).then(|| {
-        s.current()
-            .and_then(|w| w.active_query())
-            .is_some_and(|q| q.on_error == OnError::Continue)
-    })
+    if id != query_tab::CONTINUE_ON_ERROR {
+        return super::checked(s, id);
+    }
+    let query = s.current().and_then(|w| w.active_query());
+    Some(query.is_some_and(|q| q.on_error == OnError::Continue))
 }
 
 /// The key equivalent a menu shows for `id`: its first keys, when the menu bar can show them.

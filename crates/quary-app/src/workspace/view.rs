@@ -9,7 +9,7 @@ use crate::commands;
 use crate::query_tab::QueryTab;
 use crate::state::AppState;
 use crate::ui::{self, Theme};
-use crate::{diagnostics, query_tab, sidebar, table_tab};
+use crate::{diagnostics, query_tab, sidebar, table_tab, unsaved};
 
 use super::{Tab, TabAt, TabKind, Workspace, confirm, strip};
 
@@ -19,7 +19,7 @@ fn tab_pane(s: &AppState, w: &Workspace, tab: &Tab, cx: &mut Cx<AppState>, t: &T
         tab: tab.id,
     };
     match &tab.kind {
-        TabKind::Query(query) => query_tab::view(s, w, query, at, cx, t),
+        TabKind::Query(query) => query_tab::view(s, w, query, at, cx, t, layer),
         TabKind::Table(table) => table_tab::view(s, w, table, at, t, layer),
     }
 }
@@ -54,14 +54,26 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
         Some(tab) => tab_pane(s, w, tab, cx, &t, &mut layer).key(Tab::key(tab.id)),
         None => col().key("empty").w_full().grow(1.0).min_h(0.0),
     };
-    let main = col()
+    let mut main = col()
         .key("main")
         .w_full()
         .h_full()
         .min_h(0.0)
-        .child_exit_motion(rune::Anim::INSTANT)
+        .child_exit_motion(rune::Anim::INSTANT);
+    if let Some(problem) = s.prefs_notice() {
+        let notice = ui::notice(
+            "workspace/prefs",
+            &problem,
+            "Dismiss the preferences message",
+            |s| s.prefs_problems.clear(),
+            &t,
+        );
+        main = main.child(notice.px(t.space.lg).py(t.space.sm)).child(ui::rule(&t));
+    }
+    let main = main
         .child(strip::view(s, w, cx, &t))
         .child(ui::rule(&t))
+        .children(unsaved::offer(s, w, &t))
         .child(pane);
     let title = tab.map_or("", |t| t.title.as_str());
     let loading = w.active_query().is_some_and(QueryTab::is_running);

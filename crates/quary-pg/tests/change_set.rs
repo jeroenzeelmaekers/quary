@@ -804,6 +804,49 @@ fn a_new_reference_the_server_would_clear_is_refused_in_a_partition_too() {
     }
 }
 
+/// Requires a new reference next to a changed key to be refused on the whole table when only the
+/// table `low`, whose rows it reads, holds the reference, and both to be kept in two commits.
+fn assert_part_s_reference_is_kept(name: &str, setup: &str) {
+    let Some(mut db) = Scratch::new(name, setup) else {
+        return;
+    };
+    let mut nodes = db.open("nodes");
+    nodes.update(1, "parent", new("5"));
+    nodes.update(2, "id", new("50"));
+    let refused = nodes.changes.to_statements(PgDriver.dialect());
+    assert!(
+        matches!(refused, Err(ChangeError::ReferenceCleared { .. })),
+        "{name}: {refused:?}"
+    );
+    for (row, column, value) in [(2, "id", "50"), (1, "parent", "50")] {
+        let mut nodes = db.open("nodes");
+        nodes.update(row, column, new(value));
+        assert_eq!(db.apply(&nodes.changes), Ok(()), "{name}: {column}");
+    }
+    assert_eq!(db.scalar(NODES).as_deref(), Some("1:root,2:leaf:50,50:other"), "{name}");
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_new_reference_that_only_a_partition_would_clear_is_refused_on_the_whole_table() {
+    let parted = PARTED.replace("REFERENCES {schema}.nodes {action}", "");
+    let setup = format!(
+        "{parted}; ALTER TABLE {{schema}}.low \
+           ADD FOREIGN KEY (parent) REFERENCES {{schema}}.low ON UPDATE SET NULL"
+    );
+    assert_part_s_reference_is_kept("cleared in a partition", &setup);
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_new_reference_that_only_an_inheriting_table_would_clear_is_refused_on_its_parent() {
+    let setup = "CREATE TABLE {schema}.nodes (id int, name text, parent int); \
+         CREATE TABLE {schema}.low (PRIMARY KEY (id), \
+           FOREIGN KEY (parent) REFERENCES {schema}.low ON UPDATE SET NULL) INHERITS ({schema}.nodes); \
+         INSERT INTO {schema}.low VALUES (1, 'root', NULL), (2, 'leaf', 1), (5, 'other', NULL)";
+    assert_part_s_reference_is_kept("cleared in a child", setup);
+}
+
 #[test]
 #[ignore = "needs a Postgres server"]
 fn a_row_whose_parent_was_deleted_can_be_renamed_with_another() {

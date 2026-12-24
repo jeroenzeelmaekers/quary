@@ -535,6 +535,19 @@ fn keys_that_point_at_a_partition_are_listed_for_the_whole_table() {
     assert_eq!(parts_of("leaf"), ["part", "whole"]);
     assert_eq!(parts_of("part"), ["whole"]);
     assert!(parts_of("whole").is_empty() && parts_of("child").is_empty());
+    for (table, parts, inherited) in [
+        ("whole", &["leaf", "part"][..], false),
+        ("part", &["leaf"][..], false),
+        ("leaf", &[][..], false),
+        ("parent", &["child"][..], true),
+        ("child", &[][..], false),
+    ] {
+        let structure = structure(session, &ObjectRef::new(Some(name), table));
+        let expected: Vec<ObjectRef> = parts.iter().map(|part| ObjectRef::new(Some(name), part)).collect();
+        assert_eq!(structure.parts, expected, "{table}");
+        assert_eq!(structure.has_inheriting_tables, inherited, "{table}");
+        assert!(!structure.has_foreign_parts, "{table}");
+    }
     exec(session, &format!("DROP SCHEMA {schema} CASCADE"));
 }
 

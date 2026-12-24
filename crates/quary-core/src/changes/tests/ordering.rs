@@ -345,3 +345,24 @@ fn a_partition_s_reference_to_the_whole_table_can_point_at_its_own_rows() {
         assert!(is_cleared(&changes, "2", "5"));
     }
 }
+
+#[test]
+fn a_reference_only_a_part_of_the_table_holds_can_point_at_its_own_rows() {
+    let part = ObjectRef::new(Some("shop"), "some items");
+    let held_by = |table: &ObjectRef| {
+        let mut structure = structure();
+        let mut key = structure.foreign_keys.remove(0);
+        key.table = table.clone();
+        key.referenced_table = table.clone();
+        key.on_update = ReferentialAction::SetNull;
+        structure.referenced_by = vec![key];
+        structure.parts = vec![part.clone()];
+        let mut changes = ChangeSet::new(items(), &structure, identity(&["id"]));
+        edit(&mut changes, &child("2", Some("1")), "parent", text("5"));
+        edit(&mut changes, &child("5", None), "id", text("50"));
+        changes
+    };
+    assert!(is_cleared(&held_by(&part), "2", "5"));
+    let elsewhere = held_by(&ObjectRef::new(Some("shop"), "links"));
+    assert_eq!(touched(&elsewhere), updates(&["2", "5"]));
+}

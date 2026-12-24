@@ -65,8 +65,11 @@ WITH RECURSIVE part(oid) AS (
   UNION
   SELECT i.inhrelid FROM pg_inherits i JOIN part ON i.inhparent = part.oid
 )
-SELECT EXISTS (SELECT 1 FROM part JOIN pg_class c ON c.oid = part.oid WHERE c.relkind = 'f'),
-  EXISTS (SELECT 1 FROM part) AND (SELECT relkind FROM pg_class WHERE oid = $1) <> 'p'";
+SELECT n.nspname::text, c.relname::text, c.relkind::text
+FROM part
+JOIN pg_class c ON c.oid = part.oid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+ORDER BY n.nspname, c.relname";
 
 pub const PARTITION_OF: &str = "\
 SELECT n.nspname::text, c.relname::text

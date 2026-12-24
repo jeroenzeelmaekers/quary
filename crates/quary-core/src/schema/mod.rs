@@ -92,6 +92,10 @@ pub struct TableStructure {
     /// The partitioned tables this table is a partition of, at any depth. A key that points at one
     /// of them can point at a row of this table.
     pub partition_of: Vec<ObjectRef>,
+    /// The partitions of this table and the tables that inherit from it, at any depth. Their rows are
+    /// rows of this table too, so a key that one of them holds and that points at another, or at
+    /// itself, can point from one row of this table at another.
+    pub parts: Vec<ObjectRef>,
     pub checks: Vec<Check>,
     pub triggers: Vec<Trigger>,
     pub comment: Option<String>,

@@ -49,7 +49,9 @@
 //!   foreign key says. Under `ON UPDATE CASCADE` it then holds the new key, also when another row
 //!   takes the old one. Under `SET NULL` and `SET DEFAULT` the server would drop the new reference, so
 //!   any changed key together with any new reference is refused with
-//!   [`ChangeError::ReferenceCleared`], also within one row.
+//!   [`ChangeError::ReferenceCleared`], also within one row. Where one column is part of both, such as
+//!   `tenant` in `(tenant, parent)` referencing `(tenant, id)`, changing it is both by itself: clear
+//!   `parent` and commit that first, then change the key, then set `parent` again.
 //!
 //! # Changed keys
 //!

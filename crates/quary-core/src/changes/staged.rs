@@ -1,6 +1,6 @@
 //! What is staged at one moment: the edited, deleted and inserted rows.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::dialect::bool_value;
@@ -250,11 +250,17 @@ impl Table {
                 unique.push(columns);
             }
         }
-        let to_itself = structure.foreign_keys.iter().filter(|foreign| {
+        let own = structure.foreign_keys.iter().filter(|foreign| {
             foreign.referenced_table == object
                 || structure.partition_of.contains(&foreign.referenced_table)
                 || structure.referenced_by.contains(foreign)
         });
+        let parts: HashSet<&ObjectRef> = structure.parts.iter().collect();
+        let of_parts = structure
+            .referenced_by
+            .iter()
+            .filter(|foreign| parts.contains(&foreign.table));
+        let to_itself = own.chain(of_parts);
         let deletes_spread = to_itself
             .clone()
             .chain(&structure.referenced_by)

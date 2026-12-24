@@ -56,8 +56,8 @@ impl fmt::Display for ChangeError {
                      that first",
             ),
             ChangeError::ReferenceCleared { .. } => f.write_str(
-                "changing a key makes the server clear references to it, also one set by the same commit; commit \
-                     the changed key first, then the reference",
+                "this commit changes a key and sets a reference between rows of the table; the server clears \
+                     references to a changed key, so commit the changed key first, then the reference",
             ),
             ChangeError::Query(error) => write!(f, "{error}"),
         }

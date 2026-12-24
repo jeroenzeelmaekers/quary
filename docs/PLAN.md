@@ -125,6 +125,14 @@ pub trait Session: Send {                // one live connection
   tab that the next open replaces until it is kept.
 - A **query tab** streams results as today, each statement to its own result set, with a row cap
   setting and Stop.
+- **Formatting** (`format` in core) is built on the splitter's tokens, not on the `sqlformat` crate:
+  (0.5) reads `#` as a comment in every dialect, which breaks Postgres's `#>`, lays out the text
+  inside dollar quotes, knows no nested comments and takes `'\'` for an open string. Quary compares
+  the tokens before and after and drops a rewrite that would read differently. Lines break on the
+  width of a list's text, never on where it was typed, so formatting twice gives the same text. It
+  is the exception to "Nothing blocks the UI thread": an ordinary script is far below a megabyte,
+  and a worker needs a phase, a stop and a rule for text edited meanwhile. So a whole script of
+  several megabytes makes the window wait, until later work moves it to a worker.
 
 ### Editing: the change set
 
@@ -167,8 +175,8 @@ in the project.
 ### Preferences and interface state
 
 - Settings live in `~/Library/Application Support/Quary/settings.json`: table page size (1,000),
-  query row cap (100,000), grid density, editor font size, appearance (system, light, dark) and
-  keymap overrides (command id to shortcut).
+  query row cap (100,000), grid density, editor font size, keyword case for formatting (upper,
+  lower, keep), appearance (system, light, dark) and keymap overrides (command id to shortcut).
 - What the interface remembers per connection lives next to it in `ui-state.json`, keyed by
   connection id: column widths, hidden columns and column order per database and table, pinned and
   recent objects per database, and sidebar expansion.

@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+dir=target/fixture-dumps
+
+postgres_dump() {
+  local service="$1"
+  shift
+  docker compose exec -T "$service" pg_dump --username=quary "$@" quary
+}
+
+mysql_client() {
+  local service="$1" program="$2"
+  shift 2
+  docker compose exec -T -e MYSQL_PWD=quary "$service" "$program" --user=root "$@"
+}
+
+write() {
+  rm -rf "$dir"
+  mkdir -p "$dir/postgres" "$dir/postgres-oldest" "$dir/mysql"
+  local service
+  for service in postgres postgres-oldest; do
+    postgres_dump "$service" > "$dir/$service/copy.sql"
+    postgres_dump "$service" --rows-per-insert=1000 > "$dir/$service/inserts.sql"
+  done
+  docker compose exec -T -e PGOPTIONS='-c standard_conforming_strings=off' postgres-oldest \
+    pg_dump --username=quary --rows-per-insert=1000 quary > "$dir/postgres-oldest/escaped-strings.sql"
+  mysql_client mysql mysqldump --routines --events quary > "$dir/mysql/mysql.sql"
+  mysql_client mariadb mariadb-dump --routines --events quary > "$dir/mysql/mariadb.sql"
+}
+
+restore_one() {
+  local service="$1" client="$2" dump="$3" database
+  mysql_client "$service" "$client" --execute='DROP DATABASE IF EXISTS quary_restored; CREATE DATABASE quary_restored'
+  mysql_client "$service" "$client" quary_restored < "$dir/mysql/$service.statements"
+  for database in quary quary_restored; do
+    mysql_client "$service" "$dump" --routines --events --skip-comments "$database" > "$dir/mysql/$service-$database.dump"
+  done
+  cmp "$dir/mysql/$service-quary.dump" "$dir/mysql/$service-quary_restored.dump"
+  echo "$service: every statement of its dump ran, and the restored database dumps the same"
+}
+
+case "${1:-write}" in
+  write) write ;;
+  restore)
+    restore_one mysql mysql mysqldump
+    restore_one mariadb mariadb mariadb-dump
+    ;;
+  *) echo "usage: scripts/fixture-dumps [write|restore]" >&2; exit 2 ;;
+esac

@@ -34,7 +34,8 @@ in a workflow, so it runs the same locally and in CI.
 | `test` | `cargo test --workspace` |
 | `snapshots` | `cargo test -p quary-app --test snapshots`: renders every headless scene and compares it with its reference PNG (see [Snapshots](#snapshots)) |
 | `audit` | `cargo audit`; outside the Nix shell it is skipped when `cargo-audit` isn't installed (`cargo install cargo-audit`) |
-| `integration` | Not run by default. `scripts/integration`: starts the fixture servers on free ports, runs `cargo test --workspace -- --ignored` once against each Postgres fixture and stops the servers; off macOS it leaves out `quary-app`, which needs the Keychain |
+| `integration` | Not run by default. `scripts/integration`: starts the fixture servers on free ports, writes their dumps with `scripts/fixture-dumps`, runs `cargo test --workspace -- --ignored` once against each Postgres fixture, runs `scripts/fixture-dumps restore` and stops the servers; off macOS it leaves out `quary-app`, which needs the Keychain |
+| `bundle` | Not run by default. `scripts/bundle`, then `scripts/bundle-check --launch`, which opens the built app (see [App bundle](#app-bundle)) |
 
 `.github/workflows/ci.yml` runs the same steps on every pull request and push to `main`, as
 parallel jobs:
@@ -60,8 +61,47 @@ CI sets `QUARY_CHECK_PROFILE=ci`, which builds with `[profile.ci]` from `Cargo.t
 optimization and no debug info, so a cold build is quicker. The cargo cache is keyed on
 `Cargo.lock`, so a run that changes no dependency skips compiling Rune.
 
+`.github/workflows/bundle.yml` runs the `bundle` step on a macOS runner, only for a pull request that
+changes `packaging/macos/`, `scripts/bundle`, `scripts/bundle-check`, `scripts/check`, the root or
+`quary-app` `Cargo.toml`, `rust-toolchain.toml` or the workflow itself, or when started by hand. It turns the release profile's optimizer and LTO off through `CARGO_PROFILE_RELEASE_*`
+to keep that build short, so it checks the bundle, not the optimized binary.
+
 `.github/workflows/audit.yml` runs the `audit` step every Monday, so an advisory published
 against a dependency shows up without waiting for a pull request.
+
+## App bundle
+
+```sh
+scripts/bundle                 # target/bundle/Quary.app, from an arm64 release build
+```
+
+`scripts/bundle` builds the release binary for the macOS version in `LSMinimumSystemVersion`, puts it
+with `packaging/macos/Info.plist` and `AppIcon.icns` into `Quary.app`, takes the version from
+`Cargo.toml`, signs the bundle ad hoc and runs `scripts/bundle-check` on it. That fails when the
+binary is not arm64, needs a newer macOS than the `Info.plist` says, links anything outside
+`/usr/lib` and `/System/Library` (so a `/nix/store` path fails it), when an icon size or the version
+is missing, or when the links and file types differ from the table below. With `--launch` it also
+opens the app, waits for its first window and checks its name and that macOS lists it for each URL
+scheme. It then quits the copy it opened, also when no window appeared.
+
+An ad-hoc signature is enough to run the app on the Mac that built it. It is no developer identity:
+Gatekeeper stops a copy downloaded elsewhere, and the Keychain asks again after each rebuild.
+
+`Info.plist` declares:
+
+| What | Values |
+| --- | --- |
+| Bundle id | `dev.quary.app` |
+| Minimum macOS | 13.0, the oldest Rune's Metal backend runs on |
+| URL schemes | `quary`; `postgres`, `postgresql` and `mysql` as an alternate handler, so another client that claims them by default comes first |
+| File types | `.sql` (`org.iso.sql`); `.sqlite`, `.sqlite3`, `.db`, `.db3` (`org.sqlite.sqlite`), both as an alternate handler, so Quary shows under Open With without becoming the default |
+
+The app is listed for those links and files but does not act on them yet: opening one only brings
+Quary up ([#88](https://github.com/jeroenzeelmaekers/quary/issues/88)).
+
+The icon is drawn in `packaging/macos/AppIcon.svg`, and without the rows in `AppIcon-small.svg` for
+16 and 32 pt. After changing either, run `scripts/app-icon`, which renders every size into
+`AppIcon.icns`, and commit all of them.
 
 ## Snapshots
 
@@ -144,12 +184,20 @@ Each loads `fixtures/<dialect>/` on start and keeps its data in memory, so a res
 the fixture again. A fixture that fails to load stops its server, and `docker compose up --wait`
 fails. Every schema has a table of each common column type (with a row of extremes and a row of
 `NULL`s), `event_log` without a primary key, `customers`, `orders` and `order_lines` with foreign
-keys and a composite key, the `customer_orders` view, the `order_totals` materialized view, the
+keys and a composite key, the `customer_orders` view (in Postgres with a
+rule of two statements), the `order_totals` materialized view, the
 `order_total` function, the `orders_touch_updated_at` trigger, tables with quoted and unicode
 names, and `big_table`, whose 100,000 rows the server generates. MySQL and MariaDB have no
 materialized views, so theirs is the table `order_totals_materialized`, filled by the
 `refresh_order_totals` procedure. Postgres also has the partitioned tables `regions` and
 `region_visits`, each with partitions, the second referencing the first.
+
+`scripts/fixture-dumps` writes real `pg_dump`, `mysqldump` and `mariadb-dump` output of these
+schemas to `target/fixture-dumps/`. `crates/quary-pg/tests/dump.rs` splits the Postgres dumps in
+`QUARY_TEST_POSTGRES_DUMPS` and runs every statement into an empty database.
+`crates/quary-core/tests/mysql_dumps.rs` splits those in `QUARY_TEST_MYSQL_DUMPS`; there is no
+MySQL driver yet, so `scripts/fixture-dumps restore` then has the servers' own clients run the
+split statements and compares a dump of the result with one of the fixture.
 
 Tests get a session from `quary-testkit`: `quary_testkit::pg()` connects to the server in
 `QUARY_TEST_POSTGRES_URL`, or to the compose server when it is unset. When the compose server is

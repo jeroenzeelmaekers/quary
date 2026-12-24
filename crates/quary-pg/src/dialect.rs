@@ -185,6 +185,13 @@ mod tests {
     }
 
     #[test]
+    fn scripts_are_split_the_postgres_way() {
+        let script = "select $$a;b$$; select 2";
+        assert_eq!(quary_core::split::split(script, PgDialect.flavor()).len(), 2);
+        assert_eq!(quary_core::split::split(script, dialect::AnsiDialect.flavor()).len(), 3);
+    }
+
+    #[test]
     fn identifiers_are_quoted_with_embedded_quotes_doubled() {
         assert_eq!(PgDialect.quote_ident("orders"), "\"orders\"");
         assert_eq!(PgDialect.quote_ident("we\"ird"), "\"we\"\"ird\"");

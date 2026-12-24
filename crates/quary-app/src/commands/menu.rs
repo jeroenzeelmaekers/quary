@@ -23,7 +23,7 @@ pub fn items(s: &AppState) -> Vec<MenuItem<AppState>> {
             })
             .id(id)
             .menu(command.category)
-            .enabled((command.enabled)(s))
+            .enabled(super::can_run(s, id))
             .keys_first();
             match key_equivalent(&s.keymap, id) {
                 Some(shortcut) => item.key_equivalent(shortcut),
@@ -42,7 +42,7 @@ pub struct MenuSync {
 
 impl MenuSync {
     pub fn sync(&mut self, s: &AppState, handle: &AppHandle<AppState>) {
-        let enabled: Vec<bool> = super::all().map(|c| (c.enabled)(s)).collect();
+        let enabled: Vec<bool> = super::all().map(|c| super::can_run(s, c.id)).collect();
         if self.shown.as_ref() == Some(&enabled) {
             return;
         }

@@ -3,13 +3,13 @@
 
 mod host;
 
-use rune::Tx;
+use rune::{CloseResponse, QuitResponse, Tx};
 
 use crate::commands::Command;
 use crate::source::Source;
 use crate::state::AppState;
 use crate::welcome;
-use crate::workspace::WorkspaceId;
+use crate::workspace::{Closing, Question, Workspace, WorkspaceId};
 
 pub use host::{Host, MIN_SIZE, SIZE, chrome};
 
@@ -95,18 +95,31 @@ impl Windows {
     /// The workspace commands act on: the focused window's, none when the focused window shows
     /// none, and before any window took focus the first window's that shows one.
     pub fn current_workspace(&self) -> Option<WorkspaceId> {
-        let role = match &self.focused {
-            Some(key) => self.role(key),
-            None => self
-                .open
-                .iter()
-                .map(|(_, role)| *role)
-                .find(|r| matches!(r, Role::Workspace(_))),
-        };
-        match role? {
+        match self.role(self.current()?)? {
             Role::Workspace(id) => Some(id),
             Role::Welcome => None,
         }
+    }
+
+    /// The key of the window commands act on: the focused one, else the first that shows a
+    /// workspace, else the first.
+    fn current(&self) -> Option<&str> {
+        let workspace = || {
+            self.open
+                .iter()
+                .find(|(_, role)| matches!(role, Role::Workspace(_)))
+                .or(self.open.first())
+                .map(|(k, _)| k.as_str())
+        };
+        self.focused.as_deref().or_else(workspace)
+    }
+
+    /// The key of the window that shows the workspace `id`.
+    fn showing(&self, id: WorkspaceId) -> Option<&str> {
+        self.open
+            .iter()
+            .find(|(_, role)| *role == Role::Workspace(id))
+            .map(|(k, _)| k.as_str())
     }
 
     pub fn welcome(&self) -> Option<&str> {
@@ -195,6 +208,70 @@ fn cycle(s: &mut AppState, tx: &mut Tx) {
     }
 }
 
+/// Closes the window commands act on. The menu bar runs a command in whichever window takes its
+/// turn first, so closing the window of `tx` could close another one, unasked.
+pub fn close_current(s: &AppState, tx: &mut Tx) {
+    match s.windows.current() {
+        Some(key) if key != key_of(tx) => {
+            if let Some(host) = &s.host {
+                host.close(key);
+            }
+        }
+        _ => tx.close_window(),
+    }
+}
+
+/// The user asked to close a window with its close button or the Window menu: a workspace's
+/// window stays open and asks first when a tab would lose something.
+pub fn on_close_request(s: &mut AppState, tx: &mut Tx) -> CloseResponse {
+    let key = key_of(tx).to_owned();
+    s.windows.focus(&key);
+    let Some(Role::Workspace(id)) = s.windows.role(&key) else {
+        return CloseResponse::Close;
+    };
+    let Some(w) = s.workspace_mut(id) else {
+        return CloseResponse::Close;
+    };
+    if w.request_close_window() == Closing::Asked {
+        put_menu_away(w, tx);
+        CloseResponse::Defer
+    } else {
+        CloseResponse::Close
+    }
+}
+
+/// The user, or macOS logging out, asked to quit: the app keeps running while one window asks
+/// about every tab of every window that would lose something.
+pub fn on_quit_request(s: &mut AppState, tx: &mut Tx) -> QuitResponse {
+    let Some(id) = asks_to_quit(s) else {
+        return QuitResponse::Quit;
+    };
+    if let Some(w) = s.workspace_mut(id) {
+        w.ask_to_quit();
+        put_menu_away(w, tx);
+    }
+    if let Some(key) = s.windows.showing(id).map(str::to_owned) {
+        bring(s, &key, tx);
+    }
+    QuitResponse::Defer
+}
+
+/// The workspace whose window asks whether to quit: the one already asking, else the focused
+/// one, else the first, of those with something to lose. `None` when nothing would be lost.
+fn asks_to_quit(s: &AppState) -> Option<WorkspaceId> {
+    let first = s.workspaces.iter().find(|w| w.is_at_risk())?;
+    let asking = s.workspaces.iter().find(|w| w.confirm == Some(Question::Quit));
+    let focused = s.current().filter(|w| w.is_at_risk());
+    Some(asking.or(focused).unwrap_or(first).id)
+}
+
+/// Closes the sidebar's context menu, which would draw over the question.
+fn put_menu_away(w: &mut Workspace, tx: &mut Tx) {
+    if w.sidebar.menu.is_some() {
+        w.sidebar.close_menu(tx);
+    }
+}
+
 /// The window `key` closed: its workspace closes too, stopping its runs and letting its
 /// sessions go without waiting, and the welcome window shows once no workspace is left.
 pub fn closed(s: &mut AppState, key: &str, tx: &mut Tx) {
@@ -209,6 +286,9 @@ pub fn closed(s: &mut AppState, key: &str, tx: &mut Tx) {
 
 pub fn on_close(s: &mut AppState, tx: &mut Tx) {
     let key = key_of(tx).to_owned();
+    if let Some(host) = &s.host {
+        host.closed(&key);
+    }
     closed(s, &key, tx);
 }
 

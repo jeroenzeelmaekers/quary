@@ -28,16 +28,17 @@ pub fn refresh_keys(ev: &KeyEvent, tx: &Tx) -> bool {
 }
 
 /// A key no control in the open context menu took, in the focused workspace: [`REFRESH_KEYS`]
-/// refresh the menu's row and close the menu (`Some(true)`). `Some(false)` says the menu is open
-/// and the key is still free; `None` that no menu is open.
-pub fn menu_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> Option<bool> {
-    let w = s.current_mut().filter(|w| w.sidebar.menu.is_some())?;
+/// refresh the menu's row and close the menu. `false` says the key is still free.
+pub fn menu_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !refresh_keys(ev, tx) {
-        return Some(false);
+        return false;
     }
+    let Some(w) = s.current_mut().filter(|w| w.sidebar.menu.is_some()) else {
+        return false;
+    };
     w.sidebar.close_menu(tx);
     commands::invoke(s, REFRESH, tx);
-    Some(true)
+    true
 }
 
 pub const COMMANDS: &[Command] = &[

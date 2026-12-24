@@ -189,7 +189,8 @@ fn a_file_is_revealed_and_a_missing_one_opens_its_folder() {
 
 #[test]
 fn only_a_panic_message_from_the_source_is_repeated() {
-    let seen: Arc<Mutex<Vec<(String, Option<&'static str>)>>> = Arc::default();
+    type Caught = (String, Option<&'static str>);
+    let seen: Arc<Mutex<Vec<Caught>>> = Arc::default();
     let sink = Arc::clone(&seen);
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {

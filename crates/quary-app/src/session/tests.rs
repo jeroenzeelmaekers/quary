@@ -460,4 +460,31 @@ mod postgres {
         assert_ne!(second, first);
         assert_eq!(healths(&reports), [Health::Reconnecting, Health::Connected]);
     }
+
+    #[test]
+    #[ignore = "needs a Postgres server"]
+    fn closing_a_window_s_sessions_leaves_no_connection_on_the_server() {
+        const NAME: &str = "quary_closed_window";
+        let (Some(source), Some(mut watch)) = (server(NAME), quary_testkit::pg()) else {
+            return;
+        };
+        let count = format!("SELECT count(*) FROM pg_stat_activity WHERE application_name = '{NAME}'");
+        let (mut sessions, rx) = with_workers(source);
+        sessions.open().expect("a worker starts");
+        run(&mut sessions, &rx, 1, 0, "SELECT 1");
+        sessions.run(job(2, 1, "SELECT pg_sleep(60)")).expect("a worker starts");
+        let mut open_within_10_s = |expected: &str| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let open = quary_testkit::scalar(&mut *watch, &count);
+                if open.as_deref() == Some(expected) || Instant::now() > deadline {
+                    return open;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        };
+        assert_eq!(open_within_10_s("3").as_deref(), Some("3"));
+        drop(sessions);
+        assert_eq!(open_within_10_s("0").as_deref(), Some("0"));
+    }
 }

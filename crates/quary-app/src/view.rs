@@ -10,7 +10,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     if s.gallery {
         return ui::gallery::view(cx);
     }
-    match s.windows.role(cx.window_key().unwrap_or(MAIN)) {
+    let key = cx.window_key().unwrap_or(MAIN).to_owned();
+    let _drawing = s.windows.draw(&key);
+    match s.windows.role(&key) {
         Some(Role::Workspace(id)) => match s.workspace(id) {
             Some(w) => workspace::view(s, w, cx),
             None => el(),

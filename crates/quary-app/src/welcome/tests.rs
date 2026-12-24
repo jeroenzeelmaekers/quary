@@ -294,8 +294,8 @@ fn find_focuses_the_search_and_selects_its_text() {
 struct Denied;
 
 impl Secrets for Denied {
-    fn get(&self, _: &ConnectionId, _: SecretKind) -> Result<Option<Password>, SecretsError> {
-        Ok(None)
+    fn get(&self, connection: &ConnectionId, kind: SecretKind) -> Result<Option<Password>, SecretsError> {
+        Err(SecretsError::new(SecretOp::Read, connection, kind, "access denied"))
     }
 
     fn set(&self, _: &ConnectionId, _: SecretKind, _: &Password) -> Result<(), SecretsError> {
@@ -305,6 +305,19 @@ impl Secrets for Denied {
     fn delete(&self, connection: &ConnectionId, kind: SecretKind) -> Result<(), SecretsError> {
         Err(SecretsError::new(SecretOp::Delete, connection, kind, "access denied"))
     }
+}
+
+#[test]
+fn a_password_the_keychain_refuses_is_explained_in_the_window_it_was_for() {
+    let mut f = fixture();
+    f.s.welcome = Welcome::with_secrets(Arc::new(Denied));
+    f.s.welcome.storage = Some(f.storage.clone());
+    f.s.welcome.loaded(Saved::Loaded(store()));
+    let id = f.s.welcome.reachable()[0].clone();
+    connect(&mut f.s, &id);
+    assert!(f.s.welcome.notice.as_deref().unwrap().contains("access denied"));
+    let w = f.s.workspaces.last().expect("a workspace opened without it");
+    assert_eq!(w.source.password_unread(), Some("access denied"));
 }
 
 #[test]

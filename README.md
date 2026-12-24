@@ -109,7 +109,8 @@ the result grid and a status line.
   environment tag. Type to filter, move with the arrow keys, press <kbd>↩</kbd> or double-click to
   connect, and right-click to connect, duplicate, copy its URL or delete it. Drag a connection to
   reorder it within its group. A connection's password is read from the Keychain when it connects
-  and deleted from it with the connection. A connection with an SSH tunnel opens the tunnel before
+  and deleted from it with the connection. When a server asks for a password and none could be sent,
+  the window says so, and whether the connection has none or the Keychain refused it. A connection with an SSH tunnel opens the tunnel before
   its sessions connect and connects only through it: if the tunnel fails, the window shows why and
   never falls back to the database host. The tunnel restarts when ssh dies and stops when the
   window closes. A database the SSH server refuses to reach is named as the reason, and opening a

@@ -22,6 +22,8 @@ pub struct Source {
     pub name: String,
     /// What to save it from, while a URL is all there is of it.
     pub unsaved: Option<Unsaved>,
+    /// Why the saved password could not be read, when that is why there is none.
+    password_unread: Option<String>,
 }
 
 #[derive(Clone)]
@@ -67,6 +69,7 @@ impl Source {
             route: Route::Direct(target),
             name: name.to_owned(),
             unsaved: None,
+            password_unread: None,
         }
     }
 
@@ -150,7 +153,17 @@ impl Source {
             route,
             name: config.name.clone(),
             unsaved: None,
+            password_unread: None,
         })
+    }
+
+    /// The same source, which connects without its saved password because reading it failed for
+    /// `reason`.
+    pub fn with_unread_password(self, reason: String) -> Source {
+        Source {
+            password_unread: Some(reason),
+            ..self
+        }
     }
 
     /// Whether Quary has a driver for a saved connection's database.
@@ -161,7 +174,7 @@ impl Source {
     /// Opens a session, through the tunnel when there is one, opening or restarting it first.
     /// Blocks: call it off the UI thread.
     pub fn connect(&self) -> Result<Box<dyn Session>, DbError> {
-        match &self.route {
+        let session = match &self.route {
             Route::Direct(target) => self.driver.connect(target),
             Route::Tunnel(tunnelled) => tunnelled
                 .tunnel
@@ -175,6 +188,22 @@ impl Source {
                 })
                 .map_err(|err| DbError::new(err.to_string()))?,
             Route::Refused(why) => Err(DbError::new(why.clone())),
+        };
+        session.map_err(|err| self.explained(err))
+    }
+
+    /// Says why no password was sent, when the server asked for one.
+    fn explained(&self, err: DbError) -> DbError {
+        if !err.is_password_not_sent() {
+            return err;
+        }
+        let why = match &self.password_unread {
+            Some(reason) => format!("the saved one could not be read from the Keychain ({reason})"),
+            None => "this connection has none".to_owned(),
+        };
+        DbError {
+            message: format!("{err}: {why}."),
+            ..err
         }
     }
 
@@ -188,6 +217,12 @@ impl Source {
             },
             Route::Refused(_) => Redactor::default(),
         }
+    }
+
+    /// Why the saved password could not be read.
+    #[cfg(test)]
+    pub fn password_unread(&self) -> Option<&str> {
+        self.password_unread.as_deref()
     }
 
     /// The target a direct source connects to; `None` behind a tunnel.

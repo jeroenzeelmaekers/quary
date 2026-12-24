@@ -93,6 +93,10 @@ const MENUS: &[(&str, &[&[&str]])] = &[
 /// The menus the system's own items come first in.
 const STANDARD: [&str; 2] = ["Edit", "Window"];
 
+/// The system's Close item in the Window menu. The commands there follow it, since macOS lists the
+/// open windows at the end of the menu.
+const WINDOW_CLOSE: &str = "performClose:";
+
 /// How a command reads in its menu now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Shown {
@@ -180,15 +184,25 @@ fn item(s: &AppState, command: &'static Command) -> MenuItem<AppState> {
     }
 }
 
+/// Puts an item of the Window menu after the system's own, in the order given; the other menus take
+/// theirs at the end.
+fn placed(item: MenuItem<AppState>, menu: &str) -> MenuItem<AppState> {
+    if menu == "Window" {
+        item.after(WINDOW_CLOSE)
+    } else {
+        item
+    }
+}
+
 /// Every menu's items and the lines between their groups.
 pub fn items(s: &AppState) -> Vec<MenuItem<AppState>> {
     let mut items = Vec::new();
     for (menu, groups) in MENUS {
         for (at, group) in grouped(menu, groups).into_iter().enumerate() {
             if at > 0 || STANDARD.contains(menu) {
-                items.push(MenuItem::separator().menu(*menu));
+                items.push(placed(MenuItem::separator().menu(*menu), menu));
             }
-            items.extend(group.into_iter().map(|command| item(s, command)));
+            items.extend(group.into_iter().map(|command| placed(item(s, command), menu)));
         }
     }
     items
@@ -202,6 +216,12 @@ pub struct MenuSync {
 }
 
 impl MenuSync {
+    #[cfg(test)]
+    pub fn enables(&self, id: &str) -> Option<bool> {
+        let at = super::all().position(|c| c.id == id)?;
+        Some(self.shown.as_ref()?.get(at)?.enabled)
+    }
+
     pub fn sync(&mut self, s: &AppState, handle: &AppHandle<AppState>) {
         let shown: Vec<Shown> = super::all().map(|c| Shown::new(s, c)).collect();
         if self.shown.as_ref() == Some(&shown) {
@@ -220,7 +240,7 @@ mod tests {
 
     use super::*;
     use crate::source::Source;
-    use rune::MenuLocation;
+    use rune::{App, AppSpec, Env, MenuLocation};
 
     fn demo() -> AppState {
         let mut s = AppState::new(None);
@@ -293,6 +313,32 @@ mod tests {
             assert_eq!(lines.last(), Some(&false), "{menu}");
             assert!(lines.windows(2).all(|pair| pair != [true, true]), "{menu}");
         }
+    }
+
+    #[test]
+    fn the_window_menu_s_items_and_lines_come_before_the_list_of_open_windows() {
+        for item in items(&demo()) {
+            let anchor = (menu_of(&item) == "Window").then_some("performClose:");
+            assert_eq!(item.after_anchor(), anchor, "{}", item.item_id());
+        }
+    }
+
+    #[test]
+    fn closing_the_last_window_disables_what_needs_one() {
+        use crate::windows::{self, Host, MAIN, Role};
+
+        let spec = AppSpec::new("Quary", windows::SIZE, || AppState::new(None), crate::view::view);
+        let app = App::new(spec).keep_running().on_close(windows::on_close);
+        let host = Host::new(app.handle());
+        let mut rt = app.headless_runtime(windows::SIZE, Env::new(false, 2.0));
+        rt.state.host = Some(host.clone());
+        rt.state.windows.opened(MAIN, Role::Welcome);
+        host.sync_menu(&rt.state);
+        assert_eq!(host.menu_enables("tab.close"), Some(true));
+        rt.request_close();
+        assert!(rt.window_closed());
+        assert_eq!(host.menu_enables("tab.close"), Some(false));
+        assert_eq!(host.menu_enables(windows::SHOW_WELCOME), Some(true));
     }
 
     #[test]

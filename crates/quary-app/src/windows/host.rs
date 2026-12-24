@@ -37,7 +37,14 @@ impl Host {
         }
     }
 
-    /// Sets the menu bar again when a command's enabled state changed since it was last set.
+    /// Whether the menu bar was last set with the command `id` enabled.
+    #[cfg(test)]
+    pub fn menu_enables(&self, id: &str) -> Option<bool> {
+        self.menu.lock().unwrap_or_else(PoisonError::into_inner).enables(id)
+    }
+
+    /// Sets the menu bar again when an item would read differently than when it was last set.
+    /// Drawing a frame does this, and so does closing a window, since no frame may follow.
     pub fn sync_menu(&self, s: &AppState) {
         self.menu
             .lock()

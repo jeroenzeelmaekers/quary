@@ -200,8 +200,8 @@ Every action is also in the menu bar, with the keys it has now and disabled whil
   Open SQL in Query Tab.
 - **Connection**: Find, Connect, Edit, Duplicate, Copy URL and Delete, and the form's Save, Save and
   Connect, Test, Stop Testing and Discard while it is open.
-- **Window**, after the system's own items: Cycle Through Windows, Show Next Tab, Show Previous Tab
-  and Show Tab 1 to Show Last Tab.
+- **Window**, between the system's own items and the list of open windows: Cycle Through Windows,
+  Show Next Tab, Show Previous Tab and Show Tab 1 to Show Last Tab.
 - **Help**: Quary Help opens this page, and Report an Issue opens a new issue on GitHub.
 
 Each acts on the window in front; the sidebar's act on the row its cursor is on. In the form

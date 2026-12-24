@@ -30,15 +30,18 @@ port_of() {
 trap stop_servers EXIT
 scripts/tls-fixture
 docker compose up -d --wait
+scripts/fixture-dumps
 
-newest="$(port_of postgres)"
-oldest="$(port_of postgres-oldest)"
 tls="$(port_of postgres-tls)"
 packages=(--workspace)
 [ "$(uname -s)" = Darwin ] || packages+=(--exclude quary-app)
 export QUARY_TEST_POSTGRES_TLS_URL="postgres://quary:quary@localhost:$tls/quary?hostaddr=127.0.0.1"
 export QUARY_TEST_POSTGRES_TLS_CERTS="$PWD/target/tls-fixture"
-for port in "$newest" "$oldest"; do
-  QUARY_TEST_POSTGRES_URL="postgres://quary:quary@127.0.0.1:$port/quary" \
+export QUARY_TEST_MYSQL_DUMPS="$PWD/target/fixture-dumps/mysql"
+for service in postgres postgres-oldest; do
+  port="$(port_of "$service")"
+  QUARY_TEST_POSTGRES_DUMPS="$PWD/target/fixture-dumps/$service" \
+    QUARY_TEST_POSTGRES_URL="postgres://quary:quary@127.0.0.1:$port/quary" \
     cargo test "${packages[@]}" --locked --profile "$profile" -- --ignored
 done
+scripts/fixture-dumps restore

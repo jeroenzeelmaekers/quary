@@ -44,6 +44,13 @@ const CASES: &Splits = &[
         ],
     ),
     (
+        "create trigger t after insert on x begin update y set a = case when new.b then 1. end; end; select 2",
+        &[
+            "create trigger t after insert on x begin update y set a = case when new.b then 1. end; end",
+            "select 2",
+        ],
+    ),
+    (
         "BEGIN; INSERT INTO t VALUES (1); END; SELECT 1",
         &["BEGIN", "INSERT INTO t VALUES (1)", "END", "SELECT 1"],
     ),

@@ -1,7 +1,7 @@
 use super::Statement;
 use super::rows::{Shape, modifies_data, returns_rows};
 use super::rules::Rules;
-use super::word::Word;
+use super::word::{Word, classify};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Block {
@@ -15,17 +15,32 @@ enum EndPlace {
     InsideStatement,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Previous {
+    Operand,
+    Digits,
+    Operator,
+    Qualifier,
+    Colon,
+}
+
 #[derive(Default)]
 struct RowFilter {
+    mentions_write: bool,
     unfiltered_write_depth: Option<u32>,
     writes_every_row: bool,
 }
 
 impl RowFilter {
-    fn verb(&mut self, word: Word, depth: u32) {
-        if matches!(word, Word::Update | Word::Delete) {
-            self.unfiltered_write_depth = Some(depth);
-        }
+    fn write(&mut self, depth: u32) {
+        self.finish();
+        self.mentions_write = true;
+        self.unfiltered_write_depth = Some(depth);
+    }
+
+    fn hidden_write(&mut self) {
+        self.mentions_write = true;
+        self.writes_every_row = true;
     }
 
     fn condition(&mut self, depth: u32) {
@@ -34,7 +49,7 @@ impl RowFilter {
         }
     }
 
-    fn leave_depth(&mut self, depth: u32) {
+    fn end_at(&mut self, depth: u32) {
         if self.unfiltered_write_depth == Some(depth) {
             self.finish();
         }
@@ -51,13 +66,13 @@ pub(super) struct Draft {
     pub keyword: (usize, usize),
     awaiting_keyword: bool,
     parens: u32,
-    after_open_paren: bool,
-    after_operator: bool,
+    after: Previous,
     in_create_modifiers: bool,
     has_body: bool,
     blocks: Vec<Block>,
     pending_end: Option<EndPlace>,
     at_body_statement_start: bool,
+    body_statement: Word,
     previous: Word,
     copies_from_stdin: bool,
     unterminated: bool,
@@ -73,13 +88,13 @@ impl Draft {
             keyword: (0, 0),
             awaiting_keyword: true,
             parens: 0,
-            after_open_paren: false,
-            after_operator: false,
+            after: Previous::Operand,
             in_create_modifiers: false,
             has_body: false,
             blocks: Vec::new(),
             pending_end: None,
             at_body_statement_start: false,
+            body_statement: Word::Other,
             previous: Word::Other,
             copies_from_stdin: false,
             unterminated: false,
@@ -93,6 +108,9 @@ impl Draft {
                 reads: false,
                 recovers: false,
                 analyzes: false,
+                merges: false,
+                inserts: false,
+                creates: Word::Other,
             },
             filter: RowFilter::default(),
         }
@@ -118,10 +136,28 @@ impl Draft {
         self.unterminated |= !closed;
     }
 
-    pub fn opaque_comment(&mut self, start: usize, end: usize, closed: bool, rules: &Rules) {
+    pub fn number(&mut self, start: usize, end: usize, text: &[u8], rules: &Rules) {
+        self.token(start, end, rules);
+        if text.iter().all(u8::is_ascii_digit) {
+            self.after = Previous::Digits;
+        }
+    }
+
+    pub fn quoted_name(&mut self, start: usize, end: usize, closed: bool, rules: &Rules) {
+        self.operand(start, end, closed, rules);
+        let may_be_an_option = self.parens > 0 && self.shape.main_verb == Word::Other;
+        self.shape.analyzes |= self.shape.explains() && may_be_an_option;
+    }
+
+    pub fn opaque_comment(&mut self, start: usize, end: usize, text: &[u8], closed: bool, rules: &Rules) {
         let at_body_statement_start = self.at_body_statement_start;
         self.operand(start, end, closed, rules);
         self.at_body_statement_start = at_body_statement_start;
+        self.shape.analyzes |= self.shape.explains();
+        let mut words = text.split(|&byte| !(byte.is_ascii_alphanumeric() || byte == b'_' || byte >= 0x80));
+        if words.any(|word| matches!(classify(word), Word::Update | Word::Delete)) {
+            self.filter.hidden_write();
+        }
     }
 
     pub fn symbol(&mut self, start: usize, end: usize, symbol: &[u8], rules: &Rules) {
@@ -130,19 +166,26 @@ impl Draft {
                 self.resolve_end(Word::Other, rules);
                 self.extend(start, end);
                 self.parens += 1;
-                self.after_open_paren = true;
-                self.after_operator = true;
+                self.after = Previous::Operator;
                 self.at_body_statement_start = false;
+                self.previous = Word::Other;
             }
             b")" => {
                 self.token(start, end, rules);
-                self.filter.leave_depth(self.parens);
+                self.filter.end_at(self.parens);
                 self.parens = self.parens.saturating_sub(1);
             }
             _ => {
+                let ends_number = symbol == b"." && self.after == Previous::Digits;
                 self.token(start, end, rules);
                 self.shape.assigns |= symbol.ends_with(b"=");
-                self.after_operator = !matches!(symbol, b"]" | b"?" | b":" | b";");
+                self.after = match symbol {
+                    b"." if ends_number => Previous::Operand,
+                    b"." | b"@" => Previous::Qualifier,
+                    b":" => Previous::Colon,
+                    b"]" | b"}" | b"?" | b";" => Previous::Operand,
+                    _ => Previous::Operator,
+                };
             }
         }
     }
@@ -155,30 +198,27 @@ impl Draft {
             self.keyword = (start, end);
             self.shape.first = word;
             self.in_create_modifiers = word == Word::Create;
-            self.filter.verb(word, self.parens);
         } else if self.parens == 0 {
             self.top_level_word(word, rules);
-        } else if self.after_open_paren && matches!(self.shape.first, Word::With | Word::Explain | Word::Copy) {
-            self.filter.verb(word, self.parens);
         }
         match (self.shape.first, word) {
             (Word::With, Word::Insert | Word::Update | Word::Delete | Word::Merge) => self.shape.writes_in_with = true,
-            (Word::Explain, Word::Analyze) if self.shape.main_verb == Word::Other => self.shape.analyzes = true,
+            (_, Word::Analyze) => self.shape.analyzes |= self.shape.explains(),
             _ => {}
         }
-        if word == Word::Where {
-            self.filter.condition(self.parens);
+        self.filter_word(word);
+        if self.at_body_statement_start {
+            self.body_statement = word;
         }
         let opens_body = self.has_body && self.body_word(word, closes_case, rules);
         self.at_body_statement_start = opens_body;
-        self.after_open_paren = false;
-        self.after_operator = false;
+        self.after = Previous::Operand;
         self.previous = word;
     }
 
     pub fn terminator(&mut self, start: usize, end: usize, rules: &Rules) -> bool {
         self.resolve_end(Word::Other, rules);
-        if self.blocks.is_empty() {
+        if self.blocks.is_empty() && !self.is_inside_rule(rules) {
             return true;
         }
         self.token(start, end, rules);
@@ -189,13 +229,12 @@ impl Draft {
     pub fn finish(mut self, rules: &Rules) -> Option<Statement> {
         let start = self.start?;
         self.filter.finish();
-        let explained_only = self.shape.first == Word::Explain && !self.shape.analyzes;
         Some(Statement {
             range: start..self.end,
             keyword: self.keyword.0..self.keyword.1,
             returns_rows: returns_rows(&self.shape, rules.flavor),
-            modifies_data: modifies_data(&self.shape, rules.flavor),
-            writes_every_row: self.filter.writes_every_row && !explained_only,
+            modifies_data: modifies_data(&self.shape, self.filter.mentions_write, rules.flavor),
+            writes_every_row: self.filter.writes_every_row && self.shape.runs_its_writes(),
             copy_data: self.copies_from_stdin.then_some(self.end..self.end),
             unterminated: self.unterminated,
         })
@@ -203,7 +242,7 @@ impl Draft {
 
     pub fn finish_at_end_of_script(mut self, rules: &Rules) -> Option<Statement> {
         self.resolve_end(Word::Other, rules);
-        self.unterminated |= !self.blocks.is_empty();
+        self.unterminated |= !self.blocks.is_empty() || self.is_inside_rule(rules);
         self.finish(rules)
     }
 
@@ -216,10 +255,60 @@ impl Draft {
         self.resolve_end(Word::Other, rules);
         self.extend(start, end);
         self.awaiting_keyword = false;
-        self.after_open_paren = false;
-        self.after_operator = false;
+        self.after = Previous::Operand;
         self.at_body_statement_start = false;
         self.previous = Word::Other;
+    }
+
+    fn is_inside_rule(&self, rules: &Rules) -> bool {
+        rules.rules_hold_statements && self.shape.creates == Word::Rule && self.parens > 0
+    }
+
+    fn after_operator(&self) -> bool {
+        matches!(self.after, Previous::Operator | Previous::Qualifier)
+    }
+
+    fn filter_word(&mut self, word: Word) {
+        match word {
+            Word::Update | Word::Delete if !self.only_names_a_write(word) => self.filter.write(self.parens),
+            Word::Where if !self.after_operator() && self.previous != Word::As => self.filter.condition(self.parens),
+            Word::Select => self.filter.end_at(self.parens),
+            Word::Merge => self.shape.merges = true,
+            Word::Insert => self.shape.inserts = true,
+            _ => {}
+        }
+    }
+
+    fn only_names_a_write(&self, word: Word) -> bool {
+        let updates = word == Word::Update;
+        self.after == Previous::Qualifier
+            || match self.previous {
+                Word::As => !matches!(self.shape.first, Word::Prepare | Word::Create),
+                Word::On => true,
+                Word::Then => self.shape.merges,
+                Word::Do => updates && self.shape.inserts,
+                Word::Key => updates,
+                Word::For => updates && self.shape.first != Word::Set,
+                _ => false,
+            }
+    }
+
+    fn may_open_block(&self, rules: &Rules) -> bool {
+        if self.after_operator() {
+            false
+        } else if self.blocks.is_empty() {
+            true
+        } else if !rules.bodies_end_after_terminator {
+            !matches!(self.previous, Word::As | Word::Select)
+        } else {
+            self.at_body_statement_start
+                || self.after == Previous::Colon
+                || self.body_statement == Word::Declare
+                || matches!(
+                    self.previous,
+                    Word::Then | Word::Else | Word::Do | Word::Loop | Word::Repeat
+                )
+        }
     }
 
     fn resolve_end(&mut self, next: Word, rules: &Rules) -> bool {
@@ -241,7 +330,7 @@ impl Draft {
     fn body_word(&mut self, word: Word, closes_case: bool, rules: &Rules) -> bool {
         let opens_body = self.parens == 0
             && match word {
-                Word::Begin => !rules.begin_needs_atomic && !self.after_operator,
+                Word::Begin => !rules.begin_needs_atomic && self.may_open_block(rules),
                 Word::Atomic => rules.begin_needs_atomic && self.previous == Word::Begin,
                 _ => false,
             };
@@ -249,7 +338,7 @@ impl Draft {
             self.blocks.push(Block::Begin);
         } else if word == Word::Case && !self.blocks.is_empty() && !closes_case {
             self.blocks.push(Block::Case);
-        } else if word == Word::End && !self.after_operator && self.previous != Word::As {
+        } else if word == Word::End && !self.after_operator() && self.previous != Word::As {
             self.pending_end = self.end_place(rules);
         }
         opens_body
@@ -278,13 +367,22 @@ impl Draft {
             }
             _ => {}
         }
-        if self.in_create_modifiers && !self.after_operator {
+        if self.in_create_modifiers && !self.after_operator() {
             let modifier = matches!(
                 word,
-                Word::Or | Word::Replace | Word::Temp | Word::Temporary | Word::Definer | Word::Aggregate
+                Word::Or
+                    | Word::Replace
+                    | Word::Temp
+                    | Word::Temporary
+                    | Word::Definer
+                    | Word::Aggregate
+                    | Word::Constraint
             );
             self.in_create_modifiers = modifier;
             self.has_body = !modifier && rules.has_body(word);
+            if !modifier {
+                self.shape.creates = word;
+            }
         }
         let is_verb = matches!(
             word,
@@ -297,9 +395,10 @@ impl Draft {
                 | Word::Replace
                 | Word::Merge
         );
-        if is_verb && matches!(self.shape.first, Word::With | Word::Explain) && self.shape.main_verb == Word::Other {
+        let names_a_query = self.after_operator() || matches!(self.previous, Word::With | Word::Recursive);
+        let awaits_verb = matches!(self.shape.first, Word::With | Word::Explain) && self.shape.main_verb == Word::Other;
+        if is_verb && awaits_verb && !names_a_query {
             self.shape.main_verb = word;
-            self.filter.verb(word, self.parens);
         }
     }
 }

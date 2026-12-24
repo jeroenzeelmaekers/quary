@@ -61,6 +61,123 @@ fn an_update_or_delete_without_a_where_of_its_own_is_marked() {
 }
 
 #[test]
+fn a_write_is_found_wherever_the_statement_runs_it() {
+    use Flavor::{Generic, MySql, Postgres, Sqlite};
+    let cases = [
+        (
+            Postgres,
+            "with gone as (with x as (select 1) delete from t returning *) select * from gone",
+        ),
+        (
+            Postgres,
+            "copy (with x as (select 1) delete from t returning *) to stdout",
+        ),
+        (
+            Postgres,
+            "create table kept as with d as (delete from t returning *) select * from d",
+        ),
+        (Postgres, "delete from t returning id as where"),
+        (Postgres, "with merge as (select 1) delete from t"),
+        (Postgres, "with recursive select as (select 1) update t set a = 1"),
+        (Postgres, "with a as (select 1), values as (select 2) delete from t"),
+        (Postgres, "explain (\"analyze\") delete from t"),
+        (Postgres, "prepare p as delete from t"),
+        (MySql, "analyze delete from t"),
+        (MySql, "ANALYZE FORMAT=JSON UPDATE t SET a = 1"),
+        (MySql, "set statement max_statement_time = 1 for delete from t"),
+        (MySql, "set statement max_statement_time = 1 for update t set a = 1"),
+        (MySql, "desc analyze delete from t"),
+        (MySql, "describe analyze update t set a = 1"),
+        (MySql, "explain /*!80018 analyze */ delete from t"),
+        (MySql, "update t set t.where = 1"),
+        (MySql, "set @where = 1, @b = (select 1 for update) for delete from t"),
+        (MySql, "/*!80000 delete from t */"),
+        (MySql, "select 1 /*!80000 into @a */; /*!80000 update t set a = 1 */"),
+        (Sqlite, "with replace as (select 1) delete from t"),
+        (Generic, "delete from t select * from u where a = 1"),
+        (Generic, "delete from t delete from u where a = 1"),
+    ];
+    for (flavor, sql) in cases {
+        let last = split(sql, flavor).pop();
+        assert!(last.is_some_and(|s| s.writes_every_row), "{flavor:?}: {sql:?}");
+    }
+}
+
+#[test]
+fn a_write_with_a_where_and_statements_that_only_name_one_are_not_marked() {
+    use Flavor::{MySql, Postgres};
+    let cases = [
+        (
+            Postgres,
+            "with gone as (with x as (select 1) delete from t where a = 1 returning *) select * from gone",
+        ),
+        (
+            Postgres,
+            "create table kept as with d as (delete from t where a returning *) select * from d",
+        ),
+        (Postgres, "with merge as (select 1) delete from t where a = 1"),
+        (Postgres, "prepare p as delete from t where a = $1"),
+        (Postgres, "update only t as x set a = $1 where x.b = $2 returning *"),
+        (Postgres, "update t set a = '{}'::int[], b = c[1] where d"),
+        (Postgres, "delete from t using u where t.id = u.id"),
+        (Postgres, "delete from t where current of c"),
+        (Postgres, "select * from t for no key update"),
+        (Postgres, "select a as delete from t"),
+        (
+            Postgres,
+            "alter default privileges in schema s grant update, delete on tables to u",
+        ),
+        (Postgres, "create policy p on t for delete using (true)"),
+        (
+            Postgres,
+            "create constraint trigger c after delete or update on t for each row execute function f()",
+        ),
+        (
+            Postgres,
+            "create function f() returns void begin atomic delete from t; end",
+        ),
+        (Postgres, "create rule r as on delete to v do instead delete from t"),
+        (Postgres, "explain (verbose) delete from t"),
+        (MySql, "analyze delete from t where a = 1"),
+        (
+            MySql,
+            "set statement max_statement_time = 1 for delete from t where a = 1",
+        ),
+        (MySql, "desc analyze delete from t where a = 1"),
+        (MySql, "describe delete from t"),
+        (MySql, "update t set a = 1. where b = 2"),
+        (MySql, "update t set a = {d '2026-01-01'} where b = 2"),
+        (MySql, "delete t from t join u on t.id = u.id where u.a = 1"),
+        (MySql, "select t.update, @delete from t"),
+        (MySql, "analyze table t"),
+        (MySql, "create procedure p() begin delete from t; end"),
+        (MySql, "create event e on schedule every 1 day do delete from t"),
+    ];
+    for (flavor, sql) in cases {
+        assert!(!only(sql, flavor).writes_every_row, "{flavor:?}: {sql:?}");
+    }
+}
+
+#[test]
+fn a_column_named_after_a_write_is_marked_since_the_scanner_cannot_tell() {
+    assert!(only("select update from t", Flavor::Postgres).writes_every_row);
+}
+
+#[test]
+fn a_write_another_statement_runs_changes_data() {
+    let changes = |sql, flavor| only(sql, flavor).modifies_data;
+    assert!(changes("analyze delete from t where a = 1", Flavor::MySql));
+    assert!(changes("explain analyze update t set a = 1", Flavor::Postgres));
+    assert!(changes(
+        "create table kept as with d as (delete from t returning *) select * from d",
+        Flavor::Postgres
+    ));
+    assert!(!changes("explain delete from t", Flavor::Postgres));
+    assert!(!changes("select * from t for update", Flavor::Postgres));
+    assert!(!changes("grant delete on t to u", Flavor::Postgres));
+}
+
+#[test]
 fn a_copy_of_a_deleting_query_is_marked_in_postgres() {
     let marked = |sql| only(sql, Flavor::Postgres).writes_every_row;
     assert!(marked("copy (delete from t returning *) to stdout"));

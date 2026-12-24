@@ -63,7 +63,7 @@ impl Splitter {
                 return last.map_or(Step::Finished, Step::Statement);
             };
             if let Some(delimiter) = &self.delimiter
-                && delimiter.matches(bytes, at)
+                && delimiter.matches(bytes, at, self.draft.start.unwrap_or(at))
             {
                 self.at += delimiter.len();
                 if let Some(statement) = self.finish() {
@@ -124,7 +124,7 @@ impl Splitter {
         match lexeme.kind {
             TokenKind::Comment if lexeme.closed => {}
             TokenKind::Comment | TokenKind::ExecutableComment => {
-                self.draft.opaque_comment(start, end, lexeme.closed, &self.rules);
+                self.draft.opaque_comment(start, end, text, lexeme.closed, &self.rules);
             }
             TokenKind::Word => {
                 let word = classify(text);
@@ -134,7 +134,9 @@ impl Splitter {
                 self.draft.word(start, end, word, &self.rules);
             }
             TokenKind::Symbol => self.draft.symbol(start, end, text, &self.rules),
-            TokenKind::QuotedIdentifier | TokenKind::String | TokenKind::Number | TokenKind::Parameter => {
+            TokenKind::Number => self.draft.number(start, end, text, &self.rules),
+            TokenKind::QuotedIdentifier => self.draft.quoted_name(start, end, lexeme.closed, &self.rules),
+            TokenKind::String | TokenKind::Parameter => {
                 self.draft.operand(start, end, lexeme.closed, &self.rules);
             }
         }

@@ -24,6 +24,7 @@ const EVERY_FLAVOR: &Verdicts = &[
     ),
     ("with t as (select 1) values (1)", true),
     ("with t as (select 1)", true),
+    ("with merge as (select 1) select * from merge", true),
     ("explain select 1", true),
     ("explain delete from t", true),
     ("select 'into' from t", true),

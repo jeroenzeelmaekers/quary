@@ -9,7 +9,7 @@ pub(super) struct Delimiter {
 }
 
 fn joins_word(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_' || byte >= 0x80
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$') || byte >= 0x80
 }
 
 fn is_word_char(c: char) -> bool {
@@ -33,10 +33,10 @@ impl Delimiter {
         self.text.len()
     }
 
-    pub fn matches(&self, bytes: &[u8], at: usize) -> bool {
+    pub fn matches(&self, bytes: &[u8], at: usize, draft_start: usize) -> bool {
         let end = at + self.text.len();
         bytes[at..].starts_with(&self.text)
-            && !(self.starts_word && at > 0 && joins_word(bytes[at - 1]))
+            && !(self.starts_word && at > draft_start && joins_word(bytes[at - 1]))
             && !(self.ends_word && bytes.get(end).is_some_and(|&byte| joins_word(byte)))
     }
 }

@@ -47,6 +47,13 @@ const CASES: &Splits = &[
         ],
     ),
     (
+        "create procedure p() begin select case when a then 1. end; select b as begin from t; end; select 2",
+        &[
+            "create procedure p() begin select case when a then 1. end; select b as begin from t; end",
+            "select 2",
+        ],
+    ),
+    (
         "create procedure p as begin select 1 end; select 2",
         &["create procedure p as begin select 1 end", "select 2"],
     ),

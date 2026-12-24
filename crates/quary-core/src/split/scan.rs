@@ -43,7 +43,7 @@ pub(super) fn word_end(bytes: &[u8], start: usize, delimiter: Option<&Delimiter>
             break;
         }
         if let Some(delimiter) = delimiter
-            && delimiter.matches(bytes, at)
+            && delimiter.matches(bytes, at, start)
         {
             break;
         }

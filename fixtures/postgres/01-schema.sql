@@ -126,6 +126,11 @@ SELECT c.id AS customer_id, c.name, o.id AS order_id, o.status
 FROM customers c
 JOIN orders o ON o.customer_id = c.id;
 
+CREATE RULE customer_orders_delete AS ON DELETE TO customer_orders DO INSTEAD (
+    DELETE FROM order_lines WHERE order_id = OLD.order_id;
+    DELETE FROM orders WHERE id = OLD.order_id;
+);
+
 CREATE MATERIALIZED VIEW order_totals AS
 SELECT order_id, sum(quantity * unit_price) AS total, count(*) AS lines
 FROM order_lines

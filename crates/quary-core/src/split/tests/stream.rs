@@ -73,6 +73,8 @@ fn a_streamed_script_splits_like_the_whole_one_whatever_the_chunks() {
         "  -- a comment longer than one chunk of the reader; with a terminator\n select 1 ; ",
         "select $a_rather_long_tag_for_one_chunk$ ; $a_rather_long_tag_for_one_chunk$; select $a_word_and_no_tag; select 3",
         "delimiter 123456789012345\nselect 1; select 2 123456789012345 select 3",
+        "delimiter x§\nselect 1 x§x§ select 2 x§ select 1x§x§",
+        "create rule r as on delete to v do instead (delete from a; delete from b;); select 1",
         "delimiter $$\ncreate procedure p() begin select 'é;'; end$$\ndelimiter ;\nselect 2; # done",
         "copy t from stdin; -- rows\n1\tfirst\n2\tsecond\n\\.\n\\unrestrict abcdefghijklmnopqrstuvwxyz\nselect 1;",
         "copy t from stdin;\r\n1\r\n\\.\r\ndelete from t",

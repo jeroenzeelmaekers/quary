@@ -61,6 +61,11 @@ const CASES: &Splits = &[
         "delimiter $go\nselect 1$go select a$gone $go select 2",
         &["select 1", "select a$gone", "select 2"],
     ),
+    (
+        "delimiter go\nselect * from emp$go; select go$ from t go\nselect 2",
+        &["select * from emp$go; select go$ from t", "select 2"],
+    ),
+    ("delimiter x§\nselect 1 x§x§ select 2 x§", &["select 1", "select 2"]),
     ("delimiter é\nselect café é select 2", &["select café", "select 2"]),
     ("delimiter §§\nselect a§§ select 2§§", &["select a", "select 2"]),
     (
@@ -74,6 +79,27 @@ const CASES: &Splits = &[
         "create procedure p() begin select case when t.end > 1 then 2 end as end from t; end; select 2",
         &[
             "create procedure p() begin select case when t.end > 1 then 2 end as end from t; end",
+            "select 2",
+        ],
+    ),
+    (
+        "create trigger t before insert on x for each row begin set new.a = case when new.b then 1. end; set new.c = case when new.b then {d '2026-01-01'} end; end; select 2",
+        &[
+            "create trigger t before insert on x for each row begin set new.a = case when new.b then 1. end; set new.c = case when new.b then {d '2026-01-01'} end; end",
+            "select 2",
+        ],
+    ),
+    (
+        "create procedure p() begin select a as begin from t; select begin from t; select a begin from t; if a then begin select 1; end; else begin select 2; end; end if; l: begin select 3; end l; end; select 4",
+        &[
+            "create procedure p() begin select a as begin from t; select begin from t; select a begin from t; if a then begin select 1; end; else begin select 2; end; end if; l: begin select 3; end l; end",
+            "select 4",
+        ],
+    ),
+    (
+        "create procedure p() begin declare continue handler for not found begin set a = 1; end; declare b int; while a do begin select 1; end; end while; end; select 2",
+        &[
+            "create procedure p() begin declare continue handler for not found begin set a = 1; end; declare b int; while a do begin select 1; end; end while; end",
             "select 2",
         ],
     ),

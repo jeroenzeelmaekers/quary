@@ -83,11 +83,15 @@ pub struct Statement {
     /// returns.
     pub returns_rows: bool,
     /// Whether the statement inserts, updates, deletes or merges rows, judged from its text
-    /// alone: by its verb, or by a data-modifying query in its `WITH` clause.
+    /// alone: by its verb, by a data-modifying query in its `WITH` clause, or by an `UPDATE` or
+    /// `DELETE` that another statement runs, such as `EXPLAIN ANALYZE`.
     pub modifies_data: bool,
-    /// Whether the statement runs an `UPDATE` or `DELETE` that has no `WHERE` of its own, also in
-    /// a `WITH` clause, a `COPY (…)` or an `EXPLAIN ANALYZE`. A `WHERE` in a subquery does not
-    /// count as one.
+    /// Whether the statement may update or delete every row of a table: `false` only when each
+    /// `UPDATE` and `DELETE` it runs, wherever it stands, has a `WHERE` of its own. When unsure it
+    /// is `true`, so an unquoted column named `update`, or either word in a MySQL `/*! … */`,
+    /// also marks a statement. `MERGE`, `INSERT … DO UPDATE`, a plain `EXPLAIN` and the
+    /// definition of a routine, trigger, rule or policy do not. What a string, a called routine
+    /// or a prepared statement does is not seen.
     pub writes_every_row: bool,
     /// The rows after a Postgres `COPY … FROM stdin;`: the bytes from the next line up to the
     /// line that holds only `\.`, or the end of the script. Empty when no line follows, and

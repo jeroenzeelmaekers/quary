@@ -115,9 +115,7 @@ fn every_statement_of_a_real_dump_runs_and_restores_the_same_rows() -> Outcome<(
         assert!(count > 80, "{name} holds {count} statements");
         let restored = contents(&mut config.connect(NoTls)?)?;
         assert!(restored.len() >= 10, "{name}: {restored:?}");
-        let mut original = contents(&mut source)?;
-        original.retain(|(table, _)| restored.iter().any(|(name, _)| name == table));
-        assert_eq!(restored, original, "{name}");
+        assert_eq!(restored, contents(&mut source)?, "{name}");
     }
     source.batch_execute(&format!("DROP DATABASE {RESTORED}"))?;
     Ok(())

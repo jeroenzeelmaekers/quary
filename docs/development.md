@@ -127,7 +127,8 @@ Each loads `fixtures/<dialect>/` on start and keeps its data in memory, so a res
 the fixture again. A fixture that fails to load stops its server, and `docker compose up --wait`
 fails. Every schema has a table of each common column type (with a row of extremes and a row of
 `NULL`s), `event_log` without a primary key, `customers`, `orders` and `order_lines` with foreign
-keys and a composite key, the `customer_orders` view, the `order_totals` materialized view, the
+keys and a composite key, the `customer_orders` view (in Postgres with a
+rule of two statements), the `order_totals` materialized view, the
 `order_total` function, the `orders_touch_updated_at` trigger, tables with quoted and unicode
 names, and `big_table`, whose 100,000 rows the server generates. MySQL and MariaDB have no
 materialized views, so theirs is the table `order_totals_materialized`, filled by the

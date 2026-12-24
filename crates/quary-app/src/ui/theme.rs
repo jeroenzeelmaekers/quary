@@ -304,4 +304,4 @@ fn over_srgb(top: Color, bottom: Color) -> Color {
 
 #[cfg(test)]
 #[path = "theme_tests.rs"]
-mod tests;
+pub mod tests;

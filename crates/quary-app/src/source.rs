@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use quary_core::connection::{
-    ConnectPlan, ConnectionConfig, DriverKind, Password, format_connection_url, parse_connection_url,
+    ConnectPlan, ConnectionConfig, ConnectionDraft, DriverKind, Password, format_connection_url, parse_connection_url,
 };
 use quary_core::diagnostics::Redactor;
 use quary_core::driver::{ConnectionTarget, Driver, Session};
@@ -12,6 +12,7 @@ use quary_core::error::DbError;
 use quary_core::ssh::{SharedTunnel, TunnelOptions};
 
 use crate::demo::DemoDriver;
+use crate::unsaved::Unsaved;
 
 #[derive(Clone)]
 pub struct Source {
@@ -19,12 +20,16 @@ pub struct Source {
     route: Route,
     /// What the window showing it is called.
     pub name: String,
+    /// What to save it from, while a URL is all there is of it.
+    pub unsaved: Option<Unsaved>,
 }
 
 #[derive(Clone)]
 enum Route {
     Direct(ConnectionTarget),
     Tunnel(Arc<Tunnelled>),
+    /// Nowhere, and why.
+    Refused(String),
 }
 
 /// A saved connection behind its tunnel, shared by every session of the workspace.
@@ -61,7 +66,39 @@ impl Source {
             driver,
             route: Route::Direct(target),
             name: name.to_owned(),
+            unsaved: None,
         }
+    }
+
+    /// The server a URL from outside the app names, as a temporary connection that can be saved.
+    /// A `key=value` connection string opens as it is but can't be saved, and neither can a URL
+    /// with an option that could send the connection elsewhere than its fields say. The error says
+    /// what is wrong, also with an option the driver doesn't know, without repeating the URL.
+    pub fn from_url(url: &Password) -> Result<Source, String> {
+        let text = url.expose().trim();
+        let sends_elsewhere = |url: &str| {
+            parse_connection_url(url).is_ok_and(|parsed| {
+                parsed.config.driver == DriverKind::Postgres && parsed.config.overriding_option().is_some()
+            })
+        };
+        let check = || quary_pg::check(&ConnectionTarget::new(text)).map_err(|err| err.message);
+        if (!text.contains("://") && text.contains('=')) || sends_elsewhere(text) {
+            check()?;
+            return Ok(Source::postgres(text.to_owned()));
+        }
+        let mut draft = ConnectionDraft::new(DriverKind::Postgres);
+        let password = draft.apply_url(text).map_err(|err| err.message)?;
+        if draft.driver != DriverKind::Postgres {
+            return Err(format!("Quary cannot open {} databases yet", draft.driver.label()));
+        }
+        check()?;
+        let mut source = Source::postgres(text.to_owned());
+        source.unsaved = Some(Unsaved {
+            draft,
+            password,
+            dismissed: false,
+        });
+        Ok(source)
     }
 
     /// The server at `url`, named after its database, else its host.
@@ -103,11 +140,16 @@ impl Source {
                 plan: plan.clone(),
                 password: password.cloned(),
             })),
+            ConnectPlan::Refused { option } => Route::Refused(format!(
+                "Quary did not connect: this connection has the option {option}, which could send it elsewhere \
+                 than its fields say. Edit the connection and remove the option from its URL."
+            )),
         };
         Some(Source {
             driver,
             route,
             name: config.name.clone(),
+            unsaved: None,
         })
     }
 
@@ -132,6 +174,7 @@ impl Source {
                     self.driver.connect(&target)
                 })
                 .map_err(|err| DbError::new(err.to_string()))?,
+            Route::Refused(why) => Err(DbError::new(why.clone())),
         }
     }
 
@@ -143,6 +186,7 @@ impl Source {
                 Some(password) => Redactor::default().password(password),
                 None => Redactor::default(),
             },
+            Route::Refused(_) => Redactor::default(),
         }
     }
 
@@ -151,7 +195,7 @@ impl Source {
     pub fn target(&self) -> Option<&ConnectionTarget> {
         match &self.route {
             Route::Direct(target) => Some(target),
-            Route::Tunnel(_) => None,
+            Route::Tunnel(_) | Route::Refused(_) => None,
         }
     }
 
@@ -159,7 +203,7 @@ impl Source {
     #[cfg(test)]
     pub fn tunnel_pid(&self) -> Option<u32> {
         match &self.route {
-            Route::Direct(_) => None,
+            Route::Direct(_) | Route::Refused(_) => None,
             Route::Tunnel(tunnelled) => tunnelled.tunnel.pid(),
         }
     }

@@ -2,13 +2,14 @@
 //! into a new connection or the demo database.
 
 use quary_core::connection::{ConnectionConfig, ConnectionStore, Environment, GroupId, ListSection, Step, sections};
-use rune::{Cx, El, Key, KeyEvent, Tx, col, color::hex, el, icon, row, text};
+use rune::{Cx, El, Key, KeyEvent, ScrollSpec, Tx, col, color::hex, el, icon, row, text};
 use rune_kit::shell::{Page, Reorder, Sidebar, SidebarRow, SidebarSection};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, TextInput};
 
 use crate::commands;
 use crate::source::Source;
 use crate::state::AppState;
+use crate::transfer;
 use crate::ui::icons::Icon;
 use crate::ui::{self, Theme};
 use crate::windows;
@@ -69,12 +70,10 @@ fn on_list_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.welcome.step(to);
             true
         }
-        Some(ListKey::Connect) => commands::press(s, CONNECT, tx),
+        Some(ListKey::Connect) => super::open_searched_url(s) || commands::press(s, CONNECT, tx),
         Some(ListKey::Delete) => commands::press(s, DELETE, tx),
         Some(ListKey::ClearSearch) => {
-            s.welcome.search = rune::TextEdit::default();
-            s.welcome.search.focused = true;
-            s.welcome.reselect();
+            s.welcome.clear_search();
             true
         }
         None => false,
@@ -227,7 +226,7 @@ fn search(w: &Welcome, s: &AppState, t: &Theme) -> El {
         .clear_button()
         .width(None)
         .on_edit(|s: &mut AppState| &mut s.welcome.search)
-        .on_change(|s: &mut AppState, _| s.welcome.reselect())
+        .on_change(|s: &mut AppState, _| super::searched(s))
         .on_key(on_list_key)
         .build(&t.kit)
         .key("welcome/search")
@@ -268,7 +267,10 @@ fn list(s: &AppState, store: &ConnectionStore, t: &Theme) -> El {
     let w = &s.welcome;
     let filter = w.filter();
     let listed = sections(store, &filter);
-    let mut sidebar = Sidebar::new().label("Saved connections").header(search(w, s, t));
+    let mut sidebar = Sidebar::new()
+        .label("Saved connections")
+        .inset(t.space.md)
+        .header(search(w, s, t));
     if listed.is_empty() {
         sidebar = sidebar.child(message(
             "No connections match",
@@ -335,40 +337,68 @@ fn confirm_delete(s: &AppState, t: &Theme, layer: &mut Vec<El>) {
         .build(&t.kit, layer);
 }
 
+/// The most room the messages take above the list, in points; more of them scroll.
+const MESSAGES_HEIGHT: f32 = 120.0;
+
+/// What there is to say above the list, in line with its search field; `None` when there is
+/// nothing.
+fn messages(s: &AppState, t: &Theme) -> Option<El> {
+    let problem = s.prefs_notice().map(|problem| {
+        ui::notice(
+            "welcome/prefs",
+            &problem,
+            "Dismiss the preferences message",
+            |s| s.prefs_problems.clear(),
+            t,
+        )
+    });
+    let notice = s.welcome.notice.as_ref().map(|notice| {
+        ui::notice(
+            "welcome/notice",
+            notice,
+            "Dismiss the connections message",
+            |s| s.welcome.notice = None,
+            t,
+        )
+    });
+    let shown: Vec<El> = [problem, notice, transfer::note(s, t)].into_iter().flatten().collect();
+    if shown.is_empty() {
+        return None;
+    }
+    let lines = col()
+        .key("welcome/message-lines")
+        .w_full()
+        .px(t.space.md)
+        .gap(t.space.md)
+        .children(shown);
+    Some(
+        col()
+            .key("welcome/messages")
+            .w_full()
+            .max_h(MESSAGES_HEIGHT)
+            .scroll(ScrollSpec { stick_bottom: false })
+            .child(lines),
+    )
+}
+
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let t = Theme::of(cx);
-    let mut content = col()
+    let content = col()
         .key("welcome")
         .w_full()
         .h_full()
         .min_h(0.0)
         .max_w(t.size.message)
-        .gap(t.space.md);
-    if let Some(problem) = s.prefs_notice() {
-        content = content.child(ui::notice(
-            "welcome/prefs",
-            &problem,
-            "Dismiss the preferences message",
-            |s| s.prefs_problems.clear(),
-            &t,
-        ));
-    }
-    if let Some(notice) = &s.welcome.notice {
-        content = content.child(ui::notice(
-            "welcome/notice",
-            notice,
-            "Dismiss the connections message",
-            |s| s.welcome.notice = None,
-            &t,
-        ));
-    }
+        .gap(t.space.md)
+        .children(messages(s, &t))
+        .child(body(s, &t).grow(1.0).min_h(0.0));
     let page = col()
         .w_full()
         .h_full()
         .min_h(0.0)
         .items_center()
         .padding(t.space.xxl)
-        .child(content.child(body(s, &t)));
+        .child(content);
     let page = Page::new(page)
         .title(TITLE)
         .titlebar_inset(cx.titlebar_inset())
@@ -377,6 +407,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let mut layer = Vec::new();
     confirm_delete(s, &t, &mut layer);
     crate::connection_form::view(s, &t, &mut layer);
+    transfer::view(s, &t, &mut layer);
     crate::diagnostics::prompt(s, cx.window_key(), &t, &mut layer);
     rune_kit::root(page, layer)
 }

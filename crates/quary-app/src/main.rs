@@ -5,6 +5,7 @@ mod diagnostics;
 mod grid;
 mod help;
 mod keychain;
+mod launch;
 mod prefs;
 mod query_tab;
 mod session;
@@ -12,7 +13,9 @@ mod sidebar;
 mod source;
 mod state;
 mod table_tab;
+mod transfer;
 mod ui;
+mod unsaved;
 mod view;
 mod welcome;
 mod windows;
@@ -21,6 +24,7 @@ mod workspace;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
+use quary_core::connection::Password;
 use quary_core::error::DbError;
 use quary_core::grid::Status;
 use quary_core::split::{Flavor, RunScope};
@@ -37,24 +41,8 @@ use workspace::{Conn, Workspace};
 /// The run time the `demo` scene shows, so its snapshot does not change with the machine.
 const SCENE_RUN_TIME: Duration = Duration::from_millis(12);
 
-/// What the scenes that show a workspace connect to when no `--demo` or `--url` is given.
+/// What the scenes that show a workspace connect to unless they show the demo.
 const SCENE_URL: &str = "postgres://postgres:postgres@localhost:5432/postgres";
-
-/// The workspace the main window opens on: `--demo` for generated data, else `--url <url>` or
-/// `DATABASE_URL`; without any, the main window is the welcome window.
-fn source() -> Option<Source> {
-    let args: Vec<String> = std::env::args().collect();
-    if args.iter().any(|a| a == "--demo") {
-        return Some(Source::demo());
-    }
-    let flag = args
-        .iter()
-        .position(|a| a == "--url")
-        .and_then(|at| args.get(at + 1))
-        .cloned();
-    flag.or_else(|| std::env::var("DATABASE_URL").ok())
-        .map(Source::postgres)
-}
 
 /// Shows `source` in the main window, in place of what it showed.
 fn open_in_main(s: &mut AppState, source: Source) {
@@ -324,6 +312,14 @@ fn connecting(s: &mut AppState) {
     main_workspace(s);
 }
 
+/// A connection opened from a URL, with the offer to save it.
+fn from_url(s: &mut AppState) {
+    welcome::scenes::empty(s);
+    if let Ok(source) = Source::from_url(&Password::new(SCENE_URL)) {
+        open_in_main(s, source);
+    }
+}
+
 fn unreachable(s: &mut AppState) {
     if let Some(w) = main_workspace(s) {
         w.conn = Conn::Failed("connection refused (os error 61)".into());
@@ -340,6 +336,18 @@ fn failed(s: &mut AppState) {
     q.mark_saved();
     if let Some(job) = q.start(id, RunScope::All, Flavor::Postgres) {
         q.apply(job.job, RunUpdate::Ended(Err(error)));
+    }
+}
+
+/// What the command line and `DATABASE_URL` ask for. A command line that asks for nothing Quary
+/// can open ends the program, as any command would.
+fn opening() -> launch::Opening {
+    match launch::opening(rune::extra_args(), std::env::var("DATABASE_URL").ok()) {
+        Ok(opening) => opening,
+        Err(err) => {
+            eprintln!("quary: {err}");
+            std::process::exit(2);
+        }
     }
 }
 
@@ -398,14 +406,15 @@ fn hooked(app: App<AppState>) -> App<AppState> {
         .on_quit_cleanup(QUIT_WAIT, on_quit)
 }
 
-/// The app as it starts, on `source` or the welcome window, with its preferences in `files`.
-fn started(app: App<AppState>, host: Host, source: Option<Source>, files: Option<Files>) -> App<AppState> {
+/// The app as it starts, on what `opening` asks for, with its preferences in `files`.
+fn started(app: App<AppState>, host: Host, opening: launch::Opening, files: Option<Files>) -> App<AppState> {
     let (ready, saved) = (app.handle(), app.handle());
     hooked(app)
         .init(move || {
             let mut state = AppState::new(Some(host));
             state.prefs = open_prefs(saved, files);
-            match source {
+            state.welcome.notice = opening.notice;
+            match opening.source {
                 Some(source) => open_in_main(&mut state, source),
                 None => state.windows.opened(MAIN, Role::Welcome),
             }
@@ -426,6 +435,7 @@ fn started(app: App<AppState>, host: Host, source: Option<Source>, files: Option
 }
 
 fn main() {
+    let opening = opening();
     rune::prewarm_gpu();
     let args: Vec<String> = std::env::args().collect();
     diagnostics::start(&args);
@@ -456,6 +466,7 @@ fn main() {
             ("sidebar-no-match", sidebar_no_match),
             ("sidebar-large", sidebar_large),
             ("connecting", connecting),
+            ("from-url", from_url),
             ("unreachable", unreachable),
             ("failed", failed),
             ("query", query),
@@ -479,6 +490,12 @@ fn main() {
             ("connection-passed", connection_form::scenes::passed),
             ("connection-failed", connection_form::scenes::failed),
             ("connection-ssh", connection_form::scenes::ssh),
+            ("connection-url", connection_form::scenes::from_url),
+            ("transfer-export", transfer::scenes::export),
+            ("transfer-conflict", transfer::scenes::conflict),
+            ("transfer-conflicts", transfer::scenes::many_conflicts),
+            ("transfer-imported", transfer::scenes::imported),
+            ("transfer-refused", transfer::scenes::refused),
         ],
         ..AppSpec::new(
             "Quary",
@@ -497,7 +514,7 @@ fn main() {
     let host = Host::new(app.handle());
     let menus = host.clone();
     let app = app.on_frame_drawn(move |rt| menus.sync_menu(&rt.state));
-    started(app, host, source(), saved_files()).run();
+    started(app, host, opening, saved_files()).run();
 }
 
 #[cfg(test)]

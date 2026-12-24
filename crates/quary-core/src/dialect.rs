@@ -42,6 +42,23 @@ pub trait Dialect: Send + Sync {
     /// column of `class`.
     fn literal(&self, value: Option<&str>, class: TypeClass) -> String;
 
+    /// `value` as an `INSERT` or `UPDATE` gives it to a column of `class`, so that the column's own
+    /// type reads the text. The server may still round or cut the value to what the column holds, as
+    /// `numeric(10,2)` does.
+    fn stored(&self, value: &str, class: TypeClass) -> String {
+        self.literal(Some(value), class)
+    }
+
+    /// What an `UPDATE` sets a column to for its default.
+    fn default_value(&self) -> &'static str {
+        "DEFAULT"
+    }
+
+    /// The statement that adds a row of nothing but defaults to `table`, a name already written as SQL.
+    fn insert_defaults(&self, table: &str) -> String {
+        format!("INSERT INTO {table} DEFAULT VALUES")
+    }
+
     /// The clause that returns `limit` rows after skipping `offset`.
     fn limit_offset(&self, limit: u64, offset: u64) -> String;
 

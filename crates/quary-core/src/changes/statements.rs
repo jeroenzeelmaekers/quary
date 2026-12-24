@@ -1,0 +1,136 @@
+//! The staged edits as SQL.
+
+use crate::dialect::Dialect;
+use crate::query::{RowKey, raw, table_name};
+
+use super::ChangeError;
+use super::order;
+use super::staged::{Edited, InsertId, NewValue, Staged};
+
+/// One statement of a commit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Statement {
+    pub sql: String,
+    pub change: Change,
+    /// How many rows the server has to report for it, `None` to accept any answer.
+    pub rows: Option<u64>,
+}
+
+/// What a statement does, and to which row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    Delete(RowKey),
+    Update(RowKey),
+    Insert(InsertId),
+}
+
+impl Staged {
+    /// One statement per staged row, in the order the [module](super) describes. Each has to touch
+    /// exactly one row, which [`apply`](super::apply) checks.
+    pub fn to_statements(&self, dialect: &dyn Dialect) -> Result<Vec<Statement>, ChangeError> {
+        let table = table_name(&self.table.object, dialect)?;
+        let mut staged: Vec<(&RowKey, &Edited)> = self.rows.iter().map(|(key, row)| (&**key, &**row)).collect();
+        staged.sort_by_key(|(_, row)| row.staged_at);
+        let rows: Vec<&Edited> = staged.iter().map(|(_, row)| *row).collect();
+        if let Some((moved, renamed)) = order::cleared(&self.table, &rows) {
+            return Err(ChangeError::ReferenceCleared {
+                moved: staged[moved].0.clone(),
+                renamed: staged[renamed].0.clone(),
+            });
+        }
+        let order = order::sequence(&self.table, &rows).map_err(|(taker, holder)| ChangeError::KeysTraded {
+            taker: staged[taker].0.clone(),
+            holder: staged[holder].0.clone(),
+        })?;
+        let mut statements = Vec::with_capacity(staged.len() + self.inserted.len());
+        let mut keys_moved = false;
+        for (key, row) in order.into_iter().map(|at| staged[at]) {
+            let conditions = self.conditions(key, row, keys_moved, dialect)?;
+            keys_moved |= row.writes(&self.table.key);
+            statements.push(if row.deleted {
+                one_row(
+                    format!("DELETE FROM {table}\nWHERE {conditions}"),
+                    Change::Delete(key.clone()),
+                )
+            } else {
+                let edits = row.edits.iter().map(|(at, edit)| (at, &edit.new));
+                let assignments: Vec<String> = self
+                    .assigned(edits, dialect)
+                    .map(|(column, value)| format!("{column} = {value}"))
+                    .collect();
+                one_row(
+                    format!("UPDATE {table}\nSET {}\nWHERE {conditions}", assignments.join(", ")),
+                    Change::Update(key.clone()),
+                )
+            });
+        }
+        for (id, row) in &self.inserted {
+            let (columns, values): (Vec<String>, Vec<String>) = self.assigned(row.values.iter(), dialect).unzip();
+            let sql = if columns.is_empty() {
+                dialect.insert_defaults(&table)
+            } else {
+                format!(
+                    "INSERT INTO {table} ({})\nVALUES ({})",
+                    columns.join(", "),
+                    values.join(", ")
+                )
+            };
+            statements.push(one_row(sql, Change::Insert(*id)));
+        }
+        Ok(statements)
+    }
+
+    /// Each column of `values`, quoted, and the SQL of its new value.
+    fn assigned<'a>(
+        &'a self,
+        values: impl Iterator<Item = (&'a usize, &'a NewValue)> + 'a,
+        dialect: &'a dyn Dialect,
+    ) -> impl Iterator<Item = (String, String)> + 'a {
+        values.map(move |(at, new)| {
+            let column = &self.table.columns[*at];
+            let value = match new {
+                NewValue::Value(text) => dialect.stored(text, column.class),
+                NewValue::Null => dialect.literal(None, column.class),
+                NewValue::Default => dialect.default_value().to_owned(),
+                NewValue::Expr(sql) => raw::wrapped(sql.trim()),
+            };
+            (dialect.quote_ident(&column.name), value)
+        })
+    }
+
+    /// The condition that finds the row and requires what was read of it to be unchanged: every
+    /// column of a deleted row but its key, and the columns an update writes. Once an earlier
+    /// statement changed a key (`keys_moved`), the row found may be the one that took it, so an
+    /// update checks the columns that tell rows apart too.
+    fn conditions(
+        &self,
+        key: &RowKey,
+        row: &Edited,
+        keys_moved: bool,
+        dialect: &dyn Dialect,
+    ) -> Result<String, ChangeError> {
+        let table = &self.table;
+        let mut conditions = vec![table.identity.predicate(key, dialect)?];
+        let written = row.edits.keys().filter(|at| !row.read.contains_key(*at));
+        let mut columns: Vec<usize> = row.read.keys().chain(written).copied().collect();
+        columns.sort_unstable();
+        for at in columns {
+            let checked = row.writes(&[at])
+                || ((row.deleted || table.checks_whole_rows) && !table.key.contains(&at))
+                || (keys_moved && table.tells_rows_apart(at));
+            if let Some(value) = row.held(at).filter(|_| checked) {
+                conditions.push(table.columns[at].unchanged(value.as_deref(), dialect)?);
+            }
+        }
+        Ok(conditions.join("\n  AND "))
+    }
+}
+
+/// A statement that has to touch exactly one row.
+fn one_row(sql: String, change: Change) -> Statement {
+    Statement {
+        sql,
+        change,
+        rows: Some(1),
+    }
+}

@@ -197,12 +197,8 @@ impl TableQuery {
     }
 
     fn push_source_and_conditions(&self, sql: &mut String, dialect: &dyn Dialect) -> Result<(), QueryError> {
-        if let Some(schema) = &self.table.schema {
-            checked_name(schema)?;
-        }
-        checked_name(&self.table.name)?;
         sql.push_str("\nFROM ");
-        sql.push_str(&dialect.qualified(&self.table));
+        sql.push_str(&table_name(&self.table, dialect)?);
         let filters = filter::predicates(&self.filters, self.combine, &self.columns, dialect)?;
         let raw = match &self.raw_where {
             Some(raw) => raw::contained(raw)?.map(raw::wrapped),
@@ -237,6 +233,15 @@ fn column<'a>(columns: &'a [QueryColumn], name: &str) -> Result<&'a QueryColumn,
         .iter()
         .find(|column| column.name == name)
         .ok_or_else(|| QueryError::UnknownColumn(name.to_owned()))
+}
+
+/// The qualified name of `table` as SQL.
+pub(crate) fn table_name(table: &ObjectRef, dialect: &dyn Dialect) -> Result<String, QueryError> {
+    if let Some(schema) = &table.schema {
+        checked_name(schema)?;
+    }
+    checked_name(&table.name)?;
+    Ok(dialect.qualified(table))
 }
 
 /// No database takes an empty name, and none can be sent one that holds a NUL character.

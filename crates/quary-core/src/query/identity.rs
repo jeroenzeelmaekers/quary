@@ -14,7 +14,7 @@
 //! A predicate matches the row that was read or no row, when it was changed or deleted since. The
 //! caller checks that each statement touched exactly one row, and adds
 //! [`QueryColumn::unchanged`] for the columns it writes: a row found by its key may hold values
-//! that someone else changed.
+//! that someone else changed. A [`ChangeSet`](crate::changes::ChangeSet) does both.
 //!
 //! # Printed values
 //!
@@ -35,6 +35,7 @@
 //! Only the session that ran those statements can have read such a row. A table tab never does, but
 //! a script in a query tab can, so before the result of a keyless table is edited, `DELETE`
 //! included, the statement also needs [`QueryColumn::unchanged`] for every column of the result.
+//! [`ChangeSet::checking_whole_rows`](crate::changes::ChangeSet::checking_whole_rows) writes it so.
 
 use std::fmt;
 
@@ -75,6 +76,13 @@ pub enum ReadOnly {
 /// one query reads share a key.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct RowKey(Vec<Box<str>>);
+
+impl RowKey {
+    /// The values, in the order of [`RowIdentity::names`].
+    pub(crate) fn values(&self) -> &[Box<str>] {
+        &self.0
+    }
+}
 
 /// Where a result holds the columns of a [`RowIdentity`].
 #[derive(Clone, Debug, PartialEq, Eq)]

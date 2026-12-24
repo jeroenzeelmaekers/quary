@@ -54,6 +54,15 @@ impl Dialect for PgDialect {
         }
     }
 
+    /// A number is quoted, so the server reads it as the column's own type: it would round a bare
+    /// `1.5` to fit an `integer` column, and a bare `-0` loses its sign.
+    fn stored(&self, value: &str, class: TypeClass) -> String {
+        match class {
+            TypeClass::Number => string(value),
+            _ => self.literal(Some(value), class),
+        }
+    }
+
     fn limit_offset(&self, limit: u64, offset: u64) -> String {
         dialect::limit_then_offset(limit, offset)
     }
@@ -230,6 +239,14 @@ mod tests {
             PgDialect.literal(Some("true; SELECT 1"), TypeClass::Bool),
             "'true; SELECT 1'"
         );
+    }
+
+    #[test]
+    fn a_stored_number_is_quoted_so_its_column_reads_it() {
+        assert_eq!(PgDialect.stored("1.5", TypeClass::Number), "'1.5'");
+        assert_eq!(PgDialect.stored("-0", TypeClass::Number), "'-0'");
+        assert_eq!(PgDialect.stored("t", TypeClass::Bool), "true");
+        assert_eq!(PgDialect.stored("", TypeClass::Text), "''");
     }
 
     #[test]

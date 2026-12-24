@@ -7,7 +7,10 @@ mod menu;
 use rune::{KeyEvent, Tx};
 
 use crate::state::AppState;
-use crate::{connection_form, diagnostics, grid, help, query_tab, sidebar, table_tab, welcome, windows, workspace};
+use crate::{
+    connection_form, diagnostics, grid, help, query_tab, sidebar, table_tab, transfer, unsaved, welcome, windows,
+    workspace,
+};
 
 pub use keymap::Keymap;
 pub use menu::MenuSync;
@@ -33,7 +36,9 @@ const REGISTRY: &[&[Command]] = &[
     windows::COMMANDS,
     workspace::COMMANDS,
     welcome::COMMANDS,
+    transfer::COMMANDS,
     connection_form::COMMANDS,
+    unsaved::COMMANDS,
     sidebar::COMMANDS,
     query_tab::COMMANDS,
     table_tab::COMMANDS,
@@ -74,6 +79,8 @@ pub fn checked(s: &AppState, id: &str) -> Option<bool> {
 const HELD_BACK: &[&[Command]] = &[
     workspace::COMMANDS,
     welcome::COMMANDS,
+    transfer::COMMANDS,
+    unsaved::COMMANDS,
     sidebar::COMMANDS,
     query_tab::COMMANDS,
     table_tab::COMMANDS,
@@ -353,7 +360,15 @@ mod tests {
     fn a_dialog_or_a_menu_holds_back_the_commands_behind_it() {
         use crate::workspace::Workspace;
 
-        let behind = [sidebar::TOGGLE, query_tab::RUN, "tab.close", table_tab::REFRESH];
+        let behind = [
+            sidebar::TOGGLE,
+            query_tab::RUN,
+            "tab.close",
+            table_tab::REFRESH,
+            unsaved::SAVE,
+            "transfer.export",
+            "transfer.import",
+        ];
         let overlays: [fn(&mut Workspace); 3] = [
             |w| w.confirm = Some(workspace::Question::Window),
             |w| w.sidebar.menu = Some(("schema/public".into(), rune::PointerPress { x: 0.0, y: 0.0 })),

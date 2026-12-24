@@ -2,13 +2,13 @@
 //! `RowIdentity`, updated, and rolled back. Ignored by default and skipped when the fixture server
 //! is absent: `docker compose up -d --wait && cargo test -p quary-pg -- --ignored`.
 
-use quary_core::driver::{Driver, Event, Finish, RunOptions, Session};
+use quary_core::driver::{ConnectionTarget, Driver, Event, Finish, RunOptions, Session};
 use quary_core::grid::{Row, Value};
 use quary_core::object::{ObjectKind, ObjectRef};
 use quary_core::query::page::query_columns;
 use quary_core::query::{KeyReader, RowIdentity, RowKey, TableQuery};
 use quary_pg::PgDriver;
-use quary_testkit::{rows, scalar};
+use quary_testkit::{Server, rows, scalar};
 
 const SCHEMA: &str = "quary row identity";
 
@@ -121,7 +121,7 @@ fn one_of_two_identical_rows_of_the_keyless_table_is_updated_through_its_ctid() 
     let session = &mut *session;
     rows(session, "BEGIN");
     let log = open(session, ObjectRef::new(Some("public"), "event_log"), ObjectKind::Table);
-    assert_eq!(log.identity.names(), ["tableoid", "ctid", "xmin"]);
+    assert_eq!(log.identity.names(), ["tableoid", "ctid", "xmin", "quary_filenode"]);
     assert_eq!(log.rows.len(), 3);
     let (first, second) = (log.key(0), log.key(1));
     assert_ne!(first, second);
@@ -159,6 +159,83 @@ fn a_row_that_took_the_place_of_the_one_read_is_left_alone() {
     );
     assert_eq!(read.update(session, "body = 'wrong'", &read.key(0)), 0);
     assert_eq!(now.update(session, "body = 'right'", &now.key(0)), 1);
+    rows(session, "ROLLBACK");
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn rewriting_the_table_never_lends_a_row_s_place_to_another() {
+    let Some(mut session) = quary_testkit::pg() else { return };
+    let session = &mut *session;
+    begin(
+        session,
+        "CREATE TABLE {schema}.notes (body text, n int); \
+         INSERT INTO {schema}.notes SELECT 'row ' || g, g FROM generate_series(1, 5) g; \
+         CREATE INDEX backwards ON {schema}.notes (n DESC)",
+    );
+    let read = open(session, scratch("notes"), ObjectKind::Table);
+    let qualified = PgDriver.dialect().qualified(&read.object);
+    rows(session, &format!("CLUSTER {qualified} USING backwards"));
+    let now = open(session, scratch("notes"), ObjectKind::Table);
+    assert_eq!(read.rows[0][0], text("row 1"));
+    assert_eq!(now.rows[0][0], text("row 5"));
+    assert_eq!(
+        now.rows[0][1..4],
+        read.rows[0][1..4],
+        "another row has the table, place and transaction of the one read"
+    );
+    assert_ne!(now.rows[0][4], read.rows[0][4]);
+    for row in 0..5 {
+        assert_eq!(read.update(session, "body = 'wrong'", &read.key(row)), 0);
+        assert_eq!(now.update(session, "body = 'right'", &now.key(row)), 1);
+    }
+    rows(session, "ROLLBACK");
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_parent_s_row_and_a_child_s_with_the_same_key_are_told_apart() {
+    let Some(mut session) = quary_testkit::pg() else { return };
+    let session = &mut *session;
+    begin(
+        session,
+        "CREATE TABLE {schema}.parent (id int PRIMARY KEY, note text); \
+         CREATE TABLE {schema}.child () INHERITS ({schema}.parent); \
+         INSERT INTO {schema}.parent VALUES (1, 'parent'); \
+         INSERT INTO {schema}.child VALUES (1, 'child')",
+    );
+    let parent = open(session, scratch("parent"), ObjectKind::Table);
+    assert_eq!(parent.rows.len(), 2);
+    assert_ne!(parent.key(0), parent.key(1));
+    assert_eq!(parent.update(session, "note = 'edited'", &parent.key(0)), 1);
+    let parent = open(session, scratch("parent"), ObjectKind::Table);
+    let qualified = PgDriver.dialect().qualified(&parent.object);
+    rows(session, &format!("DELETE FROM ONLY {qualified}"));
+    assert_eq!(
+        parent.update(session, "note = 'wrong'", &parent.key(0)),
+        0,
+        "the child's row is not the one that was read"
+    );
+    let child = open(session, scratch("child"), ObjectKind::Table);
+    assert_eq!(child.update(session, "note = 'edited'", &child.key(0)), 1);
+    rows(session, "ROLLBACK");
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_key_whose_index_is_not_valid_is_not_used() {
+    let Some(mut session) = quary_testkit::pg() else { return };
+    let session = &mut *session;
+    begin(
+        session,
+        "CREATE TABLE {schema}.visits (id int NOT NULL, region text NOT NULL) PARTITION BY LIST (region); \
+         CREATE TABLE {schema}.north PARTITION OF {schema}.visits FOR VALUES IN ('north'); \
+         ALTER TABLE ONLY {schema}.visits ADD PRIMARY KEY (id, region); \
+         INSERT INTO {schema}.visits VALUES (1, 'north'), (1, 'north')",
+    );
+    let visits = open(session, scratch("visits"), ObjectKind::PartitionedTable);
+    assert!(matches!(visits.identity, RowIdentity::Locator(_)));
+    assert_eq!(visits.update(session, "id = 2", &visits.key(0)), 1);
     rows(session, "ROLLBACK");
 }
 
@@ -211,6 +288,102 @@ fn keys_of_every_type_find_their_row_again_from_the_printed_value() {
         assert_eq!(keyed.update(session, "shown = 'y'", &keyed.key(row)), 1);
     }
     rows(session, "ROLLBACK");
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_key_of_a_composite_or_registered_type_is_read_as_that_type() {
+    let Some(mut session) = quary_testkit::pg() else { return };
+    let session = &mut *session;
+    begin(
+        session,
+        "CREATE TYPE {schema}.\"Odd pair\" AS (a int, b text); \
+         CREATE TABLE {schema}.keyed (shown text, pair {schema}.\"Odd pair\", relation regclass, \
+           PRIMARY KEY (pair, relation)); \
+         INSERT INTO {schema}.keyed VALUES ('x', ROW(1, 'O''Brien, \"b\"'), 'pg_catalog.pg_class')",
+    );
+    let keyed = open(session, scratch("keyed"), ObjectKind::Table);
+    assert_eq!(keyed.identity.names(), ["pair", "relation"]);
+    assert_eq!(keyed.update(session, "shown = 'y'", &keyed.key(0)), 1);
+    rows(session, "ROLLBACK");
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_value_of_any_type_is_recognised_as_unchanged() {
+    let Some(mut session) = quary_testkit::pg() else { return };
+    let session = &mut *session;
+    let dialect = PgDriver.dialect();
+    let object = ObjectRef::new(Some("public"), "every_type");
+    let columns = match session.table_structure(&object) {
+        Ok(structure) => query_columns(&structure),
+        Err(err) => panic!("the structure could not be read: {err}"),
+    };
+    let every = rows(session, &dialect.select_all(&object));
+    assert_eq!(every.len(), 3);
+    for row in &every {
+        for (at, column) in columns.iter().enumerate() {
+            let value = &row[at];
+            let condition = match column.unchanged(value.as_deref(), dialect) {
+                Ok(condition) => condition,
+                Err(err) => panic!("{}: {err}", column.name),
+            };
+            let same = every.iter().filter(|other| other[at] == *value).count();
+            let sql = format!("SELECT count(*) FROM {} WHERE {condition}", dialect.qualified(&object));
+            assert_eq!(scalar(session, &sql), Some(same.to_string()), "{sql}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_role_s_defaults_do_not_make_printed_values_lossy() {
+    let Some(mut admin) = quary_testkit::pg() else { return };
+    let admin = &mut *admin;
+    let (url, _) = Server::Postgres.target();
+    let role_url = url.replacen("//quary:quary@", "//quary_lossy_role:quary@", 1);
+    if role_url == url {
+        eprintln!("skipped: the server is not the fixture");
+        return;
+    }
+    rows(admin, "DROP ROLE IF EXISTS quary_lossy_role");
+    rows(admin, "CREATE ROLE quary_lossy_role LOGIN PASSWORD 'quary'");
+    for setting in [
+        "extra_float_digits = 0",
+        "DateStyle = 'SQL, DMY'",
+        "IntervalStyle = 'sql_standard'",
+        "bytea_output = 'escape'",
+    ] {
+        rows(admin, &format!("ALTER ROLE quary_lossy_role SET {setting}"));
+    }
+    let printed = |url: &str| {
+        let mut session = match PgDriver.connect(&ConnectionTarget::new(url)) {
+            Ok(session) => session,
+            Err(err) => panic!("the role could not connect: {err}"),
+        };
+        let sql = "SELECT 0.1::float8 + 0.2::float8, date '2026-01-02', interval '1 day 2 hours', '\\x6869'::bytea";
+        rows(&mut *session, sql).remove(0)
+    };
+    let exact = printed(&role_url);
+    let joint = if role_url.contains('?') { '&' } else { '?' };
+    let with_options = printed(&format!("{role_url}{joint}options=-c%20extra_float_digits%3D0"));
+    rows(admin, "DROP ROLE quary_lossy_role");
+    assert_eq!(
+        *exact,
+        [
+            text("0.30000000000000004"),
+            text("2026-01-02"),
+            text("1 day 02:00:00"),
+            text("\\x6869")
+        ]
+    );
+    assert_eq!(with_options, exact);
+    rows(admin, "SET extra_float_digits = 0");
+    assert_eq!(
+        scalar(admin, "SELECT 0.1::float8 + 0.2::float8").as_deref(),
+        Some("0.3"),
+        "a script can still choose how values print"
+    );
 }
 
 #[test]

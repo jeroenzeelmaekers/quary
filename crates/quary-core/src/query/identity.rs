@@ -11,9 +11,19 @@
 //! [`RowKey`] of each row as it was read, and [`RowIdentity::predicate`] writes the condition of
 //! the `UPDATE` or `DELETE` that changes the row.
 //!
-//! A predicate can match no row, when the row was changed or deleted since. It can also match
-//! more than one, since a Postgres key does not cover the tables that inherit from its own. The
-//! caller has to check that a statement touched exactly one row.
+//! A predicate matches the row that was read or no row, when it was changed or deleted since. The
+//! caller checks that each statement touched exactly one row, and adds
+//! [`QueryColumn::unchanged`] for the columns it writes: a row found by its key may hold values
+//! that someone else changed.
+//!
+//! # Printed values
+//!
+//! A key holds values as the server printed them, so the settings that say how it prints must lose
+//! nothing and be the same when the row is read and when the statement runs. Each driver sets them
+//! when it connects. A script in a query tab can change them, so before its result is edited the
+//! session that read it has to be the one that writes, with those settings as they were when the
+//! rows were read and none of them lossy (in Postgres `extra_float_digits` below 1 or a
+//! `DateStyle` other than ISO); otherwise the result is read-only.
 
 use std::fmt;
 
@@ -40,7 +50,7 @@ pub enum ReadOnly {
     View,
     MaterializedView,
     ForeignTable,
-    /// No key, and some of the rows live on another server.
+    /// No key that covers every row, and some of the rows live on another server.
     ForeignParts,
     /// No key, and the database has no row id for the relation.
     NoIdentity,
@@ -48,8 +58,8 @@ pub enum ReadOnly {
     MissingColumns(Vec<String>),
 }
 
-/// The values that address one row, as the server printed them when the row was read. Two rows
-/// of one table never share a key.
+/// The values that address one row, as the server printed them when the row was read. No two rows
+/// one query reads share a key.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct RowKey(Vec<Box<str>>);
 
@@ -88,7 +98,7 @@ impl RowIdentity {
     pub fn names(&self) -> Vec<&str> {
         match self {
             RowIdentity::Key(columns) => columns.iter().map(|column| column.name.as_str()).collect(),
-            RowIdentity::Locator(locator) => locator.columns().collect(),
+            RowIdentity::Locator(locator) => locator.columns.iter().map(|column| column.name).collect(),
         }
     }
 
@@ -112,14 +122,21 @@ impl RowIdentity {
 
     /// The condition of a `WHERE` that the row read as `key` passes, without the keyword.
     pub fn predicate(&self, key: &RowKey, dialect: &dyn Dialect) -> Result<String, QueryError> {
-        let columns: Vec<(String, TypeClass)> = match self {
+        let columns: Vec<(String, TypeClass, &str)> = match self {
             RowIdentity::Key(columns) => columns
                 .iter()
-                .map(|column| Ok((dialect.quote_ident(checked_name(&column.name)?), column.class)))
+                .map(|column| {
+                    Ok((
+                        dialect.quote_ident(checked_name(&column.name)?),
+                        column.class,
+                        column.ty.as_str(),
+                    ))
+                })
                 .collect::<Result<_, QueryError>>()?,
             RowIdentity::Locator(locator) => locator
-                .columns()
-                .map(|name| (name.to_owned(), TypeClass::Other))
+                .columns
+                .iter()
+                .map(|column| (column.sql.to_owned(), TypeClass::Other, ""))
                 .collect(),
         };
         if columns.is_empty() || columns.len() != key.0.len() {
@@ -128,7 +145,7 @@ impl RowIdentity {
         let conditions: Vec<String> = columns
             .iter()
             .zip(&key.0)
-            .map(|((name, class), value)| dialect.holds(name, value, *class))
+            .map(|((sql, class, ty), value)| dialect.holds(sql, value, *class, ty))
             .collect();
         Ok(conditions.join(" AND "))
     }
@@ -150,7 +167,11 @@ impl KeyReader {
     }
 }
 
+/// The row key, unless inheriting tables can hold it a second time.
 fn key_columns(structure: &TableStructure) -> Option<Vec<QueryColumn>> {
+    if structure.has_inheriting_tables {
+        return None;
+    }
     let listed = page::query_columns(structure);
     let key: Vec<QueryColumn> = structure
         .row_key()?
@@ -168,9 +189,9 @@ impl fmt::Display for ReadOnly {
                 f.write_str("Read-only: a materialized view only changes when it is refreshed")
             }
             ReadOnly::ForeignTable => f.write_str("Read-only: a foreign table has no key that tells its rows apart"),
-            ReadOnly::ForeignParts => {
-                f.write_str("Read-only: the table has no primary key and some of its rows live on another server")
-            }
+            ReadOnly::ForeignParts => f.write_str(
+                "Read-only: some of the table's rows live on another server, with no key to tell them apart",
+            ),
             ReadOnly::NoIdentity => {
                 f.write_str("Read-only: the table has no primary key and no unique key without NULLs")
             }
@@ -284,12 +305,40 @@ mod tests {
         let mut table = structure();
         table.unique_keys = vec![key(&["email"]), key(&["tenant", "email"])];
         let identity = resolved(&table);
-        assert_eq!(identity.names(), ["ctid", "xmin"]);
+        assert_eq!(identity.names(), ["ctid", "file"]);
         assert_eq!(
             identity
                 .predicate(&key_of(&identity, &["(0,1)", "744"]), &Located)
                 .as_deref(),
-            Ok("ctid = '(0,1)' AND xmin = '744'")
+            Ok("ctid = '(0,1)' AND file_of(ctid) = '744'")
+        );
+    }
+
+    #[test]
+    fn a_key_that_inheriting_tables_can_repeat_gives_way_to_the_locator() {
+        let mut table = keyed(&["id"]);
+        table.has_inheriting_tables = true;
+        assert_eq!(resolved(&table).names(), ["ctid", "file"]);
+        table.has_foreign_parts = true;
+        assert_eq!(
+            RowIdentity::resolve(&table, ObjectKind::Table, &Located),
+            Err(ReadOnly::ForeignParts)
+        );
+    }
+
+    #[test]
+    fn a_column_is_compared_with_the_value_it_was_read_with() {
+        let column = QueryColumn::new("note", "text", TypeClass::Text);
+        assert_eq!(
+            column.unchanged(Some("a"), &AnsiDialect).as_deref(),
+            Ok("\"note\" = 'a'")
+        );
+        assert_eq!(column.unchanged(None, &AnsiDialect).as_deref(), Ok("\"note\" IS NULL"));
+        assert_eq!(
+            column.unchanged(Some("a\0"), &AnsiDialect),
+            Err(QueryError::NulInValue {
+                column: "note".to_owned()
+            })
         );
     }
 
@@ -297,7 +346,7 @@ mod tests {
     fn a_key_over_no_columns_or_unknown_ones_is_not_used() {
         let unusable: [&[&str]; 3] = [&[], &["gone"], &["id", "gone"]];
         for columns in unusable {
-            assert_eq!(resolved(&keyed(columns)).names(), ["ctid", "xmin"], "{columns:?}");
+            assert_eq!(resolved(&keyed(columns)).names(), ["ctid", "file"], "{columns:?}");
         }
     }
 
@@ -373,11 +422,11 @@ mod tests {
         let listed = selecting(&["email"], identity.clone());
         assert_eq!(
             listed.to_sql(&Located).as_deref(),
-            Ok("SELECT \"email\", ctid, xmin\nFROM \"t\"")
+            Ok("SELECT \"email\", ctid, file_of(ctid) AS \"file\"\nFROM \"t\"")
         );
         assert_eq!(
             selecting(&[], identity).to_sql(&Located).as_deref(),
-            Ok("SELECT *, ctid, xmin\nFROM \"t\"")
+            Ok("SELECT *, ctid, file_of(ctid) AS \"file\"\nFROM \"t\"")
         );
         assert_eq!(
             selecting(&[], resolved(&keyed(&["id"]))).to_sql(&Located).as_deref(),

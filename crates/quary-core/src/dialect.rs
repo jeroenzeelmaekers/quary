@@ -5,21 +5,28 @@ use crate::object::{ObjectKind, ObjectRef};
 use crate::split::Flavor;
 use crate::type_class::TypeClass;
 
-/// The system columns that say where the server keeps a row, each written as bare SQL.
+/// One value of a [`RowLocator`]: the SQL that reads it and the name its result column has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RowLocator {
-    /// Tell apart any two rows of a relation within one snapshot, and can be sorted.
-    pub place: &'static [&'static str],
-    /// Changes whenever another row, or a new version of the row, takes a place that was in use,
-    /// so a place read earlier never addresses a row that was not there then.
-    pub version: Option<&'static str>,
+pub struct LocatorColumn {
+    pub name: &'static str,
+    pub sql: &'static str,
 }
 
-impl RowLocator {
-    /// The columns of the place, then the version.
-    pub fn columns(self) -> impl Iterator<Item = &'static str> {
-        self.place.iter().copied().chain(self.version)
+impl LocatorColumn {
+    /// A column the server names itself.
+    pub const fn system(name: &'static str) -> LocatorColumn {
+        LocatorColumn { name, sql: name }
     }
+}
+
+/// Where the server keeps a row, for a relation without a key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowLocator {
+    /// The `ORDER BY` keys that tell apart any two rows of a relation within one snapshot.
+    pub place: &'static [&'static str],
+    /// What addresses a row read earlier: the place and whatever else changes when the place is
+    /// given to another row. Together they match the row as it was read or nothing.
+    pub columns: &'static [LocatorColumn],
 }
 
 pub trait Dialect: Send + Sync {
@@ -51,10 +58,21 @@ pub trait Dialect: Send + Sync {
     /// either, as far as the database can. Both are finished SQL; an `ESCAPE` clause may follow.
     fn like_ignoring_case(&self, text: &str, pattern: &str) -> String;
 
-    /// The predicate that `expr`, a column of `class`, holds exactly `value`, a value it was read
-    /// with and as the server printed it.
-    fn holds(&self, expr: &str, value: &str, class: TypeClass) -> String {
+    /// The predicate that `expr`, a column of a key, equals `value`, which it was read with, in the
+    /// form an index on the column can answer. `type_name` is the column's type as SQL, the way
+    /// [`TableStructure`](crate::schema::TableStructure) has it, or empty when it is not known.
+    fn holds(&self, expr: &str, value: &str, class: TypeClass, _type_name: &str) -> String {
         format!("{expr} = {}", self.literal(Some(value), class))
+    }
+
+    /// The predicate that `expr`, any column, still has the `value` it was read with, `None` for
+    /// `NULL`. It works for a type without an equality operator, and never passes for a value the
+    /// server prints differently.
+    fn unchanged(&self, expr: &str, value: Option<&str>, class: TypeClass, type_name: &str) -> String {
+        match value {
+            Some(value) => self.holds(expr, value, class, type_name),
+            None => format!("{expr} IS NULL"),
+        }
     }
 
     /// Where the server keeps a row of a relation of `kind`, when the database can tell:
@@ -280,5 +298,12 @@ mod tests {
             AnsiDialect.like_ignoring_case("\"name\"", "'%a%'"),
             "LOWER(\"name\") LIKE LOWER('%a%')"
         );
+    }
+
+    #[test]
+    fn a_value_read_as_null_is_looked_for_with_is_null() {
+        let unchanged = |value| AnsiDialect.unchanged("c", value, TypeClass::Number, "int");
+        assert_eq!(unchanged(Some("7")), "c = 7");
+        assert_eq!(unchanged(None), "c IS NULL");
     }
 }

@@ -1,11 +1,31 @@
 //! How Postgres spells SQL.
 
-use quary_core::dialect::{self, Dialect, RowLocator};
+use quary_core::dialect::{self, Dialect, LocatorColumn, RowLocator};
 use quary_core::object::ObjectKind;
 use quary_core::split::Flavor;
 use quary_core::type_class::TypeClass;
 
 pub struct PgDialect;
+
+/// `ctid` is a row's place in its table's file and `tableoid` the table, which tells apart the
+/// partitions and inheriting tables a query on their parent reads.
+///
+/// Neither is enough to find a row again, since the place can go to another row in two ways.
+/// `VACUUM` frees the place of a deleted row for a later one, which a later transaction wrote, so
+/// its `xmin` differs. `VACUUM FULL`, `CLUSTER` and an `ALTER TABLE` that rewrites the table move
+/// rows and keep their `xmin`, but write them to a new file, so the table's file node differs.
+const LOCATOR: RowLocator = RowLocator {
+    place: &["tableoid", "ctid"],
+    columns: &[
+        LocatorColumn::system("tableoid"),
+        LocatorColumn::system("ctid"),
+        LocatorColumn::system("xmin"),
+        LocatorColumn {
+            name: "quary_filenode",
+            sql: "pg_relation_filenode(tableoid)",
+        },
+    ],
+};
 
 impl Dialect for PgDialect {
     fn flavor(&self) -> Flavor {
@@ -61,28 +81,41 @@ impl Dialect for PgDialect {
     }
 
     /// Every value is quoted, so the server reads it as the column's own type: a bare `0.1` is a
-    /// `numeric`, which no `real` equals.
-    fn holds(&self, expr: &str, value: &str, class: TypeClass) -> String {
+    /// `numeric`, which no `real` equals. For a composite or a `regclass` it would pick another type,
+    /// so a value of an uncommon type is cast.
+    fn holds(&self, expr: &str, value: &str, class: TypeClass, type_name: &str) -> String {
         let literal = match class {
             TypeClass::Number => string(value),
+            TypeClass::Other if !type_name.is_empty() => format!("CAST({} AS {type_name})", string(value)),
             _ => self.literal(Some(value), class),
         };
         format!("{expr} = {literal}")
     }
 
-    /// A heap row's place, `ctid`, is unique within its table; `tableoid` tells apart the
-    /// partitions and inheriting tables a query on their parent reads. Views have neither, and a
-    /// foreign table's are the remote server's to give. `VACUUM` frees the place of a deleted row for
-    /// another, whose `xmin`, the transaction that wrote it, differs.
+    /// Compares the text `format` prints, which is what the server sent, so it needs no equality
+    /// operator (`json`, `xml` and `point` have none, and `box` compares areas) and tells `1.0` from
+    /// `1.00`. `format` prints `NULL` as empty text, and `IS NULL` is true for a composite value
+    /// whose fields are all `NULL`.
+    fn unchanged(&self, expr: &str, value: Option<&str>, _class: TypeClass, _type_name: &str) -> String {
+        match value {
+            None => format!("{expr} IS NOT DISTINCT FROM NULL"),
+            Some("") => format!("({expr} IS DISTINCT FROM NULL AND {})", prints(expr, "")),
+            Some(value) => prints(expr, value),
+        }
+    }
+
+    /// Views have no place for a row, and a foreign table's are the remote server's to give.
     fn row_locator(&self, kind: ObjectKind) -> Option<RowLocator> {
         match kind {
-            ObjectKind::Table | ObjectKind::PartitionedTable | ObjectKind::MaterializedView => Some(RowLocator {
-                place: &["tableoid", "ctid"],
-                version: Some("xmin"),
-            }),
+            ObjectKind::Table | ObjectKind::PartitionedTable | ObjectKind::MaterializedView => Some(LOCATOR),
             _ => None,
         }
     }
+}
+
+/// That `expr` prints as `value`, byte for byte whatever the column's collation.
+fn prints(expr: &str, value: &str) -> String {
+    format!("format('%s', {expr}) COLLATE \"C\" = {}", string(value))
 }
 
 /// A string constant that reads the same whatever `standard_conforming_strings` is set to: one
@@ -107,12 +140,7 @@ mod tests {
             ObjectKind::PartitionedTable,
             ObjectKind::MaterializedView,
         ] {
-            let columns: Vec<&str> = PgDialect
-                .row_locator(kind)
-                .into_iter()
-                .flat_map(RowLocator::columns)
-                .collect();
-            assert_eq!(columns, ["tableoid", "ctid", "xmin"]);
+            assert_eq!(PgDialect.row_locator(kind), Some(LOCATOR));
         }
         for kind in [ObjectKind::View, ObjectKind::ForeignTable] {
             assert_eq!(PgDialect.row_locator(kind), None);
@@ -283,8 +311,23 @@ mod tests {
             ("(0,1)", TypeClass::Other, "c = '(0,1)'"),
             ("O'Brien \\", TypeClass::Text, "c = E'O''Brien \\\\'"),
         ] {
-            assert_eq!(PgDialect.holds("c", value, class), predicate);
+            assert_eq!(PgDialect.holds("c", value, class, ""), predicate);
         }
+        assert_eq!(
+            PgDialect.holds("c", "(1,O'Brien)", TypeClass::Other, "\"Odd\".pair"),
+            "c = CAST('(1,O''Brien)' AS \"Odd\".pair)"
+        );
+    }
+
+    #[test]
+    fn a_column_is_unchanged_when_it_prints_the_same_text() {
+        let unchanged = |value| PgDialect.unchanged("c", value, TypeClass::Json, "json");
+        assert_eq!(unchanged(Some("O'Brien")), "format('%s', c) COLLATE \"C\" = 'O''Brien'");
+        assert_eq!(
+            unchanged(Some("")),
+            "(c IS DISTINCT FROM NULL AND format('%s', c) COLLATE \"C\" = '')"
+        );
+        assert_eq!(unchanged(None), "c IS NOT DISTINCT FROM NULL");
     }
 
     #[test]

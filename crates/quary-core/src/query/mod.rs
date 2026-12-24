@@ -56,6 +56,19 @@ impl QueryColumn {
             ty: ty.to_owned(),
         }
     }
+
+    /// The condition that the column still has the `value` it was read with, `None` for `NULL`.
+    /// Joined to [`RowIdentity::predicate`], it keeps a statement from overwriting a value that
+    /// someone else changed since.
+    pub fn unchanged(&self, value: Option<&str>, dialect: &dyn Dialect) -> Result<String, QueryError> {
+        if value.is_some_and(|value| value.contains('\0')) {
+            return Err(QueryError::NulInValue {
+                column: self.name.clone(),
+            });
+        }
+        let name = dialect.quote_ident(checked_name(&self.name)?);
+        Ok(dialect.unchanged(&name, value, self.class, &self.ty))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -165,7 +178,13 @@ impl TableQuery {
             names.push("*".to_owned());
         }
         if let Some(RowIdentity::Locator(locator)) = &self.identity {
-            names.extend(locator.columns().map(str::to_owned));
+            names.extend(locator.columns.iter().map(|column| {
+                if column.sql == column.name {
+                    column.sql.to_owned()
+                } else {
+                    format!("{} AS {}", column.sql, dialect.quote_ident(column.name))
+                }
+            }));
         }
         Ok(names.join(", "))
     }

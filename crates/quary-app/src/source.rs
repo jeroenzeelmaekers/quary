@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use quary_core::connection::{
-    ConnectPlan, ConnectionConfig, DriverKind, Password, format_connection_url, parse_connection_url,
+    ConnectPlan, ConnectionConfig, ConnectionId, DriverKind, Password, format_connection_url, parse_connection_url,
 };
 use quary_core::driver::{ConnectionTarget, Driver, Session};
 use quary_core::error::DbError;
@@ -18,6 +18,8 @@ pub struct Source {
     route: Route,
     /// What the window showing it is called.
     pub name: String,
+    /// The saved connection it came from, if it came from one.
+    pub connection: Option<ConnectionId>,
 }
 
 #[derive(Clone)]
@@ -43,6 +45,7 @@ impl Source {
             driver,
             route: Route::Direct(target),
             name: name.to_owned(),
+            connection: None,
         }
     }
 
@@ -93,6 +96,7 @@ impl Source {
             driver,
             route,
             name: config.name.clone(),
+            connection: Some(config.id.clone()),
         })
     }
 

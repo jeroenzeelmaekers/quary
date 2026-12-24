@@ -155,6 +155,7 @@ impl Workspace {
     /// Closes the tab `id` without asking, stopping its run in flight and letting its session
     /// go without waiting for either. The tab after it shows, else the one before.
     pub fn close_tab(&mut self, id: TabId) -> Closing {
+        self.stop_query(id);
         if let Some(index) = self.index_of(id) {
             let tab = self.tabs.remove(index);
             self.remember(tab, index);

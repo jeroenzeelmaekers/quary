@@ -313,7 +313,8 @@ fn grid_line(grid: &Grid) -> String {
     }
 }
 
-fn duration(d: Duration) -> String {
+/// A run time as the interface shows it: `12 ms`, `1.25 s`.
+pub fn duration(d: Duration) -> String {
     match d.as_secs_f64() {
         s if s < 1.0 => format!("{:.0} ms", s * 1000.0),
         s => format!("{s:.2} s"),

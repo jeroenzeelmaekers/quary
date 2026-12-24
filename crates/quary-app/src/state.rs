@@ -5,6 +5,7 @@ use rune_kit::shell::{PaneState, TabDragState};
 use rune_kit::{SelectState, TableState, TreeModel};
 
 use crate::commands::Keymap;
+use crate::history::{Histories, Panel};
 use crate::query_tab::QueryTab;
 use crate::sidebar::Node;
 use crate::source::Source;
@@ -20,6 +21,8 @@ pub struct AppState {
     next_workspace: u64,
     pub windows: Windows,
     pub welcome: Welcome,
+    /// The query histories of the connections with a window open.
+    pub histories: Histories,
     pub detached: Detached,
     pub keymap: Keymap,
     /// Shows the component gallery in place of the workspace: only the `gallery` scene sets it.
@@ -44,6 +47,7 @@ impl AppState {
             next_workspace: 0,
             windows: Windows::default(),
             welcome: Welcome::default(),
+            histories: Histories::default(),
             detached: Detached {
                 pane: PaneState::new(0.0),
                 table: TableState::new(),
@@ -61,7 +65,14 @@ impl AppState {
         let id = WorkspaceId(self.next_workspace);
         self.next_workspace += 1;
         let handle = self.host.as_ref().map(|host| host.app.clone());
-        self.workspaces.push(Workspace::new(id, source, handle));
+        let connection = source.connection.as_ref();
+        let recording = connection
+            .and_then(|id| self.welcome.store()?.connection(id))
+            .is_none_or(|config| !config.no_history);
+        let journal = self.histories.journal(connection, recording);
+        let mut workspace = Workspace::new(id, source, handle);
+        workspace.history = Panel::new(journal);
+        self.workspaces.push(workspace);
         id
     }
 

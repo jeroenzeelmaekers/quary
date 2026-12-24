@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use support::image::{Image, compare};
 use support::tree::Tree;
 
-const SCENES: [&str; 34] = [
+const SCENES: [&str; 38] = [
     "demo",
     "table",
     "table-loading",
@@ -32,6 +32,10 @@ const SCENES: [&str; 34] = [
     "messages",
     "error-position",
     "transaction",
+    "history",
+    "history-search",
+    "history-empty",
+    "history-clear",
     "tabs",
     "tab-overflow",
     "close-tab",
@@ -397,6 +401,43 @@ fn the_error_position_scene_offers_to_jump_to_the_failure() {
     assert!(listed.contains("column \"totaal\" does not exist"));
     assert!(listed.contains("Hint: Perhaps you meant"));
     assert!(tree.by_key("jump-to-error").is_some());
+}
+
+#[test]
+fn the_history_scenes_list_the_statements_under_their_days_and_ask_before_clearing() {
+    let tree = scene_tree("history", "light");
+    for key in [
+        "history-search",
+        "history/7",
+        "history/6",
+        "history-record",
+        "history-clear",
+    ] {
+        assert!(tree.by_key(key).is_some(), "{key} is not drawn");
+    }
+    assert!(tree.by_text("Today").is_some());
+    assert!(tree.by_text("Yesterday").is_some());
+    let tree = scene_tree("history-search", "light");
+    for (key, listed) in [("history/6", true), ("history/3", true), ("history/7", false)] {
+        assert_eq!(tree.by_key(key).is_some(), listed, "{key}");
+    }
+    let tree = scene_tree("history-empty", "dark");
+    assert!(tree.by_text("No History Yet").is_some());
+    let tree = scene_tree("history-clear", "light");
+    assert!(tree.by_key("history-clear/confirm").is_some());
+    assert!(
+        scene_tree("demo", "light").by_key("history-search").is_none(),
+        "the panel starts closed"
+    );
+}
+
+#[test]
+fn an_entry_opens_in_a_tab_of_its_own_and_the_panel_closes_by_its_key() {
+    let tree = play("history", "history-open");
+    let (names, selected) = tabs(&tree);
+    assert_eq!(names, ["order_lines", "Query", "Query 2"]);
+    assert_eq!(selected.as_deref(), Some("Query 2"));
+    assert!(tree.by_key("history-search").is_none(), "the panel closed");
 }
 
 /// The text of the status line under the results.

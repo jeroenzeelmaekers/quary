@@ -3,13 +3,18 @@
 //! server said while it ran.
 
 use std::ops::Range;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use quary_core::connection::Timestamp;
 use quary_core::driver::Finish;
 use quary_core::error::DbError;
 use quary_core::grid::{Column, Grid, Row, SortDir, Status};
+use quary_core::history::Entry;
 use quary_core::script::error_offset;
 use rune_kit::TableState;
+
+/// How much of an error the history keeps, in characters.
+const NOTED_ERROR: usize = 2_000;
 
 /// One statement of the last run.
 #[derive(Clone, Debug, PartialEq)]
@@ -74,6 +79,14 @@ pub enum Shown {
     Messages,
 }
 
+/// The statement in flight, from its first start.
+#[derive(Clone, Copy)]
+struct Started {
+    index: usize,
+    at: Timestamp,
+    clock: Instant,
+}
+
 #[derive(Default)]
 pub struct Output {
     /// The SQL the last run sent.
@@ -85,6 +98,9 @@ pub struct Output {
     shown: Shown,
     current: Option<usize>,
     next_id: u64,
+    started: Option<Started>,
+    /// The statements that ran since [`Self::take_ran`] last took them.
+    ran: Vec<Entry>,
 }
 
 impl Output {
@@ -107,6 +123,7 @@ impl Output {
             })
             .collect();
         self.current = None;
+        self.started = None;
         self.shown = Shown::Nothing;
     }
 
@@ -116,6 +133,13 @@ impl Output {
             return;
         }
         self.current = Some(index);
+        if self.started.is_none_or(|started| started.index != index) {
+            self.started = Some(Started {
+                index,
+                at: Timestamp::now(),
+                clock: Instant::now(),
+            });
+        }
         self.sets.retain(|set| set.statement != Some(index));
         if let Some(statement) = self.statements.get_mut(index) {
             statement.outcome = Outcome::Running;
@@ -208,6 +232,7 @@ impl Output {
             (Finish::Changed(n, took), _) if statement.modifies_data => Outcome::Affected(n, took),
             (Finish::Done(took) | Finish::Capped(took) | Finish::Changed(_, took), _) => Outcome::Ok(took),
         };
+        self.note_ran();
     }
 
     /// The statement in flight failed with `error`.
@@ -226,6 +251,7 @@ impl Output {
         if let Some(statement) = self.statements.get_mut(index) {
             statement.outcome = Outcome::Failed(Failure { error, at });
         }
+        self.note_ran();
     }
 
     /// The run returned: `Err` when it could not go on, such as when its connection was lost.
@@ -265,6 +291,41 @@ impl Output {
                 _ => {}
             }
         }
+        self.note_ran();
+    }
+
+    /// Notes the statement in flight for the history, now that its outcome is known.
+    fn note_ran(&mut self) {
+        let Some(started) = self.started.take() else { return };
+        let Some(statement) = self.statements.get(started.index) else {
+            return;
+        };
+        let elapsed = started.clock.elapsed();
+        let (took, rows) = match &statement.outcome {
+            Outcome::Rows { rows, took, .. } => (*took, Some(*rows as u64)),
+            Outcome::Affected(rows, took) => (*took, Some(*rows)),
+            Outcome::Ok(took) | Outcome::RolledBack(took) => (*took, None),
+            _ => (elapsed, None),
+        };
+        let error = match &statement.outcome {
+            Outcome::Failed(failure) => Some(failure.error.message.chars().take(NOTED_ERROR).collect()),
+            _ => None,
+        };
+        let entry = Entry {
+            at: started.at,
+            sql: self.text(started.index).to_owned(),
+            database: None,
+            took_ms: u64::try_from(took.as_millis()).unwrap_or(u64::MAX),
+            rows,
+            error,
+            cancelled: statement.outcome == Outcome::Cancelled,
+        };
+        self.ran.push(entry);
+    }
+
+    /// The statements that ended since the last call, for the history.
+    pub fn take_ran(&mut self) -> Vec<Entry> {
+        std::mem::take(&mut self.ran)
     }
 
     pub fn has_failure(&self) -> bool {

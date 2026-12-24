@@ -1,6 +1,7 @@
 mod commands;
 mod connection_form;
 mod demo;
+mod history;
 mod keychain;
 mod prefs;
 mod query_tab;
@@ -28,6 +29,9 @@ use source::Source;
 use state::AppState;
 use windows::{Host, MAIN, Role};
 use workspace::{Conn, Workspace};
+
+/// How long quitting waits for the query histories to be written.
+const QUIT_WAIT: Duration = Duration::from_secs(3);
 
 /// The run time the `demo` scene shows, so its snapshot does not change with the machine.
 const SCENE_RUN_TIME: Duration = Duration::from_millis(12);
@@ -266,7 +270,7 @@ fn freeze_run_time(w: &mut Workspace) {
     }
 }
 
-/// A script that ran in a new tab of the demo, through `scene`.
+/// The demo's workspace as `scene` leaves it.
 fn script_run(s: &mut AppState, scene: fn(&mut Workspace)) {
     demo(s);
     if let Some(w) = main_workspace(s) {
@@ -329,6 +333,10 @@ fn main() {
             ("messages", |s| script_run(s, query_tab::scenes::messages)),
             ("error-position", |s| script_run(s, query_tab::scenes::error_position)),
             ("transaction", |s| script_run(s, query_tab::scenes::transaction)),
+            ("history", |s| script_run(s, history::scenes::populated)),
+            ("history-search", |s| script_run(s, history::scenes::searching)),
+            ("history-empty", |s| script_run(s, history::scenes::empty)),
+            ("history-clear", |s| script_run(s, history::scenes::clearing)),
             ("gallery", |s| s.gallery = true),
             ("welcome", welcome::scenes::welcome),
             ("welcome-empty", welcome::scenes::empty),
@@ -355,7 +363,8 @@ fn main() {
         .keep_running()
         .on_focus(windows::on_focus)
         .on_close(windows::on_close)
-        .on_reopen(windows::on_reopen);
+        .on_reopen(windows::on_reopen)
+        .on_quit_cleanup(QUIT_WAIT, history::on_quit);
     let (host, ready) = (Host::new(app.handle()), app.handle());
     let menus = host.clone();
     let app = app.on_frame_drawn(move |rt| menus.sync_menu(&rt.state));
@@ -371,6 +380,7 @@ fn main() {
     .on_ready(move |_| {
         ready.update(|s, tx| {
             tx.instant();
+            history::start(s);
             welcome::load(s);
             if let Some(Role::Workspace(id)) = s.windows.role(MAIN)
                 && let Some(w) = s.workspace_mut(id)

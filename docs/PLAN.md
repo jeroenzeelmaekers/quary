@@ -142,6 +142,22 @@ most heavily unit-tested code in the project.
 - The app reads both off the UI thread at start-up and writes them off the UI thread, atomically,
   half a second after the last change and when it quits.
 
+### Query history
+
+- Every statement a query tab ran goes into its connection's history: text, start time, duration,
+  row count, error and database, never results. Metadata queries and table tabs are left out; the
+  console log is where they will show.
+- A saved connection's history is `history/<connection id>.jsonl` beside `connections.json`, one
+  JSON object per line, readable by its owner only (`0600`, in a `0700` folder). `quary_core::history`
+  keeps at most 5,000 entries and 4 MB, oldest dropped first, and leaves out a statement over 256 KB.
+- One worker thread does all the reading and writing, in order. A run adds lines at the end; the
+  file is replaced as a whole, through the same atomic storage as the other files, when an entry is
+  deleted or a tenth of it is over the caps. Dropped entries can stay in the file until then.
+- Clearing the history or deleting the connection deletes the file. `no_history` on a saved
+  connection turns recording off. The demo, connections opened from a URL and scenes keep their
+  history in memory only.
+- SQL is stored as written, secrets in it included: nothing is redacted.
+
 ### App structure
 
 ```
@@ -152,7 +168,7 @@ App
    ├─ Sidebar: object tree with search, pinned and recent
    ├─ Tab strip: Table · Query · Structure tabs
    ├─ Content: filter bar + grid, or editor + results, or structure
-   ├─ Right panel: row detail
+   ├─ Right panel: row detail, query history
    ├─ Console: log of every statement Quary ran
    └─ Bottom bar: Data/Structure switch, counts, pagination, timing
 ```

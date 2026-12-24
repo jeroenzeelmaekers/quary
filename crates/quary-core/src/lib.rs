@@ -5,6 +5,7 @@ pub mod dialect;
 pub mod driver;
 pub mod error;
 pub mod grid;
+pub mod history;
 pub mod object;
 pub mod prefs;
 pub mod query;

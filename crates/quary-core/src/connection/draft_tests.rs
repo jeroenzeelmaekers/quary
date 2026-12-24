@@ -158,6 +158,7 @@ fn editing_keeps_the_id_the_dates_and_unknown_fields() {
     config.host = "db.example.com".into();
     config.unknown.insert("future".into(), serde_json::Value::from(1));
     config.last_used_at = Some(crate::connection::Timestamp::now());
+    config.no_history = true;
     let mut draft = ConnectionDraft::from_config(&config);
     assert_eq!(draft.id(), &config.id);
     assert_eq!(
@@ -169,6 +170,7 @@ fn editing_keeps_the_id_the_dates_and_unknown_fields() {
     let saved = draft.to_config().unwrap_or_else(|p| panic!("{p:?}"));
     assert_eq!((saved.id, saved.created_at), (config.id, config.created_at));
     assert_eq!(saved.unknown, config.unknown);
+    assert!(saved.no_history);
     assert_eq!(saved.name, "Shop staging");
 }
 

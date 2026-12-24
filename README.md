@@ -79,6 +79,15 @@ the result grid and a status line.
   ending it. A "Transaction open" badge in the status line shows a transaction a run left open
   until a `COMMIT` or `ROLLBACK` ends it, and a `COMMIT` of a failed transaction reads as
   ROLLBACK in Messages, as the server rolled it back.
+- **Query history**: every statement a query tab runs is kept with the time, how long it took, its
+  rows or its error, and the database; never its results. ⌘Y opens a panel that lists them by day,
+  newest first, and searches their SQL for every word you type. <kbd>↩</kbd> or a double-click
+  puts one at the editor's caret, ⌘↩ opens it in a new tab, and the panel deletes one or clears
+  all. Turn off Record history there to stop recording a connection; a saved connection remembers
+  it. A saved connection keeps its 5,000 most recent statements, up to 4 MB, in a file only you can
+  read, until you delete them or the connection; statements over 256 KB are left out. The SQL is kept as
+  you wrote it, so a password in a statement is in the file too. The demo and connections opened
+  from a URL keep their history in memory until the window closes.
 - **Grid**: sort by clicking a column header (numbers sort as numbers), select cells,
   and see `NULL` shown apart from empty text. Values are shown as the text the server sends.
 - **Status line**: row and column counts, how long the query took, and the server's error
@@ -111,8 +120,8 @@ the result grid and a status line.
   connection's window stops its queries and closes its sessions; closing the last one brings the
   welcome window back. The menu bar and shortcuts act on the window in front.
 
-Not built yet: creating groups, testing or opening other databases than Postgres, editing cells
-and query history.
+Not built yet: creating groups, testing or opening other databases than Postgres, and editing
+cells.
 
 ## Run
 
@@ -138,7 +147,8 @@ Quary opens a window on the first of these that is set:
 With none of them, it opens the welcome window. That lists the saved connections in
 `~/Library/Application Support/Quary/connections.json` and opens the demo database. A saved
 connection connects with the password stored for it in the Keychain, if any. New Connection adds
-one there.
+one there. The query history of each saved connection is in the `history` folder beside it, one
+`<connection id>.jsonl` each.
 
 The URL is a standard
 [libpq connection URI](https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING-URIS).
@@ -182,6 +192,9 @@ Example: `postgres://app@db.example.com/app?sslmode=verify-full&sslrootcert=/etc
 | <kbd>↑</kbd> <kbd>↓</kbd> · <kbd>←</kbd> <kbd>→</kbd> · <kbd>↩</kbd> | In the sidebar: move, close or open a schema or group, open a table or view in the preview tab |
 | <kbd>⌘</kbd>-double-click (sidebar) | Open a table or view in a tab that stays |
 | <kbd>⌘</kbd> <kbd>R</kbd> (sidebar, its filter or a row's menu focused) | Read the schema under the cursor again |
+| <kbd>⌘</kbd> <kbd>Y</kbd> | Show or hide the query history |
+| <kbd>↑</kbd> <kbd>↓</kbd> · <kbd>↩</kbd> · <kbd>⌘</kbd> <kbd>↩</kbd> | In the history: move, insert the statement at the caret, open it in a new tab |
+| <kbd>⌘</kbd> <kbd>⌫</kbd> · <kbd>⎋</kbd> | In the history: delete the statement (search empty), clear the search or close the panel |
 | <kbd>⌘</kbd> <kbd>T</kbd> | Open a new query tab |
 | <kbd>⌘</kbd> <kbd>W</kbd> | Close the tab, and the window with its last tab |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>T</kbd> | Reopen the tab closed last |
@@ -198,10 +211,11 @@ Example: `postgres://app@db.example.com/app?sslmode=verify-full&sslrootcert=/etc
 
 The same actions are in the menu bar: Welcome Window, New Connection, New Tab, Reopen Closed Tab,
 Close Tab, Open in New Tab and Keep Tab Open under File, Copy Name, Copy Qualified Name and Copy
-SELECT Statement under Edit, Run, Run All, Run Selection, Stop, Continue on Error, Jump to Error and
-Pin Result under Query, Previous Page, Next Page, Refresh Rows, Count Rows, Stop Counting, Copy
-Page SQL and Open SQL in Query Tab under Table, Toggle Sidebar, Find in Sidebar, Refresh and Refresh
-All under View, and Cycle Through Windows, Show Next Tab, Show Previous Tab and Show Tab 1 to Show
+SELECT Statement under Edit, Run, Run All, Run Selection, Stop, Continue on Error, Jump to Error,
+Pin Result, Insert from History, Open from History in New Tab, Delete from History, Clear History
+and Record History under Query, Previous Page, Next Page, Refresh Rows, Count Rows, Stop Counting, Copy
+Page SQL and Open SQL in Query Tab under Table, Toggle Sidebar, Find in Sidebar, Refresh, Refresh
+All and Toggle Query History under View, and Cycle Through Windows, Show Next Tab, Show Previous Tab and Show Tab 1 to Show
 Last Tab under Window, and Find, Connect, Edit, Duplicate, Copy URL and Delete under Connection, with
 the form's Save, Save and Connect, Test, Stop Testing and Discard while it is open. Each acts on the
 window in front; the sidebar's act on the row its cursor is on. In the form <kbd>↩</kbd> saves and
@@ -269,6 +283,8 @@ the build profiles that every crate shares.
 | `crates/quary-core/src/script.rs` | Running a script one statement at a time, and mapping a server's error position into it |
 | `crates/quary-app/src/table_tab/` | The tab that pages through a table: its loading state machine, paging, counting, bottom bar, commands and scenes |
 | `crates/quary-app/src/query_tab/` | The tab with the editor, result tabs, messages and status line: what each run command sends, the run's state machine, error marks, pinning, cancelling, sorting and its scenes |
+| `crates/quary-app/src/history/` | The query history panel, its commands and scenes, and the thread that keeps the history files |
+| `crates/quary-core/src/history/` | What a history keeps: its entries, caps, search and file |
 | `crates/quary-app/src/ui/` | What every view draws with: the design tokens, icons, shared view helpers, the component gallery and the fonts scenes render with |
 | `crates/quary-app/snapshots/` | The reference PNG of every headless scene, in light and dark |
 | `crates/quary-app/tests/snapshots.rs` | Renders every scene and compares it with its reference, and replays the input scripts in `tests/scripts/` |

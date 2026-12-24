@@ -336,6 +336,7 @@ fn remove(s: &mut AppState, id: &ConnectionId) {
         w.selected = after_removing(&before, id);
     }
     w.reselect();
+    s.histories.forget(id);
     persist(s);
 }
 

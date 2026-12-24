@@ -76,9 +76,9 @@ pub const COMMANDS: &[Command] = &[
         category: "Query",
         default_keys: "mod+shift+e",
         enabled: |s| active(s).is_some_and(|q| q.error_mark().is_some()),
-        run: |s, _| {
-            if let Some(q) = active_mut(s) {
-                q.jump_to_error();
+        run: |s, tx| {
+            if active_mut(s).is_some_and(QueryTab::jump_to_error) {
+                view::reveal_error(tx);
             }
         },
     },

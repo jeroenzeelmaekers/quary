@@ -67,7 +67,7 @@ impl Sidebar {
     }
 
     /// Builds the tree again from what `cache` holds, keeping the open nodes, the row the
-    /// cursor is on and the filter.
+    /// cursor is on and the filter. A context menu goes with the row it was open on.
     pub fn rebuild(&mut self, cache: &SchemaCache) {
         let cursor = self.tree.cursor().map(str::to_owned).or(self.cursor.take());
         self.tree.clear();
@@ -83,6 +83,11 @@ impl Sidebar {
             if self.tree.contains(id) {
                 self.tree.set_expanded(id, true);
             }
+        }
+        if let Some((node, _)) = &self.menu
+            && !self.tree.contains(node)
+        {
+            self.menu = None;
         }
         self.apply_filter();
         match cursor {

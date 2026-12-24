@@ -90,7 +90,13 @@ the result grid and a status line.
   until a `COMMIT` or `ROLLBACK` ends it, and a `COMMIT` of a failed transaction reads as
   ROLLBACK in Messages, as the server rolled it back.
 - **Grid**: sort a query's result by clicking a column header (numbers sort as numbers), and see
-  `NULL` shown apart from empty text. Values are shown as the text the server sends.
+  `NULL`, empty text and values told apart. JSON is shown on one line, a boolean as `true` or
+  `false`, and a binary value as its size and first bytes. A long value is cut short with `…`. A
+  line break shows as `↵`, a tab as `⇥`, a carriage return as `␍`, and other characters that show as
+  nothing or as a space, such as a zero-width or a no-break space, as their code. These marks are
+  dimmed, which tells them from the same text typed out. Joiners and variation selectors that a
+  script or an emoji uses are not marked. A table tab marks the columns of its primary and foreign
+  keys.
 - **Selecting and copying**: click a cell, a row number or, in a table tab, a column header; drag
   or <kbd>⇧</kbd>-click for a range, and click the corner over the row numbers for everything.
   <kbd>⌘</kbd> <kbd>C</kbd> copies tab-separated text, and a single cell as it is. The context menu
@@ -337,7 +343,10 @@ the build profiles that every crate shares.
 
 | File | What it holds |
 | --- | --- |
-| `crates/quary-core/src/grid.rs` | The result set: columns, rows, sorting and column widths |
+| `crates/quary-core/src/grid.rs` | The result set: columns, rows and sorting |
+| `crates/quary-core/src/display.rs` | How a cell writes a value of each type on one line |
+| `crates/quary-core/src/marks.rs` | The marks for characters that would not show |
+| `crates/quary-core/src/widths.rs` | How wide a column starts out |
 | `crates/quary-core/src/selection.rs` | What is selected in a grid, and how keys and clicks move it |
 | `crates/quary-core/src/row_format.rs` | Rows written as tab-separated text, CSV, JSON, Markdown, `INSERT` statements and `IN` lists |
 | `crates/quary-core/src/query/` | The `TableQuery` behind a table tab, and in `page.rs` the order that keeps its pages stable and what it knows of the row count, and in `identity.rs` how a row is addressed |

@@ -37,16 +37,22 @@ impl TlsMode {
     pub fn accepts_plain(self) -> bool {
         matches!(self, Self::Disable | Self::Prefer)
     }
+
+    /// Whether the mode is refused without a CA file. `verify-ca` accepts a certificate for any
+    /// host, so with the system's public authorities it would accept anyone's.
+    pub fn needs_ca_file(self) -> bool {
+        self == Self::VerifyCa
+    }
 }
 
 impl TlsSettings {
-    /// What is checked of the server's certificate. As in libpq, `require` with a CA file
-    /// checks the chain like `verify-ca`.
+    /// What is checked of the server's certificate. As in libpq, `prefer` and `require`
+    /// with a CA file check the chain like `verify-ca`.
     pub fn certificate_check(&self) -> CertificateCheck {
         match self.mode {
-            TlsMode::Disable | TlsMode::Prefer => CertificateCheck::None,
-            TlsMode::Require if self.ca_cert.is_none() => CertificateCheck::None,
-            TlsMode::Require | TlsMode::VerifyCa => CertificateCheck::Chain,
+            TlsMode::Disable => CertificateCheck::None,
+            TlsMode::Prefer | TlsMode::Require if self.ca_cert.is_none() => CertificateCheck::None,
+            TlsMode::Prefer | TlsMode::Require | TlsMode::VerifyCa => CertificateCheck::Chain,
             TlsMode::VerifyFull => CertificateCheck::ChainAndHost,
         }
     }
@@ -90,7 +96,7 @@ mod tests {
         let none = CertificateCheck::None;
         let cases = [
             (TlsMode::Disable, false, true, none, none),
-            (TlsMode::Prefer, true, true, none, none),
+            (TlsMode::Prefer, true, true, none, Chain),
             (TlsMode::Require, true, false, none, Chain),
             (TlsMode::VerifyCa, true, false, Chain, Chain),
             (TlsMode::VerifyFull, true, false, ChainAndHost, ChainAndHost),
@@ -105,6 +111,13 @@ mod tests {
             assert_eq!(settings.certificate_check(), without_ca, "{mode:?} without a CA file");
             settings.ca_cert = Some(PathBuf::from("ca.pem"));
             assert_eq!(settings.certificate_check(), with_ca, "{mode:?} with a CA file");
+        }
+    }
+
+    #[test]
+    fn only_verify_ca_needs_a_ca_file() {
+        for mode in TlsMode::ALL {
+            assert_eq!(mode.needs_ca_file(), mode == TlsMode::VerifyCa, "{mode:?}");
         }
     }
 }

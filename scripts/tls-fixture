@@ -20,7 +20,7 @@ key ca.key
 printf 'basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n' > ca.ext
 openssl req -new -key ca.key -subj "/CN=Quary throwaway test CA" -out ca.csr
 openssl x509 -req -in ca.csr -signkey ca.key -days 7 -sha256 -extfile ca.ext -out ca.pem 2>/dev/null
-sign server localhost serverAuth "subjectAltName=DNS:localhost"
+sign server localhost serverAuth "subjectAltName=DNS:localhost,IP:127.0.0.1"
 sign client quary_cert clientAuth ""
 rm -f ./*.csr ./*.ext ./*.srl ca.key
 chmod 644 ./*.pem ./*.key

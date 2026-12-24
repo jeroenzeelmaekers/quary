@@ -1,11 +1,34 @@
 //! How Postgres spells SQL.
 
-use quary_core::dialect::{self, Dialect};
+use quary_core::dialect::{self, Dialect, LocatorColumn, RowLocator};
 use quary_core::object::ObjectKind;
 use quary_core::split::Flavor;
 use quary_core::type_class::TypeClass;
 
 pub struct PgDialect;
+
+/// `ctid` is a row's place in its table's file and `tableoid` the table, which tells apart the
+/// partitions and inheriting tables a query on their parent reads.
+///
+/// Neither is enough to find a row again, since the place can go to another row in two ways.
+/// `VACUUM` frees the place of a deleted row for a later one, which a later transaction wrote, so
+/// its `xmin` differs. `VACUUM FULL` and `CLUSTER` move rows and keep their `xmin`, but write them to
+/// a new file, so the table's file node differs. An `ALTER TABLE` that rewrites the table changes
+/// both.
+const LOCATOR: RowLocator = RowLocator {
+    place: &["tableoid", "ctid"],
+    columns: &[
+        LocatorColumn::system("tableoid"),
+        LocatorColumn::system("ctid"),
+        LocatorColumn::system("xmin"),
+        LocatorColumn {
+            name: "quary_filenode",
+            sql: "pg_catalog.pg_relation_filenode(tableoid)",
+        },
+    ],
+};
+
+const EQUALS: &str = "OPERATOR(pg_catalog.=)";
 
 impl Dialect for PgDialect {
     fn flavor(&self) -> Flavor {
@@ -60,15 +83,50 @@ impl Dialect for PgDialect {
         format!("{text} ILIKE {pattern}")
     }
 
-    /// A heap row's place, `ctid`, is unique within its table; `tableoid` tells apart the
-    /// partitions and inheriting tables a query on their parent reads. Views have neither, and a
-    /// foreign table's are the remote server's to give.
-    fn row_locator(&self, kind: ObjectKind) -> Option<&'static str> {
+    /// Every value is quoted, so the server reads it as the column's own type: a bare `0.1` is a
+    /// `numeric`, which no `real` equals. For a composite or a `regclass` it would pick another type,
+    /// so a value of an uncommon type is cast.
+    ///
+    /// The operator is named with its schema, or one a user defined for a closer match, such as
+    /// `varchar`, would be taken. An uncommon type can come from an extension, along with its operator.
+    fn holds(&self, expr: &str, value: &str, class: TypeClass, type_name: &str) -> String {
+        let literal = match class {
+            TypeClass::Other if !type_name.is_empty() => {
+                return format!("{expr} = CAST({} AS {type_name})", string(value));
+            }
+            TypeClass::Number => string(value),
+            _ => self.literal(Some(value), class),
+        };
+        format!("{expr} {EQUALS} {literal}")
+    }
+
+    /// Compares the text `format` prints, which is what the server sent, so it needs no equality
+    /// operator (`json`, `xml` and `point` have none, and `box` compares areas) and tells `1.0` from
+    /// `1.00`. `format` prints `NULL` as empty text, and `IS NULL` is true for a composite value
+    /// whose fields are all `NULL`.
+    fn unchanged(&self, expr: &str, value: Option<&str>, _class: TypeClass, _type_name: &str) -> String {
+        match value {
+            None => format!("{expr} IS NOT DISTINCT FROM NULL"),
+            Some("") => format!("({expr} IS DISTINCT FROM NULL AND {})", prints(expr, "")),
+            Some(value) => prints(expr, value),
+        }
+    }
+
+    /// Views have no place for a row, and a foreign table's are the remote server's to give.
+    fn row_locator(&self, kind: ObjectKind) -> Option<RowLocator> {
         match kind {
-            ObjectKind::Table | ObjectKind::PartitionedTable | ObjectKind::MaterializedView => Some("tableoid, ctid"),
+            ObjectKind::Table | ObjectKind::PartitionedTable | ObjectKind::MaterializedView => Some(LOCATOR),
             _ => None,
         }
     }
+}
+
+/// That `expr` prints as `value`, byte for byte whatever the column's collation.
+fn prints(expr: &str, value: &str) -> String {
+    format!(
+        "pg_catalog.format('%s', {expr}) COLLATE pg_catalog.\"C\" {EQUALS} {}",
+        string(value)
+    )
 }
 
 /// A string constant that reads the same whatever `standard_conforming_strings` is set to: one
@@ -93,7 +151,7 @@ mod tests {
             ObjectKind::PartitionedTable,
             ObjectKind::MaterializedView,
         ] {
-            assert_eq!(PgDialect.row_locator(kind), Some("tableoid, ctid"));
+            assert_eq!(PgDialect.row_locator(kind), Some(LOCATOR));
         }
         for kind in [ObjectKind::View, ObjectKind::ForeignTable] {
             assert_eq!(PgDialect.row_locator(kind), None);
@@ -260,6 +318,41 @@ mod tests {
         assert_eq!(PgDialect.comparable("\"id\"", TypeClass::Number, "int4"), "\"id\"");
         assert_eq!(PgDialect.comparable("\"key\"", TypeClass::Uuid, "uuid"), "\"key\"");
         assert_eq!(PgDialect.comparable("\"mood\"", TypeClass::Enum, "money"), "\"mood\"");
+    }
+
+    #[test]
+    fn a_value_read_from_a_column_is_compared_in_the_column_s_own_type() {
+        for (value, class, predicate) in [
+            ("0.1", TypeClass::Number, "c OPERATOR(pg_catalog.=) '0.1'"),
+            ("$1,000.00", TypeClass::Number, "c OPERATOR(pg_catalog.=) '$1,000.00'"),
+            ("t", TypeClass::Bool, "c OPERATOR(pg_catalog.=) true"),
+            ("(0,1)", TypeClass::Other, "c OPERATOR(pg_catalog.=) '(0,1)'"),
+            (
+                "O'Brien \\",
+                TypeClass::Text,
+                "c OPERATOR(pg_catalog.=) E'O''Brien \\\\'",
+            ),
+        ] {
+            assert_eq!(PgDialect.holds("c", value, class, ""), predicate);
+        }
+        assert_eq!(
+            PgDialect.holds("c", "(1,O'Brien)", TypeClass::Other, "\"Odd\".pair"),
+            "c = CAST('(1,O''Brien)' AS \"Odd\".pair)"
+        );
+    }
+
+    #[test]
+    fn a_column_is_unchanged_when_it_prints_the_same_text() {
+        let unchanged = |value| PgDialect.unchanged("c", value, TypeClass::Json, "json");
+        assert_eq!(
+            unchanged(Some("O'Brien")),
+            "pg_catalog.format('%s', c) COLLATE pg_catalog.\"C\" OPERATOR(pg_catalog.=) 'O''Brien'"
+        );
+        assert_eq!(
+            unchanged(Some("")),
+            "(c IS DISTINCT FROM NULL AND pg_catalog.format('%s', c) COLLATE pg_catalog.\"C\" OPERATOR(pg_catalog.=) '')"
+        );
+        assert_eq!(unchanged(None), "c IS NOT DISTINCT FROM NULL");
     }
 
     #[test]

@@ -95,6 +95,9 @@ pub trait Session: Send {                // one live connection
   grids cheap. Each column carries a `TypeClass` (number, text, bool, date-time, json, binary,
   uuid, enum, array, other) plus the server's type name, and that drives alignment, rendering,
   editors and how a literal is written back.
+- Rows are found again by their printed values, so the Postgres driver sets `extra_float_digits`,
+  `DateStyle`, `IntervalStyle` and `bytea_output` on each connection to forms that lose nothing,
+  over the defaults of the role and the connection's `options`. A `SET` in a query tab still works.
 - A `Dialect` owns identifier quoting, literals and casts, `LIMIT`/`OFFSET`, and DDL text. Shared
   SQL generation takes a `&dyn Dialect`; nothing outside a dialect concatenates quotes by hand.
 
@@ -115,9 +118,13 @@ pub trait Session: Send {                // one live connection
 Edits never run on keystroke. `ChangeSet` in core records cell updates, inserted rows, deleted rows
 and structure changes for one table tab. The grid paints them (modified, inserted, deleted), ⌘S
 commits them in one transaction, ⇧⌘⌫ discards them, and ⇧⌘P previews the SQL. Rows are addressed
-by primary key, else a unique not-null key, else a driver row id (`ctid`, `rowid`). A table with
-none of these is read-only. `ChangeSet -> Vec<Statement>` is a pure function per dialect and the
-most heavily unit-tested code in the project.
+by primary key, else a unique not-null key, else a driver row id: `rowid`, and in Postgres `ctid`
+with `tableoid`, `xmin` and the table's file node, because `VACUUM` gives a freed `ctid` to a newer
+row and `VACUUM FULL` or `CLUSTER` moves rows to a new file. A Postgres table that others inherit
+from uses the row id even when it has a key, which does not cover their rows. A table with none of
+these is read-only, as is a materialized view, and says why (`query::identity`).
+`ChangeSet -> Vec<Statement>` is a pure function per dialect and the most heavily unit-tested code
+in the project.
 
 ### Connections and secrets
 
@@ -125,9 +132,13 @@ most heavily unit-tested code in the project.
   with groups, a colour, and an environment tag (local, development, staging, production).
 - Passwords and passphrases live only in the macOS Keychain, keyed by connection id.
 - TLS through rustls with the platform verifier; `sslmode`-style choices (disable, prefer, require,
-  verify-ca, verify-full) and optional CA and client certificate files.
+  verify-ca, verify-full) and optional CA and client certificate files. As in libpq, a CA file makes
+  `prefer` and `require` check the chain, and `verify-ca` is refused without one: it accepts any host
+  name, so with the public roots anyone holding a publicly signed certificate could pose as the
+  server. Only `verify-full` uses the macOS trust store, where libpq asks for `sslrootcert=system`.
 - SSH tunnels by running the system `ssh -N -L` as a child process, so `~/.ssh/config`, agents and
-  hardware keys work unchanged. Password auth over SSH comes later.
+  hardware keys work unchanged. Password auth over SSH comes later. The tunnel's socket lives in a
+  private temporary folder that its process holds a lock on; a free lock marks a folder to sweep.
 
 ### Preferences and interface state
 

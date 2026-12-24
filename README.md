@@ -86,8 +86,9 @@ the result grid and a status line.
 - **Tabs**: each window holds query and table tabs, each with its own connection, and each query
   tab with its own SQL and results, so a query keeps streaming into a tab that is not in front. A
   dot marks a tab whose SQL changed since it was opened, and a spinner one whose query or page is
-  loading; closing a query tab with either asks first, and closing a tab stops what it runs. Drag
-  a tab to reorder it, and reopen the last ones closed. Closing the last tab closes the window.
+  loading; closing a query tab with either asks first, and closing a tab stops what it runs.
+  Closing the window or quitting asks once, listing every such tab. Drag a tab to reorder it, and
+  reopen the last ones closed. Closing the last tab closes the window.
 - **Saved connections**: the welcome window lists them by group, each with its database, host and
   environment tag. Type to filter, move with the arrow keys, press <kbd>↩</kbd> or double-click to
   connect, and right-click to connect, duplicate, copy its URL or delete it. Drag a connection to
@@ -95,7 +96,8 @@ the result grid and a status line.
   and deleted from it with the connection. A connection with an SSH tunnel opens the tunnel before
   its sessions connect and connects only through it: if the tunnel fails, the window shows why and
   never falls back to the database host. The tunnel restarts when ssh dies and stops when the
-  window closes.
+  window closes. A database the SSH server refuses to reach is named as the reason, and opening a
+  tunnel removes the private socket folders a killed Quary left behind.
 - **The connection form**: New Connection and Edit Connection open a sheet with the name and kind,
   a URL that fills the fields as it is pasted (and follows them as they change), host, port, user,
   password and database; colour, environment, group and safe mode; the TLS mode with CA,
@@ -108,8 +110,9 @@ the result grid and a status line.
   with edits asks first.
 - **Windows**: a welcome window lists the saved connections and opens the demo database, and
   every connection opened from it gets a window of its own, with its own sessions. Closing a
-  connection's window stops its queries and closes its sessions; closing the last one brings the
-  welcome window back. The menu bar and shortcuts act on the window in front.
+  connection's window stops its queries and closes its sessions, after asking when that would lose
+  something; closing the last one brings the welcome window back. The menu bar and shortcuts act
+  on the window in front, and wait while a dialog or a menu is open over it.
 
 Not built yet: creating groups, testing or opening other databases than Postgres, editing cells
 and query history.
@@ -150,12 +153,20 @@ Connections use TLS through rustls, set with libpq's options in the URL:
 | Option | Does |
 | --- | --- |
 | `sslmode=disable` | Never uses TLS |
-| `sslmode=prefer` | The default. Uses TLS without checking the certificate; connects unencrypted only when the server answers that it has no TLS |
+| `sslmode=prefer` | The default. Uses TLS without checking the certificate, or checks it as `verify-ca` does when `sslrootcert` is set; connects unencrypted only when the server answers that it has no TLS |
 | `sslmode=require` | Requires TLS without checking the certificate, or checks it as `verify-ca` does when `sslrootcert` is set |
-| `sslmode=verify-ca` | Requires TLS and a certificate signed by a trusted CA, for any host name |
-| `sslmode=verify-full` | Also requires the certificate to name the host connected to |
+| `sslmode=verify-ca` | Requires TLS and a certificate signed by the CA in `sslrootcert`, for any host name; refused without `sslrootcert` |
+| `sslmode=verify-full` | Requires TLS and a certificate that is signed by a trusted CA and names the host, or lists the IP address, connected to |
 | `sslrootcert=<file>` | The PEM file of the CA to trust instead of the macOS trust store; `system` means the trust store and `verify-full` |
 | `sslcert=<file>`, `sslkey=<file>` | A client certificate and its unencrypted PEM key, for servers that ask for one |
+
+Where Quary is stricter than libpq:
+
+- `prefer` never retries unencrypted after a failed TLS handshake.
+- A `sslrootcert` file that is missing is an error in every mode but `disable`.
+- A server that uses a CA certificate as its own, as a self-signed one from `openssl req -x509` often
+  is, is refused whenever the certificate is checked, even with that certificate in `sslrootcert`. Give
+  the server a certificate signed by the CA instead.
 
 Example: `postgres://app@db.example.com/app?sslmode=verify-full&sslrootcert=/etc/ssl/db-ca.pem`.
 
@@ -188,16 +199,25 @@ Example: `postgres://app@db.example.com/app?sslmode=verify-full&sslrootcert=/etc
 | <kbd>⌘</kbd> <kbd>D</kbd> | Duplicate the selected connection (welcome window) |
 | <kbd>⌘</kbd> <kbd>⌫</kbd> | Delete the selected connection, after asking (welcome window, search empty) |
 
-The same actions are in the menu bar: Welcome Window, New Connection, New Tab, Reopen Closed Tab,
-Close Tab, Open in New Tab and Keep Tab Open under File, Copy Name, Copy Qualified Name and Copy
-SELECT Statement under Edit, Run, Run All, Run Selection, Stop, Continue on Error, Jump to Error and
-Pin Result under Query, Previous Page, Next Page, Refresh Rows, Count Rows, Stop Counting, Copy
-Page SQL and Open SQL in Query Tab under Table, Toggle Sidebar, Find in Sidebar, Refresh and Refresh
-All under View, and Cycle Through Windows, Show Next Tab, Show Previous Tab and Show Tab 1 to Show
-Last Tab under Window, and Find, Connect, Edit, Duplicate, Copy URL and Delete under Connection, with
-the form's Save, Save and Connect, Test, Stop Testing and Discard while it is open. Each acts on the
-window in front; the sidebar's act on the row its cursor is on. In the form <kbd>↩</kbd> saves and
-<kbd>⎋</kbd> closes it.
+Every action is also in the menu bar, with the keys it has now and disabled while it cannot run:
+
+- **File**: Welcome Window, New Connection, New Tab, Open in New Tab, Reopen Closed Tab, Keep Tab
+  Open and Close Tab.
+- **Edit**, after the system's own items: Copy Name, Copy Qualified Name and Copy SELECT Statement.
+- **View**: Show or Hide Sidebar, Find in Sidebar, Refresh and Refresh All.
+- **Query**: Run, Run Selection, Run All, Stop, Continue on Error (checked while it is on), Jump to
+  Error, and Pin or Unpin Result.
+- **Table**: Previous Page, Next Page, Refresh Rows, Count Rows, Stop Counting, Copy Page SQL and
+  Open SQL in Query Tab.
+- **Connection**: Find, Connect, Edit, Duplicate, Copy URL and Delete, and the form's Save, Save and
+  Connect, Test, Stop Testing and Discard while it is open.
+- **Window**, between the system's own items and the list of open windows, except that the system's
+  Bring All to Front comes after them: Cycle Through Windows, Show Next Tab, Show Previous Tab and
+  Show Tab 1 to Show Last Tab.
+- **Help**: Quary Help opens this page, and Report an Issue opens a new issue on GitHub.
+
+Each acts on the window in front; the sidebar's act on the row its cursor is on. In the form
+<kbd>↩</kbd> saves and <kbd>⎋</kbd> closes it.
 
 ## Development
 
@@ -227,7 +247,9 @@ cargo test --workspace -- --ignored
 docker compose --profile tls down
 ```
 
-An ignored test skips itself with a message when its fixture server is absent. To use another
+`scripts/check integration` starts servers of its own on free ports and stops them when it ends, so
+several checkouts can run it at once. An ignored test skips itself with a message when its fixture
+server is absent. To use another
 server, name it in `QUARY_TEST_POSTGRES_URL`; a named server that refuses fails the test.
 
 The code is a Cargo workspace. The root `Cargo.toml` holds the dependency versions, the lints and
@@ -243,7 +265,7 @@ the build profiles that every crate shares.
 | File | What it holds |
 | --- | --- |
 | `crates/quary-core/src/grid.rs` | The result set: columns, rows, sorting and column widths |
-| `crates/quary-core/src/query/` | The `TableQuery` behind a table tab, and in `page.rs` the order that keeps its pages stable and what it knows of the row count |
+| `crates/quary-core/src/query/` | The `TableQuery` behind a table tab, and in `page.rs` the order that keeps its pages stable and what it knows of the row count, and in `identity.rs` how a row is addressed |
 | `crates/quary-core/src/sql.rs` | SQL text helpers: quoting identifiers, telling queries from other statements |
 | `crates/quary-core/src/session.rs` | What keeps sessions open: their health, reconnect waits, the stop handle of a run |
 | `crates/quary-pg/src/lib.rs` | Postgres access on worker threads: listing tables, streaming results |

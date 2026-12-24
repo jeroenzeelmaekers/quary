@@ -6,7 +6,7 @@ use quary_core::schema::{SchemaCache, SchemaInfo, SchemaObject};
 use rune::{Env, Key, KeyEvent, Mods, Runtime, TextEdit, Tx};
 use rune_kit::TreeKey;
 
-use super::commands::{COPY_NAME, COPY_QUALIFIED, COPY_SELECT, OPEN, REFRESH, REFRESH_ALL, menu_for};
+use super::commands::{COPY_NAME, COPY_QUALIFIED, COPY_SELECT, OPEN, REFRESH, REFRESH_ALL, SEARCH, menu_for};
 use super::outline::{Entry, Group, compact, fuzzy, group_id, object_id, outline, schema_id};
 use super::*;
 use crate::commands::is_enabled;
@@ -439,6 +439,23 @@ fn five_thousand_tables_draw_only_the_rows_on_screen_and_scroll_quickly() {
 }
 
 #[test]
+fn finding_in_the_sidebar_focuses_the_filter_of_the_window_in_front() {
+    let mut s = AppState::new(None);
+    let behind = windows::open_workspace(&mut s, Source::demo());
+    let front = windows::open_workspace(&mut s, Source::demo());
+    if let Some(w) = s.current_mut() {
+        w.sidebar.pane.set_open(false);
+    }
+    assert!(crate::commands::invoke(&mut s, SEARCH, &mut Tx::default()));
+    let filter = |id| {
+        s.workspace(id)
+            .map(|w| (w.sidebar.pane.is_open(), w.sidebar.filter.focused))
+    };
+    assert_eq!(filter(front), Some((true, true)));
+    assert_eq!(filter(behind), Some((true, false)));
+}
+
+#[test]
 fn command_r_over_a_row_s_menu_refreshes_the_row_and_never_runs_the_query() {
     let mut s = AppState::new(None);
     windows::open_workspace(&mut s, Source::demo());
@@ -480,4 +497,23 @@ fn command_r_over_a_row_s_menu_refreshes_the_row_and_never_runs_the_query() {
     let w = s.current().expect("the workspace is open");
     assert!(w.sidebar.menu.is_some(), "an editor's key behind the menu does nothing");
     assert!(!w.active().is_some_and(|t| t.is_running()));
+}
+
+#[test]
+fn a_context_menu_goes_with_its_row_and_holds_no_command_back_after() {
+    let mut w = demo();
+    let menu_on = |row: &str| Some((row.to_owned(), rune::PointerPress { x: 0.0, y: 0.0 }));
+    w.catalog.refresh_schema(Some("public"));
+    store(
+        &mut w.catalog,
+        "public",
+        vec![object("public", "dropped", ObjectKind::Table)],
+    );
+    w.sidebar.rebuild(&w.catalog);
+    w.sidebar.menu = menu_on("table/public.dropped");
+    w.sidebar.rebuild(&w.catalog);
+    assert!(w.has_overlay(), "the row is still there");
+    w.refresh_schema("public");
+    assert!(visible(&w).contains(&"table/public.orders".to_owned()));
+    assert!(w.sidebar.menu.is_none() && !w.has_overlay());
 }

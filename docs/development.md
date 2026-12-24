@@ -34,7 +34,7 @@ in a workflow, so it runs the same locally and in CI.
 | `test` | `cargo test --workspace` |
 | `snapshots` | `cargo test -p quary-app --test snapshots`: renders every headless scene and compares it with its reference PNG (see [Snapshots](#snapshots)) |
 | `audit` | `cargo audit`; outside the Nix shell it is skipped when `cargo-audit` isn't installed (`cargo install cargo-audit`) |
-| `integration` | Not run by default. `scripts/tls-fixture` and `docker compose --profile tls up -d --wait`, then `scripts/fixture-dumps`, `cargo test --workspace -- --ignored` once against each Postgres fixture, and `scripts/fixture-dumps restore`; off macOS it leaves out `quary-app`, which needs the Keychain |
+| `integration` | Not run by default. `scripts/integration`: starts the fixture servers on free ports, writes their dumps with `scripts/fixture-dumps`, runs `cargo test --workspace -- --ignored` once against each Postgres fixture, runs `scripts/fixture-dumps restore` and stops the servers; off macOS it leaves out `quary-app`, which needs the Keychain |
 
 `.github/workflows/ci.yml` runs the same steps on every pull request and push to `main`, as
 parallel jobs:
@@ -111,17 +111,28 @@ sidebar and pages forward and back with ⌘], the next-page button and ⌘[.
 
 ## Fixture servers
 
-The tests that need a database server are `#[ignore]`d, so `cargo test` needs none.
+The tests that need a database server are `#[ignore]`d, so `cargo test` needs none, and
+`-- --ignored` asks for them. They are not behind a cargo feature: ignored tests still compile, so
+`clippy` and `test` catch one that a change breaks, `cargo test` lists what it left out, and one
+build serves both kinds.
+
 `docker-compose.yml` runs one server per supported database on loopback ports a local install
 doesn't use, each with user, password and database `quary`:
 
 | Service | Image | Port | Variable |
 | --- | --- | --- | --- |
 | `postgres` | newest supported Postgres | 55432 | `QUARY_TEST_POSTGRES_URL` |
-| `postgres-oldest` | oldest supported Postgres | 55433 | `QUARY_TEST_POSTGRES_OLDEST_URL` |
+| `postgres-oldest` | oldest supported Postgres | 55433 | `QUARY_TEST_POSTGRES_URL` |
 | `mysql` | MySQL LTS | 53306 | `QUARY_TEST_MYSQL_URL` |
 | `mariadb` | MariaDB LTS | 53307 | `QUARY_TEST_MARIADB_URL` |
 | `postgres-tls` | Postgres 17 with TLS, under the `tls` profile | 55434 | `QUARY_TEST_POSTGRES_TLS_URL`, `QUARY_TEST_POSTGRES_TLS_CERTS` |
+
+The ports are the defaults of `QUARY_FIXTURE_POSTGRES_PORT`, `QUARY_FIXTURE_POSTGRES_OLDEST_PORT`,
+`QUARY_FIXTURE_POSTGRES_TLS_PORT`, `QUARY_FIXTURE_MYSQL_PORT` and `QUARY_FIXTURE_MARIADB_PORT`; an
+empty value takes any free port. `scripts/check integration` sets them all empty and names its
+compose project after the checkout's path, so two worktrees can run it side by side and next to
+servers started by hand. It removes its servers when it ends, and on CI prints their logs first
+when it failed.
 
 Each loads `fixtures/<dialect>/` on start and keeps its data in memory, so a restart starts from
 the fixture again. A fixture that fails to load stops its server, and `docker compose up --wait`
@@ -144,15 +155,17 @@ split statements and compares a dump of the result with one of the fixture.
 
 Tests get a session from `quary-testkit`: `quary_testkit::pg()` connects to the server in
 `QUARY_TEST_POSTGRES_URL`, or to the compose server when it is unset. When the compose server is
-absent it prints how to start it and returns `None`, and the test returns early; a server named in
+absent it prints how to start it and returns `None`, and the test returns early; `pg_url()` does the
+same for a test that opens its own sessions, and `ssh::ssh_server()` for an sshd. A server named in
 the variable that refuses fails the test, so CI can't pass by skipping. `scripts/check integration`
 starts the servers and runs the ignored tests once against each Postgres major; the CI job
 `driver integration tests` runs that step on Linux, where `quary-app` doesn't build (it uses the
-macOS Keychain), so its one server test runs only locally on a Mac. Stop the servers with `docker compose down`.
+macOS Keychain), so its server tests run only locally on a Mac. Stop servers you started by hand with
+`docker compose --profile tls down`; without the profile, `postgres-tls` keeps running.
 
 The TLS tests in `crates/quary-pg/tests/tls.rs` use `postgres-tls`. It starts only with
 `--profile tls`, after `scripts/tls-fixture` has written a throwaway CA's `ca.pem`, a `server.pem`
-for `localhost` and a `client.pem` and `client.key` for the role `quary_cert` into
+for `localhost` and `127.0.0.1` and a `client.pem` and `client.key` for the role `quary_cert` into
 `target/tls-fixture`; the CA's key is deleted and every certificate expires in a week. Its
 `pg_hba.conf` and roles are in `fixtures/postgres-tls/`: `quary_cert` logs in only with the
 client certificate, and `quary` with its password, with or without TLS. `quary_testkit::tls::pg_tls()`
@@ -167,4 +180,6 @@ one. Name it with `QUARY_TEST_SSH_CONFIG` (an ssh config with the key, user, por
 database's `host:port` as the sshd sees it), then run the ignored tests in
 `crates/quary-core/tests/ssh_tunnel.rs`, `crates/quary-testkit/tests/ssh_tunnel.rs` and
 `crates/quary-app/src/source_tests.rs`, which opens a saved connection through the tunnel as the
-welcome window does. Without the variables they skip.
+welcome window does. Without the variables they skip. Give the sshd `PerSourcePenalties no`: the tests
+fail logins on purpose, and since OpenSSH 9.8 sshd then drops every connection from that address for
+15 seconds or more. `quary-core`'s tests wait that out; the others fail.

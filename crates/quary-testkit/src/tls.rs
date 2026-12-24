@@ -1,6 +1,6 @@
-//! The `postgres-tls` fixture: a Postgres that speaks TLS with a certificate for `localhost` from
-//! a throwaway CA that `scripts/tls-fixture` makes, and the role `quary_cert`, which logs in only
-//! with the client certificate that CA signed.
+//! The `postgres-tls` fixture: a Postgres that speaks TLS with a certificate for `localhost` and
+//! `127.0.0.1` from a throwaway CA that `scripts/tls-fixture` makes, and the role `quary_cert`, which
+//! logs in only with the client certificate that CA signed.
 
 use std::path::{Path, PathBuf};
 
@@ -107,7 +107,7 @@ mod tests {
     #[test]
     fn the_default_url_matches_the_compose_file() {
         let compose = include_str!("../../../docker-compose.yml");
-        assert!(compose.contains("\"127.0.0.1:55434:5432\""));
+        assert!(compose.contains("- \"127.0.0.1:${QUARY_FIXTURE_POSTGRES_TLS_PORT-55434}:5432\"\n"));
         assert!(compose.contains("postgres-tls:"));
     }
 }

@@ -1,7 +1,9 @@
 //! What a query tab can be asked to do: run the statement under the caret, the whole script or
 //! the selection, stop the run in flight, choose whether a script goes on after a failure, jump
-//! to where the server says it failed, and pin the result set on screen.
+//! to where the server says it failed, pin the result set on screen, and lay the SQL out again.
 
+use quary_core::format::Rewrite;
+use quary_core::prefs::Settings;
 use quary_core::split::RunScope;
 
 use crate::commands::Command;
@@ -16,6 +18,9 @@ pub const STOP: &str = "query.stop";
 pub const CONTINUE_ON_ERROR: &str = "query.continue_on_error";
 pub const JUMP_TO_ERROR: &str = "query.jump_to_error";
 pub const PIN_RESULT: &str = "query.pin_result";
+pub const FORMAT: &str = "query.format";
+pub const UPPERCASE_KEYWORDS: &str = "query.uppercase_keywords";
+pub const MINIFY: &str = "query.minify";
 
 pub const COMMANDS: &[Command] = &[
     Command {
@@ -90,6 +95,30 @@ pub const COMMANDS: &[Command] = &[
             }
         },
     },
+    Command {
+        id: FORMAT,
+        title: "Format",
+        category: "Query",
+        default_keys: "ctrl+alt+f",
+        enabled: has_sql,
+        run: |s, _| rewrite(s, Rewrite::Format(Settings::default().keyword_case)),
+    },
+    Command {
+        id: UPPERCASE_KEYWORDS,
+        title: "Uppercase Keywords",
+        category: "Query",
+        default_keys: "",
+        enabled: has_sql,
+        run: |s, _| rewrite(s, Rewrite::UppercaseKeywords),
+    },
+    Command {
+        id: MINIFY,
+        title: "Minify to One Line",
+        category: "Query",
+        default_keys: "",
+        enabled: has_sql,
+        run: |s, _| rewrite(s, Rewrite::Minify),
+    },
 ];
 
 /// Why the database cannot do what `id` asks.
@@ -106,6 +135,18 @@ fn active(s: &AppState) -> Option<&QueryTab> {
 
 fn active_mut(s: &mut AppState) -> Option<&mut QueryTab> {
     s.current_mut()?.active_query_mut()
+}
+
+fn has_sql(s: &AppState) -> bool {
+    active(s).is_some_and(|q| !q.sql.text.is_empty())
+}
+
+fn rewrite(s: &mut AppState, how: Rewrite) {
+    let Some(w) = s.current_mut() else { return };
+    let flavor = w.source.driver.dialect().flavor();
+    if let Some(q) = w.active_query_mut() {
+        q.rewrite(flavor, how);
+    }
 }
 
 fn run(s: &mut AppState, scope: RunScope) {

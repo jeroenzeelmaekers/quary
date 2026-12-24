@@ -50,6 +50,12 @@ the result grid and a status line.
   semicolons in strings, comments and dollar quotes don't end it. ⇧⌘↩ runs the whole script, and
   Run Selection in the Query menu runs only the selection. A script runs one statement at a time,
   and the statement that is running is marked in the editor.
+- **Formatting**: Format (⌃⌥F) lays the selection, or the whole editor when nothing is selected,
+  out with one clause per line, indented lists and subqueries, and keywords in capitals. Uppercase
+  Keywords changes only the keywords, and Minify to One Line puts each statement on one line, all
+  in the Query menu and each one undo step. Names, strings and comments stay as they are, except
+  that minifying turns `--` comments into `/* … */`. A statement whose meaning a new layout could
+  change is left alone, and a routine body keeps its lines.
 - **Streaming results**: a single `SELECT`, `WITH`, `VALUES` or `TABLE` query that changes no data
   is read through a server-side cursor in a transaction that commits when the run ends, so
   `FOR UPDATE` and functions such as `nextval()` behave as they would on their own. The first 500
@@ -186,6 +192,7 @@ Example: `postgres://app@db.example.com/app?sslmode=verify-full&sslrootcert=/etc
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>↩</kbd> | Run every statement in the editor |
 | <kbd>⌘</kbd> <kbd>.</kbd> | Stop the query that is running |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>E</kbd> | Put the caret where the last run failed |
+| <kbd>⌃</kbd> <kbd>⌥</kbd> <kbd>F</kbd> | Format the selection, or the whole editor |
 | <kbd>⌘</kbd> <kbd>[</kbd> · <kbd>⌘</kbd> <kbd>]</kbd> | In a table tab: show the previous or the next page |
 | <kbd>⌘</kbd> <kbd>R</kbd> (table tab in front) | Load the table tab's page again |
 | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>S</kbd> · <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>B</kbd> | Show or hide the sidebar |
@@ -276,6 +283,7 @@ the build profiles that every crate shares.
 | `crates/quary-core/src/grid.rs` | The result set: columns, rows, sorting and column widths |
 | `crates/quary-core/src/query/` | The `TableQuery` behind a table tab, and in `page.rs` the order that keeps its pages stable and what it knows of the row count, and in `identity.rs` how a row is addressed |
 | `crates/quary-core/src/sql.rs` | SQL text helpers: quoting identifiers, telling queries from other statements |
+| `crates/quary-core/src/format/` | Formatting SQL: which words are keywords, where lines break, and the check that a new layout reads the same |
 | `crates/quary-core/src/session.rs` | What keeps sessions open: their health, reconnect waits, the stop handle of a run |
 | `crates/quary-pg/src/lib.rs` | Postgres access on worker threads: listing tables, streaming results |
 | `crates/quary-pg/src/tls.rs` | TLS through rustls: the certificate checks each `sslmode` asks for, and handshake errors |

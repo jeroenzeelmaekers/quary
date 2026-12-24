@@ -125,6 +125,10 @@ pub trait Session: Send {                // one live connection
   tab that the next open replaces until it is kept.
 - A **query tab** streams results as today, each statement to its own result set, with a row cap
   setting and Stop.
+- **Formatting** (`format` in core) is built on the splitter's tokens, not on the `sqlformat` crate:
+  (0.5) reads `#` as a comment in every dialect, which breaks Postgres's `#>`, lays out the text
+  inside dollar quotes, knows no nested comments and takes `'\'` for an open string. Quary compares
+  the tokens before and after and drops a rewrite that would read differently.
 
 ### Editing: the change set
 
@@ -156,8 +160,8 @@ in the project.
 ### Preferences and interface state
 
 - Settings live in `~/Library/Application Support/Quary/settings.json`: table page size (1,000),
-  query row cap (100,000), grid density, editor font size, appearance (system, light, dark) and
-  keymap overrides (command id to shortcut).
+  query row cap (100,000), grid density, editor font size, keyword case for formatting (upper,
+  lower, keep), appearance (system, light, dark) and keymap overrides (command id to shortcut).
 - What the interface remembers per connection lives next to it in `ui-state.json`, keyed by
   connection id: column widths, hidden columns and column order per table, pinned and recent
   objects, and sidebar expansion.

@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use quary_core::dialect::{AnsiDialect, Dialect};
 use quary_core::driver::{Cancel, ConnectionTarget, Driver, DriverKind, Event, RunOptions, ServerInfo, Session};
 use quary_core::object::DbObject;
+use quary_core::schema::SchemaInfo;
 use quary_core::split::RunScope;
 use rune::TextEdit;
 
@@ -60,6 +61,10 @@ impl Session for EchoSession {
     }
 
     fn objects(&mut self) -> Result<Vec<DbObject>, DbError> {
+        Ok(Vec::new())
+    }
+
+    fn schemas(&mut self) -> Result<Vec<SchemaInfo>, DbError> {
         Ok(Vec::new())
     }
 

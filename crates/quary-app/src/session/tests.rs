@@ -2,6 +2,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
+use quary_core::capabilities::Capabilities;
 use quary_core::dialect::{AnsiDialect, Dialect};
 use quary_core::driver::{Cancel, ConnectionTarget, Driver, DriverKind, Finish, RunOptions, Session};
 use quary_core::grid::Column;
@@ -37,6 +38,10 @@ impl Driver for Flaky {
 
     fn dialect(&self) -> &'static dyn Dialect {
         &AnsiDialect
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        crate::demo::DemoDriver.capabilities()
     }
 
     fn connect(&self, _target: &ConnectionTarget) -> Result<Box<dyn Session>, DbError> {
@@ -404,23 +409,18 @@ fn closing_a_tab_stops_its_run_without_waiting() {
 }
 
 mod postgres {
-    //! Sessions against a real server. Ignored by default and skipped when no server is named:
-    //! `QUARY_TEST_POSTGRES_URL=postgres://… cargo test -p quary-app -- --ignored`.
+    //! Sessions against a real server. Ignored by default and skipped when the fixture server is
+    //! absent: `docker compose up -d --wait && cargo test -p quary-app -- --ignored`.
+
+    use quary_testkit::tls::with_options;
 
     use super::*;
 
     /// The test server, with its sessions named `name` in `pg_stat_activity`.
     fn server(name: &str) -> Option<Source> {
-        match std::env::var("QUARY_TEST_POSTGRES_URL") {
-            Ok(url) => {
-                let joint = if url.contains('?') { '&' } else { '?' };
-                Some(Source::postgres(format!("{url}{joint}application_name={name}")))
-            }
-            Err(_) => {
-                eprintln!("QUARY_TEST_POSTGRES_URL is not set: skipped");
-                None
-            }
-        }
+        let url = quary_testkit::pg_url()?;
+        let named = with_options(&url, &format!("application_name={name}"));
+        Some(Source::postgres(named))
     }
 
     fn value(reports: &[Report], job: u64) -> String {

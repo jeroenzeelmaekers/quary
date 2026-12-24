@@ -38,6 +38,9 @@ fn command_button(s: &AppState, id: &'static str, k: &rune_kit::Kit) -> El {
     if !shortcut.is_empty() {
         button = button.shortcut(shortcut);
     }
+    if let Some(reason) = commands::missing(s, id) {
+        button = button.help(reason);
+    }
     button.build(k)
 }
 

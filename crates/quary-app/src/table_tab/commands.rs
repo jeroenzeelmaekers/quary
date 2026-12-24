@@ -53,7 +53,7 @@ pub const COMMANDS: &[Command] = &[
         title: "Stop Counting",
         category: "Table",
         default_keys: "",
-        enabled: |s| active(s).is_some_and(TableTab::is_counting),
+        enabled: |s| active(s).is_some_and(TableTab::is_counting) && missing(s, STOP_COUNT).is_none(),
         run: |s, _| {
             act(s, |t, _| {
                 t.stop_count();
@@ -100,6 +100,14 @@ pub const COMMANDS: &[Command] = &[
         },
     },
 ];
+
+/// Why the database cannot do what `id` asks.
+pub fn missing(s: &AppState, id: &str) -> Option<String> {
+    match id {
+        STOP_COUNT => s.current()?.cannot_stop(),
+        _ => None,
+    }
+}
 
 pub(super) fn active(s: &AppState) -> Option<&TableTab> {
     s.current()?.active_table()

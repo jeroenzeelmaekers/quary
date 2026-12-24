@@ -252,7 +252,8 @@ mod tests {
     #[test]
     fn a_fingerprint_reads_no_more_than_the_start_and_the_length() {
         let long = "日".repeat(10_000);
-        let (_, start, len) = CellValue::Text(&long).fingerprint();
+        let value = CellValue::Text(&long);
+        let (_, start, len) = value.fingerprint();
         assert!(start.len() <= HEAD && start.len() > MAX * 4);
         assert_eq!(len, long.len());
         assert_ne!(CellValue::Null.fingerprint(), CellValue::Text("").fingerprint());

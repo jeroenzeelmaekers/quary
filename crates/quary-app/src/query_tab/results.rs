@@ -3,7 +3,6 @@
 
 use std::borrow::Cow;
 
-use quary_core::grid;
 use quary_core::script::OnError;
 use rune::{Align, Cx, El, Tx, row};
 use rune_kit::shell::{TabItem, TabOrientation, TabOverflow, TabStrip};
@@ -12,6 +11,7 @@ use rune_kit::{Cell, Checkbox, IconButton, IconButtonVariant, Table, TableColumn
 use crate::commands;
 use crate::state::AppState;
 use crate::ui::Theme;
+use crate::ui::cells::Cells;
 use crate::ui::icons::Icon;
 use crate::workspace::TabAt;
 
@@ -136,7 +136,7 @@ fn table_mut(s: &mut AppState, at: TabAt) -> &mut TableState {
 /// The grid of the result set on screen.
 pub fn grid(s: &AppState, q: &QueryTab, at: TabAt, t: &Theme) -> Option<El> {
     let set = q.output.shown_set()?;
-    let null = t.types.null;
+    let cells = Cells::new(t);
     let digits = set.grid.len().max(1).ilog10() as f32 + 1.0;
     let mut table = Table::new(
         move |s: &AppState| table(s, at),
@@ -184,11 +184,7 @@ pub fn grid(s: &AppState, q: &QueryTab, at: TabAt, t: &Theme) -> Option<El> {
                 let Some(c) = g.column_index(id) else {
                     return Cell::text("");
                 };
-                match g.value(i, c) {
-                    None => Cell::text("NULL").color(null),
-                    Some(v) if g.columns[c].is_numeric() => Cell::text(v).mono(),
-                    Some(v) => Cell::text(grid::display(v)),
-                }
+                cells.cell(id, g.columns[c].class, g.value(i, c))
             })
             .on_sort(move |s: &mut AppState, column, dir, _| {
                 if let Some(q) = s.query_mut(at) {

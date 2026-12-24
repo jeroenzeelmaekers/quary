@@ -33,6 +33,8 @@ pub struct Settings {
     /// Rows a query tab keeps per result set before it stops reading.
     pub query_row_cap: u32,
     pub grid_density: Density,
+    /// Whether a grid's column headers show the type under the name.
+    pub grid_column_types: bool,
     /// In points, in steps of half a point.
     pub editor_font_size: f32,
     pub appearance: Appearance,
@@ -73,6 +75,7 @@ impl Default for Settings {
             table_page_size: Self::TABLE_PAGE_SIZE,
             query_row_cap: Self::QUERY_ROW_CAP,
             grid_density: Density::default(),
+            grid_column_types: false,
             editor_font_size: Self::EDITOR_FONT_SIZE,
             appearance: Appearance::default(),
             keymap: BTreeMap::new(),
@@ -84,6 +87,7 @@ impl Default for Settings {
 const TABLE_PAGE_SIZE: &str = "table_page_size";
 const QUERY_ROW_CAP: &str = "query_row_cap";
 const GRID_DENSITY: &str = "grid_density";
+const GRID_COLUMN_TYPES: &str = "grid_column_types";
 const EDITOR_FONT_SIZE: &str = "editor_font_size";
 const APPEARANCE: &str = "appearance";
 const KEYMAP: &str = "keymap";
@@ -103,6 +107,7 @@ impl Document for Settings {
                 .take_whole(QUERY_ROW_CAP, cap_min, cap_max)
                 .unwrap_or(Self::QUERY_ROW_CAP),
             grid_density: fields.take(GRID_DENSITY).unwrap_or_default(),
+            grid_column_types: fields.take(GRID_COLUMN_TYPES).unwrap_or_default(),
             editor_font_size: fields
                 .take::<f64>(EDITOR_FONT_SIZE)
                 .map_or(Self::EDITOR_FONT_SIZE, font_size),
@@ -125,6 +130,7 @@ impl Document for Settings {
         put(TABLE_PAGE_SIZE, Value::from(self.table_page_size));
         put(QUERY_ROW_CAP, Value::from(self.query_row_cap));
         put(GRID_DENSITY, name(&self.grid_density));
+        put(GRID_COLUMN_TYPES, Value::from(self.grid_column_types));
         put(EDITOR_FONT_SIZE, Value::from(f64::from(self.editor_font_size)));
         put(APPEARANCE, name(&self.appearance));
         put(
@@ -165,6 +171,7 @@ mod tests {
         assert_eq!(settings.table_page_size, 1_000);
         assert_eq!(settings.query_row_cap, 100_000);
         assert_eq!(settings.grid_density, Density::Regular);
+        assert!(!settings.grid_column_types);
         assert_eq!(settings.editor_font_size, 13.0);
         assert_eq!(settings.appearance, Appearance::System);
         assert!(settings.keymap.is_empty());
@@ -179,6 +186,7 @@ mod tests {
                 "table_page_size": 1000,
                 "query_row_cap": 100000,
                 "grid_density": "regular",
+                "grid_column_types": false,
                 "editor_font_size": 13.0,
                 "appearance": "system",
                 "keymap": {}
@@ -197,6 +205,7 @@ mod tests {
             table_page_size: 250,
             query_row_cap: 5_000,
             grid_density: Density::Compact,
+            grid_column_types: true,
             editor_font_size: 15.5,
             appearance: Appearance::Dark,
             ..Settings::default()
@@ -219,6 +228,7 @@ mod tests {
             "table_page_size": 500,
             "query_row_cap": 100000,
             "grid_density": "regular",
+            "grid_column_types": true,
             "editor_font_size": 13.0,
             "appearance": "system",
             "keymap": {},
@@ -242,6 +252,7 @@ mod tests {
             "table_page_size": "lots",
             "query_row_cap": 2500,
             "grid_density": 3,
+            "grid_column_types": "yes",
             "editor_font_size": "big",
             "appearance": "dark",
             "keymap": ["query.run"]
@@ -249,6 +260,7 @@ mod tests {
         assert_eq!(settings.table_page_size, Settings::TABLE_PAGE_SIZE);
         assert_eq!(settings.query_row_cap, 2_500);
         assert_eq!(settings.grid_density, Density::Regular);
+        assert!(!settings.grid_column_types);
         assert_eq!(settings.editor_font_size, Settings::EDITOR_FONT_SIZE);
         assert_eq!(settings.appearance, Appearance::Dark);
         assert!(settings.keymap.is_empty());

@@ -93,7 +93,10 @@ fn text_pairs(t: &Theme) -> Vec<(String, Color, Color)> {
     let cells = classes
         .map(|class| (format!("{class:?} cell"), t.types.of(class)))
         .into_iter()
-        .chain([("null cell".to_owned(), t.types.null)]);
+        .chain([
+            ("null cell".to_owned(), t.types.null),
+            ("empty cell".to_owned(), t.types.empty),
+        ]);
     for (name, fg) in cells {
         for (bg_name, bg) in rows {
             pairs.push((format!("{name} on {bg_name}"), fg, bg));

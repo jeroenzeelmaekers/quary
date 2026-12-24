@@ -80,7 +80,10 @@ the result grid and a status line.
   until a `COMMIT` or `ROLLBACK` ends it, and a `COMMIT` of a failed transaction reads as
   ROLLBACK in Messages, as the server rolled it back.
 - **Grid**: sort by clicking a column header (numbers sort as numbers), select cells,
-  and see `NULL` shown apart from empty text. Values are shown as the text the server sends.
+  and see `NULL`, empty text and values told apart. JSON is shown on one line, a boolean as `true` or
+  `false`, a binary value as its size and first bytes, a line break as `↵`, and a long value cut
+  short; the rest is the text the server sends. A table tab marks the columns of its primary and
+  foreign keys.
 - **Status line**: row and column counts, how long the query took, and the server's error
   message when a query fails.
 - **Tabs**: each window holds query and table tabs, each with its own connection, and each query
@@ -251,6 +254,7 @@ the build profiles that every crate shares.
 | File | What it holds |
 | --- | --- |
 | `crates/quary-core/src/grid.rs` | The result set: columns, rows, sorting and column widths |
+| `crates/quary-core/src/display.rs` | How a cell writes a value of each type on one line |
 | `crates/quary-core/src/query/` | The `TableQuery` behind a table tab, and in `page.rs` the order that keeps its pages stable and what it knows of the row count |
 | `crates/quary-core/src/sql.rs` | SQL text helpers: quoting identifiers, telling queries from other statements |
 | `crates/quary-core/src/session.rs` | What keeps sessions open: their health, reconnect waits, the stop handle of a run |

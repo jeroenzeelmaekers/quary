@@ -2,6 +2,7 @@
 
 pub mod connection;
 pub mod dialect;
+pub mod display;
 pub mod driver;
 pub mod error;
 pub mod grid;

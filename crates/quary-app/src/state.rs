@@ -8,6 +8,7 @@ use crate::commands::Keymap;
 use crate::query_tab::QueryTab;
 use crate::sidebar::Node;
 use crate::source::Source;
+use crate::ui::Gallery;
 use crate::welcome::Welcome;
 use crate::windows::{Host, Windows};
 use crate::workspace::{Tab, TabAt, Workspace, WorkspaceId};
@@ -22,8 +23,8 @@ pub struct AppState {
     pub welcome: Welcome,
     pub detached: Detached,
     pub keymap: Keymap,
-    /// Shows the component gallery in place of the workspace: only the `gallery` scene sets it.
-    pub gallery: bool,
+    /// Shows samples in place of the workspace: only the `gallery` and `cells` scenes set it.
+    pub gallery: Option<Gallery>,
 }
 
 /// Where a pane or table handler writes once its workspace or tab has closed, as one queued in a
@@ -52,7 +53,7 @@ impl AppState {
                 tree: TreeModel::new(),
             },
             keymap: Keymap::default(),
-            gallery: false,
+            gallery: None,
         }
     }
 

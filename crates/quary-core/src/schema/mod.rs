@@ -103,6 +103,20 @@ impl TableStructure {
         self.columns.iter().find(|c| c.name == name)
     }
 
+    /// Whether the column `name` is part of the primary key.
+    pub fn in_primary_key(&self, name: &str) -> bool {
+        self.primary_key
+            .as_ref()
+            .is_some_and(|key| key.columns.iter().any(|c| c == name))
+    }
+
+    /// Whether the column `name` is part of a key that points at another table.
+    pub fn in_foreign_key(&self, name: &str) -> bool {
+        self.foreign_keys
+            .iter()
+            .any(|key| key.columns.iter().any(|c| c == name))
+    }
+
     /// The columns that address one row: the primary key, else the first unique key whose
     /// columns are all `NOT NULL`. `None` when the table has neither.
     pub fn row_key(&self) -> Option<&[String]> {

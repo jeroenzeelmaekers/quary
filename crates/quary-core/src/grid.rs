@@ -176,7 +176,7 @@ fn compare(a: &str, b: &str, numeric: bool) -> Ordering {
     a.cmp(b)
 }
 
-/// A value as one grid line: line breaks shown as `⏎` and long values cut short.
+/// A value as one grid line: line breaks shown as `↵` and long values cut short.
 pub fn display(value: &str) -> String {
     const MAX: usize = 240;
     let mut out = String::with_capacity(value.len().min(MAX + 4));
@@ -186,7 +186,7 @@ pub fn display(value: &str) -> String {
             break;
         }
         out.push(match ch {
-            '\n' => '⏎',
+            '\n' => '↵',
             '\r' | '\t' => ' ',
             ch => ch,
         });
@@ -302,7 +302,7 @@ mod tests {
 
     #[test]
     fn display_flattens_line_breaks_and_cuts_long_values() {
-        assert_eq!(display("a\nb\tc"), "a⏎b c");
+        assert_eq!(display("a\nb\tc"), "a↵b c");
         let long = "x".repeat(1000);
         assert_eq!(display(&long).chars().count(), 241);
     }

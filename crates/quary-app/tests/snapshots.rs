@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use support::image::{Image, compare};
 use support::tree::Tree;
 
-const SCENES: [&str; 34] = [
+const SCENES: [&str; 35] = [
     "demo",
     "table",
     "table-loading",
@@ -39,6 +39,7 @@ const SCENES: [&str; 34] = [
     "unreachable",
     "failed",
     "gallery",
+    "cells",
     "welcome",
     "welcome-empty",
     "welcome-search",
@@ -436,6 +437,26 @@ fn typing_a_script_and_pressing_run_runs_the_statement_under_the_caret() {
     assert_eq!(names, ["order_lines", "Query"]);
     assert_eq!(selected.as_deref(), Some("Query"));
     assert!(status_line(&tree).starts_with("480 rows · 14 columns"));
+}
+
+#[test]
+fn the_cells_scene_shows_every_kind_of_value_at_both_densities() {
+    let tree = scene_tree("cells", "light");
+    for density in ["cells/regular", "cells/compact"] {
+        let panel = tree.by_key(density).expect("the density is drawn");
+        let shown = tree.text_within(panel);
+        for value in [
+            "1024.50",
+            "Call before delivery.↵Gate code on file",
+            "true",
+            "16 bytes 89504e470d0a1a0a…",
+            "NULL",
+            "EMPTY",
+            "DEFAULT",
+        ] {
+            assert!(shown.contains(value), "{density} has no {value}");
+        }
+    }
 }
 
 #[test]

@@ -13,7 +13,7 @@ literal of their own.
 | `faint_text` | The kit's `text_faint` held to AA, for secondary text that carries information |
 | `change` | Staged edits: `modified`, `inserted`, `deleted`, each a `Tint` (`fill`, `text`) |
 | `environment` | Connection environments: `local`, `development`, `staging`, `production`, each a `Tint` |
-| `types` | Cell text colour per `TypeClass` (`types.of(class)`), and `null` |
+| `types` | Cell text colour per `TypeClass` (`types.of(class)`), `null` and `empty` |
 | `space`, `size`, `radius`, `ty` | The spacing, size, radius and type scales below |
 | `row_height(density)` | Grid row height for the user's `Density` setting |
 
@@ -53,9 +53,26 @@ Values for the default (blue) accent, in sRGB.
 | `types` enum | `#c4203f` | `#ff7684` |
 | `types` binary | `#656569` | `#a1a1a6` |
 | `types.null` | `#606369` | `#a2a5aa` |
+| `types.empty` | The kit's `text_faint`, moved to AA | The same |
 
-Cell colours are held to AA on a plain row, a striped row and a selected row. `ui::cells::value` draws a cell from them: `NULL` in `types.null`, numbers in the
-monospaced face, every other value in its class's colour. The table tab draws its cells with it.
+Cell colours are held to AA on a plain row, a striped row and a selected row. `ui::cells::Cells` draws a
+cell from them, for table tabs and query results alike; what it writes comes from `quary_core::display`:
+
+| Value | Shown as |
+| --- | --- |
+| Number | Monospaced, on the right |
+| Boolean | `true` or `false`, in its class's colour |
+| Date and time, array, enum | As sent, in its class's colour |
+| JSON | On one line, its punctuation in `types.null` |
+| UUID | Monospaced |
+| Binary | Its size and first 8 bytes in hex, monospaced: `16 bytes 89504e470d0a1a0a…` |
+| Text | On one line, a line break as `↵`, cut with `…` after 240 characters |
+| `NULL` | Italic, in `types.null` |
+| Empty text | `EMPTY` in `types.empty` |
+| A default to be filled in | `DEFAULT` in `types.null` |
+
+A cell is drawn once and reused (`rune::memo`) until its value changes. `ui::cells::Header` draws a column's
+header: its name, a glyph for a primary and for a foreign key, and its type underneath when asked for.
 
 ## Spacing
 
@@ -80,6 +97,7 @@ monospaced face, every other value in its class's colour. The table tab draws it
 | `column_min` | 48 | The narrowest a result column resizes to |
 | `mono_digit` | 7.5 | One digit of the monospaced cell face |
 | `grid_compact`, `grid_regular` | 22, 26 | Grid rows at each `Density` (`theme.row_height`) |
+| `grid_typed_header` | 42 | A grid's header with each column's type under its name |
 | `icon` | 16 | An icon's square |
 
 ## Radius
@@ -126,6 +144,9 @@ its states. Its snapshots are the rendered swatches, checked by `scripts/check s
 | Light | Dark |
 | --- | --- |
 | ![The gallery in light](../crates/quary-app/snapshots/gallery-light.png) | ![The gallery in dark](../crates/quary-app/snapshots/gallery-dark.png) |
+
+The `cells` scene (`crates/quary-app/src/ui/cell_gallery.rs`) shows a data cell of every type class and state,
+and the column headers, at both densities.
 
 Render it yourself with `cargo run -- --scene gallery --theme light|dark --snap target/scenes/gallery.png`.
 Scenes draw with Inter and IBM Plex Mono, so a snapshot is the same on every Mac; the app itself draws with the

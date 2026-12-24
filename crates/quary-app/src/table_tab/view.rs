@@ -7,14 +7,15 @@ use quary_core::grid::thousands;
 use quary_core::query::page::{PAGE_SIZES, RowCount};
 use rune::{Align, ColorMatrix, El, Tx, col, el, row, text};
 use rune_kit::{
-    Button, ButtonVariant, Cell, ControlSize, IconButton, IconButtonVariant, Select, SelectState, Spinner, Table,
+    Button, ButtonVariant, Cell, ControlSize, IconButton, IconButtonVariant, Kit, Select, SelectState, Spinner, Table,
     TableColumn, TableState, glyphs,
 };
 
 use crate::commands;
 use crate::state::AppState;
+use crate::ui::cells::{Cells, Header, HeaderColors};
 use crate::ui::icons::Icon;
-use crate::ui::{Theme, cells, rule};
+use crate::ui::{Theme, rule};
 use crate::workspace::{Conn, Tab, TabAt, Workspace};
 
 use super::TableTab;
@@ -135,8 +136,20 @@ fn icon_button(s: &AppState, id: &'static str, icon: &'static rune::Icon, label:
         .key(id)
 }
 
+/// What the header of the column `name` says, as far as the table's structure tells.
+fn header<'a>(tt: &TableTab, name: &'a str) -> Header<'a> {
+    let structure = tt.structure.as_ref();
+    Header {
+        name,
+        primary_key: structure.is_some_and(|t| t.in_primary_key(name)),
+        foreign_key: structure.is_some_and(|t| t.in_foreign_key(name)),
+        type_name: None,
+    }
+}
+
 fn grid(s: &AppState, tt: &TableTab, at: TabAt, t: &Theme) -> El {
-    let colors = t.types;
+    let cells = Cells::new(t);
+    let headers = HeaderColors::new(t);
     let offset = tt.paging.offset();
     let last = offset + tt.grid.len() as u64;
     let digits = last.max(1).ilog10() as f32 + 1.0;
@@ -162,6 +175,7 @@ fn grid(s: &AppState, tt: &TableTab, at: TabAt, t: &Theme) -> El {
     );
     for c in &tt.grid.columns {
         let column = TableColumn::new(c.id.clone(), c.name.clone())
+            .label(header(tt, &c.name).label())
             .width(c.width)
             .min(t.size.column_min);
         table = table.column(if c.is_numeric() {
@@ -183,7 +197,13 @@ fn grid(s: &AppState, tt: &TableTab, at: TabAt, t: &Theme) -> El {
             let Some(c) = tt.grid.column_index(id) else {
                 return Cell::text("");
             };
-            cells::value(&colors, tt.grid.columns[c].class, tt.grid.value(i, c))
+            cells.cell(id, tt.grid.columns[c].class, tt.grid.value(i, c))
+        })
+        .header_cell(move |s: &AppState, id: &str, _: &Kit| {
+            let tt = table_tab(s, at)?;
+            let column = tt.grid.columns.get(tt.grid.column_index(id)?)?;
+            let header = header(tt, &column.name);
+            (!header.is_plain()).then(|| header.draw(&headers))
         })
         .build(s, &t.kit)
         .grow(1.0)

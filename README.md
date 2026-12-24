@@ -96,7 +96,8 @@ the result grid and a status line.
   and deleted from it with the connection. A connection with an SSH tunnel opens the tunnel before
   its sessions connect and connects only through it: if the tunnel fails, the window shows why and
   never falls back to the database host. The tunnel restarts when ssh dies and stops when the
-  window closes.
+  window closes. A database the SSH server refuses to reach is named as the reason, and opening a
+  tunnel removes the private socket folders a killed Quary left behind.
 - **The connection form**: New Connection and Edit Connection open a sheet with the name and kind,
   a URL that fills the fields as it is pasted (and follows them as they change), host, port, user,
   password and database; colour, environment, group and safe mode; the TLS mode with CA,
@@ -262,7 +263,7 @@ the build profiles that every crate shares.
 | File | What it holds |
 | --- | --- |
 | `crates/quary-core/src/grid.rs` | The result set: columns, rows, sorting and column widths |
-| `crates/quary-core/src/query/` | The `TableQuery` behind a table tab, and in `page.rs` the order that keeps its pages stable and what it knows of the row count |
+| `crates/quary-core/src/query/` | The `TableQuery` behind a table tab, and in `page.rs` the order that keeps its pages stable and what it knows of the row count, and in `identity.rs` how a row is addressed |
 | `crates/quary-core/src/sql.rs` | SQL text helpers: quoting identifiers, telling queries from other statements |
 | `crates/quary-core/src/session.rs` | What keeps sessions open: their health, reconnect waits, the stop handle of a run |
 | `crates/quary-pg/src/lib.rs` | Postgres access on worker threads: listing tables, streaming results |

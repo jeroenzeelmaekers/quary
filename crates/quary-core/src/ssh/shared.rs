@@ -1,8 +1,8 @@
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::error::TunnelError;
-use super::tunnel::{Tunnel, TunnelEndpoint, TunnelOptions};
+use super::stop::StopSwitch;
+use super::tunnel::{Refusals, Tunnel, TunnelEndpoint, TunnelOptions};
 use crate::connection::SshSettings;
 
 /// One tunnel for every session of a connection: opened by the first session that connects,
@@ -10,7 +10,7 @@ use crate::connection::SshSettings;
 /// [`SharedTunnel::close`] or by dropping it.
 ///
 /// Opening and restarting block for as long as ssh takes to listen, so call
-/// [`SharedTunnel::endpoint`] off the UI thread.
+/// [`SharedTunnel::connect`] off the UI thread.
 #[derive(Debug)]
 pub struct SharedTunnel {
     settings: SshSettings,
@@ -18,7 +18,7 @@ pub struct SharedTunnel {
     remote_port: u16,
     options: TunnelOptions,
     slot: Mutex<Slot>,
-    closed: AtomicBool,
+    stop: Arc<StopSwitch>,
 }
 
 #[derive(Debug)]
@@ -37,42 +37,62 @@ impl SharedTunnel {
             remote_port,
             options,
             slot: Mutex::new(Slot::Unopened),
-            closed: AtomicBool::new(false),
+            stop: Arc::default(),
         }
     }
 
-    /// Where to connect, once ssh listens: opens the tunnel the first time and restarts it when
-    /// ssh has exited since.
-    pub fn endpoint(&self) -> Result<TunnelEndpoint, TunnelError> {
-        let mut slot = self.lock();
-        if self.closed.load(Ordering::SeqCst) {
-            *slot = Slot::Closed;
+    /// Runs `connect` with the tunnel's endpoint, opening the tunnel the first time and restarting it
+    /// when ssh has exited since. The outer error is the tunnel's: when `connect` fails because the
+    /// server refused to forward its connection, that is [`TunnelError::ForwardRefused`] rather than
+    /// the closed connection `connect` saw.
+    pub fn connect<T, E>(
+        &self,
+        connect: impl FnOnce(&TunnelEndpoint) -> Result<T, E>,
+    ) -> Result<Result<T, E>, TunnelError> {
+        let (endpoint, refusals) = self.open()?;
+        let outcome = connect(&endpoint);
+        if outcome.is_err() && refusals.arrive_within(self.options.refusal_wait) {
+            return Err(TunnelError::ForwardRefused);
         }
-        let endpoint = match &mut *slot {
-            Slot::Closed => return Err(TunnelError::Closed),
+        Ok(outcome)
+    }
+
+    fn open(&self) -> Result<(TunnelEndpoint, Refusals), TunnelError> {
+        let mut slot = self.lock();
+        let opened = if self.stop.is_stopped() {
+            Err(TunnelError::Closed)
+        } else {
+            self.open_in(&mut slot)
+        };
+        if self.stop.is_stopped() {
+            *slot = Slot::Closed;
+            return Err(TunnelError::Closed);
+        }
+        opened
+    }
+
+    fn open_in(&self, slot: &mut Slot) -> Result<(TunnelEndpoint, Refusals), TunnelError> {
+        match slot {
+            Slot::Closed => Err(TunnelError::Closed),
             Slot::Open(tunnel) => {
                 if !tunnel.is_running() {
                     tunnel.restart()?;
                 }
-                tunnel.endpoint()
+                Ok((tunnel.endpoint(), tunnel.refusals()))
             }
             Slot::Unopened => {
-                let tunnel = Tunnel::open_with(
+                let tunnel = Tunnel::open_on(
                     &self.settings,
                     &self.remote_host,
                     self.remote_port,
                     self.options.clone(),
+                    Arc::clone(&self.stop),
                 )?;
-                let endpoint = tunnel.endpoint();
+                let opened = (tunnel.endpoint(), tunnel.refusals());
                 *slot = Slot::Open(Box::new(tunnel));
-                endpoint
+                Ok(opened)
             }
-        };
-        if self.closed.load(Ordering::SeqCst) {
-            *slot = Slot::Closed;
-            return Err(TunnelError::Closed);
         }
-        Ok(endpoint)
     }
 
     /// The process id of ssh while the tunnel is open.
@@ -83,10 +103,10 @@ impl SharedTunnel {
         }
     }
 
-    /// Stops ssh and refuses every later connect. Never waits on a connect that is opening the
-    /// tunnel: that one stops it as soon as ssh answers.
+    /// Stops ssh at once, even while a connect is still opening the tunnel, and refuses every later
+    /// connect. Never waits on the connect that is opening it.
     pub fn close(&self) {
-        self.closed.store(true, Ordering::SeqCst);
+        self.stop.stop();
         if let Ok(mut slot) = self.slot.try_lock() {
             *slot = Slot::Closed;
         }

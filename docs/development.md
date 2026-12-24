@@ -166,4 +166,6 @@ one. Name it with `QUARY_TEST_SSH_CONFIG` (an ssh config with the key, user, por
 database's `host:port` as the sshd sees it), then run the ignored tests in
 `crates/quary-core/tests/ssh_tunnel.rs`, `crates/quary-testkit/tests/ssh_tunnel.rs` and
 `crates/quary-app/src/source_tests.rs`, which opens a saved connection through the tunnel as the
-welcome window does. Without the variables they skip.
+welcome window does. Without the variables they skip. Give the sshd `PerSourcePenalties no`: the tests
+fail logins on purpose, and since OpenSSH 9.8 sshd then drops every connection from that address for
+15 seconds or more. `quary-core`'s tests wait that out; the others fail.

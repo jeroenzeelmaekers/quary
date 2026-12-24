@@ -7,7 +7,8 @@
 //! server's sort is not stable, so rows that tie can come back in another order on every page,
 //! and a page then repeats a row of another and skips one. [`stable_order`] takes the columns
 //! that address a row ([`TableStructure::row_key`]: the primary key, else a unique key over
-//! `NOT NULL` columns). A relation with neither is ordered by every column the server can sort
+//! `NOT NULL` columns), followed by the row locator below when inheriting tables can repeat a key.
+//! A relation with neither is ordered by every column the server can sort
 //! ([`ColumnInfo::orderable`](crate::schema::ColumnInfo::orderable)), in table order, and then:
 //!
 //! - by the dialect's row locator where it has one ([`Dialect::row_locator`]: Postgres's
@@ -20,7 +21,7 @@
 //! - else (a view with a column the server cannot sort) no order is total, and
 //!   [`StableOrder::total`] is false so the tab can say that pages may repeat or skip rows.
 
-use crate::dialect::Dialect;
+use crate::dialect::{Dialect, RowLocator};
 use crate::grid::{SortDir, thousands};
 use crate::object::ObjectKind;
 use crate::schema::TableStructure;
@@ -49,11 +50,13 @@ pub struct StableOrder {
 /// The order that gives every row of a relation of `kind` one place, as far as `dialect`
 /// allows; see the [module](self).
 pub fn stable_order(structure: &TableStructure, kind: ObjectKind, dialect: &dyn Dialect) -> StableOrder {
+    let located = row_locator(structure, kind, dialect).is_some();
     if let Some(key) = structure.row_key() {
+        let repeats = structure.has_inheriting_tables;
         return StableOrder {
             sort: key.iter().map(|name| Sort::new(name, SortDir::Ascending)).collect(),
-            tiebreak: None,
-            total: true,
+            tiebreak: (repeats && located).then_some(kind),
+            total: !repeats || located,
         };
     }
     let sort = structure
@@ -62,7 +65,7 @@ pub fn stable_order(structure: &TableStructure, kind: ObjectKind, dialect: &dyn 
         .filter(|column| column.orderable)
         .map(|column| Sort::new(&column.name, SortDir::Ascending))
         .collect();
-    if dialect.row_locator(kind).is_some() && !structure.has_foreign_parts {
+    if located {
         return StableOrder {
             sort,
             tiebreak: Some(kind),
@@ -74,6 +77,12 @@ pub fn stable_order(structure: &TableStructure, kind: ObjectKind, dialect: &dyn 
         tiebreak: None,
         total: !structure.has_foreign_parts && structure.columns.iter().all(|column| column.orderable),
     }
+}
+
+/// The dialect's row locator for a relation of `kind`, `None` when some of its rows live on
+/// another server, whose row places need not be unique.
+pub(super) fn row_locator(structure: &TableStructure, kind: ObjectKind, dialect: &dyn Dialect) -> Option<RowLocator> {
+    dialect.row_locator(kind).filter(|_| !structure.has_foreign_parts)
 }
 
 /// The table's columns as a [`TableQuery`](super::TableQuery) selects them, in table order.
@@ -222,13 +231,25 @@ pub fn approximate(n: u64) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
-    use crate::dialect::AnsiDialect;
+    use crate::dialect::{AnsiDialect, LocatorColumn};
     use crate::schema::{ColumnInfo, Key};
     use crate::type_class::TypeClass;
 
-    struct Located;
+    /// Standard SQL for a server that keeps a table's rows at a `ctid` of a file.
+    pub(in crate::query) struct Located;
+
+    const LOCATOR: RowLocator = RowLocator {
+        place: &["ctid"],
+        columns: &[
+            LocatorColumn::system("ctid"),
+            LocatorColumn {
+                name: "file",
+                sql: "file_of(ctid)",
+            },
+        ],
+    };
 
     impl Dialect for Located {
         fn quote_ident(&self, name: &str) -> String {
@@ -252,12 +273,12 @@ mod tests {
         fn like_ignoring_case(&self, text: &str, pattern: &str) -> String {
             AnsiDialect.like_ignoring_case(text, pattern)
         }
-        fn row_locator(&self, kind: ObjectKind) -> Option<&'static str> {
-            (kind == ObjectKind::Table).then_some("ctid")
+        fn row_locator(&self, kind: ObjectKind) -> Option<RowLocator> {
+            (kind == ObjectKind::Table).then_some(LOCATOR)
         }
     }
 
-    fn column(name: &str, class: TypeClass, nullable: bool) -> ColumnInfo {
+    pub(in crate::query) fn column(name: &str, class: TypeClass, nullable: bool) -> ColumnInfo {
         ColumnInfo {
             name: name.to_owned(),
             type_name: String::new(),
@@ -272,7 +293,7 @@ mod tests {
         }
     }
 
-    fn key(columns: &[&str]) -> Key {
+    pub(in crate::query) fn key(columns: &[&str]) -> Key {
         Key {
             name: "k".to_owned(),
             columns: columns.iter().map(|c| (*c).to_owned()).collect(),
@@ -310,6 +331,19 @@ mod tests {
         assert_eq!(names(&order.sort), ["tenant", "id"]);
         assert!(order.sort.iter().all(|s| s.dir == SortDir::Ascending));
         assert_eq!((order.tiebreak, order.total), (None, true));
+    }
+
+    #[test]
+    fn a_key_that_inheriting_tables_can_repeat_needs_the_locator_too() {
+        let mut table = structure();
+        table.primary_key = Some(key(&["id"]));
+        table.has_inheriting_tables = true;
+        let located = order(&table, ObjectKind::Table, &Located);
+        assert_eq!(names(&located.sort), ["id"]);
+        assert_eq!((located.tiebreak, located.total), (Some(ObjectKind::Table), true));
+        table.has_foreign_parts = true;
+        let foreign = order(&table, ObjectKind::Table, &Located);
+        assert_eq!((foreign.tiebreak, foreign.total), (None, false));
     }
 
     #[test]

@@ -4,10 +4,11 @@ use std::path::PathBuf;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::connection::storage::test_support::TempDir;
 use crate::connection::{
-    DriverKind, Environment, FileStorage, SafeMode, SshSettings, TlsMode, format_connection_url, parse_connection_url,
+    DriverKind, Environment, SafeMode, SshSettings, TlsMode, format_connection_url, parse_connection_url,
 };
+use crate::storage::FileStorage;
+use crate::storage::test_support::TempDir;
 
 #[derive(Default)]
 struct MemoryStorage {
@@ -932,4 +933,14 @@ fn a_password_given_to_the_parser_never_reaches_the_serialised_store() {
     for config in ConnectionStore::load(&storage).unwrap().connections() {
         assert!(!format_connection_url(config, None).contains(secret));
     }
+}
+
+#[test]
+fn a_file_that_starts_with_a_byte_order_mark_is_read_and_not_set_aside() {
+    let mut store = ConnectionStore::new();
+    store.create_group("Team");
+    let bytes = [b"\xef\xbb\xbf".as_slice(), &store.to_bytes().unwrap()].concat();
+    let storage = MemoryStorage::holding(&bytes);
+    assert_eq!(ConnectionStore::load(&storage), Ok(store));
+    assert!(storage.aside.borrow().is_empty());
 }

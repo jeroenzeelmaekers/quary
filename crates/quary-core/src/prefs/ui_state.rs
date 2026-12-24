@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 
 use super::document::{Document, Fields, Migration, Object, text, texts};
+use crate::connection::ConnectionId;
 use crate::object::ObjectRef;
 
 /// What the interface remembers about one table's grid. Only what is set is stored, so an
@@ -119,10 +120,14 @@ fn unrepeat<T: PartialEq + Clone>(items: &mut Vec<T>) {
     });
 }
 
+/// One database's tables: schema to table name to what is remembered.
+type Tables = BTreeMap<String, BTreeMap<String, TableState>>;
+
 /// What the interface remembers about one saved connection.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ConnectionState {
-    tables: BTreeMap<String, BTreeMap<String, TableState>>,
+    /// By database, as a connection can open several that hold tables of the same name.
+    tables: BTreeMap<String, Tables>,
     pinned: Vec<ObjectRef>,
     recent: Vec<ObjectRef>,
     /// The sidebar nodes left open, by the key the sidebar gives each node.
@@ -173,24 +178,29 @@ impl ConnectionState {
     /// How many recently opened objects are remembered.
     pub const RECENT_LIMIT: usize = 20;
 
-    /// What is remembered about a table, or `None` when nothing is.
-    pub fn table(&self, table: &ObjectRef) -> Option<&TableState> {
-        self.tables.get(schema_key(table))?.get(&table.name)
+    /// What is remembered about a table of `database`, or `None` when nothing is.
+    pub fn table(&self, database: &str, table: &ObjectRef) -> Option<&TableState> {
+        self.tables.get(database)?.get(schema_key(table))?.get(&table.name)
     }
 
-    /// What is remembered about a table, to change it. An entry left empty is not stored.
-    pub fn table_mut(&mut self, table: &ObjectRef) -> &mut TableState {
+    /// What is remembered about a table of `database`, to change it. An entry left empty is not
+    /// stored.
+    pub fn table_mut(&mut self, database: &str, table: &ObjectRef) -> &mut TableState {
         self.tables
+            .entry(database.to_owned())
+            .or_default()
             .entry(schema_key(table).to_owned())
             .or_default()
             .entry(table.name.clone())
             .or_default()
     }
 
-    /// The tables something is remembered about.
-    pub fn tables(&self) -> impl Iterator<Item = ObjectRef> + '_ {
+    /// The tables of `database` something is remembered about.
+    pub fn tables(&self, database: &str) -> impl Iterator<Item = ObjectRef> {
         self.tables
-            .iter()
+            .get(database)
+            .into_iter()
+            .flatten()
             .flat_map(|(schema, names)| names.keys().map(move |name| object_at(schema, name)))
     }
 
@@ -225,11 +235,16 @@ impl ConnectionState {
         self.recent.truncate(Self::RECENT_LIMIT);
     }
 
-    /// Forgets everything about objects the database no longer has, once its objects are known.
-    pub fn retain_objects(&mut self, exists: impl Fn(&ObjectRef) -> bool) {
-        for (schema, names) in &mut self.tables {
+    /// Forgets the tables `database` no longer has, once its objects are known.
+    pub fn retain_tables(&mut self, database: &str, exists: impl Fn(&ObjectRef) -> bool) {
+        for (schema, names) in self.tables.get_mut(database).into_iter().flatten() {
             names.retain(|name, _| exists(&object_at(schema, name)));
         }
+        self.normalize();
+    }
+
+    /// Forgets the pinned and recent objects that no longer exist.
+    pub fn retain_objects(&mut self, exists: impl Fn(&ObjectRef) -> bool) {
         self.pinned.retain(&exists);
         self.recent.retain(&exists);
         self.normalize();
@@ -237,7 +252,11 @@ impl ConnectionState {
 
     /// Whether there is nothing worth storing.
     pub fn is_empty(&self) -> bool {
-        self.tables.values().flatten().all(|(_, table)| table.is_empty())
+        self.tables
+            .values()
+            .flat_map(BTreeMap::values)
+            .flat_map(BTreeMap::values)
+            .all(TableState::is_empty)
             && self.pinned.is_empty()
             && self.recent.is_empty()
             && self.expanded.is_empty()
@@ -246,11 +265,14 @@ impl ConnectionState {
 
     /// Brings every table into range, drops empty entries and repeats, and trims the recent list.
     pub fn normalize(&mut self) {
-        for names in self.tables.values_mut() {
-            names.values_mut().for_each(TableState::normalize);
-            names.retain(|_, table| !table.is_empty());
+        for schemas in self.tables.values_mut() {
+            for names in schemas.values_mut() {
+                names.values_mut().for_each(TableState::normalize);
+                names.retain(|_, table| !table.is_empty());
+            }
+            schemas.retain(|_, names| !names.is_empty());
         }
-        self.tables.retain(|_, names| !names.is_empty());
+        self.tables.retain(|_, schemas| !schemas.is_empty());
         unrepeat(&mut self.pinned);
         unrepeat(&mut self.recent);
         self.recent.truncate(Self::RECENT_LIMIT);
@@ -261,10 +283,7 @@ impl ConnectionState {
         let tables = fields
             .take_object(TABLES)
             .into_iter()
-            .filter_map(|(schema, names)| match names {
-                Value::Object(names) => Some((schema, read_tables(names))),
-                _ => None,
-            })
+            .filter_map(|(database, schemas)| Some((database, read_tables(schemas)?)))
             .collect();
         let mut connection = ConnectionState {
             tables,
@@ -290,15 +309,9 @@ impl ConnectionState {
         let tables = self
             .tables
             .iter()
-            .map(|(schema, names)| {
-                let names = names
-                    .iter()
-                    .filter(|(_, table)| !table.is_empty())
-                    .map(|(name, table)| (name.clone(), Value::Object(table.to_object())))
-                    .collect::<Object>();
-                (schema.clone(), Value::Object(names))
-            })
-            .filter(|(_, names)| names.as_object().is_some_and(|names| !names.is_empty()))
+            .map(|(database, schemas)| (database.clone(), write_tables(schemas)))
+            .filter(|(_, schemas)| !schemas.is_empty())
+            .map(|(database, schemas)| (database, Value::Object(schemas)))
             .collect();
         put_filled(&mut object, TABLES, Value::Object(tables));
         put_filled(&mut object, PINNED, write_object_refs(&self.pinned));
@@ -308,7 +321,21 @@ impl ConnectionState {
     }
 }
 
-fn read_tables(names: Object) -> BTreeMap<String, TableState> {
+fn read_tables(schemas: Value) -> Option<Tables> {
+    let Value::Object(schemas) = schemas else {
+        return None;
+    };
+    let tables = schemas
+        .into_iter()
+        .filter_map(|(schema, names)| match names {
+            Value::Object(names) => Some((schema, read_schema(names))),
+            _ => None,
+        })
+        .collect();
+    Some(tables)
+}
+
+fn read_schema(names: Object) -> BTreeMap<String, TableState> {
     names
         .into_iter()
         .filter_map(|(name, table)| match table {
@@ -318,10 +345,26 @@ fn read_tables(names: Object) -> BTreeMap<String, TableState> {
         .collect()
 }
 
+fn write_tables(schemas: &Tables) -> Object {
+    schemas
+        .iter()
+        .map(|(schema, names)| {
+            let names: Object = names
+                .iter()
+                .filter(|(_, table)| !table.is_empty())
+                .map(|(name, table)| (name.clone(), Value::Object(table.to_object())))
+                .collect();
+            (schema.clone(), names)
+        })
+        .filter(|(_, names)| !names.is_empty())
+        .map(|(schema, names)| (schema, Value::Object(names)))
+        .collect()
+}
+
 /// What the interface remembers, per saved connection id.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct UiState {
-    connections: BTreeMap<String, ConnectionState>,
+    connections: BTreeMap<ConnectionId, ConnectionState>,
     unknown: Object,
 }
 
@@ -329,28 +372,28 @@ const CONNECTIONS: &str = "connections";
 
 impl UiState {
     /// What is remembered about a connection, or `None` when nothing is.
-    pub fn connection(&self, id: &str) -> Option<&ConnectionState> {
+    pub fn connection(&self, id: &ConnectionId) -> Option<&ConnectionState> {
         self.connections.get(id)
     }
 
     /// Replaces what is remembered about a connection. An empty state removes its entry.
-    pub fn set_connection(&mut self, id: &str, mut state: ConnectionState) {
+    pub fn set_connection(&mut self, id: &ConnectionId, mut state: ConnectionState) {
         state.normalize();
         if state.is_empty() {
             self.connections.remove(id);
         } else {
-            self.connections.insert(id.to_owned(), state);
+            self.connections.insert(id.clone(), state);
         }
     }
 
     /// Forgets a connection, when it is deleted. Says whether anything was remembered.
-    pub fn forget_connection(&mut self, id: &str) -> bool {
+    pub fn forget_connection(&mut self, id: &ConnectionId) -> bool {
         self.connections.remove(id).is_some()
     }
 
     /// The connections something is remembered about.
-    pub fn connection_ids(&self) -> impl Iterator<Item = &str> {
-        self.connections.keys().map(String::as_str)
+    pub fn connection_ids(&self) -> impl Iterator<Item = &ConnectionId> {
+        self.connections.keys()
     }
 }
 
@@ -362,8 +405,8 @@ impl Document for UiState {
         let connections = fields
             .take_object(CONNECTIONS)
             .into_iter()
-            .filter_map(|(id, connection)| match connection {
-                Value::Object(connection) => Some((id, ConnectionState::from_object(connection))),
+            .filter_map(|(id, connection)| match (ConnectionId::parse(&id), connection) {
+                (Ok(id), Value::Object(connection)) => Some((id, ConnectionState::from_object(connection))),
                 _ => None,
             })
             .filter(|(_, connection)| !connection.is_empty())
@@ -380,7 +423,7 @@ impl Document for UiState {
             .connections
             .iter()
             .filter(|(_, connection)| !connection.is_empty())
-            .map(|(id, connection)| (id.clone(), Value::Object(connection.to_object())))
+            .map(|(id, connection)| (id.to_string(), Value::Object(connection.to_object())))
             .collect();
         object.insert(CONNECTIONS.to_owned(), Value::Object(connections));
         object

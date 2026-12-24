@@ -5,19 +5,19 @@
 //! [`Prefs::open`] returns at once with the defaults and reads both files on a worker thread.
 //! Changes are applied in memory immediately and written by a worker thread once they have been
 //! quiet for [`QUIET`], or [`LONGEST`] after the first unsaved change. [`Prefs::flush_then`]
-//! writes what is still unsaved when the app quits.
-
-#![allow(dead_code)]
+//! writes what is still unsaved when the app quits. A save that fails is tried again after
+//! [`FIRST_RETRY`], then ever less often, and reported once until a save works again.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use quary_core::connection::ConnectionId;
 use quary_core::prefs::{
-    self as documents, ConnectionState, Debounce, Document, FileStorage, Origin, Settings, Storage, StorageError,
-    UiState,
+    self as documents, Backoff, ConnectionState, Debounce, Document, Origin, Settings, Stored, UiState,
 };
+use quary_core::storage::{FileStorage, Storage, StorageError};
 
 const FOLDER: &str = "Quary";
 const SETTINGS_FILE: &str = "settings.json";
@@ -28,7 +28,13 @@ pub const QUIET: Duration = Duration::from_millis(500);
 /// The longest a change waits to be written while more changes keep coming.
 pub const LONGEST: Duration = Duration::from_secs(5);
 
+/// How long after a failed save the next one is tried; each failure after it doubles the wait.
+pub const FIRST_RETRY: Duration = Duration::from_secs(1);
+/// The longest wait between two tries while saving keeps failing.
+pub const LONGEST_RETRY: Duration = Duration::from_secs(5 * 60);
+
 type Job = Box<dyn FnOnce() + Send>;
+type Report = Box<dyn Fn(String) + Send + Sync>;
 type Store = Box<dyn Storage + Send + Sync>;
 
 /// The clock and the worker threads the store runs on.
@@ -92,7 +98,8 @@ struct Kept<T> {
     value: T,
     unsaved: Debounce,
     origin: Origin,
-    save_error: Option<String>,
+    stored: Stored,
+    retry: Backoff,
 }
 
 impl<T: Default> Kept<T> {
@@ -101,29 +108,47 @@ impl<T: Default> Kept<T> {
             value: T::default(),
             unsaved: Debounce::new(QUIET, LONGEST),
             origin: Origin::Fresh,
-            save_error: None,
+            stored: Stored::default(),
+            retry: Backoff::new(FIRST_RETRY, LONGEST_RETRY),
         }
     }
 }
 
 impl<T> Kept<T> {
+    fn deadline(&self) -> Option<Instant> {
+        let due = self.unsaved.deadline()?;
+        Some(self.retry.until().map_or(due, |retry| retry.max(due)))
+    }
+
     fn take_unsaved(&mut self, now: Instant, all: bool) -> bool {
-        if !self.unsaved.is_pending() || !(all || self.unsaved.is_due(now)) {
+        if !self.unsaved.is_pending() || !(all || self.deadline().is_some_and(|deadline| deadline <= now)) {
             return false;
         }
         self.unsaved.clear();
         self.origin.may_save()
     }
 
-    fn wrote(&mut self, written: Result<(), StorageError>, now: Instant) {
-        self.save_error = written.err().map(|error| error.to_string());
-        if self.save_error.is_some() && !self.unsaved.is_pending() {
+    /// Takes the outcome of a save, and returns what to tell the user: the error of the first
+    /// save that fails after one that worked.
+    fn wrote(&mut self, written: Result<Stored, StorageError>, now: Instant) -> Option<String> {
+        let error = match written {
+            Ok(stored) => {
+                self.stored = stored;
+                self.retry.succeeded();
+                return None;
+            }
+            Err(error) => error.to_string(),
+        };
+        let news = !self.retry.is_failing();
+        self.retry.failed(now);
+        if !self.unsaved.is_pending() {
             self.unsaved.touch(now);
         }
+        news.then_some(error)
     }
 
-    fn problems(&self, file: &str) -> Vec<String> {
-        let loading = match &self.origin {
+    fn load_problem(&self, file: &str) -> Option<String> {
+        match &self.origin {
             Origin::SetAside { to } => Some(format!(
                 "{file} was not valid JSON, so it was moved to {to} and the defaults are in use"
             )),
@@ -131,8 +156,7 @@ impl<T> Kept<T> {
                 "{file} was left as it is and changes to it are not saved: {why}"
             )),
             Origin::Fresh | Origin::Stored | Origin::Migrated { .. } => None,
-        };
-        loading.into_iter().chain(self.save_error.clone()).collect()
+        }
     }
 }
 
@@ -149,6 +173,7 @@ struct Shared {
     disk: Mutex<()>,
     files: Option<Files>,
     runtime: Box<dyn Runtime>,
+    on_problem: Report,
 }
 
 /// A handle to the one preferences store. Clones share it, and it can be used from any thread.
@@ -159,19 +184,23 @@ pub struct Prefs {
 
 impl Prefs {
     /// The store in Application Support. Returns at once with the defaults; `on_loaded` runs on
-    /// a worker thread when the files have been read, which is the moment to redraw.
-    pub fn open(on_loaded: impl FnOnce() + Send + 'static) -> Prefs {
+    /// a worker thread when the files have been read, which is the moment to redraw, and
+    /// `on_problem` with what went wrong reading them or once when saving starts to fail.
+    pub fn open(
+        on_loaded: impl FnOnce() + Send + 'static,
+        on_problem: impl Fn(String) + Send + Sync + 'static,
+    ) -> Prefs {
         let files = folder().map(|folder| Files::in_folder(&folder));
-        Prefs::start(files, Box::new(Workers), Box::new(on_loaded))
+        Prefs::start(files, Box::new(Workers), Box::new(on_loaded), Box::new(on_problem))
     }
 
     /// A store that starts from the defaults and never touches the disk, for headless scenes.
     pub fn memory() -> Prefs {
-        Prefs::start(None, Box::new(Workers), Box::new(|| {}))
+        Prefs::start(None, Box::new(Workers), Box::new(|| {}), Box::new(|_| {}))
     }
 
     /// A store over `files`, running on `runtime`. Without files it is loaded from the start.
-    pub fn start(files: Option<Files>, runtime: Box<dyn Runtime>, on_loaded: Job) -> Prefs {
+    pub fn start(files: Option<Files>, runtime: Box<dyn Runtime>, on_loaded: Job, on_problem: Report) -> Prefs {
         let stored = files.is_some();
         let prefs = Prefs {
             shared: Arc::new(Shared {
@@ -185,6 +214,7 @@ impl Prefs {
                 disk: Mutex::new(()),
                 files,
                 runtime,
+                on_problem,
             }),
         };
         if stored {
@@ -197,6 +227,7 @@ impl Prefs {
     }
 
     /// Whether the files have been read. Until then every value is its default.
+    #[cfg(test)]
     pub fn is_loaded(&self) -> bool {
         self.state().loaded
     }
@@ -225,13 +256,21 @@ impl Prefs {
     }
 
     /// What is remembered about a connection, empty when nothing is.
-    pub fn connection(&self, id: &str) -> ConnectionState {
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "pinned and recent objects are the first to use it")
+    )]
+    pub fn connection(&self, id: &ConnectionId) -> ConnectionState {
         self.state().ui_state.value.connection(id).cloned().unwrap_or_default()
     }
 
     /// Changes what is remembered about a connection. Saved later. `change` must not call back
     /// into the store.
-    pub fn update_connection(&self, id: &str, change: impl FnOnce(&mut ConnectionState)) {
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "pinned and recent objects are the first to use it")
+    )]
+    pub fn update_connection(&self, id: &ConnectionId, change: impl FnOnce(&mut ConnectionState)) {
         let now = self.shared.runtime.now();
         {
             let mut state = self.state();
@@ -249,7 +288,7 @@ impl Prefs {
     }
 
     /// Forgets a connection, when it is deleted.
-    pub fn forget_connection(&self, id: &str) {
+    pub fn forget_connection(&self, id: &ConnectionId) {
         let now = self.shared.runtime.now();
         {
             let mut state = self.state();
@@ -286,12 +325,11 @@ impl Prefs {
         }
     }
 
-    /// What went wrong reading or writing the files, in words for the user. Empty when nothing did.
-    pub fn problems(&self) -> Vec<String> {
+    fn load_problems(&self) -> Vec<String> {
         let state = self.state();
-        let mut problems = state.settings.problems(SETTINGS_FILE);
-        problems.extend(state.ui_state.problems(UI_STATE_FILE));
-        problems
+        let settings = state.settings.load_problem(SETTINGS_FILE);
+        let ui_state = state.ui_state.load_problem(UI_STATE_FILE);
+        settings.into_iter().chain(ui_state).collect()
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -303,10 +341,20 @@ impl Prefs {
             let _disk = lock(&self.shared.disk);
             self.load_holding_disk()
         };
-        if let Some(on_loaded) = on_loaded {
-            on_loaded();
-        }
+        self.loaded(on_loaded);
         self.arm();
+    }
+
+    fn loaded(&self, on_loaded: Option<Job>) {
+        let Some(on_loaded) = on_loaded else { return };
+        self.report(self.load_problems());
+        on_loaded();
+    }
+
+    fn report(&self, problems: Vec<String>) {
+        if !problems.is_empty() {
+            (self.shared.on_problem)(problems.join("\n"));
+        }
     }
 
     fn load_holding_disk(&self) -> Option<Job> {
@@ -319,8 +367,10 @@ impl Prefs {
         let mut state = self.state();
         state.settings.value = Arc::new(rebased(&state.settings.value, &settings.value));
         state.settings.origin = settings.origin;
+        state.settings.stored = settings.stored;
         state.ui_state.value = rebased(&state.ui_state.value, &ui_state.value);
         state.ui_state.origin = ui_state.origin;
+        state.ui_state.stored = ui_state.stored;
         state.loaded = true;
         state.on_loaded.take()
     }
@@ -329,7 +379,7 @@ impl Prefs {
         let Some(files) = &self.shared.files else {
             return;
         };
-        let on_loaded = {
+        let (on_loaded, problems) = {
             let _disk = lock(&self.shared.disk);
             let on_loaded = self.load_holding_disk();
             let now = self.shared.runtime.now();
@@ -338,24 +388,20 @@ impl Prefs {
                 let settings = state.settings.take_unsaved(now, all);
                 let ui_state = state.ui_state.take_unsaved(now, all);
                 (
-                    settings.then(|| documents::encode(&*state.settings.value)),
-                    ui_state.then(|| documents::encode(&state.ui_state.value)),
+                    settings.then(|| documents::encode_onto(&*state.settings.value, &state.settings.stored)),
+                    ui_state.then(|| documents::encode_onto(&state.ui_state.value, &state.ui_state.stored)),
                 )
             };
-            let settings = settings.map(|bytes| files.settings.write(&bytes));
-            let ui_state = ui_state.map(|bytes| files.ui_state.write(&bytes));
+            let settings = settings.map(|(bytes, stored)| files.settings.write(&bytes).map(|()| stored));
+            let ui_state = ui_state.map(|(bytes, stored)| files.ui_state.write(&bytes).map(|()| stored));
             let mut state = self.state();
-            if let Some(written) = settings {
-                state.settings.wrote(written, now);
-            }
-            if let Some(written) = ui_state {
-                state.ui_state.wrote(written, now);
-            }
-            on_loaded
+            let settings = settings.and_then(|written| state.settings.wrote(written, now));
+            let ui_state = ui_state.and_then(|written| state.ui_state.wrote(written, now));
+            let problems: Vec<String> = settings.into_iter().chain(ui_state).collect();
+            (on_loaded, problems)
         };
-        if let Some(on_loaded) = on_loaded {
-            on_loaded();
-        }
+        self.loaded(on_loaded);
+        self.report(problems);
     }
 
     fn arm(&self) {
@@ -368,7 +414,7 @@ impl Prefs {
             if !state.loaded || state.timer_armed {
                 return;
             }
-            let deadlines = [state.settings.unsaved.deadline(), state.ui_state.unsaved.deadline()];
+            let deadlines = [state.settings.deadline(), state.ui_state.deadline()];
             let Some(deadline) = deadlines.into_iter().flatten().min() else {
                 return;
             };

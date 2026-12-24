@@ -7,7 +7,6 @@ mod id;
 mod list;
 mod percent;
 mod plan;
-mod storage;
 mod store;
 mod tls;
 mod url;
@@ -21,7 +20,6 @@ pub use draft::{ConnectionDraft, DatabaseField, DriverFields, Problem, TextField
 pub use id::{ConnectionId, GroupId, InvalidId, Timestamp};
 pub use list::{ConnectionFilter, ListSection, Step, after_removing, keep, reachable, sections, step};
 pub use plan::ConnectPlan;
-pub use storage::{FileStorage, Storage, StorageError};
 pub use store::{ConnectionStore, Migration, Schema, StoreError};
 pub use tls::CertificateCheck;
 pub use url::{ParsedUrl, Password, UrlError, UrlPart, format_connection_url, parse_connection_url};

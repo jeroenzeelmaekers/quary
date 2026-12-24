@@ -20,8 +20,9 @@ use std::time::Duration;
 use quary_core::error::DbError;
 use quary_core::grid::Status;
 use quary_core::split::{Flavor, RunScope};
-use rune::{App, AppSpec, TextEdit};
+use rune::{App, AppHandle, AppSpec, QuitCleanup, TextEdit, Tx};
 
+use prefs::Prefs;
 use query_tab::Outcome;
 use session::RunUpdate;
 use source::Source;
@@ -237,8 +238,8 @@ fn running(s: &mut AppState) {
 /// The row cap stopped reading a result set.
 fn capped(s: &mut AppState) {
     let Some(w) = script(s) else { return };
+    w.prefs.update(|settings| settings.query_row_cap = 1_000);
     if let Some(q) = w.active_query_mut() {
-        q.row_cap = 1_000;
         q.sql.set_caret(SCRIPT.len());
     }
     w.run_active(RunScope::Current);
@@ -295,6 +296,25 @@ fn failed(s: &mut AppState) {
     if let Some(job) = q.start(id, RunScope::All, Flavor::Postgres) {
         q.apply(job.job, RunUpdate::Ended(Err(error)));
     }
+}
+
+/// How long quitting waits for unsaved preferences to be written.
+const SAVE_ON_QUIT: Duration = Duration::from_secs(3);
+
+/// The saved preferences, or ones kept in memory when this run only renders a scene.
+fn open_prefs(app: AppHandle<AppState>) -> Prefs {
+    if ui::fonts::renders_scene(&std::env::args().collect::<Vec<_>>()) {
+        return Prefs::memory();
+    }
+    let redraw = app.clone();
+    Prefs::open(
+        move || redraw.update(|_, _| {}),
+        move |problem| app.update(move |s, _| s.welcome.notice = Some(problem)),
+    )
+}
+
+fn save_prefs(s: &mut AppState, cleanup: QuitCleanup, _: &mut Tx) {
+    s.prefs.flush_then(move || cleanup.finish());
 }
 
 fn main() {
@@ -355,13 +375,15 @@ fn main() {
         .keep_running()
         .on_focus(windows::on_focus)
         .on_close(windows::on_close)
-        .on_reopen(windows::on_reopen);
-    let (host, ready) = (Host::new(app.handle()), app.handle());
+        .on_reopen(windows::on_reopen)
+        .on_quit_cleanup(SAVE_ON_QUIT, save_prefs);
+    let (host, ready, saved) = (Host::new(app.handle()), app.handle(), app.handle());
     let menus = host.clone();
     let app = app.on_frame_drawn(move |rt| menus.sync_menu(&rt.state));
     let source = source();
     app.init(move || {
         let mut state = AppState::new(Some(host));
+        state.prefs = open_prefs(saved);
         match source {
             Some(source) => open_in_main(&mut state, source),
             None => state.windows.opened(MAIN, Role::Welcome),

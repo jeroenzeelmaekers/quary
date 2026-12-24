@@ -1,12 +1,19 @@
+//! Where one document's bytes are kept: a file replaced atomically, or memory.
+
+use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::id::Timestamp;
+/// How old a partial file has to be before it counts as left by a run that crashed.
+const STALE_AFTER: Duration = Duration::from_secs(60 * 60);
+const BYTE_ORDER_MARK: &[u8] = b"\xef\xbb\xbf";
 
-/// Where the connection store keeps its one document.
+/// Where one document's bytes are kept.
 pub trait Storage {
     /// The stored bytes, or `None` when nothing has been stored yet.
     fn read(&self) -> Result<Option<Vec<u8>>, StorageError>;
@@ -16,6 +23,20 @@ pub trait Storage {
 
     /// Moves the stored bytes out of the way without destroying them, and says where they went.
     fn set_aside(&self) -> Result<String, StorageError>;
+}
+
+impl<S: Storage + ?Sized> Storage for Arc<S> {
+    fn read(&self) -> Result<Option<Vec<u8>>, StorageError> {
+        (**self).read()
+    }
+
+    fn write(&self, bytes: &[u8]) -> Result<(), StorageError> {
+        (**self).write(bytes)
+    }
+
+    fn set_aside(&self) -> Result<String, StorageError> {
+        (**self).set_aside()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,7 +68,13 @@ impl fmt::Display for StorageError {
 
 impl std::error::Error for StorageError {}
 
-/// Keeps the document in one file, replacing it atomically on every write.
+/// `bytes` without the byte order mark some editors put in front of UTF-8.
+pub(crate) fn without_byte_order_mark(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(BYTE_ORDER_MARK).unwrap_or(bytes)
+}
+
+/// Keeps the document in one file, replacing it atomically on every write. A symlink is written
+/// through, and partial files a crashed run left beside the file are removed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileStorage {
     path: PathBuf,
@@ -105,8 +132,24 @@ impl FileStorage {
         }
         if let Some(directory) = directory {
             let _ = File::open(directory).and_then(|dir| dir.sync_all());
+            destination.sweep_partial_files(directory);
         }
         Ok(())
+    }
+
+    fn sweep_partial_files(&self, directory: &Path) {
+        let (Some(name), Ok(entries)) = (self.path.file_name().and_then(OsStr::to_str), fs::read_dir(directory)) else {
+            return;
+        };
+        for entry in entries.filter_map(Result::ok) {
+            let is_partial = entry
+                .file_name()
+                .to_str()
+                .is_some_and(|other| is_temp_name(name, other));
+            if is_partial && is_stale_file(&entry) {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
     }
 
     fn temp_path(&self, number: u64) -> PathBuf {
@@ -124,6 +167,28 @@ impl FileStorage {
             }
         }
     }
+}
+
+fn is_temp_name(name: &str, other: &str) -> bool {
+    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    other
+        .strip_prefix(name)
+        .and_then(|rest| rest.strip_prefix(".tmp-"))
+        .and_then(|rest| rest.split_once('-'))
+        .is_some_and(|(pid, number)| is_number(pid) && is_number(number))
+}
+
+fn is_stale_file(entry: &fs::DirEntry) -> bool {
+    entry.metadata().is_ok_and(|meta| {
+        let age = meta.modified().ok().and_then(|modified| modified.elapsed().ok());
+        meta.is_file() && age.is_some_and(|age| age >= STALE_AFTER)
+    })
+}
+
+fn unix_millis() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis())
 }
 
 fn create_private(path: &Path) -> io::Result<File> {
@@ -152,7 +217,7 @@ impl Storage for FileStorage {
     }
 
     fn set_aside(&self) -> Result<String, StorageError> {
-        let stamp = Timestamp::now().unix_millis();
+        let stamp = unix_millis();
         let aside = (0u32..1000)
             .map(|attempt| match attempt {
                 0 => self.sibling(&format!(".corrupt-{stamp}")),
@@ -168,6 +233,69 @@ impl Storage for FileStorage {
             })?;
         fs::rename(&self.path, &aside).map_err(|error| StorageError::io("set aside", &self.path, &error))?;
         Ok(aside.display().to_string())
+    }
+}
+
+/// Keeps the document in memory, for tests and for runs that must leave the disk alone.
+#[derive(Debug, Default)]
+pub struct MemoryStorage {
+    kept: Mutex<Kept>,
+}
+
+#[derive(Debug, Default)]
+struct Kept {
+    bytes: Option<Vec<u8>>,
+    aside: Vec<Vec<u8>>,
+    writes: usize,
+}
+
+impl MemoryStorage {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A storage that already holds `bytes`.
+    pub fn holding(bytes: &[u8]) -> Self {
+        let storage = Self::default();
+        storage.kept().bytes = Some(bytes.to_vec());
+        storage
+    }
+
+    /// How many times the document was written.
+    pub fn writes(&self) -> usize {
+        self.kept().writes
+    }
+
+    /// Every document that was set aside, oldest first.
+    pub fn aside(&self) -> Vec<Vec<u8>> {
+        self.kept().aside.clone()
+    }
+
+    fn kept(&self) -> MutexGuard<'_, Kept> {
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Storage for MemoryStorage {
+    fn read(&self) -> Result<Option<Vec<u8>>, StorageError> {
+        Ok(self.kept().bytes.clone())
+    }
+
+    fn write(&self, bytes: &[u8]) -> Result<(), StorageError> {
+        let mut kept = self.kept();
+        kept.bytes = Some(bytes.to_vec());
+        kept.writes += 1;
+        Ok(())
+    }
+
+    fn set_aside(&self) -> Result<String, StorageError> {
+        let mut kept = self.kept();
+        let bytes = kept
+            .bytes
+            .take()
+            .ok_or_else(|| StorageError::new("set aside", "memory", "nothing is stored"))?;
+        kept.aside.push(bytes);
+        Ok(format!("memory.corrupt-{}", kept.aside.len()))
     }
 }
 
@@ -219,148 +347,5 @@ pub(crate) mod test_support {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::test_support::TempDir;
-    use super::*;
-
-    #[test]
-    fn a_missing_file_reads_as_nothing() {
-        let dir = TempDir::new("missing");
-        let storage = FileStorage::new(dir.0.join("connections.json"));
-        assert_eq!(storage.read(), Ok(None));
-    }
-
-    #[test]
-    fn write_creates_missing_directories_and_replaces_the_file() {
-        let dir = TempDir::new("write");
-        let storage = FileStorage::new(dir.0.join("nested/deeper/connections.json"));
-        assert_eq!(storage.write(b"first"), Ok(()));
-        assert_eq!(storage.read(), Ok(Some(b"first".to_vec())));
-        assert_eq!(storage.write(b"second, longer"), Ok(()));
-        assert_eq!(storage.read(), Ok(Some(b"second, longer".to_vec())));
-        let nested = TempDir(dir.0.join("nested/deeper"));
-        assert_eq!(nested.names(), ["connections.json"]);
-        std::mem::forget(nested);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_file_is_readable_by_its_owner_only() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = TempDir::new("mode");
-        let storage = FileStorage::new(dir.0.join("connections.json"));
-        assert_eq!(storage.write(b"{}"), Ok(()));
-        let mode = fs::metadata(storage.path())
-            .map(|meta| meta.permissions().mode() & 0o777)
-            .unwrap_or_else(|error| panic!("{error}"));
-        assert_eq!(mode, 0o600);
-    }
-
-    #[test]
-    fn a_write_that_fails_midway_leaves_the_old_file_and_no_partial_file() {
-        let dir = TempDir::new("midway");
-        let storage = FileStorage::new(dir.0.join("connections.json"));
-        assert_eq!(storage.write(b"the good old contents"), Ok(()));
-
-        let failed = storage.write_with(|file| {
-            file.write_all(b"half of the new cont")?;
-            Err(io::Error::other("disk full"))
-        });
-
-        assert_eq!(failed.map_err(|error| error.to_string()), Err("disk full".to_string()));
-        assert_eq!(storage.read(), Ok(Some(b"the good old contents".to_vec())));
-        assert_eq!(dir.names(), ["connections.json"]);
-    }
-
-    #[test]
-    fn a_write_whose_rename_fails_cleans_up_and_reports_the_path() {
-        let dir = TempDir::new("rename");
-        let target = dir.0.join("connections.json");
-        fs::create_dir_all(target.join("occupied")).unwrap_or_else(|error| panic!("{error}"));
-        let storage = FileStorage::new(&target);
-
-        let error = storage.write(b"new").err().map(|error| error.to_string());
-
-        let message = error.unwrap_or_default();
-        assert!(message.starts_with("could not write "), "{message}");
-        assert!(message.contains("connections.json"), "{message}");
-        assert_eq!(dir.names(), ["connections.json"]);
-        assert!(target.is_dir());
-    }
-
-    #[test]
-    fn stale_temp_files_from_a_crashed_process_do_not_stop_a_save() {
-        let dir = TempDir::new("stale");
-        let storage = FileStorage::new(dir.0.join("connections.json"));
-        let next = TEMP_FILES.load(Ordering::Relaxed);
-        let stale: Vec<PathBuf> = (next..next + 40).map(|number| storage.temp_path(number)).collect();
-        for path in &stale {
-            fs::write(path, b"left behind").unwrap();
-        }
-
-        assert_eq!(storage.write(b"saved"), Ok(()));
-
-        assert_eq!(storage.read(), Ok(Some(b"saved".to_vec())));
-        assert!(stale.iter().all(|path| fs::read(path).unwrap() == b"left behind"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_symlinked_file_is_written_through_not_replaced() {
-        let dir = TempDir::new("symlink");
-        fs::create_dir_all(dir.0.join("dotfiles")).unwrap();
-        fs::create_dir_all(dir.0.join("config")).unwrap();
-        let real = dir.0.join("dotfiles/connections.json");
-        let link = dir.0.join("config/connections.json");
-        fs::write(&real, b"old").unwrap();
-        std::os::unix::fs::symlink("../dotfiles/connections.json", &link).unwrap();
-        let storage = FileStorage::new(&link);
-
-        assert_eq!(storage.write(b"new"), Ok(()));
-
-        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
-        assert_eq!(fs::read(&real).unwrap(), b"new");
-        assert_eq!(storage.read(), Ok(Some(b"new".to_vec())));
-        assert_eq!(TempDir(dir.0.join("dotfiles")).forget_names(), ["connections.json"]);
-        assert_eq!(TempDir(dir.0.join("config")).forget_names(), ["connections.json"]);
-
-        fs::remove_file(&real).unwrap();
-        assert_eq!(storage.write(b"through a dangling link"), Ok(()));
-        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
-        assert_eq!(fs::read(&real).unwrap(), b"through a dangling link");
-    }
-
-    #[test]
-    fn set_aside_keeps_the_bytes_under_a_new_name_each_time() {
-        let dir = TempDir::new("aside");
-        let storage = FileStorage::new(dir.0.join("connections.json"));
-        let mut kept = Vec::new();
-        for contents in [&b"bad one"[..], b"bad two", b"bad three"] {
-            assert_eq!(storage.write(contents), Ok(()));
-            let aside = storage.set_aside().unwrap_or_else(|error| panic!("{error}"));
-            assert_eq!(fs::read(&aside).ok().as_deref(), Some(contents));
-            kept.push(aside);
-        }
-        assert_eq!(storage.read(), Ok(None));
-        kept.sort();
-        kept.dedup();
-        assert_eq!(kept.len(), 3);
-        assert!(
-            dir.names()
-                .iter()
-                .all(|name| name.starts_with("connections.json.corrupt-"))
-        );
-    }
-
-    #[test]
-    fn set_aside_of_a_missing_file_is_an_error() {
-        let dir = TempDir::new("aside-missing");
-        let storage = FileStorage::new(dir.0.join("connections.json"));
-        let message = storage
-            .set_aside()
-            .err()
-            .map(|error| error.to_string())
-            .unwrap_or_default();
-        assert!(message.starts_with("could not set aside "), "{message}");
-    }
-}
+#[path = "storage_tests.rs"]
+mod tests;

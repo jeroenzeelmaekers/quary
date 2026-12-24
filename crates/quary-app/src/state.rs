@@ -5,6 +5,7 @@ use rune_kit::shell::{PaneState, TabDragState};
 use rune_kit::{SelectState, TableState, TreeModel};
 
 use crate::commands::Keymap;
+use crate::prefs::Prefs;
 use crate::query_tab::QueryTab;
 use crate::sidebar::Node;
 use crate::source::Source;
@@ -22,6 +23,8 @@ pub struct AppState {
     pub welcome: Welcome,
     pub detached: Detached,
     pub keymap: Keymap,
+    /// Kept in memory unless the app opens the saved ones.
+    pub prefs: Prefs,
     /// Shows the component gallery in place of the workspace: only the `gallery` scene sets it.
     pub gallery: bool,
 }
@@ -52,6 +55,7 @@ impl AppState {
                 tree: TreeModel::new(),
             },
             keymap: Keymap::default(),
+            prefs: Prefs::memory(),
             gallery: false,
         }
     }
@@ -61,7 +65,9 @@ impl AppState {
         let id = WorkspaceId(self.next_workspace);
         self.next_workspace += 1;
         let handle = self.host.as_ref().map(|host| host.app.clone());
-        self.workspaces.push(Workspace::new(id, source, handle));
+        let mut workspace = Workspace::new(id, source, handle);
+        workspace.prefs = self.prefs.clone();
+        self.workspaces.push(workspace);
         id
     }
 

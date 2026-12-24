@@ -134,13 +134,18 @@ most heavily unit-tested code in the project.
   query row cap (100,000), grid density, editor font size, appearance (system, light, dark) and
   keymap overrides (command id to shortcut).
 - What the interface remembers per connection lives next to it in `ui-state.json`, keyed by
-  connection id: column widths, hidden columns and column order per table, pinned and recent
-  objects, and sidebar expansion.
+  connection id: column widths, hidden columns and column order per database and table, pinned and
+  recent objects, and sidebar expansion.
 - Both are versioned JSON read leniently by `quary_core::prefs`: a missing or mistyped value takes
-  its default on its own, numbers are clamped, unknown keys are written back, and a file that is
-  not JSON is renamed to `<name>.corrupt-<time>` rather than overwritten.
+  its default on its own, numbers are clamped, unknown keys and values this build cannot read are
+  written back until they are changed, and a file that is not JSON is renamed to
+  `<name>.corrupt-<time>` rather than overwritten.
 - The app reads both off the UI thread at start-up and writes them off the UI thread, atomically,
-  half a second after the last change and when it quits.
+  half a second after the last change and when it quits. A save that fails is reported once and
+  tried again after a second, then ever less often, up to five minutes apart. Scenes keep
+  preferences in memory.
+- These files and `connections.json` share `quary_core::storage`: it writes through a symlink and
+  removes partial files older than an hour that a crash left behind.
 
 ### App structure
 

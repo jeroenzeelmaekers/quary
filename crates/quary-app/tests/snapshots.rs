@@ -632,3 +632,22 @@ fn a_filled_form_saves_into_the_list() {
         "{listed}"
     );
 }
+
+#[test]
+fn a_scene_run_leaves_the_app_s_folder_untouched() {
+    let root = private_path("folders", "scene", "root");
+    let tree = private_path("trees", "folder", "json");
+    std::fs::create_dir_all(&root).expect("the isolated root can be created");
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_quary"))
+        .args(["--scene", "capped", "--settle", "--tree"])
+        .arg(&tree)
+        .env("RUNE_DIRS_ROOT", &root)
+        .status()
+        .expect("the quary binary runs");
+    let folder = root.join("config").join("Quary");
+    let touched = folder.exists();
+    std::fs::remove_dir_all(&root).expect("the isolated root can be removed");
+    let _ = std::fs::remove_file(&tree);
+    assert!(status.success(), "capturing the scene failed: {status}");
+    assert!(!touched, "the scene wrote to {}", folder.display());
+}

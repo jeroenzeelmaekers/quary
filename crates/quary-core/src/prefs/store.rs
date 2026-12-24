@@ -1,5 +1,5 @@
-use super::document::{Document, decode, encode};
-use super::storage::{Storage, StorageError};
+use super::document::{Document, Stored, decode, encode};
+use crate::storage::{Storage, StorageError, without_byte_order_mark};
 
 /// Where a loaded document's value came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +29,8 @@ impl Origin {
 pub struct Loaded<T> {
     pub value: T,
     pub origin: Origin,
+    /// What the value was read from, to write changes onto; empty for the defaults.
+    pub stored: Stored,
 }
 
 /// Reads a document from its storage. This never fails: whatever cannot be read becomes the
@@ -37,13 +39,14 @@ pub fn load<T: Document>(storage: &dyn Storage) -> Loaded<T> {
     let defaults = |origin| Loaded {
         value: T::default(),
         origin,
+        stored: Stored::default(),
     };
     let bytes = match storage.read() {
         Ok(Some(bytes)) => bytes,
         Ok(None) => return defaults(Origin::Fresh),
         Err(error) => return defaults(Origin::Unreadable { why: error.to_string() }),
     };
-    if bytes.iter().all(u8::is_ascii_whitespace) {
+    if without_byte_order_mark(&bytes).iter().all(u8::is_ascii_whitespace) {
         return defaults(Origin::Fresh);
     }
     match decode::<T>(&bytes) {
@@ -52,6 +55,7 @@ pub fn load<T: Document>(storage: &dyn Storage) -> Loaded<T> {
             origin: decoded
                 .migrated_from
                 .map_or(Origin::Stored, |from| Origin::Migrated { from }),
+            stored: decoded.stored,
         },
         Err(_) => match storage.set_aside() {
             Ok(to) => defaults(Origin::SetAside { to }),
@@ -73,10 +77,10 @@ mod tests {
 
     use super::super::document::test_support::Dummy;
     use super::super::settings::{Appearance, Settings};
-    use super::super::storage::test_support::TempDir;
-    use super::super::storage::{FileStorage, MemoryStorage};
     use super::super::ui_state::UiState;
     use super::*;
+    use crate::storage::test_support::TempDir;
+    use crate::storage::{FileStorage, MemoryStorage};
 
     struct Locked;
 
@@ -205,6 +209,19 @@ mod tests {
         assert_eq!(loaded.value.appearance, Appearance::Dark);
         assert_eq!(loaded.value.table_page_size, Settings::TABLE_PAGE_SIZE);
         assert_eq!(dir.names(), ["settings.json"]);
+    }
+
+    #[test]
+    fn a_file_that_starts_with_a_byte_order_mark_is_read_and_not_set_aside() {
+        let storage = MemoryStorage::holding(b"\xef\xbb\xbf{\"version\": 1, \"appearance\": \"dark\"}");
+        let loaded = load::<Settings>(&storage);
+        assert_eq!(loaded.origin, Origin::Stored);
+        assert_eq!(loaded.value.appearance, Appearance::Dark);
+        assert!(storage.aside().is_empty());
+
+        let blank = MemoryStorage::holding(b"\xef\xbb\xbf\n");
+        assert_eq!(load::<Settings>(&blank).origin, Origin::Fresh);
+        assert!(blank.aside().is_empty());
     }
 
     #[test]

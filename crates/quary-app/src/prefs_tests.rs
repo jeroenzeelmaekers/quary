@@ -2,11 +2,16 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 
 use quary_core::object::ObjectRef;
-use quary_core::prefs::{Appearance, Density, MemoryStorage, StorageError};
+use quary_core::prefs::{Appearance, Density};
+use quary_core::storage::MemoryStorage;
 
 use super::*;
 
-const LOCAL: &str = "6f1c2d3e-0000-4000-8000-000000000001";
+const SHOP: &str = "shop";
+
+fn local() -> ConnectionId {
+    ConnectionId::parse("6f1c2d3e-0000-4000-8000-000000000001").unwrap()
+}
 
 struct Manual {
     clock: Mutex<Instant>,
@@ -83,11 +88,27 @@ impl Runtime for Arc<Manual> {
     }
 }
 
+/// What the store reported to the user, in order.
+#[derive(Clone, Default)]
+struct Problems(Arc<Mutex<Vec<String>>>);
+
+impl Problems {
+    fn collect(&self) -> Report {
+        let kept = self.0.clone();
+        Box::new(move |problem| lock(&kept).push(problem))
+    }
+
+    fn all(&self) -> Vec<String> {
+        lock(&self.0).clone()
+    }
+}
+
 struct Rig {
     runtime: Arc<Manual>,
     settings: Arc<MemoryStorage>,
     ui_state: Arc<MemoryStorage>,
     loaded: Arc<AtomicUsize>,
+    problems: Problems,
     prefs: Prefs,
 }
 
@@ -108,18 +129,21 @@ impl Rig {
         let (settings, ui_state) = (Arc::new(settings), Arc::new(ui_state));
         let loaded = Arc::new(AtomicUsize::new(0));
         let counted = loaded.clone();
+        let problems = Problems::default();
         let prefs = Prefs::start(
             Some(Files::new(Box::new(settings.clone()), Box::new(ui_state.clone()))),
             Box::new(runtime.clone()),
             Box::new(move || {
                 counted.fetch_add(1, Ordering::SeqCst);
             }),
+            problems.collect(),
         );
         Rig {
             runtime,
             settings,
             ui_state,
             loaded,
+            problems,
             prefs,
         }
     }
@@ -163,7 +187,7 @@ fn the_defaults_are_served_until_the_files_are_read() {
     assert_eq!(rig.prefs.get().table_page_size, 250);
     assert_eq!(rig.prefs.get().appearance, Appearance::Dark);
     assert_eq!(rig.loaded.load(Ordering::SeqCst), 1);
-    assert!(rig.prefs.problems().is_empty());
+    assert!(rig.problems.all().is_empty());
     assert_eq!(rig.writes(), (0, 0));
     assert_eq!(rig.runtime.timers(), 0);
 }
@@ -227,8 +251,8 @@ fn a_change_that_changes_nothing_is_not_written() {
     rig.prefs
         .update(|settings| settings.table_page_size = Settings::TABLE_PAGE_SIZE);
     rig.prefs
-        .update_connection(LOCAL, |connection| connection.unpin(&orders()));
-    rig.prefs.forget_connection(LOCAL);
+        .update_connection(&local(), |connection| connection.unpin(&orders()));
+    rig.prefs.forget_connection(&local());
 
     assert_eq!(rig.runtime.timers(), 0);
     rig.runtime.advance(60_000);
@@ -253,34 +277,38 @@ fn a_change_is_clamped_before_it_is_served_or_stored() {
 #[test]
 fn connection_state_is_kept_per_connection_in_its_own_file() {
     let rig = Rig::ready();
-    assert_eq!(rig.prefs.connection(LOCAL), ConnectionState::default());
+    assert_eq!(rig.prefs.connection(&local()), ConnectionState::default());
 
-    rig.prefs.update_connection(LOCAL, |connection| {
+    rig.prefs.update_connection(&local(), |connection| {
         connection
-            .table_mut(&orders())
+            .table_mut(SHOP, &orders())
             .column_widths
             .insert("id".to_owned(), 96.4);
         connection.pin(&orders());
         connection.opened(&orders());
     });
 
-    let local = rig.prefs.connection(LOCAL);
+    let kept = rig.prefs.connection(&local());
     assert_eq!(
-        local.table(&orders()).and_then(|table| table.column_widths.get("id")),
+        kept.table(SHOP, &orders())
+            .and_then(|table| table.column_widths.get("id")),
         Some(&96.0)
     );
-    assert!(local.is_pinned(&orders()));
-    assert_eq!(rig.prefs.connection("another"), ConnectionState::default());
+    assert!(kept.is_pinned(&orders()));
+    assert_eq!(
+        rig.prefs.connection(&ConnectionId::generate()),
+        ConnectionState::default()
+    );
 
     rig.runtime.advance(500);
     assert_eq!(rig.writes(), (0, 1));
-    assert_eq!(rig.stored_ui_state().connection(LOCAL), Some(&local));
+    assert_eq!(rig.stored_ui_state().connection(&local()), Some(&kept));
 
-    rig.prefs.forget_connection(LOCAL);
-    assert_eq!(rig.prefs.connection(LOCAL), ConnectionState::default());
+    rig.prefs.forget_connection(&local());
+    assert_eq!(rig.prefs.connection(&local()), ConnectionState::default());
     rig.runtime.advance(500);
     assert_eq!(rig.writes(), (0, 2));
-    assert_eq!(rig.stored_ui_state().connection(LOCAL), None);
+    assert_eq!(rig.stored_ui_state().connection(&local()), None);
 }
 
 #[test]
@@ -290,7 +318,7 @@ fn each_file_is_written_when_its_own_changes_are_due() {
     rig.prefs.update(|settings| settings.appearance = Appearance::Light);
     rig.runtime.advance(300);
     rig.prefs
-        .update_connection(LOCAL, |connection| connection.pin(&orders()));
+        .update_connection(&local(), |connection| connection.pin(&orders()));
 
     rig.runtime.advance(200);
     assert_eq!(rig.writes(), (1, 0));
@@ -309,12 +337,12 @@ fn flush_writes_what_is_unsaved_now_and_nothing_twice() {
 
     rig.prefs.update(|settings| settings.query_row_cap = 5_000);
     rig.prefs
-        .update_connection(LOCAL, |connection| connection.pin(&orders()));
+        .update_connection(&local(), |connection| connection.pin(&orders()));
     rig.prefs.flush();
 
     assert_eq!(rig.writes(), (1, 1));
     assert_eq!(rig.stored_settings().query_row_cap, 5_000);
-    assert!(rig.stored_ui_state().connection(LOCAL).is_some());
+    assert!(rig.stored_ui_state().connection(&local()).is_some());
 
     rig.runtime.advance(60_000);
     rig.prefs.flush();
@@ -359,14 +387,14 @@ fn changes_made_before_the_files_are_read_are_kept_on_top_of_them() {
     let rig = Rig::holding(
         r#"{"version": 1, "table_page_size": 250, "appearance": "dark", "added_later": true}"#,
         r#"{"version": 1, "connections": {"6f1c2d3e-0000-4000-8000-000000000001": {
-            "tables": {"public": {"orders": {"column_widths": {"id": 60, "note": 200}}}}
+            "tables": {"shop": {"public": {"orders": {"column_widths": {"id": 60, "note": 200}}}}}
         }}}"#,
     );
 
     rig.prefs.update(|settings| settings.appearance = Appearance::Light);
-    rig.prefs.update_connection(LOCAL, |connection| {
+    rig.prefs.update_connection(&local(), |connection| {
         connection
-            .table_mut(&orders())
+            .table_mut(SHOP, &orders())
             .column_widths
             .insert("id".to_owned(), 96.0);
     });
@@ -381,8 +409,8 @@ fn changes_made_before_the_files_are_read_are_kept_on_top_of_them() {
     assert_eq!(rig.prefs.get().table_page_size, 250);
     let widths = rig
         .prefs
-        .connection(LOCAL)
-        .table(&orders())
+        .connection(&local())
+        .table(SHOP, &orders())
         .unwrap()
         .column_widths
         .clone();
@@ -422,7 +450,7 @@ fn a_file_that_is_not_json_is_set_aside_reported_and_replaced_on_the_next_save()
     assert_eq!(*rig.prefs.get(), Settings::default());
     assert_eq!(rig.settings.aside(), [b"{ not json".to_vec()]);
     assert_eq!(rig.settings.read(), Ok(None));
-    let problems = rig.prefs.problems();
+    let problems = rig.problems.all();
     assert_eq!(problems.len(), 1);
     assert!(
         problems[0].starts_with("settings.json was not valid JSON"),
@@ -477,7 +505,8 @@ impl Storage for Full {
     }
 }
 
-fn full_for(failures: usize) -> (Arc<Manual>, Arc<Full>, Prefs) {
+fn full_for(failures: usize) -> (Arc<Manual>, Arc<Full>, Problems, Prefs) {
+    let problems = Problems::default();
     let runtime = Manual::new();
     let settings = Arc::new(Full {
         failures: AtomicUsize::new(failures),
@@ -487,76 +516,132 @@ fn full_for(failures: usize) -> (Arc<Manual>, Arc<Full>, Prefs) {
         Some(Files::new(Box::new(settings.clone()), Box::new(MemoryStorage::new()))),
         Box::new(runtime.clone()),
         Box::new(|| {}),
+        problems.collect(),
     );
     runtime.run_spawned();
-    (runtime, settings, prefs)
+    (runtime, settings, problems, prefs)
 }
 
 #[test]
 fn a_file_that_cannot_be_read_is_never_written_over() {
     let runtime = Manual::new();
     let ui_state = Arc::new(MemoryStorage::new());
+    let problems = Problems::default();
     let prefs = Prefs::start(
         Some(Files::new(Box::new(Locked), Box::new(ui_state.clone()))),
         Box::new(runtime.clone()),
         Box::new(|| {}),
+        problems.collect(),
     );
     runtime.run_spawned();
 
     prefs.update(|settings| settings.appearance = Appearance::Dark);
-    prefs.update_connection(LOCAL, |connection| connection.pin(&orders()));
+    prefs.update_connection(&local(), |connection| connection.pin(&orders()));
     runtime.advance(500);
     prefs.flush();
 
     assert_eq!(prefs.get().appearance, Appearance::Dark);
     assert_eq!(ui_state.writes(), 1);
     assert_eq!(runtime.timers(), 0);
-    let problems = prefs.problems();
+    let problems = problems.all();
     assert_eq!(problems.len(), 1);
     assert!(problems[0].contains("permission denied"), "{problems:?}");
 }
 
+const FULL: &str = "could not write settings.json: no space left on device";
+
 #[test]
-fn a_failed_write_stays_unsaved_and_is_retried_on_the_next_timer() {
-    let (runtime, settings, prefs) = full_for(2);
+fn a_failing_save_is_retried_ever_less_often_and_reported_once() {
+    let (runtime, settings, problems, prefs) = full_for(3);
+    let left = || settings.failures.load(Ordering::SeqCst);
 
     prefs.update(|settings| settings.appearance = Appearance::Dark);
     runtime.advance(500);
-
-    assert_eq!(
-        prefs.problems(),
-        ["could not write settings.json: no space left on device"]
-    );
+    assert_eq!(left(), 2);
+    assert_eq!(problems.all(), [FULL]);
     assert_eq!(prefs.get().appearance, Appearance::Dark);
     assert_eq!(runtime.timers(), 1);
 
-    runtime.advance(499);
-    assert_eq!(settings.failures.load(Ordering::SeqCst), 1);
+    runtime.advance(999);
+    assert_eq!(left(), 2);
     runtime.advance(1);
-    assert_eq!(settings.failures.load(Ordering::SeqCst), 0);
+    assert_eq!(left(), 1);
+    runtime.advance(1_999);
+    assert_eq!(left(), 1);
+    runtime.advance(1);
+    assert_eq!(left(), 0);
+    runtime.advance(3_999);
     assert_eq!(settings.kept.writes(), 0);
-    assert_eq!(prefs.problems().len(), 1);
-
-    runtime.advance(500);
+    runtime.advance(1);
     assert_eq!(settings.kept.writes(), 1);
-    assert!(prefs.problems().is_empty());
+    assert_eq!(problems.all(), [FULL]);
     assert_eq!(runtime.timers(), 0);
     let stored = documents::decode::<Settings>(&settings.kept.read().unwrap().unwrap()).unwrap();
     assert_eq!(stored.value.appearance, Appearance::Dark);
 }
 
 #[test]
-fn a_failed_write_is_retried_by_flush() {
-    let (_runtime, settings, prefs) = full_for(1);
+fn the_wait_between_retries_has_a_limit_and_changes_do_not_shorten_it() {
+    let (runtime, settings, problems, prefs) = full_for(1_000);
+    let tries = || 1_000 - settings.failures.load(Ordering::SeqCst);
+
+    prefs.update(|settings| settings.table_page_size = 100);
+    runtime.advance(500);
+    for wait in [1, 2, 4, 8, 16, 32, 64, 128, 256, 300, 300] {
+        let before = tries();
+        prefs.update(|settings| settings.table_page_size += 1);
+        runtime.advance(wait * 1_000 - 1);
+        assert_eq!(tries(), before, "{wait}");
+        runtime.advance(1);
+        assert_eq!(tries(), before + 1, "{wait}");
+    }
+    assert_eq!(problems.all(), [FULL]);
+}
+
+#[test]
+fn a_save_that_fails_again_after_one_that_worked_is_reported_again() {
+    let (runtime, settings, problems, prefs) = full_for(1);
+
+    prefs.update(|settings| settings.appearance = Appearance::Dark);
+    runtime.advance(500);
+    runtime.advance(1_000);
+    assert_eq!(settings.kept.writes(), 1);
+    assert_eq!(problems.all().len(), 1);
+
+    settings.failures.store(1, Ordering::SeqCst);
+    prefs.update(|settings| settings.appearance = Appearance::Light);
+    runtime.advance(500);
+    assert_eq!(problems.all(), [FULL, FULL]);
+}
+
+#[test]
+fn a_failed_save_is_retried_by_flush_without_waiting() {
+    let (_runtime, settings, problems, prefs) = full_for(1);
 
     prefs.update(|settings| settings.appearance = Appearance::Dark);
     prefs.flush();
     assert_eq!(settings.kept.writes(), 0);
-    assert_eq!(prefs.problems().len(), 1);
+    assert_eq!(problems.all().len(), 1);
 
     prefs.flush();
     assert_eq!(settings.kept.writes(), 1);
-    assert!(prefs.problems().is_empty());
+}
+
+#[test]
+fn a_setting_a_newer_version_wrote_survives_saves_until_it_is_changed() {
+    let rig = Rig::holding(r#"{"version": 7, "appearance": "sepia", "table_page_size": 250}"#, "{}");
+    rig.runtime.run_spawned();
+    let text = || String::from_utf8(rig.settings.read().unwrap().unwrap()).unwrap();
+
+    rig.prefs.update(|settings| settings.table_page_size = 500);
+    rig.runtime.advance(500);
+    assert_eq!(rig.stored_settings().table_page_size, 500);
+    assert!(text().contains("\"appearance\": \"sepia\""), "{}", text());
+    assert!(text().contains("\"version\": 7"), "{}", text());
+
+    rig.prefs.update(|settings| settings.appearance = Appearance::Dark);
+    rig.runtime.advance(500);
+    assert_eq!(rig.stored_settings().appearance, Appearance::Dark);
 }
 
 #[test]
@@ -591,12 +676,11 @@ fn a_memory_store_is_loaded_from_the_start_and_keeps_changes() {
     assert_eq!(*prefs.get(), Settings::default());
 
     prefs.update(|settings| settings.appearance = Appearance::Dark);
-    prefs.update_connection(LOCAL, |connection| connection.pin(&orders()));
+    prefs.update_connection(&local(), |connection| connection.pin(&orders()));
     prefs.flush();
 
     assert_eq!(prefs.get().appearance, Appearance::Dark);
-    assert!(prefs.connection(LOCAL).is_pinned(&orders()));
-    assert!(prefs.problems().is_empty());
+    assert!(prefs.connection(&local()).is_pinned(&orders()));
 }
 
 #[test]
@@ -659,7 +743,8 @@ impl Drop for TempFolder {
     }
 }
 
-fn open_in(folder: &TempFolder) -> Prefs {
+fn open_in(folder: &TempFolder) -> (Prefs, Problems) {
+    let problems = Problems::default();
     let (loaded, wait) = mpsc::channel();
     let prefs = Prefs::start(
         Some(Files::in_folder(&folder.0)),
@@ -667,16 +752,17 @@ fn open_in(folder: &TempFolder) -> Prefs {
         Box::new(move || {
             let _ = loaded.send(());
         }),
+        problems.collect(),
     );
     wait.recv_timeout(Duration::from_secs(30)).unwrap();
-    prefs
+    (prefs, problems)
 }
 
 #[test]
 fn real_files_and_worker_threads_carry_changes_from_one_run_to_the_next() {
     let folder = TempFolder::new();
 
-    let first = open_in(&folder);
+    let (first, _) = open_in(&folder);
     assert!(first.is_loaded());
     assert_eq!(*first.get(), Settings::default());
     assert!(!folder.0.exists());
@@ -685,7 +771,7 @@ fn real_files_and_worker_threads_carry_changes_from_one_run_to_the_next() {
         settings.table_page_size = 250;
         settings.keymap.insert("query.run".to_owned(), "cmd+r".to_owned());
     });
-    first.update_connection(LOCAL, |connection| connection.pin(&orders()));
+    first.update_connection(&local(), |connection| connection.pin(&orders()));
     let (done, wait) = mpsc::channel();
     first.flush_then(move || {
         let _ = done.send(());
@@ -697,11 +783,11 @@ fn real_files_and_worker_threads_carry_changes_from_one_run_to_the_next() {
     assert!(text.contains("\"version\": 1"), "{text}");
     assert!(text.ends_with("}\n"), "{text}");
 
-    let second = open_in(&folder);
+    let (second, problems) = open_in(&folder);
     assert_eq!(second.get().table_page_size, 250);
     assert_eq!(second.get().keymap.get("query.run").map(String::as_str), Some("cmd+r"));
-    assert!(second.connection(LOCAL).is_pinned(&orders()));
-    assert!(second.problems().is_empty());
+    assert!(second.connection(&local()).is_pinned(&orders()));
+    assert!(problems.all().is_empty());
 }
 
 #[test]
@@ -711,7 +797,7 @@ fn a_real_file_that_is_not_json_is_renamed_and_the_app_starts_from_defaults() {
     std::fs::write(folder.0.join("settings.json"), "<<<<<<< not json").unwrap();
     std::fs::write(folder.0.join("ui-state.json"), r#"{"version": 1, "connections": {}}"#).unwrap();
 
-    let prefs = open_in(&folder);
+    let (prefs, problems) = open_in(&folder);
 
     assert_eq!(*prefs.get(), Settings::default());
     let names = folder.names();
@@ -722,5 +808,5 @@ fn a_real_file_that_is_not_json_is_renamed_and_the_app_starts_from_defaults() {
         std::fs::read_to_string(folder.0.join(&names[0])).unwrap(),
         "<<<<<<< not json"
     );
-    assert_eq!(prefs.problems().len(), 1);
+    assert_eq!(problems.all().len(), 1);
 }

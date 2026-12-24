@@ -10,10 +10,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use quary_core::connection::{
-    ConnectionConfig, ConnectionFilter, ConnectionId, ConnectionStore, FileStorage, GroupId, Step, Storage, StoreError,
-    Timestamp, after_removing, format_connection_url, keep, reachable, sections, step,
+    ConnectionConfig, ConnectionFilter, ConnectionId, ConnectionStore, GroupId, Step, StoreError, Timestamp,
+    after_removing, format_connection_url, keep, reachable, sections, step,
 };
 use quary_core::secrets::{SecretKind, SecretVault, Secrets};
+use quary_core::storage::{FileStorage, Storage};
 use rune::TextEdit;
 use rune_kit::shell::Reorder;
 
@@ -337,6 +338,7 @@ fn remove(s: &mut AppState, id: &ConnectionId) {
     }
     w.reselect();
     persist(s);
+    s.prefs.forget_connection(id);
 }
 
 /// Copies a connection, right after it, and selects the copy. Its secrets stay with the

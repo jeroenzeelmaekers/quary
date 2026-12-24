@@ -3,6 +3,8 @@ use std::fmt;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
+use crate::storage::without_byte_order_mark;
+
 /// A JSON object, with its keys in sorted order.
 pub type Object = Map<String, Value>;
 
@@ -48,13 +50,22 @@ pub struct Decoded<T> {
     pub value: T,
     /// The older version the bytes were written in, when they had to be upgraded.
     pub migrated_from: Option<u64>,
+    pub stored: Stored,
+}
+
+/// A document as it is in its file, beside what this build read in it. The two differ where the
+/// file holds something this build cannot read, such as a choice a newer version added.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Stored {
+    original: Object,
+    read_as: Object,
 }
 
 /// Reads a document. A missing or unusable version counts as version 1. A version newer than
 /// this build's is read for what this build understands and kept, so [`encode`] does not
 /// relabel a newer document as an older one.
 pub fn decode<T: Document>(bytes: &[u8]) -> Result<Decoded<T>, NotADocument> {
-    let Ok(Value::Object(mut object)) = serde_json::from_slice::<Value>(bytes) else {
+    let Ok(Value::Object(mut object)) = serde_json::from_slice::<Value>(without_byte_order_mark(bytes)) else {
         return Err(NotADocument);
     };
     let current = T::current_version();
@@ -70,18 +81,51 @@ pub fn decode<T: Document>(bytes: &[u8]) -> Result<Decoded<T>, NotADocument> {
     if found <= current {
         object.remove(VERSION);
     }
+    let original = object.clone();
+    let value = T::from_object(object);
+    let read_as = value.to_object();
     Ok(Decoded {
-        value: T::from_object(object),
+        value,
         migrated_from: (found < current).then_some(found),
+        stored: Stored { original, read_as },
     })
 }
 
 /// Writes a document as indented JSON with its version.
 pub fn encode<T: Document>(value: &T) -> Vec<u8> {
     let mut object = value.to_object();
+    put_version::<T>(&mut object);
+    text_of(&object)
+}
+
+/// Writes a document over what it was read from, changing only what differs from what was read:
+/// a value this build could not read keeps its original until it is set to something else. Also
+/// returns what is stored once the bytes are written.
+pub fn encode_onto<T: Document>(value: &T, stored: &Stored) -> (Vec<u8>, Stored) {
+    let now = value.to_object();
+    let mut object = stored.original.clone();
+    carry(&stored.read_as, &now, &mut object);
+    for (key, value) in &now {
+        if !object.contains_key(key) {
+            object.insert(key.clone(), value.clone());
+        }
+    }
+    put_version::<T>(&mut object);
+    let bytes = text_of(&object);
+    let stored = Stored {
+        original: object,
+        read_as: now,
+    };
+    (bytes, stored)
+}
+
+fn put_version<T: Document>(object: &mut Object) {
     let kept = object.get(VERSION).and_then(Value::as_u64).unwrap_or(0);
     object.insert(VERSION.to_owned(), Value::from(T::current_version().max(kept)));
-    format!("{:#}\n", Value::Object(object)).into_bytes()
+}
+
+fn text_of(object: &Object) -> Vec<u8> {
+    format!("{:#}\n", Value::Object(object.clone())).into_bytes()
 }
 
 /// Carries the changes made between `base` and `edited` over to `loaded`, key by key, so that

@@ -140,6 +140,10 @@ With none of them, it opens the welcome window. That lists the saved connections
 connection connects with the password stored for it in the Keychain, if any. New Connection adds
 one there.
 
+Quary reads its settings from `settings.json` in the same folder when it starts. `table_page_size`
+(1,000) is the rows a new table tab loads per page, and `query_row_cap` (100,000) the most rows a
+query keeps per result set. If the settings cannot be read or saved, the welcome window says why.
+
 The URL is a standard
 [libpq connection URI](https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING-URIS).
 

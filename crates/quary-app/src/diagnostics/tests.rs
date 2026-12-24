@@ -12,11 +12,15 @@ use crate::windows;
 
 thread_local! {
     /// What this test's thread logged.
-    pub static NOTED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    pub static NOTED: RefCell<Vec<Noted>> = const { RefCell::new(Vec::new()) };
 }
 
 fn noted() -> String {
-    NOTED.with_borrow(|noted| noted.join("\n"))
+    lines(|noted| &noted.line).join("\n")
+}
+
+fn lines(form: fn(&Noted) -> &String) -> Vec<String> {
+    NOTED.with_borrow(|noted| noted.iter().map(|noted| form(noted).clone()).collect())
 }
 
 /// Repeats what it was given in its errors, as a careless driver or server would.
@@ -129,19 +133,46 @@ fn only_the_app_itself_keeps_a_log() {
     assert!(starts(&["quary", "--url", "postgres://localhost/shop"]));
     assert!(!starts(&["quary", "--scene", "demo", "--snap", "out.png"]));
     assert!(!starts(&["quary", "--list-scenes"]));
+    assert!(!starts(&["quary", "-h"]));
+    assert!(starts(&["quary", "-ApplePersistenceIgnoreState", "YES"]));
 }
 
 #[test]
-fn copied_diagnostics_name_no_connection() {
+fn copied_diagnostics_name_no_connection_server_or_user() {
     let s = open(true);
-    let text = commands::summary(&s, "macOS 26.1, aarch64", &["a line".to_owned()]);
+    let err = DbError {
+        sqlstate: Some("28P01".into()),
+        ..DbError::new("db.example.com: password authentication failed for user \"alice\"")
+    };
+    connect_failed(&s.workspaces[0].source, &err);
+    assert!(noted().contains("db.example.com: password authentication failed for user \"alice\""));
+    let text = commands::summary(&s, "macOS 26.1, aarch64", &lines(|noted| &noted.public));
     assert!(text.starts_with(concat!("Quary ", env!("CARGO_PKG_VERSION"))), "{text}");
     assert!(
-        text.contains("System: macOS 26.1, aarch64\nOpen connections: Postgres"),
+        text.contains("System: macOS 26.1, aarch64\nOpen connections: Postgre"),
         "{text}"
     );
-    assert!(text.ends_with("Recent log\na line\n"), "{text}");
-    assert!(!text.contains("Shop") && !text.contains("localhost"), "{text}");
+    assert!(
+        text.ends_with("WARN A connection failed with SQLSTATE 28P01\n"),
+        "{text}"
+    );
+    for name in ["Shop", "localhost", "example.com", "alice"] {
+        assert!(!text.contains(name), "{name} is in {text}");
+    }
+}
+
+#[test]
+fn a_long_connection_message_is_cut_after_its_password_is_hidden() {
+    let s = open(true);
+    let banner = "x".repeat(MESSAGE_CHARS - 25);
+    connect_failed(
+        &s.workspaces[0].source,
+        &DbError::new(format!("{banner} hunt er/2 {banner}")),
+    );
+    let log = noted();
+    let last = log.lines().last().unwrap_or_default();
+    assert!(last.ends_with('…') && last.len() < MESSAGE_CHARS + 60, "{last}");
+    assert!(!last.contains("hunt"), "{last}");
 }
 
 #[test]

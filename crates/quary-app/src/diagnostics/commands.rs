@@ -35,14 +35,14 @@ pub const COMMANDS: &[Command] = &[
 
 fn copy(s: &mut AppState, tx: &mut Tx) {
     let (system, recent) = match RUNNING.get() {
-        Some(running) => (running.system(), running.recent()),
+        Some(running) => (running.system(), running.recent_public()),
         None => (std::env::consts::ARCH.to_owned(), Vec::new()),
     };
     tx.copy(summary(s, &system, &recent));
 }
 
-/// The version, the system, the kinds of database that are open and the last log lines. Neither
-/// the names of connections nor their servers.
+/// The version, the system, the kinds of database that are open and `recent`, the last log
+/// lines in their public form: it is meant to be pasted where anyone can read it.
 pub fn summary(s: &AppState, system: &str, recent: &[String]) -> String {
     let open: Vec<&str> = s.workspaces.iter().map(|w| w.source.driver.kind().label()).collect();
     let open = if open.is_empty() {

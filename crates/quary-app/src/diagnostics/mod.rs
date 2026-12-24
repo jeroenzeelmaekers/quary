@@ -34,6 +34,9 @@ const LOG_BYTES: u64 = 1_000_000;
 const FULL_LOGS: usize = 3;
 /// The log lines kept in memory, for a crash report and Copy Diagnostics.
 const RECENT: usize = 200;
+/// The most characters of a failed connection's message that are logged: ssh's can hold a whole
+/// server banner.
+const MESSAGE_CHARS: usize = 500;
 
 /// What the interface knows of the last run's end.
 #[derive(Default)]
@@ -42,10 +45,17 @@ pub struct Diagnostics {
     pub crash: Option<PathBuf>,
 }
 
+/// A line of the log, and the same line without the names of servers and users.
+#[derive(Clone)]
+struct Noted {
+    line: String,
+    public: String,
+}
+
 struct Running {
     folder: PathBuf,
     lines: Sender<String>,
-    recent: Mutex<VecDeque<String>>,
+    recent: Mutex<VecDeque<Noted>>,
     /// The macOS version, once it has been asked for.
     system: OnceLock<String>,
 }
@@ -59,9 +69,10 @@ impl Running {
         format!("macOS {version}, {}", std::env::consts::ARCH)
     }
 
-    fn recent(&self) -> Vec<String> {
+    /// The last lines of the log, without the names of servers and users.
+    fn recent_public(&self) -> Vec<String> {
         let recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
-        recent.iter().cloned().collect()
+        recent.iter().map(|noted| noted.public.clone()).collect()
     }
 }
 
@@ -105,11 +116,12 @@ pub fn start(args: &[String]) {
     });
 }
 
-/// Whether every flag among `args` is one of Quary's own.
+/// Whether every flag among `args` is one of Quary's own. `-h` asks Rune for help; macOS passes
+/// other single-dash arguments to an app it opens.
 fn starts_the_app(args: &[String]) -> bool {
     args.iter()
         .skip(1)
-        .filter(|arg| arg.starts_with("--"))
+        .filter(|arg| arg.starts_with("--") || *arg == "-h")
         .all(|arg| arg == "--demo" || arg == "--url")
 }
 
@@ -121,18 +133,28 @@ fn macos_version() -> Option<String> {
 
 /// Adds a line to the log. Returns at once: a thread of its own writes the file.
 pub fn note(level: Level, message: &Redacted) {
-    let line = line(Timestamp::now(), level, message);
+    note_naming(level, message, message);
+}
+
+/// [`note`] for a message that can name a server or a user, with the `public` one that Copy
+/// Diagnostics has in its place.
+fn note_naming(level: Level, message: &Redacted, public: &Redacted) {
+    let at = Timestamp::now();
+    let noted = Noted {
+        line: line(at, level, message),
+        public: line(at, level, public),
+    };
     #[cfg(test)]
-    tests::NOTED.with_borrow_mut(|noted| noted.push(line.clone()));
+    tests::NOTED.with_borrow_mut(|all| all.push(noted.clone()));
     let Some(running) = RUNNING.get() else { return };
     {
         let mut recent = running.recent.lock().unwrap_or_else(PoisonError::into_inner);
         if recent.len() == RECENT {
             recent.pop_front();
         }
-        recent.push_back(line.clone());
+        recent.push_back(noted.clone());
     }
-    let _ = running.lines.send(line);
+    let _ = running.lines.send(noted.line);
 }
 
 /// `redactor` that also shows the home folder as `~`.
@@ -143,23 +165,30 @@ fn without_home(redactor: Redactor) -> Redactor {
     }
 }
 
-/// Logs why `source` could not be reached, without its credentials.
-pub fn connect_failed(source: &Source, err: &DbError) {
-    let message = format!("Could not connect: {err}");
-    note(Level::Warn, &without_home(source.redactor()).clean(&message));
-}
-
-/// Logs that a statement failed, by its SQLSTATE: neither its text nor the server's message.
-pub fn statement_failed(err: &DbError) {
+/// `what` failed, with the SQLSTATE of `err` when it has a valid one.
+fn failed(what: &'static str, err: &DbError) -> Redacted {
     let code = err
         .sqlstate
         .as_deref()
         .filter(|code| code.len() == 5 && code.bytes().all(|b| b.is_ascii_alphanumeric()));
-    let message = match code {
-        Some(code) => Redactor::default().clean(&format!("A statement failed with SQLSTATE {code}")),
-        None => Redacted::fixed("A statement failed"),
-    };
-    note(Level::Warn, &message);
+    match code {
+        Some(code) => Redactor::default().clean(&format!("{what} with SQLSTATE {code}")),
+        None => Redacted::fixed(what),
+    }
+}
+
+/// Logs why `source` could not be reached, without its credentials. The message can name the
+/// server and the user, so Copy Diagnostics leaves it out.
+pub fn connect_failed(source: &Source, err: &DbError) {
+    let message = without_home(source.redactor())
+        .clean(&format!("Could not connect: {err}"))
+        .shortened(MESSAGE_CHARS);
+    note_naming(Level::Warn, &message, &failed("A connection failed", err));
+}
+
+/// Logs that a statement failed, by its SQLSTATE: neither its text nor the server's message.
+pub fn statement_failed(err: &DbError) {
+    note(Level::Warn, &failed("A statement failed", err));
 }
 
 /// Logs a change in how a session's connection is doing.

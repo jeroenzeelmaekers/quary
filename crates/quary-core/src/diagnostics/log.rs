@@ -79,18 +79,30 @@ impl RotatingLog {
         &self.path
     }
 
-    /// Adds `line`, first moving on to a new file when it would not fit.
+    /// Adds `line`, first moving on to a new file when it would not fit. Copies of the app that
+    /// share the log take turns doing so, through a lock on `quary.lock`.
     pub fn append(&self, line: &str) -> io::Result<()> {
         if let Some(folder) = self.path.parent() {
             create_folder(folder)?;
         }
         let added = line.len() as u64 + 1;
-        let held = fs::metadata(&self.path).map_or(0, |meta| meta.len());
-        if held > 0 && held + added > self.max_bytes {
-            self.rotate()?;
+        if self.is_full_for(added) {
+            let turn = open_private(
+                OpenOptions::new().append(true).create(true),
+                &self.path.with_extension("lock"),
+            )?;
+            turn.lock()?;
+            if self.is_full_for(added) {
+                self.rotate()?;
+            }
         }
         let mut file = open_private(OpenOptions::new().append(true).create(true), &self.path)?;
         file.write_all(format!("{line}\n").as_bytes())
+    }
+
+    fn is_full_for(&self, added: u64) -> bool {
+        let held = fs::metadata(&self.path).map_or(0, |meta| meta.len());
+        held > 0 && held + added > self.max_bytes
     }
 
     fn full(&self, age: usize) -> PathBuf {
@@ -152,7 +164,36 @@ mod tests {
         assert_eq!(read("quary.1.log"), "five\nsix\n");
         assert_eq!(read("quary.2.log"), "three\nfour\n");
         let files = fs::read_dir(dir.0.join("Logs")).expect("the folder is there").count();
-        assert_eq!(files, 3);
+        assert_eq!(files, 4, "three logs and the lock");
+    }
+
+    #[test]
+    fn two_copies_that_share_a_log_lose_no_line() {
+        let dir = TempDir::new("log-shared");
+        std::thread::scope(|scope| {
+            for copy in ["a", "b"] {
+                let log = RotatingLog::new(dir.0.join("quary.log"), 20, 100);
+                scope.spawn(move || {
+                    for n in 0..50 {
+                        log.append(&format!("{copy}{n:02}")).expect("the line is written");
+                    }
+                });
+            }
+        });
+        let mut lines: Vec<String> = dir
+            .names()
+            .iter()
+            .flat_map(|name| {
+                let text = fs::read_to_string(dir.0.join(name)).expect("the file is there");
+                text.lines().map(str::to_owned).collect::<Vec<_>>()
+            })
+            .collect();
+        lines.sort();
+        let written: Vec<String> = ["a", "b"]
+            .iter()
+            .flat_map(|copy| (0..50).map(move |n| format!("{copy}{n:02}")))
+            .collect();
+        assert_eq!(lines, written);
     }
 
     #[test]
@@ -162,7 +203,7 @@ mod tests {
         log.append("a long line").expect("the temp folder is writable");
         log.append("another").expect("the temp folder is writable");
         assert_eq!(fs::read_to_string(log.path()).ok().as_deref(), Some("another\n"));
-        assert_eq!(dir.names(), ["quary.log"]);
+        assert_eq!(dir.names(), ["quary.lock", "quary.log"]);
     }
 
     #[cfg(unix)]

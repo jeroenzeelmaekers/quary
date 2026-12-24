@@ -1,20 +1,21 @@
 //! The hook that writes a crash report when a thread panics.
 
 use std::backtrace::Backtrace;
+use std::collections::VecDeque;
 use std::panic::PanicHookInfo;
 use std::sync::TryLockError;
 
 use quary_core::connection::Timestamp;
 use quary_core::diagnostics::{CrashFolder, CrashReport, Level, Redacted, Redactor, line};
 
-use super::{RUNNING, without_home};
+use super::{Noted, RUNNING, without_home};
 
-/// Writes a report on every panic from now on, before whatever hook was there runs.
+/// Writes a report on every panic from now on, after the hook that was there has printed it.
 pub fn install() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        report(info);
         previous(info);
+        report(info);
     }));
 }
 
@@ -25,9 +26,10 @@ pub fn fixed_message(info: &PanicHookInfo<'_>) -> Option<&'static str> {
 
 fn report(info: &PanicHookInfo<'_>) {
     let Some(running) = RUNNING.get() else { return };
-    let recent: Vec<String> = match running.recent.try_lock() {
-        Ok(recent) => recent.iter().cloned().collect(),
-        Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner().iter().cloned().collect(),
+    let lines = |recent: &VecDeque<Noted>| -> Vec<String> { recent.iter().map(|noted| noted.line.clone()).collect() };
+    let recent = match running.recent.try_lock() {
+        Ok(recent) => lines(&recent),
+        Err(TryLockError::Poisoned(poisoned)) => lines(&poisoned.into_inner()),
         Err(TryLockError::WouldBlock) => Vec::new(),
     };
     let at = Timestamp::now();

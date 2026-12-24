@@ -114,9 +114,9 @@ the result grid and a status line.
   connections and what fails, moving on to a new file at 1 MB and keeping three older ones. If it
   panics it writes a crash report with a backtrace beside the log, and offers to reveal it on the
   next launch. Neither holds passwords, connection URLs with credentials, SQL or rows: a failed
-  statement is logged by its SQLSTATE alone. A failed connection's message can name the server and
-  the user. Copy Diagnostics in the Help menu copies the version, the kinds of database that are
-  open and the last 200 log lines; Reveal Logs shows the log in the Finder. Nothing is sent
+  statement is logged by its SQLSTATE alone. In the log and in a crash report, a failed connection's
+  message can name the server and the user. Copy Diagnostics in the Help menu copies the version,
+  the kinds of database that are open and the last 200 log lines without those names; Reveal Logs shows the log in the Finder. Nothing is sent
   anywhere.
 
 Not built yet: creating groups, testing or opening other databases than Postgres, editing cells

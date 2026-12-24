@@ -35,6 +35,15 @@ impl Redacted {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// The first `max` characters, then `…` when there were more.
+    pub fn shortened(mut self, max: usize) -> Redacted {
+        if let Some((end, _)) = self.0.char_indices().nth(max) {
+            self.0.truncate(end);
+            self.0.push('…');
+        }
+        self
+    }
 }
 
 impl fmt::Display for Redacted {
@@ -318,6 +327,12 @@ mod tests {
         );
         assert_eq!(redactor.clean_lines("a\nb").as_str(), "a\nb");
         assert_eq!(Redactor::default().home("/").clean("/etc/x").as_str(), "/etc/x");
+    }
+
+    #[test]
+    fn text_is_shortened_between_characters() {
+        assert_eq!(Redacted::fixed("née").shortened(2).as_str(), "né…");
+        assert_eq!(Redacted::fixed("née").shortened(3).as_str(), "née");
     }
 
     #[test]

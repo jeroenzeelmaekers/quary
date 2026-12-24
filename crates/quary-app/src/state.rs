@@ -5,6 +5,7 @@ use rune_kit::shell::{PaneState, TabDragState};
 use rune_kit::{SelectState, TableState, TreeModel};
 
 use crate::commands::Keymap;
+use crate::grid::Copying;
 use crate::query_tab::QueryTab;
 use crate::sidebar::Node;
 use crate::source::Source;
@@ -22,6 +23,7 @@ pub struct AppState {
     pub welcome: Welcome,
     pub detached: Detached,
     pub keymap: Keymap,
+    pub copying: Copying,
     /// Shows the component gallery in place of the workspace: only the `gallery` scene sets it.
     pub gallery: bool,
 }
@@ -52,6 +54,7 @@ impl AppState {
                 tree: TreeModel::new(),
             },
             keymap: Keymap::default(),
+            copying: Copying::default(),
             gallery: false,
         }
     }

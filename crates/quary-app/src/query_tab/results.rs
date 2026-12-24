@@ -10,6 +10,7 @@ use rune_kit::shell::{TabItem, TabOrientation, TabOverflow, TabStrip};
 use rune_kit::{Cell, Checkbox, IconButton, IconButtonVariant, Table, TableColumn, TableState};
 
 use crate::commands;
+use crate::grid::{Layout, decorate, finish, header_menu, number_cell};
 use crate::state::AppState;
 use crate::ui::Theme;
 use crate::ui::icons::Icon;
@@ -137,7 +138,7 @@ fn table_mut(s: &mut AppState, at: TabAt) -> &mut TableState {
 pub fn grid(s: &AppState, q: &QueryTab, at: TabAt, t: &Theme) -> Option<El> {
     let set = q.output.shown_set()?;
     let null = t.types.null;
-    let digits = set.grid.len().max(1).ilog10() as f32 + 1.0;
+    let layout = Layout::new(&set.table_key(), &set.grid, &set.table, set.grid.len() as u64, t);
     let mut table = Table::new(
         move |s: &AppState| table(s, at),
         move |s: &mut AppState| table_mut(s, at),
@@ -151,13 +152,12 @@ pub fn grid(s: &AppState, q: &QueryTab, at: TabAt, t: &Theme) -> Option<El> {
     .scroll_wide(true)
     .virtual_columns(true)
     .frozen_columns(1)
-    .selectable_cells(true)
     .scroll_bar(true)
     .zebra(true)
     .column(
         TableColumn::new(ROW_NUMBER, ROW_NUMBER)
             .label("Row")
-            .width(digits * t.size.mono_digit + t.space.xxl)
+            .width(layout.numbers())
             .align(Align::End)
             .resizable(false),
     );
@@ -172,33 +172,34 @@ pub fn grid(s: &AppState, q: &QueryTab, at: TabAt, t: &Theme) -> Option<El> {
             column
         });
     }
-    Some(
-        table
-            .cell(move |s: &AppState, i, id| {
-                let Some(g) = s.query(at).and_then(QueryTab::grid) else {
-                    return Cell::text("");
-                };
-                if id == ROW_NUMBER {
-                    return Cell::text((g.row_number(i) + 1).to_string()).mono().muted();
-                }
-                let Some(c) = g.column_index(id) else {
-                    return Cell::text("");
-                };
-                match g.value(i, c) {
-                    None => Cell::text("NULL").color(null),
-                    Some(v) if g.columns[c].is_numeric() => Cell::text(v).mono(),
-                    Some(v) => Cell::text(grid::display(v)),
-                }
-            })
-            .on_sort(move |s: &mut AppState, column, dir, _| {
-                if let Some(q) = s.query_mut(at) {
-                    q.sort(column, sort_dir(dir));
-                }
-            })
-            .build(s, &t.kit)
-            .grow(1.0)
-            .min_h(0.0),
-    )
+    let table = table
+        .cell(move |s: &AppState, i, id| {
+            let Some(g) = s.query(at).and_then(QueryTab::grid) else {
+                return Cell::text("");
+            };
+            if id == ROW_NUMBER {
+                return number_cell(s, at, i, u64::from(g.row_number(i)) + 1);
+            }
+            let Some(c) = g.column_index(id) else {
+                return Cell::text("");
+            };
+            match g.value(i, c) {
+                None => Cell::text("NULL").color(null),
+                Some(v) if g.columns[c].is_numeric() => Cell::text(v).mono(),
+                Some(v) => Cell::text(grid::display(v)),
+            }
+        })
+        .on_sort(move |s: &mut AppState, column, dir, _| {
+            if let Some(q) = s.query_mut(at) {
+                q.sort(column, sort_dir(dir));
+            }
+        })
+        .row(decorate(at, &layout, t))
+        .on_header_secondary_press(header_menu(at))
+        .build(s, &t.kit)
+        .grow(1.0)
+        .min_h(0.0);
+    Some(finish(table, s, at, &layout))
 }
 
 #[cfg(test)]

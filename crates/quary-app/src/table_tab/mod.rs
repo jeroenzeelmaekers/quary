@@ -25,6 +25,7 @@ use quary_core::session::Stop;
 use rune::machine::{Attempt, Seq};
 use rune_kit::{SelectState, TableState};
 
+use crate::grid::GridUi;
 use crate::session::{RunJob, RunUpdate, StructureJob, TabJob};
 use crate::workspace::TabId;
 
@@ -48,9 +49,12 @@ pub struct TableTab {
     pub paging: Paging,
     /// The page shown.
     pub grid: Grid,
+    /// How many of the table's rows come before those in [`TableTab::grid`].
+    shown_from: u64,
     /// The page arriving, shown once it all has.
     incoming: Grid,
     pub table: TableState,
+    pub ui: GridUi,
     pub page_sizes: SelectState,
     seq: Seq,
     phase: Phase,
@@ -67,8 +71,11 @@ pub struct TableTab {
     dialect: &'static dyn Dialect,
 }
 
+/// The key of the grid's table, which holds the keyboard focus.
+pub const GRID: &str = "page-rows";
+
 fn table_state() -> TableState {
-    TableState::new().key("rows").multi_select(true)
+    TableState::new().key(GRID)
 }
 
 impl TableTab {
@@ -83,8 +90,10 @@ impl TableTab {
             stable: StableOrder::default(),
             paging: Paging::new(page_size),
             grid: Grid::default(),
+            shown_from: 0,
             incoming: Grid::default(),
             table: table_state(),
+            ui: GridUi::default(),
             page_sizes: SelectState::default(),
             seq: Seq::default(),
             phase: Phase::Idle,
@@ -311,6 +320,13 @@ impl TableTab {
                     Status::Done(took) | Status::Capped(took) => Some(took),
                     _ => None,
                 };
+                let from = self.paging.offset_of(page);
+                if from == self.shown_from {
+                    self.ui.keep_within(&grid);
+                } else {
+                    self.ui.clear();
+                }
+                self.shown_from = from;
                 self.paging.arrived(page, grid.len() as u64);
                 self.grid = grid;
                 let mut jobs = self.step(tab, load::Event::Fetched { attempt, error: None });

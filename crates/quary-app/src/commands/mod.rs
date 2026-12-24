@@ -7,7 +7,7 @@ mod menu;
 use rune::{KeyEvent, Tx};
 
 use crate::state::AppState;
-use crate::{connection_form, query_tab, sidebar, table_tab, welcome, windows, workspace};
+use crate::{connection_form, grid, query_tab, sidebar, table_tab, welcome, windows, workspace};
 
 pub use keymap::Keymap;
 pub use menu::MenuSync;
@@ -36,6 +36,7 @@ const REGISTRY: &[&[Command]] = &[
     sidebar::COMMANDS,
     query_tab::COMMANDS,
     table_tab::COMMANDS,
+    grid::COMMANDS,
 ];
 
 pub fn all() -> impl Iterator<Item = &'static Command> {
@@ -48,6 +49,11 @@ pub fn find(id: &str) -> Option<&'static Command> {
 
 pub fn is_enabled(s: &AppState, id: &str) -> bool {
     find(id).is_some_and(|c| (c.enabled)(s))
+}
+
+/// Whether the setting the command `id` toggles is on; `None` for a command that toggles none.
+pub fn checked(s: &AppState, id: &str) -> Option<bool> {
+    grid::checked(s, id)
 }
 
 /// Runs the command `id` if it is enabled; `false` when it did nothing.

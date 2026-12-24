@@ -2,9 +2,11 @@
 //! rows are displayed in.
 
 use std::cmp::Ordering;
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::driver::Finish;
+use crate::selection::{Area, GridSize};
 use crate::type_class::TypeClass;
 
 /// One value as text, or `None` for SQL `NULL`.
@@ -84,7 +86,8 @@ impl From<Finish> for Status {
 #[derive(Default)]
 pub struct Grid {
     pub columns: Vec<Column>,
-    rows: Vec<Row>,
+    /// Shared, so a [`Snapshot`] of many rows costs no copy of their values.
+    rows: Vec<Arc<Row>>,
     /// Display order: `order[i]` is the index into `rows` shown at position `i`.
     order: Vec<u32>,
     pub status: Status,
@@ -126,7 +129,7 @@ impl Grid {
         }
         let start = self.rows.len() as u32;
         self.order.extend(start..start + batch.len() as u32);
-        self.rows.extend(batch);
+        self.rows.extend(batch.into_iter().map(Arc::new));
     }
 
     pub fn len(&self) -> usize {
@@ -144,6 +147,25 @@ impl Grid {
 
     pub fn value(&self, i: usize, column: usize) -> Option<&str> {
         self.rows[self.order[i] as usize].get(column)?.as_deref()
+    }
+
+    pub fn size(&self) -> GridSize {
+        GridSize::new(self.len(), self.columns.len())
+    }
+
+    /// The cells of `area` as they are shown now, to read on another thread while the grid goes
+    /// on changing.
+    pub fn snapshot(&self, area: &Area) -> Snapshot {
+        let rows = area.rows.start.min(self.len())..area.rows.end.min(self.len());
+        let columns = area.columns.start.min(self.columns.len())..area.columns.end.min(self.columns.len());
+        Snapshot {
+            columns: self.columns[columns.clone()].to_vec(),
+            first_column: columns.start,
+            rows: self.order[rows]
+                .iter()
+                .map(|&i| Arc::clone(&self.rows[i as usize]))
+                .collect(),
+        }
     }
 
     pub fn column_index(&self, id: &str) -> Option<usize> {
@@ -166,6 +188,32 @@ impl Grid {
     /// Puts the rows back in arrival order.
     pub fn unsort(&mut self) {
         self.order.sort_unstable();
+    }
+}
+
+/// Some cells of a [`Grid`], in the order they were shown.
+#[derive(Clone, Debug)]
+pub struct Snapshot {
+    pub columns: Vec<Column>,
+    first_column: usize,
+    rows: Vec<Arc<Row>>,
+}
+
+impl Snapshot {
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    /// The rows, each as one value per column of [`Snapshot::columns`].
+    pub fn rows(&self) -> impl Iterator<Item = impl Iterator<Item = Option<&str>>> {
+        let columns = self.first_column..self.first_column + self.columns.len();
+        self.rows
+            .iter()
+            .map(move |row| columns.clone().map(move |c| row.get(c)?.as_deref()))
     }
 }
 
@@ -298,6 +346,26 @@ mod tests {
         g.push(vec![row(&[Some("a considerably longer value than the header")])]);
         assert!(g.columns[0].width > before);
         assert!(g.columns[0].width <= MAX_W);
+    }
+
+    #[test]
+    fn a_snapshot_holds_the_cells_as_shown_while_the_grid_changes() {
+        let mut g = grid();
+        g.sort(0, SortDir::Ascending);
+        let snapshot = g.snapshot(&Area {
+            rows: 0..2,
+            columns: 1..2,
+        });
+        g.unsort();
+        let cells: Vec<Vec<Option<&str>>> = snapshot.rows().map(Iterator::collect).collect();
+        assert_eq!(cells, [[None], [Some("b")]]);
+        assert_eq!(snapshot.columns[0].name, "name");
+        assert_eq!(snapshot.len(), 2);
+        let beyond = g.snapshot(&Area {
+            rows: 3..9,
+            columns: 0..9,
+        });
+        assert_eq!((beyond.len(), beyond.columns.len()), (1, 2));
     }
 
     #[test]

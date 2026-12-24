@@ -1,0 +1,135 @@
+//! Clicks and drags on a grid: a cell, a row number, a header or the corner selects, ⇧ extends,
+//! and a drag extends and scrolls once it leaves the grid.
+
+use quary_core::selection::{CellAt, GridSize, Selection};
+use rune::{Drag, Phase, PointerPress, Tx};
+
+use crate::state::AppState;
+use crate::windows;
+use crate::workspace::TabAt;
+
+use super::layout::{Hit, Layout, Placed};
+use super::{shown, shown_mut};
+
+/// The share of the distance a drag is outside the grid that it scrolls by on each frame.
+const DRAG_SCROLL: f32 = 0.2;
+/// The most a drag scrolls by on each frame, in points.
+const DRAG_SCROLL_MAX: f32 = 40.0;
+
+/// The Menu key asks for the menu at the bottom edge of the active cell, where the next row
+/// starts: a press counts as this many points higher, inside the cell.
+const KEYBOARD_PRESS_INSIDE: f32 = 0.5;
+
+/// The selection a press on `hit` makes, from `before` when it extends one.
+pub(super) fn pressed(before: Option<Selection>, hit: Hit, extend: bool, size: GridSize) -> Option<Selection> {
+    let before = before.filter(|_| extend);
+    match hit {
+        Hit::Corner => Selection::all(size),
+        Hit::Header(column) => Some(match before {
+            Some(s) => s.whole_columns().extended_to(CellAt::new(s.lead().row, column)),
+            None => Selection::column(column),
+        }),
+        Hit::RowNumber(row) => Some(match before {
+            Some(s) => s.whole_rows().extended_to(CellAt::new(row, s.lead().column)),
+            None => Selection::row(row),
+        }),
+        Hit::Cell(at) => Some(match before {
+            Some(s) => s.extended_to(at),
+            None => Selection::cell(at),
+        }),
+    }
+}
+
+pub(super) fn on_drag(s: &mut AppState, at: TabAt, layout: &Layout, d: &Drag, tx: &mut Tx) {
+    let point = d.window_point();
+    match d.phase {
+        Phase::Down => {
+            windows::adopt(s, tx);
+            tx.focus(layout.key(), false);
+            let extend = d.press_mods().shift;
+            let found = layout.clone();
+            layout.placed(tx, move |s, placed, _| {
+                let Some((grid, ui)) = shown_mut(s, at) else { return };
+                let size = grid.size();
+                let hit = found.hit(placed, point, size);
+                if let Some(selection) = hit.and_then(|hit| pressed(ui.selection, hit, extend, size)) {
+                    ui.selection = Some(selection);
+                    ui.dragging = (hit != Some(Hit::Corner)).then_some(placed);
+                }
+            });
+        }
+        Phase::Move => {
+            tx.live_only();
+            let Some(placed) = shown(s, at).and_then(|grid| grid.ui.dragging) else {
+                return;
+            };
+            if layout.overshoot(placed, point) != [0.0, 0.0] {
+                tx.drag_repeat_next_frame();
+            }
+            let found = layout.clone();
+            layout.placed(tx, move |s, placed, tx| extend_to(s, at, &found, placed, point, tx));
+        }
+        Phase::Up => {
+            if let Some((_, ui)) = shown_mut(s, at) {
+                ui.dragging = None;
+            }
+            tx.live_only();
+        }
+    }
+}
+
+fn extend_to(s: &mut AppState, at: TabAt, layout: &Layout, placed: Placed, point: [f32; 2], tx: &mut Tx) {
+    let Some((grid, ui)) = shown_mut(s, at) else { return };
+    let before = ui.selection;
+    ui.selection = before.map(|s| s.extended_to(layout.nearest(placed, point, grid.size())));
+    if ui.selection == before {
+        tx.live_only();
+    }
+    let step = |by: f32| (by * DRAG_SCROLL).clamp(-DRAG_SCROLL_MAX, DRAG_SCROLL_MAX);
+    let [x, y] = layout.overshoot(placed, point).map(step);
+    let [from_x, from_y] = layout.scrolled(placed);
+    if x != 0.0 {
+        tx.scroll_to_x(layout.viewport_key(), from_x + x);
+    }
+    if y != 0.0 {
+        tx.scroll_to_y(layout.viewport_key(), from_y + y);
+    }
+}
+
+/// Opens the context menu at `press`, selecting the cell there unless it is selected already.
+pub(super) fn on_secondary_press(s: &mut AppState, at: TabAt, layout: &Layout, press: PointerPress, tx: &mut Tx) {
+    windows::adopt(s, tx);
+    let found = layout.clone();
+    layout.placed(tx, move |s, placed, _| {
+        let Some((grid, ui)) = shown_mut(s, at) else { return };
+        let size = grid.size();
+        let area = ui.area(grid);
+        let hit = found.hit(placed, [press.x, press.y - KEYBOARD_PRESS_INSIDE], size);
+        let selected = match hit {
+            Some(Hit::Cell(cell)) => area.is_some_and(|a| a.contains(cell)),
+            Some(Hit::RowNumber(row)) => area.is_some_and(|a| a.rows.contains(&row)),
+            _ => false,
+        };
+        if !selected && let Some(selection) = hit.and_then(|hit| pressed(None, hit, false, size)) {
+            ui.selection = Some(selection);
+        }
+        ui.menu = Some(press);
+    });
+}
+
+/// Opens the context menu at `press` on the header of column `id`, selecting the column unless
+/// it is selected already.
+pub(super) fn on_header_menu(s: &mut AppState, at: TabAt, id: &str, press: PointerPress, tx: &mut Tx) {
+    windows::adopt(s, tx);
+    let Some((grid, ui)) = shown_mut(s, at) else { return };
+    let size = grid.size();
+    let hit = grid.column_index(id).map_or(Hit::Corner, Hit::Header);
+    let selected = match (hit, ui.area(grid)) {
+        (Hit::Header(column), Some(area)) => area.rows.len() == size.rows && area.columns.contains(&column),
+        _ => false,
+    };
+    if !selected && !size.is_empty() {
+        ui.selection = pressed(None, hit, false, size);
+    }
+    ui.menu = Some(press);
+}

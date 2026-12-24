@@ -25,6 +25,10 @@ pub fn items(s: &AppState) -> Vec<MenuItem<AppState>> {
             .menu(command.category)
             .enabled((command.enabled)(s))
             .keys_first();
+            let item = match super::checked(s, id) {
+                Some(on) => item.checked(on),
+                None => item,
+            };
             match key_equivalent(&s.keymap, id) {
                 Some(shortcut) => item.key_equivalent(shortcut),
                 None => item,
@@ -33,20 +37,22 @@ pub fn items(s: &AppState) -> Vec<MenuItem<AppState>> {
         .collect()
 }
 
-/// Keeps the menu bar's enabled items in step with the state, setting the menu again only when
-/// one of them changed.
+/// Keeps the menu bar's enabled and ticked items in step with the state, setting the menu again
+/// only when one of them changed.
 #[derive(Default)]
 pub struct MenuSync {
-    shown: Option<Vec<bool>>,
+    shown: Option<Vec<(bool, Option<bool>)>>,
 }
 
 impl MenuSync {
     pub fn sync(&mut self, s: &AppState, handle: &AppHandle<AppState>) {
-        let enabled: Vec<bool> = super::all().map(|c| (c.enabled)(s)).collect();
-        if self.shown.as_ref() == Some(&enabled) {
+        let items_now: Vec<_> = super::all()
+            .map(|c| ((c.enabled)(s), super::checked(s, c.id)))
+            .collect();
+        if self.shown.as_ref() == Some(&items_now) {
             return;
         }
-        self.shown = Some(enabled);
+        self.shown = Some(items_now);
         if let Err(err) = handle.set_menu(items(s)) {
             eprintln!("quary: the menu bar could not be set: {err}");
         }

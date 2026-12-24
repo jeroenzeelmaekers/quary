@@ -1,6 +1,7 @@
 mod commands;
 mod connection_form;
 mod demo;
+mod grid;
 mod keychain;
 mod prefs;
 mod query_tab;
@@ -87,6 +88,15 @@ fn table(s: &mut AppState) {
     demo(s);
     if let Some(w) = main_workspace(s) {
         table_tab::scenes::paged(w);
+        freeze_run_time(w);
+    }
+}
+
+/// Part of a grid selected, through `scene`.
+fn selected(s: &mut AppState, scene: fn(&mut AppState)) {
+    demo(s);
+    scene(s);
+    if let Some(w) = main_workspace(s) {
         freeze_run_time(w);
     }
 }
@@ -311,6 +321,10 @@ fn main() {
             ("table-loading", table_loading),
             ("table-failed", table_failed),
             ("table-empty", table_empty),
+            ("grid-range", |s| selected(s, grid::scenes::range)),
+            ("grid-rows", |s| selected(s, grid::scenes::rows)),
+            ("grid-column", |s| selected(s, grid::scenes::column)),
+            ("grid-menu", |s| selected(s, grid::scenes::menu)),
             ("tabs", tabs),
             ("tab-overflow", tab_overflow),
             ("close-tab", close_tab),

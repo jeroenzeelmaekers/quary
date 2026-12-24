@@ -41,6 +41,17 @@ impl SharedTunnel {
         }
     }
 
+    /// A tunnel to the same database, not yet opened, for a connection that starts over after
+    /// [`SharedTunnel::close`].
+    pub fn renewed(&self) -> SharedTunnel {
+        SharedTunnel::new(
+            self.settings.clone(),
+            self.remote_host.clone(),
+            self.remote_port,
+            self.options.clone(),
+        )
+    }
+
     /// Runs `connect` with the tunnel's endpoint, opening the tunnel the first time and restarting it
     /// when ssh has exited since. The outer error is the tunnel's: when `connect` fails because the
     /// server refused to forward its connection, that is [`TunnelError::ForwardRefused`] rather than

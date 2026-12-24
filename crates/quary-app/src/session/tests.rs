@@ -11,6 +11,8 @@ use quary_core::type_class::TypeClass;
 
 use super::*;
 
+mod drops;
+
 /// Counts its connections and drops one when told to, like a server that ends a backend.
 #[derive(Default)]
 struct Flaky {

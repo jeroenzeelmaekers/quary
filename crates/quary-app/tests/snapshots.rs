@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use support::image::{Image, compare};
 use support::tree::Tree;
 
-const SCENES: [&str; 36] = [
+const SCENES: [&str; 42] = [
     "demo",
     "table",
     "table-loading",
@@ -39,6 +39,12 @@ const SCENES: [&str; 36] = [
     "quit",
     "connecting",
     "unreachable",
+    "connecting-tunnel",
+    "connecting-schema",
+    "connecting-cancelled",
+    "unreachable-query",
+    "reconnecting",
+    "connection-lost",
     "failed",
     "gallery",
     "welcome",

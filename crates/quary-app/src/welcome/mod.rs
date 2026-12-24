@@ -23,6 +23,7 @@ use crate::prefs;
 use crate::source::Source;
 use crate::state::AppState;
 use crate::windows;
+use crate::workspace::{Again, WorkspaceId};
 
 #[cfg(test)]
 pub(crate) use commands::EDIT;
@@ -271,8 +272,35 @@ pub(crate) fn persist(s: &mut AppState) {
     );
 }
 
-/// Opens a window on a saved connection, with its password read from the Keychain on the way.
+/// Opens a window on a saved connection.
 pub fn connect(s: &mut AppState, id: &ConnectionId) {
+    with_source(s, id, |s, source| {
+        windows::open_workspace(s, source);
+    });
+}
+
+/// Connects the window of `workspace` again as the saved connection `id` now says, under the tabs
+/// it has. When it closed, came back or holds a transaction meanwhile, it is left alone, and
+/// `or_open` says whether a window of its own opens instead.
+pub fn reconnect(s: &mut AppState, id: &ConnectionId, workspace: WorkspaceId, or_open: bool) {
+    with_source(s, id, move |s, source| {
+        let taken = s.workspace(workspace).is_some_and(|w| w.takes(&source));
+        match s.workspace_mut(workspace).filter(|_| taken) {
+            Some(w) => {
+                w.connect_again(Again::With(source));
+                windows::show_workspace(s, workspace);
+            }
+            None if or_open => {
+                windows::open_workspace(s, source);
+            }
+            None => {}
+        }
+    });
+}
+
+/// Hands `then` what a saved connection connects through, with its password read from the
+/// Keychain on the way.
+fn with_source(s: &mut AppState, id: &ConnectionId, then: impl FnOnce(&mut AppState, Source) + Send + 'static) {
     let Some(config) = s.welcome.store().and_then(|store| store.connection(id)).cloned() else {
         return;
     };
@@ -300,7 +328,7 @@ pub fn connect(s: &mut AppState, id: &ConnectionId) {
                 }
             };
             if let Some(source) = Source::saved(&config, password.as_ref()) {
-                windows::open_workspace(s, source);
+                then(s, source);
             }
         },
     );

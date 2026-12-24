@@ -69,6 +69,33 @@ services:
       timeout: 5s
       retries: 90
 
+  postgres-restart:
+    image: postgres:17-alpine
+    profiles: [restart]
+    environment:
+      POSTGRES_USER: quary
+      POSTGRES_PASSWORD: quary
+      POSTGRES_DB: quary
+    ports:
+      - "127.0.0.1:${QUARY_FIXTURE_POSTGRES_RESTART_PORT-55435}:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    entrypoint:
+      - sh
+      - -c
+      - |
+        trap 'kill $$!; exit 0' TERM INT
+        while true; do
+          docker-entrypoint.sh postgres &
+          wait $$!
+          sleep 1
+        done
+    healthcheck:
+      test: ["CMD", "pg_isready", "--host=127.0.0.1", "--username=quary", "--dbname=quary"]
+      interval: 2s
+      timeout: 5s
+      retries: 90
+
   mysql:
     image: mysql:8.4
     environment:

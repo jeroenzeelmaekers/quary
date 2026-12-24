@@ -352,9 +352,18 @@ impl TableTab {
 
     /// Shows that the thread a job needed could not be started.
     pub fn worker_failed(&mut self, err: impl std::fmt::Display) {
+        self.end(format!("could not start a worker thread: {err}"));
+    }
+
+    /// The sessions its jobs were on ended: what was loading waits for Retry.
+    pub fn disconnected(&mut self) {
+        self.end("the connection was closed before the rows arrived".to_owned());
+    }
+
+    fn end(&mut self, error: String) {
         self.stop.request();
         self.stop_count();
-        let error = Some(format!("could not start a worker thread: {err}"));
+        let error = Some(error);
         if let Some(attempt) = self.phase.describing() {
             load::step(
                 &mut self.seq,

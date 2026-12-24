@@ -18,28 +18,18 @@ use super::{QueryTab, Shown, messages, results};
 
 /// What stands in for results before a run returns any.
 fn placeholder(w: &Workspace, q: &QueryTab, t: &Theme) -> El {
-    let (message, detail) = match &w.conn {
-        Conn::Connecting => ("Connecting…", None),
-        Conn::Failed(err) => ("Not connected", Some(err.clone())),
-        _ if q.is_running() => ("Running…", None),
-        _ if w.tables.is_empty() => ("This database has no tables yet", None),
-        _ => ("Pick a table, or write a query and press ⌘↩", None),
+    let message = match &w.conn {
+        Conn::Ready(_) if q.is_running() => "Running…",
+        Conn::Ready(_) if w.tables.is_empty() => "This database has no tables yet",
+        Conn::Ready(_) => "Pick a table, or write a query and press ⌘↩",
+        Conn::Reconnecting { .. } if q.is_running() => "Waiting for the connection…",
+        conn => conn.label(),
     };
-    let mut body = col()
+    let body = col()
         .items_center()
         .gap(t.space.sm)
         .max_w(t.size.message)
         .child(text(message).key("message").font(t.ty.title).color(t.kit.c.text_muted));
-    if let Some(detail) = detail {
-        body = body.child(
-            text(detail)
-                .key("detail")
-                .font(t.ty.secondary)
-                .color(t.faint_text)
-                .wrap()
-                .selectable(true),
-        );
-    }
     col()
         .key("results-empty")
         .w_full()
@@ -130,11 +120,6 @@ fn status_bar(w: &Workspace, q: &QueryTab, t: &Theme) -> El {
         Some(grid) => matches!(grid.status, grid::Status::Failed(_)),
         None => q.output.has_failure(),
     };
-    let connection = match &w.conn {
-        Conn::Connecting => "Connecting…".to_owned(),
-        Conn::Ready(name) => name.clone(),
-        Conn::Failed(_) => "Not connected".to_owned(),
-    };
     row()
         .key("status")
         .w_full()
@@ -160,7 +145,7 @@ fn status_bar(w: &Workspace, q: &QueryTab, t: &Theme) -> El {
                 .center_y()
                 .children(transaction_badge(q, t))
                 .child(
-                    text(connection)
+                    text(w.conn.label())
                         .key("connection")
                         .font(t.ty.secondary)
                         .color(t.faint_text),

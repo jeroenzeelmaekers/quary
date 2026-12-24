@@ -8,14 +8,16 @@ use quary_core::schema::Load;
 use crate::session::{Describe, Described};
 use crate::sidebar::Node;
 
-use super::{Conn, Tab, TabId, Workspace};
+use super::{Tab, TabId, Workspace};
 
 impl Workspace {
-    /// Starts the loads the sidebar needs and have not started, then builds its tree again.
+    /// Starts the loads the sidebar needs and have not started, then builds its tree again. One
+    /// that failed waits for a refresh, since asking again by itself could go on for ever.
     pub fn sync_sidebar(&mut self) {
-        if matches!(self.conn, Conn::Ready(_)) {
+        if self.conn.is_ready() {
             self.sidebar.seed(&self.catalog);
             if self.catalog.has_schemas()
+                && self.catalog.schemas().is_none()
                 && let Some(ticket) = self.catalog.load_schemas()
             {
                 self.describe(Describe::Schemas(ticket));

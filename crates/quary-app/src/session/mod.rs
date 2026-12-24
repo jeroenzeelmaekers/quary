@@ -24,7 +24,7 @@ use crate::workspace::{TabId, WorkspaceId};
 
 pub use runner::{Describe, Job, RunJob, StructureJob, TabJob};
 
-use runner::Runner;
+use runner::{Drops, Runner};
 
 /// What a session sends back to its workspace. Health and the opening carry the
 /// [`Sessions::generation`] they came from, so sessions that were replaced change nothing.
@@ -33,6 +33,10 @@ pub enum Report {
     Health {
         generation: u64,
         health: Health,
+    },
+    /// The SSH tunnel is open, and a session connects through it.
+    TunnelOpened {
+        generation: u64,
     },
     Opened {
         generation: u64,
@@ -63,10 +67,10 @@ pub enum Described {
 }
 
 impl Described {
-    pub fn is_err(&self) -> bool {
+    pub fn error(&self) -> Option<&DbError> {
         match self {
-            Described::Schemas(_, result) => result.is_err(),
-            Described::Objects(_, _, result) => result.is_err(),
+            Described::Schemas(_, result) => result.as_ref().err(),
+            Described::Objects(_, _, result) => result.as_ref().err(),
         }
     }
 }
@@ -92,6 +96,7 @@ pub struct Sessions {
     tabs: HashMap<TabId, Lane>,
     /// The second session a table tab counts its rows on, opened for its first count.
     counts: HashMap<TabId, Lane>,
+    drops: Drops,
 }
 
 enum Mode {
@@ -151,6 +156,7 @@ impl Sessions {
             metadata: None,
             tabs: HashMap::new(),
             counts: HashMap::new(),
+            drops: Drops::default(),
         }
     }
 
@@ -236,7 +242,12 @@ impl Sessions {
         let kind = match &self.mode {
             Mode::Workers(deliver) => {
                 let (jobs, queue) = mpsc::channel();
-                let mut runner = Runner::new(self.source.clone(), deliver.clone(), self.generation);
+                let mut runner = Runner::new(
+                    self.source.clone(),
+                    deliver.clone(),
+                    self.generation,
+                    self.drops.clone(),
+                );
                 rune::task::serve(name, queue, move |job: Job| {
                     runner.handle(&job);
                     ControlFlow::Continue(())
@@ -248,7 +259,12 @@ impl Sessions {
                 let deliver: Deliver = Arc::new(move |report| {
                     reports.lock().unwrap_or_else(PoisonError::into_inner).push(report);
                 });
-                LaneKind::InPlace(Box::new(Runner::new(self.source.clone(), deliver, self.generation)))
+                LaneKind::InPlace(Box::new(Runner::new(
+                    self.source.clone(),
+                    deliver,
+                    self.generation,
+                    self.drops.clone(),
+                )))
             }
         };
         Ok(Lane { kind, current: None })
@@ -267,5 +283,7 @@ fn submit(lane: &mut Lane, job: Job) -> std::io::Result<()> {
     }
 }
 
+#[cfg(test)]
+pub mod fake;
 #[cfg(test)]
 mod tests;

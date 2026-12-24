@@ -11,7 +11,7 @@ use crate::state::AppState;
 use crate::ui::{self, Theme};
 use crate::{query_tab, sidebar, table_tab};
 
-use super::{Tab, TabAt, TabKind, Workspace, confirm, strip};
+use super::{Tab, TabAt, TabKind, Workspace, confirm, connection, strip};
 
 fn tab_pane(s: &AppState, w: &Workspace, tab: &Tab, cx: &mut Cx<AppState>, t: &Theme, layer: &mut Vec<El>) -> El {
     let at = TabAt {
@@ -50,9 +50,10 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
     let id = w.id;
     let tab = w.active();
     let mut layer = Vec::new();
-    let pane = match tab {
-        Some(tab) => tab_pane(s, w, tab, cx, &t, &mut layer).key(Tab::key(tab.id)),
-        None => col().key("empty").w_full().grow(1.0).min_h(0.0),
+    let pane = match (connection::page(s, w, &t), tab) {
+        (Some(page), _) => page,
+        (None, Some(tab)) => tab_pane(s, w, tab, cx, &t, &mut layer).key(Tab::key(tab.id)),
+        (None, None) => col().key("empty").w_full().grow(1.0).min_h(0.0),
     };
     let main = col()
         .key("main")
@@ -62,6 +63,7 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
         .child_exit_motion(rune::Anim::INSTANT)
         .child(strip::view(s, w, cx, &t))
         .child(ui::rule(&t))
+        .children(connection::banner(s, w, &t))
         .child(pane);
     let title = tab.map_or("", |t| t.title.as_str());
     let loading = w.active_query().is_some_and(QueryTab::is_running);

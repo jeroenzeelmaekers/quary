@@ -19,7 +19,7 @@ use quary_core::type_class::TypeClass;
 
 use crate::introspect;
 use crate::types::type_class;
-use crate::{target, tls};
+use crate::{hint, target, tls};
 
 const SERVER_INFO: &str = "SELECT current_database(), current_setting('server_version')";
 
@@ -85,7 +85,7 @@ impl PgSession {
     fn open(&self) -> Result<Client, DbError> {
         let mut client = self.config.connect(self.connector.clone()).map_err(|err| {
             let host = self.config.get_hosts().first().map(host_name).unwrap_or_default();
-            tls::explain(&err, &self.tls, &host).unwrap_or_else(|| describe(err))
+            tls::explain(&err, &self.tls, &host).unwrap_or_else(|| hint::connect_failure(err, self.tls.mode))
         })?;
         client.batch_execute(PRINT_EXACTLY).map_err(describe)?;
         Ok(client)

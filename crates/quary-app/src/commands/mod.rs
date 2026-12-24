@@ -32,6 +32,7 @@ pub struct Command {
 const REGISTRY: &[&[Command]] = &[
     windows::COMMANDS,
     workspace::COMMANDS,
+    workspace::CONNECTION_COMMANDS,
     welcome::COMMANDS,
     connection_form::COMMANDS,
     sidebar::COMMANDS,
@@ -58,6 +59,7 @@ pub fn is_enabled(s: &AppState, id: &str) -> bool {
 /// button; `None` when it can, whether or not the command is enabled now.
 pub fn missing(s: &AppState, id: &str) -> Option<String> {
     connection_form::missing(s, id)
+        .or_else(|| workspace::missing(s, id))
         .or_else(|| query_tab::missing(s, id))
         .or_else(|| table_tab::missing(s, id))
 }
@@ -66,6 +68,7 @@ pub fn missing(s: &AppState, id: &str) -> Option<String> {
 /// back. The others act on the windows themselves, or on the dialog.
 const HELD_BACK: &[&[Command]] = &[
     workspace::COMMANDS,
+    workspace::CONNECTION_COMMANDS,
     welcome::COMMANDS,
     sidebar::COMMANDS,
     query_tab::COMMANDS,

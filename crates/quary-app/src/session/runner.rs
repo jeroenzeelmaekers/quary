@@ -4,8 +4,9 @@
 use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use quary_core::driver::{Event as DriverEvent, RunOptions, Session};
+use quary_core::driver::{Event as DriverEvent, Finish, RunOptions, Session, Transaction};
 use quary_core::error::DbError;
 use quary_core::object::ObjectRef;
 use quary_core::schema::Ticket;
@@ -106,6 +107,11 @@ impl TabJob {
     }
 }
 
+/// Counts the connections a workspace's sessions lost, since one that drops tells the others that
+/// theirs may be dead too, as after the server restarts.
+#[derive(Clone, Default)]
+pub struct Drops(Arc<AtomicU64>);
+
 pub struct Runner {
     generation: u64,
     source: Source,
@@ -115,10 +121,15 @@ pub struct Runner {
     session: Option<Box<dyn Session>>,
     /// The job in hand already ran once, on a connection that dropped under it.
     repeating: bool,
+    /// Where the transaction stood after the last statement, on the open connection.
+    transaction: Transaction,
+    drops: Drops,
+    /// What `drops` stood at when this connection was last known to work.
+    seen: u64,
 }
 
 impl Runner {
-    pub fn new(source: Source, deliver: Deliver, generation: u64) -> Runner {
+    pub fn new(source: Source, deliver: Deliver, generation: u64, drops: Drops) -> Runner {
         Runner {
             generation,
             source,
@@ -127,6 +138,9 @@ impl Runner {
             state: State::Idle,
             session: None,
             repeating: false,
+            transaction: Transaction::Idle,
+            drops,
+            seen: 0,
         }
     }
 
@@ -152,7 +166,11 @@ impl Runner {
             }
             Effect::Connect { attempt } => {
                 self.session = None;
-                Some(match self.source.connect() {
+                self.transaction = Transaction::Idle;
+                self.seen = self.drops.0.load(Ordering::Relaxed);
+                let (deliver, generation) = (&self.deliver, self.generation);
+                let tunnel_open = || deliver(Report::TunnelOpened { generation });
+                Some(match self.source.connect_noting(&tunnel_open) {
                     Ok(session) => {
                         self.session = Some(session);
                         Event::Opened { attempt }
@@ -171,8 +189,16 @@ impl Runner {
                 }
             }),
             Effect::Run => {
-                let ran = self.run(job);
-                self.repeating = true;
+                let ran = match self.found_dead(job) {
+                    Some(dropped) => dropped,
+                    None => {
+                        let again = std::mem::replace(&mut self.repeating, true);
+                        once(self.run(job, again), again)
+                    }
+                };
+                if matches!(ran, Event::Dropped { .. }) {
+                    self.drops.0.fetch_add(1, Ordering::Relaxed);
+                }
                 Some(ran)
             }
             Effect::Fail(err) => {
@@ -182,7 +208,25 @@ impl Runner {
         }
     }
 
-    fn run(&mut self, job: &Job) -> Event {
+    /// Looks whether the connection died while idle, before `job` is sent on it: only for a tab's
+    /// job, and only after another session lost its connection. The job has not run, so it waits
+    /// for the new connection whatever it does, unless it belongs to a transaction that is gone.
+    fn found_dead(&mut self, job: &Job) -> Option<Event> {
+        let drops = self.drops.0.load(Ordering::Relaxed);
+        if self.repeating || drops == self.seen || !matches!(job, Job::Run(_) | Job::Structure(_)) {
+            return None;
+        }
+        self.seen = drops;
+        let session = self.session.as_deref_mut()?;
+        let err = session.server_info().err()?;
+        session.is_closed().then_some(Event::Dropped {
+            err,
+            repeatable: self.transaction == Transaction::Idle,
+        })
+    }
+
+    /// Runs `job` on the open connection; `again` when a connection dropped under it before.
+    fn run(&mut self, job: &Job, again: bool) -> Event {
         let Some(session) = self.session.as_deref_mut() else {
             return Event::Dropped {
                 err: DbError::new("not connected"),
@@ -206,9 +250,9 @@ impl Runner {
             }
             Job::Describe(describe) => {
                 let answer = describe.answer(session);
-                if answer.is_err() && session.is_closed() {
+                if let Some(err) = answer.error().filter(|_| session.is_closed()) {
                     return Event::Dropped {
-                        err: DbError::new("the connection closed"),
+                        err: err.clone(),
                         repeatable: true,
                     };
                 }
@@ -217,13 +261,10 @@ impl Runner {
             }
             Job::Structure(structure) if structure.stop.is_requested() => Event::Returned,
             Job::Structure(structure) => {
-                let result = session.table_structure(&structure.table);
-                if result.is_err() && session.is_closed() {
-                    return Event::Dropped {
-                        err: DbError::new("the connection closed"),
-                        repeatable: true,
-                    };
-                }
+                let result = match session.table_structure(&structure.table) {
+                    Err(err) if session.is_closed() => return Event::Dropped { err, repeatable: true },
+                    result => result,
+                };
                 deliver(Report::Structure {
                     tab: structure.tab,
                     job: structure.job,
@@ -241,10 +282,11 @@ impl Runner {
                     })
                 };
                 let mut sent = false;
+                let mut transaction = self.transaction;
                 run.stop.arm(session.canceller());
                 let options = RunOptions {
                     row_cap: run.row_cap,
-                    read_only: self.repeating,
+                    read_only: again,
                     ..RunOptions::default()
                 };
                 let stopped = || run.stop.is_requested();
@@ -257,14 +299,22 @@ impl Runner {
                     &stopped,
                     &mut |event| {
                         sent |= !matches!(event, DriverEvent::Statement(_));
+                        match event {
+                            DriverEvent::Transaction(now) => transaction = now,
+                            DriverEvent::Finished(Finish::Cancelled) => transaction = Transaction::Idle,
+                            _ => {}
+                        }
                         send(RunUpdate::Event(event));
                     },
                 );
                 run.stop.disarm();
+                self.transaction = transaction;
                 match result {
                     Err(err) if session.is_closed() => Event::Dropped {
                         err,
-                        repeatable: !sent && repeatable(&run.sql, self.source.driver.dialect().flavor()),
+                        repeatable: !sent
+                            && self.transaction == Transaction::Idle
+                            && repeatable(&run.sql, self.source.driver.dialect().flavor()),
                     },
                     result => {
                         send(RunUpdate::Ended(result));
@@ -296,5 +346,13 @@ impl Runner {
                 result: Err(err),
             },
         });
+    }
+}
+
+/// A job repeats once: a connection that drops under it a second time ends it with the reason.
+fn once(ran: Event, again: bool) -> Event {
+    match ran {
+        Event::Dropped { err, .. } if again => Event::Dropped { err, repeatable: false },
+        ran => ran,
     }
 }

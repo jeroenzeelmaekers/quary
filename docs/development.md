@@ -106,8 +106,14 @@ the accessibility tree by key, role or text. Behaviour that takes key presses or
 from Rune input scripts in `crates/quary-app/tests/scripts/` (`--script <file> --at 3 --tree …`),
 and the test asserts on the tree it ends with: `tab-keys.json` opens, switches, closes and reopens
 tabs from the keyboard, `run-statement.json` types a three-statement script, moves the caret
-into the second statement and runs it with ⌘↩, and `table-paging.json` opens a table from the
+into the second statement and runs it with ⌘↩, `close-window-*.json` and `quit-*.json` send the
+close button's and the system's quit request (`close_request`, `quit_request`), and `table-paging.json` opens a table from the
 sidebar and pages forward and back with ⌘], the next-page button and ⌘[.
+
+Rune at the pinned `rev` panics when a scroll viewport fades out after its commit shrank the layout,
+so the workspace's `main` column drops a removed tab at once (`child_exit_motion`) and the sidebar's
+context menu closes in an instant commit. `crates/quary-app/src/workspace/rune_exit_tests.rs` is the
+smallest reproduction; it fails once a newer Rune no longer panics, and names what to remove.
 
 ## Fixture servers
 

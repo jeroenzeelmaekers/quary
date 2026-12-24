@@ -86,8 +86,9 @@ the result grid and a status line.
 - **Tabs**: each window holds query and table tabs, each with its own connection, and each query
   tab with its own SQL and results, so a query keeps streaming into a tab that is not in front. A
   dot marks a tab whose SQL changed since it was opened, and a spinner one whose query or page is
-  loading; closing a query tab with either asks first, and closing a tab stops what it runs. Drag
-  a tab to reorder it, and reopen the last ones closed. Closing the last tab closes the window.
+  loading; closing a query tab with either asks first, and closing a tab stops what it runs.
+  Closing the window or quitting asks once, listing every such tab. Drag a tab to reorder it, and
+  reopen the last ones closed. Closing the last tab closes the window.
 - **Saved connections**: the welcome window lists them by group, each with its database, host and
   environment tag. Type to filter, move with the arrow keys, press <kbd>↩</kbd> or double-click to
   connect, and right-click to connect, duplicate, copy its URL or delete it. Drag a connection to
@@ -109,8 +110,9 @@ the result grid and a status line.
   with edits asks first.
 - **Windows**: a welcome window lists the saved connections and opens the demo database, and
   every connection opened from it gets a window of its own, with its own sessions. Closing a
-  connection's window stops its queries and closes its sessions; closing the last one brings the
-  welcome window back. The menu bar and shortcuts act on the window in front.
+  connection's window stops its queries and closes its sessions, after asking when that would lose
+  something; closing the last one brings the welcome window back. The menu bar and shortcuts act
+  on the window in front, and wait while a dialog or a menu is open over it.
 
 Not built yet: creating groups, testing or opening other databases than Postgres, editing cells
 and query history.
@@ -209,8 +211,9 @@ Every action is also in the menu bar, with the keys it has now and disabled whil
   Open SQL in Query Tab.
 - **Connection**: Find, Connect, Edit, Duplicate, Copy URL and Delete, and the form's Save, Save and
   Connect, Test, Stop Testing and Discard while it is open.
-- **Window**, between the system's own items and the list of open windows: Cycle Through Windows,
-  Show Next Tab, Show Previous Tab and Show Tab 1 to Show Last Tab.
+- **Window**, between the system's own items and the list of open windows, except that the system's
+  Bring All to Front comes after them: Cycle Through Windows, Show Next Tab, Show Previous Tab and
+  Show Tab 1 to Show Last Tab.
 - **Help**: Quary Help opens this page, and Report an Issue opens a new issue on GitHub.
 
 Each acts on the window in front; the sidebar's act on the row its cursor is on. In the form

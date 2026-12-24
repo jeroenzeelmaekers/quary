@@ -2,12 +2,16 @@
 
 mod catalog;
 mod commands;
+mod confirm;
 mod strip;
 mod structure;
 mod tab;
 mod table;
 mod tabs;
 mod view;
+
+#[cfg(test)]
+mod rune_exit_tests;
 
 use quary_core::driver::ServerInfo;
 use quary_core::error::DbError;
@@ -25,6 +29,7 @@ use crate::source::Source;
 use crate::state::AppState;
 
 pub use commands::COMMANDS;
+pub use confirm::{Question, Risk};
 pub use tab::{Tab, TabAt, TabId, TabKind};
 pub use tabs::Closing;
 pub use view::view;
@@ -58,8 +63,8 @@ pub struct Workspace {
     pub active_tab: Option<TabId>,
     /// Counts tabs ever opened, so an id is never used twice.
     next_tab: u64,
-    /// The tab whose closing waits for the user to confirm it.
-    pub confirm: Option<TabId>,
+    /// What the window asks the user to confirm before it is done.
+    pub confirm: Option<Question>,
     /// The tabs closed most recently, the last closed last, for reopening.
     closed: Vec<tabs::Closed>,
     pub tab_drag: TabDragState,
@@ -96,6 +101,13 @@ impl Workspace {
         };
         workspace.open_query_tab();
         workspace
+    }
+
+    /// Whether a dialog or a menu is open over the workspace.
+    pub fn has_overlay(&self) -> bool {
+        self.confirm.is_some()
+            || self.sidebar.menu.is_some()
+            || self.active_table().is_some_and(|table| table.page_sizes.is_open())
     }
 
     pub fn tab(&self, id: TabId) -> Option<&Tab> {

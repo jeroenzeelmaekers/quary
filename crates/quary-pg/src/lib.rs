@@ -35,10 +35,7 @@ impl Driver for PgDriver {
             transactions: true,
             transactional_ddl: true,
             explain: &[ExplainFormat::Text, ExplainFormat::Json],
-            row_id: Some("ctid"),
             column_origin: false,
-            tls: true,
-            file_based: false,
             structure: &StructureChange::ALL,
         }
     }
@@ -48,19 +45,5 @@ impl Driver for PgDriver {
     /// server is checked against the macOS trust store.
     fn connect(&self, target: &ConnectionTarget) -> Result<Box<dyn Session>, DbError> {
         Ok(Box::new(PgSession::connect(target)?))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use quary_core::object::ObjectKind;
-
-    use super::*;
-
-    #[test]
-    fn the_row_id_is_one_the_dialect_locates_rows_by() {
-        let row_id = PgDriver.capabilities().row_id.unwrap_or_default();
-        let locator = PgDialect.row_locator(ObjectKind::Table).unwrap_or_default();
-        assert!(!row_id.is_empty() && locator.contains(row_id), "{locator}");
     }
 }

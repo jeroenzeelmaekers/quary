@@ -51,13 +51,12 @@ fn a_saved_connection_keeps_its_name_and_takes_the_password_it_is_given() {
 }
 
 #[test]
-fn each_driver_s_capabilities_agree_with_the_form_that_connects_it() {
+fn only_a_kind_without_a_driver_gives_a_reason_it_cannot_connect() {
     for driver in drivers() {
-        let (kind, can) = (driver.kind(), driver.capabilities());
-        assert_eq!(can.tls, kind.form().tls, "{kind:?}");
-        assert_eq!(can.file_based, kind.form().database.is_file(), "{kind:?}");
-        assert_eq!(no_driver(kind), None);
+        assert_eq!(no_driver(driver.kind()), None);
     }
+    let reason = no_driver(DriverKind::Sqlite);
+    assert_eq!(reason.as_deref(), Some("Quary cannot connect to SQLite databases yet."));
 }
 
 struct Scratch(PathBuf);

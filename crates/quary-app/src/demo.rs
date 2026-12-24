@@ -62,10 +62,7 @@ impl Driver for DemoDriver {
             transactions: false,
             transactional_ddl: false,
             explain: &[],
-            row_id: None,
             column_origin: false,
-            tls: false,
-            file_based: false,
             structure: &[],
         }
     }

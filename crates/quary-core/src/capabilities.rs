@@ -1,10 +1,15 @@
 //! What a database can do through its driver, so the interface asks this instead of which
 //! database it is.
 
-/// What one driver supports.
+/// What one driver supports. Whether it uses TLS, or a file rather than a server, is in the
+/// [`FormDescriptor`](crate::connection::FormDescriptor) of its kind, and what addresses a row
+/// without a key in [`Dialect::row_locator`](crate::dialect::Dialect::row_locator).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Capabilities {
-    /// Whether tables live in schemas inside the connected database.
+    /// Whether the database's objects live in namespaces that
+    /// [`Session::schemas`](crate::driver::Session::schemas) lists: schemas, or MySQL's databases.
+    /// When `false`, `schemas` is never called, `schema_objects(None)` returns every object, and
+    /// each [`ObjectRef`](crate::object::ObjectRef) has no schema.
     pub schemas: bool,
     /// Whether one server holds several databases a connection can choose from.
     pub databases: bool,
@@ -15,13 +20,8 @@ pub struct Capabilities {
     pub transactional_ddl: bool,
     /// The forms a query plan can be read in; empty when the database explains nothing.
     pub explain: &'static [ExplainFormat],
-    /// The hidden column that addresses a row of a table without a key: `ctid`, `rowid`.
-    pub row_id: Option<&'static str>,
     /// Whether the driver tells which table column each result column reads.
     pub column_origin: bool,
-    pub tls: bool,
-    /// Whether the database is a file rather than a server.
-    pub file_based: bool,
     /// The changes the database can make to a table that exists.
     pub structure: &'static [StructureChange],
 }
@@ -89,10 +89,7 @@ mod tests {
             transactions: true,
             transactional_ddl: true,
             explain: &[ExplainFormat::Text],
-            row_id: Some("rowid"),
             column_origin: false,
-            tls: false,
-            file_based: true,
             structure: &[StructureChange::AddColumn, StructureChange::RenameColumn],
         };
         let supported: Vec<_> = StructureChange::ALL

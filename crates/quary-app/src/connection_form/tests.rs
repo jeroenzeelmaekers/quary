@@ -371,6 +371,19 @@ fn a_kind_without_a_driver_says_why_it_cannot_be_tested_or_opened() {
     }
     assert!(registry::is_enabled(&f.s, SAVE));
     assert_eq!(registry::missing(&f.s, SAVE), None);
+
+    let mut rt = rune::Runtime::new(f.s, crate::view::view, (900.0, 800.0), rune::Env::new(false, 2.0));
+    rt.frame(0.0);
+    for key in ["connection-form/test", "connection-form/save_and_connect"] {
+        let button = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key));
+        let button = button.unwrap_or_else(|| panic!("no {key}"));
+        assert!(button.disabled, "{key}");
+        assert_eq!(
+            button.help.as_deref(),
+            Some("Quary cannot connect to MySQL databases yet."),
+            "{key}"
+        );
+    }
 }
 
 #[test]

@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use quary_core::connection::{
-    ConnectPlan, ConnectionConfig, DriverKind, Password, format_connection_url, parse_connection_url,
+    ConnectPlan, ConnectionConfig, DriverKind, Environment, Password, format_connection_url, parse_connection_url,
 };
 use quary_core::driver::{ConnectionTarget, Driver, Session};
 use quary_core::error::DbError;
@@ -18,6 +18,12 @@ pub struct Source {
     route: Route,
     /// What the window showing it is called.
     pub name: String,
+    /// The connection's own colour, as `#rrggbb`.
+    pub colour: Option<String>,
+    /// What the connection points at; `None` when nobody said, as for a bare URL.
+    pub environment: Option<Environment>,
+    /// The database asked for, until the server says which one it is.
+    pub database: Option<String>,
 }
 
 #[derive(Clone)]
@@ -43,17 +49,24 @@ impl Source {
             driver,
             route: Route::Direct(target),
             name: name.to_owned(),
+            colour: None,
+            environment: None,
+            database: None,
         }
     }
 
     /// The server at `url`, named after its database, else its host.
     pub fn postgres(url: String) -> Source {
-        let name = parse_connection_url(&url)
-            .ok()
-            .and_then(|parsed| parsed.config.database.or(Some(parsed.config.host)))
+        let config = parse_connection_url(&url).ok().map(|parsed| parsed.config);
+        let database = config.as_ref().and_then(|config| config.database.clone());
+        let name = config
+            .and_then(|config| config.database.or(Some(config.host)))
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| "Postgres".to_owned());
-        Source::direct(Arc::new(quary_pg::PgDriver), ConnectionTarget::new(url), &name)
+        Source {
+            database,
+            ..Source::direct(Arc::new(quary_pg::PgDriver), ConnectionTarget::new(url), &name)
+        }
     }
 
     /// A saved connection with the password read from the Keychain, if it has one; `None` for a
@@ -93,6 +106,9 @@ impl Source {
             driver,
             route,
             name: config.name.clone(),
+            colour: config.colour.clone(),
+            environment: Some(config.environment),
+            database: config.database.clone(),
         })
     }
 

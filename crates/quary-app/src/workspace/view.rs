@@ -9,9 +9,9 @@ use crate::commands;
 use crate::query_tab::QueryTab;
 use crate::state::AppState;
 use crate::ui::{self, Theme};
-use crate::{query_tab, sidebar, table_tab};
+use crate::{query_tab, sidebar, table_tab, windows};
 
-use super::{Tab, TabAt, TabKind, Workspace, strip};
+use super::{Tab, TabAt, TabKind, Workspace, pill, strip};
 
 fn tab_pane(s: &AppState, w: &Workspace, tab: &Tab, cx: &mut Cx<AppState>, t: &Theme, layer: &mut Vec<El>) -> El {
     let at = TabAt {
@@ -46,7 +46,7 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
     let k = &t.kit;
     let id = w.id;
     let tab = w.active();
-    let mut layer = Vec::new();
+    let mut layer = vec![windows::titled(w.title())];
     let pane = match tab {
         Some(tab) => tab_pane(s, w, tab, cx, &t, &mut layer).key(Tab::key(tab.id)),
         None => col().key("empty").w_full().grow(1.0).min_h(0.0),
@@ -57,6 +57,7 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
         .h_full()
         .min_h(0.0)
         .child_exit_motion(rune::Anim::INSTANT)
+        .children(pill::production_edge(w, &t))
         .child(strip::view(s, w, cx, &t))
         .child(ui::rule(&t))
         .child(pane);
@@ -70,6 +71,8 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
         (query_tab::RUN, "run")
     };
     let action = command_button(s, command, k).key(key);
+    let connection = pill::view(w, &t);
+    pill::info(w, &t, &mut layer);
     strip::confirm(w, &t, &mut layer);
     let sidebar = sidebar::view(s, w, &t, &mut layer);
     let window = SplitView::new(main)
@@ -78,7 +81,7 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
             move |s: &mut AppState| sidebar::pane_mut(s, id),
             sidebar,
         )
-        .toolbar(Toolbar::new().title(title).trailing(action))
+        .toolbar(Toolbar::new().center(connection).label(title).trailing(action))
         .titlebar_inset(cx.titlebar_inset())
         .flat_main(true)
         .reduced_motion(cx.is_reduced_motion())

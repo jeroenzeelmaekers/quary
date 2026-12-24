@@ -156,6 +156,14 @@ fn sidebar_large(s: &mut AppState) {
     }
 }
 
+/// The demo's data on another connection, as `scene` marks it.
+fn connection(s: &mut AppState, scene: fn(&mut Workspace)) {
+    demo(s);
+    if let Some(w) = main_workspace(s) {
+        scene(w);
+    }
+}
+
 /// The demo with four tabs: a table, an edited query, a running one and an empty one.
 fn tabs(s: &mut AppState) {
     demo(s);
@@ -319,6 +327,9 @@ fn main() {
             ("sidebar-filtered", sidebar_filtered),
             ("sidebar-no-match", sidebar_no_match),
             ("sidebar-large", sidebar_large),
+            ("workspace-local", |s| connection(s, workspace::scenes::local)),
+            ("workspace-production", |s| connection(s, workspace::scenes::production)),
+            ("connection-info", |s| connection(s, workspace::scenes::info)),
             ("connecting", connecting),
             ("unreachable", unreachable),
             ("failed", failed),

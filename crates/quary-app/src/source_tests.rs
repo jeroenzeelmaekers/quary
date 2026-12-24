@@ -50,6 +50,20 @@ fn a_saved_connection_keeps_its_name_and_takes_the_password_it_is_given() {
     assert!(!Source::supports(&sqlite) && Source::supports(&config));
 }
 
+#[test]
+fn a_source_says_what_marks_its_connection_and_a_bare_url_claims_no_environment() {
+    let mut config = shop();
+    config.colour = Some("#ff3b30".into());
+    config.environment = Environment::Production;
+    let source = Source::saved(&config, None).expect("postgres has a driver");
+    assert_eq!(source.colour.as_deref(), Some("#ff3b30"));
+    assert_eq!(source.environment, Some(Environment::Production));
+    assert_eq!(source.database.as_deref(), Some("shop"));
+    let url = Source::postgres("postgres://db.example/orders".into());
+    assert_eq!((url.environment, url.colour), (None, None));
+    assert_eq!(url.database.as_deref(), Some("orders"));
+}
+
 struct Scratch(PathBuf);
 
 impl Drop for Scratch {

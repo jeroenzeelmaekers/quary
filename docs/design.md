@@ -72,6 +72,7 @@ monospaced face, every other value in its class's colour. The table tab draws it
 | Token | Value | Used for |
 | --- | --- | --- |
 | `hairline` | 1 | Rules between stacked parts of a pane |
+| `edge` | 2 | The line under the toolbar of a production connection's window |
 | `status_bar` | 26 | The query tab's status line |
 | `sidebar`, `sidebar_min`, `sidebar_max` | 240, 160, 480 | The sidebar's width and its range |
 | `sidebar_row` | 28 | A table row in the sidebar |
@@ -117,6 +118,12 @@ Rune draws SF Symbols only in native menus (`MenuItem::symbol`); an element in a
 `rune::Icon`, and Apple's licence forbids shipping the symbols as files. So the set is drawn in
 `ui/icons.rs` as Quary's own work, under the repository's licence, and nothing third-party is bundled. Each
 icon also names the SF Symbol that means the same (`icon.sf_symbol()`), for native menus to use.
+
+## Connections
+
+`ui::connection` marks a connection the same way wherever it is named: `environment_tag` draws its environment on
+that environment's tint, and `mark` the database icon in the connection's own colour, muted when it has none. The
+welcome window's rows and the toolbar's connection pill (`workspace/pill.rs`) use both.
 
 ## Gallery
 

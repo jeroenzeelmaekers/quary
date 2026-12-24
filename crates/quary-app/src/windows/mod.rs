@@ -3,7 +3,7 @@
 
 mod host;
 
-use rune::Tx;
+use rune::{El, Tx, el};
 
 use crate::commands::Command;
 use crate::source::Source;
@@ -145,6 +145,19 @@ impl Windows {
 
 pub fn workspace_key(id: WorkspaceId) -> String {
     format!("workspace-{}", id.0)
+}
+
+/// Titles the window it is drawn in, once for each title: a view adds it to its overlays, since
+/// only a handler of that window can name it.
+pub fn titled(title: String) -> El {
+    el().key(format!("window-title/{title}"))
+        .absolute(0.0, 0.0)
+        .size(0.0, 0.0)
+        .a11y_hidden()
+        .on_mount(move |_: &mut AppState, tx: &mut Tx| {
+            tx.live_only();
+            tx.set_title(title.clone());
+        })
 }
 
 /// The key of the window a hook or a handler runs in.

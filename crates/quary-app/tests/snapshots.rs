@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use support::image::{Image, compare};
 use support::tree::Tree;
 
-const SCENES: [&str; 34] = [
+const SCENES: [&str; 37] = [
     "demo",
     "table",
     "table-loading",
@@ -35,6 +35,9 @@ const SCENES: [&str; 34] = [
     "tabs",
     "tab-overflow",
     "close-tab",
+    "workspace-local",
+    "workspace-production",
+    "connection-info",
     "connecting",
     "unreachable",
     "failed",
@@ -531,6 +534,72 @@ fn the_close_tab_scene_asks_why() {
     assert_eq!(dialog["name"], "Close “Query”?");
     assert_eq!(dialog["description"], "Its SQL has changes that will be lost.");
     assert!(tree.by_key("confirm/close").is_some() && tree.by_key("confirm/cancel").is_some());
+}
+
+/// The window's title and its elements' rectangles, from the JSON of a tree.
+fn title_and_rect(json: &str, key: &str) -> (String, [f64; 4]) {
+    let dump: serde_json::Value = serde_json::from_str(json).expect("the tree is JSON");
+    let elements = dump["elements"].as_array().expect("the tree lists its elements");
+    let element = elements
+        .iter()
+        .find(|e| e["key"] == key)
+        .unwrap_or_else(|| panic!("{key} is not drawn"));
+    let rect = std::array::from_fn(|n| element["rect"][n].as_f64().expect("a rect is four numbers"));
+    (dump["title"].as_str().unwrap_or_default().to_owned(), rect)
+}
+
+#[test]
+fn the_workspace_scenes_name_their_connection_and_only_production_marks_the_toolbar() {
+    for (scene, title, pill, marked) in [
+        (
+            "workspace-local",
+            "Local shop — shop",
+            "Local shop — shop, Local",
+            false,
+        ),
+        (
+            "workspace-production",
+            "Shop production — shop",
+            "Shop production — shop, Production",
+            true,
+        ),
+    ] {
+        let json = tree_json(scene, "light");
+        assert_eq!(title_and_rect(&json, "connection").0, title);
+        let tree = Tree::parse(&json);
+        assert_eq!(tree.by_key("connection").expect("the pill is drawn")["name"], pill);
+        assert_eq!(json.contains("\"production-edge\""), marked, "{scene}");
+    }
+    let json = tree_json("welcome", "light");
+    assert_eq!(title_and_rect(&json, "welcome").0, "Welcome to Quary");
+}
+
+#[test]
+fn the_production_tag_stays_in_view_in_the_smallest_window() {
+    let args = ["--scene", "workspace-production", "--size", "720x420", "--settle"].map(OsStr::new);
+    let json = capture_tree("trees", "workspace-production-small", &args);
+    let rect = |key| title_and_rect(&json, key).1;
+    let (tag, pill) = (rect("connection/environment"), rect("connection"));
+    let (main, refresh) = (rect("main"), rect("refresh"));
+    assert!(tag[2] > 40.0, "the tag keeps its width: {tag:?}");
+    assert!(tag[0] >= pill[0] && tag[0] + tag[2] <= pill[0] + pill[2]);
+    assert!(pill[0] >= main[0] && pill[0] + pill[2] <= refresh[0]);
+}
+
+#[test]
+fn the_connection_info_scene_shows_the_driver_and_the_server_version() {
+    let tree = scene_tree("connection-info", "dark");
+    let info = tree.text_within(tree.by_role("dialog").expect("the popover is open"));
+    for text in [
+        "Shop production",
+        "shop",
+        "Production",
+        "Driver",
+        "Server version",
+        "17.2",
+    ] {
+        assert!(info.contains(text), "{text} is not shown: {info}");
+    }
 }
 
 #[test]

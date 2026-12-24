@@ -6,6 +6,7 @@ pub mod diagnostics;
 pub mod dialect;
 pub mod driver;
 pub mod error;
+pub mod format;
 pub mod grid;
 pub mod object;
 pub mod prefs;

@@ -34,6 +34,37 @@ fn a_statement_reads_as_words_names_values_and_symbols() {
 }
 
 #[test]
+fn a_string_that_goes_on_after_a_line_end_keeps_its_escapes() {
+    use TokenKind::*;
+    let sql = "select E'a' -- b\n'x\\'y' as p, 'z' as q -- it's";
+    let first = [(Word, "select"), (String, "E'a'"), (Comment, "-- b")];
+    let postgres = kinds(sql, Flavor::Postgres);
+    assert_eq!(postgres[..3], first);
+    assert_eq!(
+        postgres[3..],
+        [
+            (String, "'x\\'y'"),
+            (Word, "as"),
+            (Word, "p"),
+            (Symbol, ","),
+            (String, "'z'"),
+            (Word, "as"),
+            (Word, "q"),
+            (Comment, "-- it's"),
+        ]
+    );
+}
+
+#[test]
+fn a_lone_carriage_return_ends_a_line_comment_in_postgres_only() {
+    use TokenKind::*;
+    let sql = "1 -- a\r+ 2";
+    let postgres = [(Number, "1"), (Comment, "-- a"), (Symbol, "+"), (Number, "2")];
+    assert_eq!(kinds(sql, Flavor::Postgres), postgres);
+    assert_eq!(kinds(sql, Flavor::Sqlite), [(Number, "1"), (Comment, "-- a\r+ 2")]);
+}
+
+#[test]
 fn placeholders_are_told_from_casts_assignments_and_quoted_text() {
     use TokenKind::*;
     let sql = "select $1::int, :name, $2, ':no', $$ $3 :no $$, E'\\':no' -- :no";

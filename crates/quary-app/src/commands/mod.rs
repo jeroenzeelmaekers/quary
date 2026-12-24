@@ -142,6 +142,7 @@ mod tests {
     use quary_core::dialect::Dialect;
     use quary_core::driver::{ConnectionTarget, Driver, DriverKind, Session};
     use quary_core::error::DbError;
+    use quary_core::format::KeywordCase;
 
     use super::*;
     use crate::demo::DemoDriver;
@@ -238,6 +239,27 @@ mod tests {
             lens.collect::<Vec<_>>()
         });
         assert_eq!(sets, Some(vec![100_000, 480, 100_000]));
+    }
+
+    #[test]
+    fn formatting_needs_sql_and_changes_the_editor() {
+        let mut s = demo();
+        let sql = |s: &AppState| s.current()?.active_query().map(|q| q.sql.text.clone());
+        let edit = |s: &mut AppState, text: &str| {
+            if let Some(q) = s.current_mut().and_then(|w| w.active_query_mut()) {
+                q.sql = rune::TextEdit::new(text);
+            }
+        };
+        edit(&mut s, "");
+        assert!(!is_enabled(&s, query_tab::FORMAT));
+        edit(&mut s, "select 1 from t");
+        assert!(invoke(&mut s, query_tab::FORMAT, &mut Tx::default()));
+        assert_eq!(sql(&s).as_deref(), Some("SELECT 1\nFROM t"));
+        assert!(invoke(&mut s, query_tab::MINIFY, &mut Tx::default()));
+        assert_eq!(sql(&s).as_deref(), Some("SELECT 1 FROM t"));
+        s.prefs.update(|settings| settings.keyword_case = KeywordCase::Lower);
+        assert!(invoke(&mut s, query_tab::FORMAT, &mut Tx::default()));
+        assert_eq!(sql(&s).as_deref(), Some("select 1\nfrom t"));
     }
 
     #[test]

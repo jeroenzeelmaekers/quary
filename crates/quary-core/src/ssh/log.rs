@@ -1,3 +1,5 @@
+use super::error::{TunnelError, classify_stderr};
+
 const TEXT_LIMIT: usize = 16 * 1024;
 const NOISE: [&str; 3] = ["debug", "openssh_", "warning: permanently added"];
 
@@ -7,6 +9,7 @@ const NOISE: [&str; 3] = ["debug", "openssh_", "warning: permanently added"];
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct SshLog {
     text: String,
+    refused_forwards: usize,
 }
 
 impl SshLog {
@@ -15,6 +18,9 @@ impl SshLog {
         let lower = line.to_ascii_lowercase();
         if line.is_empty() || NOISE.iter().any(|noise| lower.starts_with(noise)) {
             return;
+        }
+        if classify_stderr(line) == TunnelError::ForwardRefused {
+            self.refused_forwards += 1;
         }
         self.text.push_str(line);
         self.text.push('\n');
@@ -29,6 +35,11 @@ impl SshLog {
 
     pub(super) fn text(&self) -> &str {
         &self.text
+    }
+
+    /// How many connections the server has refused to forward so far.
+    pub(super) fn refused_forwards(&self) -> usize {
+        self.refused_forwards
     }
 }
 
@@ -54,6 +65,17 @@ mod tests {
             "channel 2: open failed: administratively prohibited: open failed\n\
              deploy@bastion: Permission denied (publickey).\n"
         );
+    }
+
+    #[test]
+    fn refused_forwards_are_counted_past_the_text_limit() {
+        let mut log = SshLog::default();
+        log.push_line("deploy@bastion: Permission denied (publickey).");
+        assert_eq!(log.refused_forwards(), 0);
+        for _ in 0..1000 {
+            log.push_line("channel 2: open failed: connect failed: Connection refused");
+        }
+        assert_eq!(log.refused_forwards(), 1000);
     }
 
     #[test]

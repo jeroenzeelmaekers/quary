@@ -123,7 +123,8 @@ most heavily unit-tested code in the project.
 - TLS through rustls with the platform verifier; `sslmode`-style choices (disable, prefer, require,
   verify-ca, verify-full) and optional CA and client certificate files.
 - SSH tunnels by running the system `ssh -N -L` as a child process, so `~/.ssh/config`, agents and
-  hardware keys work unchanged. Password auth over SSH comes later.
+  hardware keys work unchanged. Password auth over SSH comes later. The tunnel's socket lives in a
+  private temporary folder that its process holds a lock on; a free lock marks a folder to sweep.
 
 ### Preferences and interface state
 

@@ -95,7 +95,8 @@ the result grid and a status line.
   and deleted from it with the connection. A connection with an SSH tunnel opens the tunnel before
   its sessions connect and connects only through it: if the tunnel fails, the window shows why and
   never falls back to the database host. The tunnel restarts when ssh dies and stops when the
-  window closes.
+  window closes. A database the SSH server refuses to reach is named as the reason, and opening a
+  tunnel removes the private socket folders a killed Quary left behind.
 - **The connection form**: New Connection and Edit Connection open a sheet with the name and kind,
   a URL that fills the fields as it is pasted (and follows them as they change), host, port, user,
   password and database; colour, environment, group and safe mode; the TLS mode with CA,

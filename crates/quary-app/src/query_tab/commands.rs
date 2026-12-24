@@ -3,7 +3,6 @@
 //! to where the server says it failed, pin the result set on screen, and lay the SQL out again.
 
 use quary_core::format::Rewrite;
-use quary_core::prefs::Settings;
 use quary_core::split::RunScope;
 
 use crate::commands::Command;
@@ -101,7 +100,10 @@ pub const COMMANDS: &[Command] = &[
         category: "Query",
         default_keys: "ctrl+alt+f",
         enabled: has_sql,
-        run: |s, _| rewrite(s, Rewrite::Format(Settings::default().keyword_case)),
+        run: |s, _| {
+            let case = s.prefs.get().keyword_case;
+            rewrite(s, Rewrite::Format(case));
+        },
     },
     Command {
         id: UPPERCASE_KEYWORDS,

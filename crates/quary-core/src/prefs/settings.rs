@@ -155,7 +155,7 @@ fn name(choice: &impl Serialize) -> Value {
 mod tests {
     use serde_json::json;
 
-    use super::super::document::{decode, encode};
+    use super::super::document::{decode, encode, encode_onto};
     use super::*;
 
     fn read(value: Value) -> Settings {
@@ -274,6 +274,47 @@ mod tests {
         assert_eq!(settings.keyword_case, KeywordCase::Upper);
         assert_eq!(settings.appearance, Appearance::System);
         assert_eq!(settings.table_page_size, 50);
+    }
+
+    #[test]
+    fn a_value_from_a_newer_version_stays_until_the_setting_changes() {
+        let newer = json!({
+            "version": 7,
+            "table_page_size": {"rows": 500, "adaptive": true},
+            "appearance": "sepia",
+            "keymap": {"query.run": "cmd+r", "tab.close": ["cmd+w", "ctrl+w"]}
+        });
+        let decoded = decode::<Settings>(newer.to_string().as_bytes()).unwrap();
+        let mut settings = decoded.value;
+        assert_eq!(settings.appearance, Appearance::System);
+
+        settings.query_row_cap = 5_000;
+        settings.keymap.insert("query.run".to_owned(), "cmd+e".to_owned());
+        let (bytes, stored) = encode_onto(&settings, &decoded.stored);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).unwrap(),
+            json!({
+                "version": 7,
+                "table_page_size": {"rows": 500, "adaptive": true},
+                "query_row_cap": 5000,
+                "appearance": "sepia",
+                "keymap": {"query.run": "cmd+e", "tab.close": ["cmd+w", "ctrl+w"]}
+            })
+        );
+
+        settings.appearance = Appearance::Dark;
+        let (bytes, stored) = encode_onto(&settings, &stored);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).unwrap()["appearance"],
+            json!("dark")
+        );
+
+        settings.appearance = Appearance::System;
+        let (bytes, _) = encode_onto(&settings, &stored);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).unwrap()["appearance"],
+            json!("system")
+        );
     }
 
     #[test]

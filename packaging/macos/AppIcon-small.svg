@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<defs>
+<linearGradient id="tile" gradientUnits="userSpaceOnUse" x1="512" y1="100" x2="512" y2="924"><stop offset="0" stop-color="#3a3d43"/><stop offset="1" stop-color="#1a1c1f"/></linearGradient>
+<linearGradient id="accent" gradientUnits="userSpaceOnUse" x1="512" y1="300" x2="512" y2="800"><stop offset="0" stop-color="#3b9dff"/><stop offset="1" stop-color="#007aff"/></linearGradient>
+</defs>
+<path d="M383.41 100H640.59C722.19 100 763 100 806.92 113.89C854.88 131.34 892.66 169.12 910.11 217.08C924 261 924 301.81 924 383.41V640.59C924 722.19 924 763 910.11 806.92C892.66 854.88 854.88 892.66 806.92 910.11C763 924 722.19 924 640.59 924H383.41C301.81 924 261 924 217.08 910.11C169.12 892.66 131.34 854.88 113.89 806.92C100 763 100 722.19 100 640.59V383.41C100 301.81 100 261 113.89 217.08C131.34 169.12 169.12 131.34 217.08 113.89C261 100 301.81 100 383.41 100Z" fill="url(#tile)"/>
+<circle cx="480" cy="480" r="224" fill="none" stroke="#eff0f2" stroke-width="112"/>
+<path d="M608 608L768 768" fill="none" stroke="#0a84ff" stroke-width="128" stroke-linecap="round"/>
+</svg>

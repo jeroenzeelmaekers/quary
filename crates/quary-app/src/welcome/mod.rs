@@ -10,11 +10,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use quary_core::connection::{
-    ConnectionConfig, ConnectionFilter, ConnectionId, ConnectionStore, FileStorage, GroupId, Step, Storage, StoreError,
-    Timestamp, after_removing, format_connection_url, keep, reachable, sections, step,
+    ConnectionConfig, ConnectionFilter, ConnectionId, ConnectionStore, GroupId, Step, StoreError, Timestamp,
+    after_removing, format_connection_url, keep, reachable, sections, step,
 };
 use quary_core::diagnostics::{Level, Redacted};
 use quary_core::secrets::{SecretKind, SecretVault, Secrets};
+use quary_core::storage::{FileStorage, Storage};
 use rune::TextEdit;
 use rune_kit::shell::Reorder;
 
@@ -283,6 +284,21 @@ pub(crate) fn persist(s: &mut AppState) {
     );
 }
 
+/// Runs `done` once the latest change to the connections is written, writing it when no worker
+/// has yet, for the quit hooks.
+pub fn flush_then(s: &AppState, done: impl FnOnce() + Send + 'static) {
+    let w = &s.welcome;
+    let (Some(storage), Some(store)) = (w.storage.clone(), w.store().cloned()) else {
+        done();
+        return;
+    };
+    let (change, written) = (w.issued, Arc::clone(&w.written));
+    let _ = rune::task::spawn("quary.welcome.flush", move || {
+        let _ = write_newest(&written, change, &store, storage.as_ref());
+        done();
+    });
+}
+
 /// Opens a window on a saved connection, with its password read from the Keychain on the way.
 pub fn connect(s: &mut AppState, id: &ConnectionId) {
     let Some(config) = s.welcome.store().and_then(|store| store.connection(id)).cloned() else {
@@ -354,6 +370,7 @@ fn remove(s: &mut AppState, id: &ConnectionId) {
     }
     w.reselect();
     persist(s);
+    s.prefs.forget_connection(id);
 }
 
 /// Copies a connection, right after it, and selects the copy. Its secrets stay with the

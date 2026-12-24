@@ -142,6 +142,7 @@ mod tests {
     use quary_core::dialect::Dialect;
     use quary_core::driver::{ConnectionTarget, Driver, DriverKind, Session};
     use quary_core::error::DbError;
+    use quary_core::prefs::KeywordCase;
 
     use super::*;
     use crate::demo::DemoDriver;
@@ -256,6 +257,9 @@ mod tests {
         assert_eq!(sql(&s).as_deref(), Some("SELECT 1\nFROM t"));
         assert!(invoke(&mut s, query_tab::MINIFY, &mut Tx::default()));
         assert_eq!(sql(&s).as_deref(), Some("SELECT 1 FROM t"));
+        s.prefs.update(|settings| settings.keyword_case = KeywordCase::Lower);
+        assert!(invoke(&mut s, query_tab::FORMAT, &mut Tx::default()));
+        assert_eq!(sql(&s).as_deref(), Some("select 1\nfrom t"));
     }
 
     #[test]

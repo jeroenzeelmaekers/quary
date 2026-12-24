@@ -51,14 +51,15 @@ the result grid and a status line.
   Run Selection in the Query menu runs only the selection. A script runs one statement at a time,
   and the statement that is running is marked in the editor.
 - **Formatting**: Format (⌃⌥F) lays the selection, or the whole editor when nothing is selected,
-  out with one clause per line, indented lists and subqueries, and keywords in capitals. Uppercase
+  out with one clause per line, indented lists and subqueries, and keywords in capitals, or as the
+  `keyword_case` setting says. Uppercase
   Keywords changes only the keywords, and Minify to One Line puts each statement on one line, all
   in the Query menu and each one undo step. A `CASE`, a list in parentheses or an
   `ALTER TABLE` of more than 100 characters gets several lines. Names, strings and comments stay as they are, except that minifying
   turns `--` comments into `/* … */`. MySQL and SQLite name a result column without an alias after
   its text, so that name follows the new spacing and case. A statement whose meaning a new layout
-  could change is left alone, a routine body keeps its lines, and a selection that starts inside a
-  word, a string or a comment changes nothing.
+  could change is left alone, a routine body with a `;` in it keeps its lines, and a selection that
+  starts inside a word, a string or a comment changes nothing.
 - **Streaming results**: a single `SELECT`, `WITH`, `VALUES` or `TABLE` query that changes no data
   is read through a server-side cursor in a transaction that commits when the run ends, so
   `FOR UPDATE` and functions such as `nextval()` behave as they would on their own. The first 500
@@ -145,6 +146,9 @@ cargo run --release -- --url postgres://user:password@localhost:5432/mydb
 cargo run --release -- --demo     # generated data, no database needed
 ```
 
+`scripts/bundle` builds the same binary into `target/bundle/Quary.app`, an app to double-click or
+move to `/Applications`. It needs macOS 13 or later.
+
 ## Connecting
 
 Quary opens a window on the first of these that is set:
@@ -159,6 +163,12 @@ With none of them, it opens the welcome window. That lists the saved connections
 `~/Library/Application Support/Quary/connections.json` and opens the demo database. A saved
 connection connects with the password stored for it in the Keychain, if any. New Connection adds
 one there.
+
+Quary reads its settings from `settings.json` in the same folder when it starts. `table_page_size`
+(1,000) is the rows a new table tab loads per page, `query_row_cap` (100,000) the most rows a
+query keeps per result set, and `keyword_case` (`upper`, `lower` or `keep`) how Format writes
+keywords. An edit made while Quary runs is kept and takes effect at the next start.
+If the settings cannot be read or saved, every window says why.
 
 The URL is a standard
 [libpq connection URI](https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING-URIS).

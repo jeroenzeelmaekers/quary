@@ -8,7 +8,7 @@ use crate::state::AppState;
 use crate::workspace::{Conn, Workspace};
 use quary_core::schema::SchemaObject;
 
-use super::{FILTER, Node};
+use super::Node;
 
 pub const TOGGLE: &str = "sidebar.toggle";
 pub const SEARCH: &str = "sidebar.search";

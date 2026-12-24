@@ -575,3 +575,22 @@ fn command_r_over_a_row_s_menu_refreshes_the_row_and_never_runs_the_query() {
     assert!(w.sidebar.menu.is_some(), "an editor's key behind the menu does nothing");
     assert!(!w.active().is_some_and(|t| t.is_running()));
 }
+
+#[test]
+fn a_context_menu_goes_with_its_row_and_holds_no_command_back_after() {
+    let mut w = demo();
+    let menu_on = |row: &str| Some((row.to_owned(), rune::PointerPress { x: 0.0, y: 0.0 }));
+    w.catalog.refresh_schema(Some("public"));
+    store(
+        &mut w.catalog,
+        "public",
+        vec![object("public", "dropped", ObjectKind::Table)],
+    );
+    w.sidebar.rebuild(&w.catalog);
+    w.sidebar.menu = menu_on("table/public.dropped");
+    w.sidebar.rebuild(&w.catalog);
+    assert!(w.has_overlay(), "the row is still there");
+    w.refresh_schema("public");
+    assert!(visible(&w).contains(&"table/public.orders".to_owned()));
+    assert!(w.sidebar.menu.is_none() && !w.has_overlay());
+}

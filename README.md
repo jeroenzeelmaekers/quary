@@ -155,6 +155,8 @@ the result grid and a status line.
   middle when they are long and with a `?` for characters that hide or turn text around. Of an
   address and an SSH tunnel it always shows the whole host and port. A name is
   saved as the file has it, with a space for a line break.
+- **The demo database**: generated tables to look around in without a server. It returns sample rows
+  and does not run SQL, which the Messages tab says once for every run.
 - **Windows**: a welcome window lists the saved connections and opens the demo database, and
   every connection opened from it gets a window of its own, with its own sessions. Closing a
   connection's window stops its queries and closes its sessions, after asking when that would lose

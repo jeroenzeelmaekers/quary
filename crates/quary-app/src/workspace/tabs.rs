@@ -47,6 +47,14 @@ impl Workspace {
         id
     }
 
+    /// Opens a query tab whose editor holds `sql`.
+    pub fn open_query_with(&mut self, sql: String) {
+        self.open_query_tab();
+        if let Some(query) = self.active_query_mut() {
+            query.sql = rune::TextEdit::new(sql);
+        }
+    }
+
     pub(super) fn next_id(&mut self) -> TabId {
         let id = TabId(self.next_tab);
         self.next_tab += 1;

@@ -432,6 +432,21 @@ fn the_history_scenes_list_the_statements_under_their_days_and_ask_before_cleari
 }
 
 #[test]
+fn the_delete_keys_take_the_statement_the_arrows_or_a_search_found() {
+    let tree = play("history", "history-delete");
+    for (key, listed) in [
+        ("history/7", true),
+        ("history/6", false),
+        ("history/5", true),
+        ("history/4", true),
+        ("history/3", false),
+        ("history/2", true),
+    ] {
+        assert_eq!(tree.by_key(key).is_some(), listed, "{key}");
+    }
+}
+
+#[test]
 fn an_entry_opens_in_a_tab_of_its_own_and_the_panel_closes_by_its_key() {
     let tree = play("history", "history-open");
     let (names, selected) = tabs(&tree);

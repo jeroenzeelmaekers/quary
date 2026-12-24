@@ -145,7 +145,8 @@ most heavily unit-tested code in the project.
 ### Query history
 
 - Every statement a query tab ran goes into its connection's history: text, start time, duration,
-  row count, error and database, never results. Metadata queries and table tabs are left out; the
+  row count (and whether the row cap cut it short), error, whether it was stopped or rolled back, and
+  database, never results. Metadata queries and table tabs are left out; the
   console log is where they will show.
 - A saved connection's history is `history/<connection id>.jsonl` beside `connections.json`, one
   JSON object per line, readable by its owner only (`0600`, in a `0700` folder). `quary_core::history`
@@ -153,7 +154,15 @@ most heavily unit-tested code in the project.
 - One worker thread does all the reading and writing, in order. A run adds lines at the end; the
   file is replaced as a whole, through the same atomic storage as the other files, when an entry is
   deleted or a tenth of it is over the caps. Dropped entries can stay in the file until then.
-- Clearing the history or deleting the connection deletes the file. `no_history` on a saved
+- Reading a file never changes its contents. Lines this version cannot read, and fields it does not
+  know, are written back with every rewrite; clearing deletes them too.
+- A write or delete that failed is tried again with the next change and when the app quits. At a
+  logout, restart or shutdown Rune skips `on_quit_cleanup`, so `on_quit` waits for the files, for
+  500 ms at most.
+- Two copies of Quary running at once do not see each other's changes. Added lines all reach the
+  file, but a rewrite by one copy (a delete, or a file over the caps) drops what the other added
+  since the first read it, and can bring back what the other deleted or cleared. This is a known limit.
+- Clearing the history or deleting the connection deletes the file and any partial copy of it. `no_history` on a saved
   connection turns recording off. The demo, connections opened from a URL and scenes keep their
   history in memory only.
 - SQL is stored as written, secrets in it included: nothing is redacted.

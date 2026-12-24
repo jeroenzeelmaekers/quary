@@ -12,7 +12,7 @@ use std::collections::vec_deque;
 
 use serde::{Deserialize, Serialize};
 
-use crate::connection::Timestamp;
+use crate::connection::{Timestamp, UnknownFields};
 
 pub use file::{HistoryFile, Stored};
 pub use ledger::{Ledger, Write};
@@ -36,9 +36,34 @@ pub struct Entry {
     /// Whether it was stopped before it ended.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cancelled: bool,
+    /// Whether it was a `COMMIT` the server turned into a rollback.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rolled_back: bool,
+    /// Whether the row cap stopped its result short, so it had more rows than `rows` says.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub capped: bool,
+    /// What a newer version wrote beside these, kept as it is.
+    #[serde(flatten)]
+    pub unknown: UnknownFields,
 }
 
 impl Entry {
+    /// `sql`, started at `at`, with nothing known yet of how it ended.
+    pub fn new(at: Timestamp, sql: impl Into<String>) -> Entry {
+        Entry {
+            at,
+            sql: sql.into(),
+            database: None,
+            took_ms: 0,
+            rows: None,
+            error: None,
+            cancelled: false,
+            rolled_back: false,
+            capped: false,
+            unknown: UnknownFields::new(),
+        }
+    }
+
     /// The entry as one line of the history file, with its line feed.
     fn line(&self) -> Option<String> {
         let mut line = serde_json::to_string(self).ok()?;
@@ -159,9 +184,10 @@ impl History {
         self.bytes = 0;
     }
 
-    /// Every entry as the file holds it, oldest first.
-    fn lines(&self) -> String {
-        self.records.iter().filter_map(|record| record.entry.line()).collect()
+    /// The entries after the `skipped` oldest as the file holds them, oldest first.
+    fn lines(&self, skipped: usize) -> String {
+        let records = self.records.iter().skip(skipped);
+        records.filter_map(|record| record.entry.line()).collect()
     }
 
     /// The entries whose SQL holds every word of `query`, in any order and case, newest first;

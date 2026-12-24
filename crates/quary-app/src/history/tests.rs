@@ -6,6 +6,7 @@ use quary_core::driver::Finish;
 use quary_core::error::DbError;
 use quary_core::history::Entry;
 use quary_core::split::{Flavor, RunScope};
+use rune::{App, AppSpec, Env, Key, KeyEvent, Mods, QuitReason};
 
 use super::commands::{CLEAR, DELETE, INSERT, OPEN, RECORD, TOGGLE};
 use super::journal::Keeping;
@@ -39,15 +40,7 @@ impl Drop for Folder {
 }
 
 fn entry(sql: &str) -> Entry {
-    Entry {
-        at: Timestamp::from_unix_millis(1),
-        sql: sql.to_owned(),
-        database: None,
-        took_ms: 1,
-        rows: None,
-        error: None,
-        cancelled: false,
-    }
+    Entry::new(Timestamp::from_unix_millis(1), sql)
 }
 
 /// The SQL of every entry, newest first.
@@ -159,18 +152,154 @@ fn a_statement_is_noted_once_however_it_ends_and_not_when_it_never_ran() {
 }
 
 #[test]
-fn closing_a_tab_records_the_statement_it_stops() {
-    let mut s = demo();
-    let w = front(&mut s);
-    let journal = w.history.journal.clone();
+fn a_rolled_back_commit_and_a_capped_result_are_noted_as_what_they_were() {
+    let took = std::time::Duration::from_millis(3);
+    let rolled_back = noted(|output| {
+        output.statement(0);
+        output.finished(Finish::RolledBack(std::time::Duration::from_millis(3)));
+    });
+    assert!(rolled_back[0].rolled_back && !rolled_back[0].cancelled);
+    let mut output = Output::default();
+    output.start("SELECT 1".into(), 0, vec![(0..8, false)]);
+    output.statement(0);
+    output.begin(Vec::new());
+    output.rows(vec![Vec::new().into_boxed_slice(); 2]);
+    output.finished(Finish::Capped(took));
+    let capped = output.take_ran();
+    assert!(capped[0].capped && !capped[0].rolled_back);
+
+    let journal = Journal::in_memory();
+    journal.record(capped[0].clone());
+    journal.record(rolled_back[0].clone());
+    let shared = journal.lock();
+    let listing = Listing::new(shared.ledger.history(), "", Clock::Stopped(0));
+    let details: Vec<&str> = listing
+        .lines
+        .iter()
+        .filter_map(|line| match line {
+            Line::Entry(item) => Some(item.detail.as_str()),
+            Line::Day { .. } => None,
+        })
+        .collect();
+    assert_eq!(details, ["Rolled back · 3 ms", "3 ms · First 2 rows"]);
+}
+
+#[test]
+fn a_statement_run_before_the_server_named_its_database_has_the_one_asked_for() {
+    let mut source = Source::demo();
+    source.database = Some("asked".to_owned());
+    let mut w = Workspace::new(WorkspaceId(7), source, None);
+    if let Some(query) = w.active_query_mut() {
+        query.sql = TextEdit::new("SELECT 1");
+    }
+    w.run_active(RunScope::All);
+    let shared = w.history.journal.lock();
+    let newest = shared.ledger.history().search("").next().expect("it is listed");
+    assert_eq!(newest.entry.database.as_deref(), Some("asked"));
+}
+
+/// Leaves a statement running in the query in front.
+fn leave_running(s: &mut AppState) {
+    let w = front(s);
     let tab = w.active_tab.expect("a tab is open");
     if let Some(query) = w.active_query_mut() {
         query.sql = TextEdit::new("SELECT * FROM events");
         query.start(tab, RunScope::All, Flavor::Postgres);
         query.output.statement(0);
     }
+}
+
+/// The lines of the file of `id`, as entries.
+fn written(folder: &Folder, id: &ConnectionId) -> Vec<Entry> {
+    let file = quary_core::history::HistoryFile::new(&folder.0, id);
+    file.read().expect("the file reads").entries
+}
+
+#[test]
+fn closing_a_tab_records_the_statement_it_stops() {
+    let mut s = demo();
+    leave_running(&mut s);
+    let w = front(&mut s);
+    let journal = w.history.journal.clone();
+    let tab = w.active_tab.expect("a tab is open");
     w.close_tab(tab);
     assert_eq!(sql(&journal), ["SELECT * FROM events"]);
+}
+
+#[test]
+fn closing_a_window_records_the_statement_it_stops() {
+    let folder = Folder::new("window");
+    let id = ConnectionId::generate();
+    let mut s = AppState::new(None);
+    s.histories.keep_in_place(folder.0.clone());
+    let open = saved(&mut s, &id);
+    leave_running(&mut s);
+    assert!(written(&folder, &id).is_empty());
+    windows::closed(&mut s, &windows::workspace_key(open), &mut Tx::default());
+    assert!(s.workspace(open).is_none());
+    let entries = written(&folder, &id);
+    assert_eq!(entries.len(), 1);
+    assert!(entries[0].cancelled);
+}
+
+/// Quits the app for `reason`, with the hooks `main` gives it, while a statement runs and after
+/// the write of another failed.
+fn quit(name: &str, reason: QuitReason) {
+    let folder = Folder::new(name);
+    let id = ConnectionId::generate();
+    let spec = AppSpec::new("Quary", windows::SIZE, || AppState::new(None), crate::view::view);
+    let app = crate::hooked(App::new(spec).keep_running());
+    let mut rt = app.headless_runtime(windows::SIZE, Env::new(false, 2.0));
+    let s = &mut rt.state;
+    s.windows.opened(windows::MAIN, windows::Role::Welcome);
+    s.histories.keep_in_place(folder.0.clone());
+    saved(s, &id);
+    fs::write(&folder.0, "in the way").expect("the temporary folder is ours");
+    run(s, "SELECT 1");
+    assert!(front(s).history.journal.lock().notice.is_some());
+    fs::remove_file(&folder.0).expect("the file is ours");
+    leave_running(s);
+    rt.request_quit(reason);
+    let entries = written(&folder, &id);
+    let kept: Vec<(&str, bool)> = entries.iter().map(|e| (e.sql.as_str(), e.cancelled)).collect();
+    assert_eq!(kept, [("SELECT 1", false), ("SELECT * FROM events", true)]);
+}
+
+#[test]
+fn quitting_records_what_still_runs() {
+    quit("quit", QuitReason::User);
+}
+
+#[test]
+fn a_logout_records_what_still_runs() {
+    quit("logout", QuitReason::SessionEnd);
+}
+
+#[test]
+fn what_could_not_be_written_or_deleted_is_tried_again_at_quit_after_its_window_closed() {
+    let folder = Folder::new("retry");
+    let (cleared, unsaved) = (ConnectionId::generate(), ConnectionId::generate());
+    let mut s = AppState::new(None);
+    s.histories.keep_in_place(folder.0.clone());
+    let first = saved(&mut s, &cleared);
+    run(&mut s, "SELECT 'secret'");
+    let aside = folder.0.with_extension("aside");
+    let _ = fs::remove_dir_all(&aside);
+    fs::rename(&folder.0, &aside).expect("the folder is ours");
+    fs::write(&folder.0, "in the way").expect("the temporary folder is ours");
+    front(&mut s).history.journal.clear();
+    s.close_workspace(first);
+    let second = saved(&mut s, &unsaved);
+    front(&mut s).history.journal.clear();
+    run(&mut s, "SELECT 2");
+    s.close_workspace(second);
+    fs::remove_file(&folder.0).expect("the file is ours");
+    fs::rename(&aside, &folder.0).expect("the folder is ours");
+    assert!(folder.file(&cleared).exists() && !folder.file(&unsaved).exists());
+
+    s.histories.flush(|| {});
+    assert!(!folder.file(&cleared).exists());
+    assert_eq!(written(&folder, &unsaved).len(), 1);
 }
 
 #[test]
@@ -311,6 +440,62 @@ fn an_entry_goes_to_a_new_query_tab_when_a_table_is_in_front() {
 
 fn current(s: &mut AppState) -> Option<String> {
     front(s).history.current_sql()
+}
+
+/// Presses `key` in the search field, with ⌘ when `cmd` is set; `false` leaves it to the field.
+fn press(s: &mut AppState, key: Key, cmd: bool) -> bool {
+    let id = front(s).id;
+    let mods = Mods { cmd, ..Mods::default() };
+    view::on_key(s, id, &KeyEvent { key, mods }, &mut Tx::default())
+}
+
+/// Types `query` over what the search field holds.
+fn search(s: &mut AppState, query: &str) {
+    let panel = &mut front(s).history;
+    panel.search = TextEdit::new(query);
+    panel.searched(&mut Tx::default());
+}
+
+#[test]
+fn the_keys_of_the_search_field_drive_the_list() {
+    let mut s = listed();
+    assert!(press(&mut s, Key::Down, false));
+    assert_eq!(current(&mut s).as_deref(), Some("b"));
+    assert!(press(&mut s, Key::Enter, true));
+    assert_eq!(editor(&mut s), "b");
+    assert_eq!(front(&mut s).tabs.len(), 2);
+    assert!(press(&mut s, Key::Down, false));
+    assert!(press(&mut s, Key::Enter, false));
+    assert_eq!(editor(&mut s), "ba");
+    search(&mut s, "c");
+    assert!(press(&mut s, Key::Escape, false));
+    assert!(front(&mut s).history.query().is_empty() && front(&mut s).history.pane.is_open());
+    assert!(press(&mut s, Key::Escape, false));
+    assert!(!front(&mut s).history.pane.is_open());
+}
+
+#[test]
+fn clearing_the_search_keeps_the_statement_it_found() {
+    let mut s = listed();
+    search(&mut s, "a");
+    assert!(!press(&mut s, Key::Backspace, true), "the field clears its text");
+    search(&mut s, "");
+    assert_eq!(current(&mut s).as_deref(), Some("a"));
+    search(&mut s, "b");
+    assert!(press(&mut s, Key::Escape, false));
+    assert_eq!(current(&mut s).as_deref(), Some("b"));
+    assert!(press(&mut s, Key::Backspace, true));
+    assert_eq!(sql(&front(&mut s).history.journal), ["c", "a"]);
+}
+
+#[test]
+fn the_delete_keys_leave_a_statement_nobody_chose() {
+    let mut s = listed();
+    assert!(press(&mut s, Key::Backspace, true));
+    search(&mut s, "nothing holds this");
+    search(&mut s, "");
+    assert!(press(&mut s, Key::Backspace, true));
+    assert_eq!(sql(&front(&mut s).history.journal), ["c", "b", "a"]);
 }
 
 #[test]

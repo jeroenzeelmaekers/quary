@@ -81,13 +81,15 @@ the result grid and a status line.
   ROLLBACK in Messages, as the server rolled it back.
 - **Query history**: every statement a query tab runs is kept with the time, how long it took, its
   rows or its error, and the database; never its results. ⌘Y opens a panel that lists them by day,
-  newest first, and searches their SQL for every word you type. <kbd>↩</kbd> or a double-click
-  puts one at the editor's caret, ⌘↩ opens it in a new tab, and the panel deletes one or clears
-  all. Turn off Record history there to stop recording a connection; a saved connection remembers
-  it. A saved connection keeps its 5,000 most recent statements, up to 4 MB, in a file only you can
-  read, until you delete them or the connection; statements over 256 KB are left out. The SQL is kept as
-  you wrote it, so a password in a statement is in the file too. The demo and connections opened
-  from a URL keep their history in memory until the window closes.
+  newest first, and searches their SQL for every word you type. <kbd>↩</kbd> or a double-click puts
+  one at the editor's caret, ⌘↩ opens it in a new tab, and the panel deletes one or clears all. A
+  statement you stop, or that closing its tab or window or quitting stops, is kept as stopped; one
+  that runs when Quary crashes or is force quit is not kept, and at a logout or shutdown Quary waits
+  half a second at most for the file. Turn off Record history there to stop recording a connection;
+  a saved connection remembers it. A saved connection keeps its 5,000 most recent statements, up to
+  4 MB, in a file only you can read, until you delete them or the connection; statements over 256 KB
+  are left out. The SQL is kept as you wrote it, so a password in a statement is in the file too.
+  The demo and connections opened from a URL keep their history in memory until the window closes.
 - **Grid**: sort by clicking a column header (numbers sort as numbers), select cells,
   and see `NULL` shown apart from empty text. Values are shown as the text the server sends.
 - **Status line**: row and column counts, how long the query took, and the server's error
@@ -194,7 +196,7 @@ Example: `postgres://app@db.example.com/app?sslmode=verify-full&sslrootcert=/etc
 | <kbd>⌘</kbd> <kbd>R</kbd> (sidebar, its filter or a row's menu focused) | Read the schema under the cursor again |
 | <kbd>⌘</kbd> <kbd>Y</kbd> | Show or hide the query history |
 | <kbd>↑</kbd> <kbd>↓</kbd> · <kbd>↩</kbd> · <kbd>⌘</kbd> <kbd>↩</kbd> | In the history: move, insert the statement at the caret, open it in a new tab |
-| <kbd>⌘</kbd> <kbd>⌫</kbd> · <kbd>⎋</kbd> | In the history: delete the statement (search empty), clear the search or close the panel |
+| <kbd>⌘</kbd> <kbd>⌫</kbd> · <kbd>⎋</kbd> | In the history: delete the statement the arrows, a click or a search chose (search empty), clear the search or close the panel |
 | <kbd>⌘</kbd> <kbd>T</kbd> | Open a new query tab |
 | <kbd>⌘</kbd> <kbd>W</kbd> | Close the tab, and the window with its last tab |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>T</kbd> | Reopen the tab closed last |

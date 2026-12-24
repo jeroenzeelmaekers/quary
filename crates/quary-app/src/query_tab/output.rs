@@ -312,13 +312,13 @@ impl Output {
             _ => None,
         };
         let entry = Entry {
-            at: started.at,
-            sql: self.text(started.index).to_owned(),
-            database: None,
             took_ms: u64::try_from(took.as_millis()).unwrap_or(u64::MAX),
             rows,
             error,
             cancelled: statement.outcome == Outcome::Cancelled,
+            rolled_back: matches!(statement.outcome, Outcome::RolledBack(_)),
+            capped: matches!(statement.outcome, Outcome::Rows { capped: true, .. }),
+            ..Entry::new(started.at, self.text(started.index))
         };
         self.ran.push(entry);
     }

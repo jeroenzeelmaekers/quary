@@ -17,13 +17,10 @@ const DAY: u64 = 24 * HOUR;
 
 fn entry(before: u64, sql: &str, took_ms: u64, rows: Option<u64>) -> Entry {
     Entry {
-        at: Timestamp::from_unix_millis(NOW - before),
-        sql: sql.to_owned(),
         database: Some("demo".to_owned()),
         took_ms,
         rows,
-        error: None,
-        cancelled: false,
+        ..Entry::new(Timestamp::from_unix_millis(NOW - before), sql)
     }
 }
 

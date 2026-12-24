@@ -272,7 +272,7 @@ impl Workspace {
         };
         for entry in query.output.take_ran() {
             self.history.journal.record(Entry {
-                database: self.database.clone(),
+                database: self.database.clone().or_else(|| self.source.database.clone()),
                 ..entry
             });
         }

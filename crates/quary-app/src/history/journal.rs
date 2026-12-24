@@ -7,8 +7,9 @@ use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::Duration;
 
-use quary_core::connection::ConnectionId;
+use quary_core::connection::{ConnectionId, StorageError};
 use quary_core::history::{Entry, HistoryFile, Ledger, Limits, Write};
 use rune::AppHandle;
 
@@ -66,29 +67,90 @@ enum Told {
     NotDeleted(String),
 }
 
-impl Task {
-    fn run(self) -> Told {
-        match self {
+/// Does the tasks, and remembers what could not be written to try it again when the app quits.
+#[derive(Default)]
+struct Files {
+    failed: Vec<Failed>,
+}
+
+/// A file that does not hold what it should.
+struct Failed {
+    file: HistoryFile,
+    /// The history it should hold; `None` when its connection was deleted, and so should it be.
+    history: Option<Handle>,
+}
+
+impl Files {
+    fn run(&mut self, task: Task) -> Told {
+        match task {
             Task::Load(shared, file) => {
                 load(&shared, &file);
+                self.sync(shared, file);
                 Told::Redraw
             }
-            Task::Sync(shared, file) => {
-                if sync(&shared, &file) {
-                    Told::Redraw
-                } else {
-                    Told::Nothing
-                }
-            }
-            Task::Forget(file) => match file.write(&Write::Remove) {
+            Task::Sync(shared, file) => match self.sync(shared, file) {
+                true => Told::Redraw,
+                false => Told::Nothing,
+            },
+            Task::Forget(file) => match self.forget(file) {
                 Ok(()) => Told::Nothing,
                 Err(err) => Told::NotDeleted(format!("The connection's query history is still there: Quary {err}.")),
             },
             Task::Flushed(done) => {
+                for Failed { file, history } in std::mem::take(&mut self.failed) {
+                    match history {
+                        Some(shared) => {
+                            self.sync(shared, file);
+                        }
+                        None => {
+                            let _ = self.forget(file);
+                        }
+                    }
+                }
                 done();
                 Told::Nothing
             }
         }
+    }
+
+    /// Writes what the file does not hold yet, with the history free to change meanwhile, and
+    /// says whether the notice changed.
+    fn sync(&mut self, shared: Handle, file: HistoryFile) -> bool {
+        let write = {
+            let mut s = lock(&shared);
+            if s.keeping != Keeping::OnDisk {
+                return false;
+            }
+            s.ledger.take_write()
+        };
+        let Some(write) = write else { return false };
+        let notice = file.write(&write).err().map(|err| format!("Quary {err}."));
+        self.failed.retain(|failed| failed.file != file);
+        let changed = {
+            let mut s = lock(&shared);
+            if notice.is_some() {
+                s.ledger.write_failed();
+            }
+            let changed = s.notice != notice;
+            s.notice.clone_from(&notice);
+            changed
+        };
+        if notice.is_some() {
+            self.failed.push(Failed {
+                file,
+                history: Some(shared),
+            });
+        }
+        changed
+    }
+
+    fn forget(&mut self, file: HistoryFile) -> Result<(), StorageError> {
+        self.failed.retain(|failed| failed.file != file);
+        let deleted = file.write(&Write::Remove);
+        if deleted.is_err() {
+            self.failed.push(Failed { file, history: None });
+        }
+        deleted
     }
 }
 
@@ -109,29 +171,6 @@ fn load(shared: &Mutex<Shared>, file: &HistoryFile) {
             s.notice = Some(format!("Quary {err}. What runs now is not saved."));
         }
     }
-    drop(s);
-    sync(shared, file);
-}
-
-/// Writes what the file does not hold yet, with the history free to change meanwhile, and says
-/// whether the notice changed.
-fn sync(shared: &Mutex<Shared>, file: &HistoryFile) -> bool {
-    let write = {
-        let mut s = lock(shared);
-        if s.keeping != Keeping::OnDisk {
-            return false;
-        }
-        s.ledger.take_write()
-    };
-    let Some(write) = write else { return false };
-    let notice = file.write(&write).err().map(|err| format!("Quary {err}."));
-    let mut s = lock(shared);
-    if notice.is_some() {
-        s.ledger.write_failed();
-    }
-    let changed = s.notice != notice;
-    s.notice = notice;
-    changed
 }
 
 /// Runs the tasks: a thread, or in tests the caller's.
@@ -139,14 +178,15 @@ fn sync(shared: &Mutex<Shared>, file: &HistoryFile) -> bool {
 enum Keeper {
     Thread(Sender<Task>),
     #[cfg(test)]
-    InPlace,
+    InPlace(Arc<Mutex<Files>>),
 }
 
 impl Keeper {
     fn start(app: AppHandle<AppState>) -> std::io::Result<Keeper> {
         let (tasks, queue) = mpsc::channel();
+        let mut files = Files::default();
         rune::task::serve("quary.history", queue, move |task: Task| {
-            match task.run() {
+            match files.run(task) {
                 Told::Nothing => {}
                 Told::Redraw => app.update(|_, _| {}),
                 Told::NotDeleted(why) => app.update(move |s, _| s.welcome.notice = Some(why)),
@@ -162,8 +202,8 @@ impl Keeper {
                 let _ = tasks.send(task);
             }
             #[cfg(test)]
-            Keeper::InPlace => {
-                task.run();
+            Keeper::InPlace(files) => {
+                files.lock().unwrap_or_else(PoisonError::into_inner).run(task);
             }
         }
     }
@@ -218,8 +258,10 @@ impl Journal {
         self.lock().recording = on;
     }
 
+    /// Whether clearing would delete nothing, on screen or in the file.
     pub fn is_empty(&self) -> bool {
-        self.lock().ledger.history().is_empty()
+        let shared = self.lock();
+        shared.ledger.is_empty() && shared.keeping != Keeping::Unreadable
     }
 
     /// Takes one entry out, and out of the file.
@@ -271,7 +313,7 @@ impl Histories {
     #[cfg(test)]
     pub fn keep_in_place(&mut self, folder: PathBuf) {
         self.folder = Some(folder);
-        self.keeper = Some(Keeper::InPlace);
+        self.keeper = Some(Keeper::InPlace(Arc::default()));
     }
 
     fn file(&self, connection: &ConnectionId) -> Option<(Keeper, HistoryFile)> {
@@ -317,11 +359,20 @@ impl Histories {
         }
     }
 
-    /// Calls `done` once everything recorded so far is written.
+    /// Calls `done` once everything recorded so far is written and what failed was tried again.
     pub fn flush(&self, done: impl FnOnce() + Send + 'static) {
         match &self.keeper {
             Some(keeper) => keeper.give(Task::Flushed(Box::new(done))),
             None => done(),
         }
+    }
+
+    /// [`Histories::flush`], holding the caller up until it is done, for `wait` at most.
+    pub fn flush_within(&self, wait: Duration) {
+        let (done, flushed) = mpsc::channel();
+        self.flush(move || {
+            let _ = done.send(());
+        });
+        let _ = flushed.recv_timeout(wait);
     }
 }

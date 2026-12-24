@@ -201,11 +201,16 @@ fn detail(entry: &Entry) -> String {
         return error.split_whitespace().collect::<Vec<_>>().join(" ");
     }
     let took = duration(Duration::from_millis(entry.took_ms));
-    let mut parts = vec![match entry.cancelled {
+    let mut parts = Vec::new();
+    if entry.rolled_back {
+        parts.push("Rolled back".to_owned());
+    }
+    parts.push(match entry.cancelled {
         true => format!("Stopped after {took}"),
         false => took,
-    }];
+    });
     match entry.rows {
+        Some(rows) if entry.capped => parts.push(format!("First {} rows", thousands(rows))),
         Some(1) => parts.push("1 row".to_owned()),
         Some(rows) => parts.push(format!("{} rows", thousands(rows))),
         None => {}

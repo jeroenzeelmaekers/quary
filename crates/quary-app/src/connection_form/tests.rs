@@ -268,6 +268,24 @@ fn editing_leaves_the_saved_password_unless_it_is_typed_over_or_cleared() {
 }
 
 #[test]
+fn saving_keeps_the_history_switch_as_it_was_turned_while_the_form_was_open() {
+    let mut f = fixture();
+    let id = f.saved.clone();
+    open(&mut f.s, Some(&id));
+    type_in(&mut f.s, Edit::Field(TextField::Name), "Orders replica");
+    let store = f.s.welcome.store_mut().expect("the store is loaded");
+    let mut config = store.connection(&id).cloned().expect("it is stored");
+    config.no_history = true;
+    store.update(config).unwrap();
+    save(&mut f.s, false);
+    let stored = f.s.welcome.store().and_then(|store| store.connection(&id));
+    assert_eq!(
+        stored.map(|config| (config.name.as_str(), config.no_history)),
+        Some(("Orders replica", true))
+    );
+}
+
+#[test]
 fn a_form_with_problems_stays_open_and_shows_the_page_that_has_them() {
     let mut f = fixture();
     open(&mut f.s, None);

@@ -20,6 +20,8 @@ pub struct Source {
     pub name: String,
     /// The saved connection it came from, if it came from one.
     pub connection: Option<ConnectionId>,
+    /// The database it asks for, known before the server says which it is.
+    pub database: Option<String>,
 }
 
 #[derive(Clone)]
@@ -46,17 +48,22 @@ impl Source {
             route: Route::Direct(target),
             name: name.to_owned(),
             connection: None,
+            database: None,
         }
     }
 
     /// The server at `url`, named after its database, else its host.
     pub fn postgres(url: String) -> Source {
-        let name = parse_connection_url(&url)
-            .ok()
-            .and_then(|parsed| parsed.config.database.or(Some(parsed.config.host)))
+        let config = parse_connection_url(&url).ok().map(|parsed| parsed.config);
+        let database = config.as_ref().and_then(asked_database);
+        let name = config
+            .and_then(|config| config.database.or(Some(config.host)))
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| "Postgres".to_owned());
-        Source::direct(Arc::new(quary_pg::PgDriver), ConnectionTarget::new(url), &name)
+        Source {
+            database,
+            ..Source::direct(Arc::new(quary_pg::PgDriver), ConnectionTarget::new(url), &name)
+        }
     }
 
     /// A saved connection with the password read from the Keychain, if it has one; `None` for a
@@ -97,6 +104,7 @@ impl Source {
             route,
             name: config.name.clone(),
             connection: Some(config.id.clone()),
+            database: asked_database(config),
         })
     }
 
@@ -149,6 +157,12 @@ impl Source {
             tunnelled.tunnel.close();
         }
     }
+}
+
+/// The database Postgres opens for `config`: without one it is named after the user.
+fn asked_database(config: &ConnectionConfig) -> Option<String> {
+    let named = config.database.clone().filter(|name| !name.is_empty());
+    named.or_else(|| config.user.clone()).filter(|name| !name.is_empty())
 }
 
 #[cfg(test)]

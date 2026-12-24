@@ -1,0 +1,8 @@
+[
+  {"t": 0.10, "focus_key": "history-search"},
+  {"t": 0.30, "type": "key", "name": "Down"},
+  {"t": 0.50, "type": "key", "name": "Backspace", "cmd": true},
+  {"t": 0.70, "type": "type", "text": "shipped", "every": 0.01},
+  {"t": 1.10, "type": "key", "name": "Backspace", "cmd": true},
+  {"t": 1.50, "type": "key", "name": "Backspace", "cmd": true}
+]

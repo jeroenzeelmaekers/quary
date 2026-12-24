@@ -302,6 +302,15 @@ fn failed(s: &mut AppState) {
     }
 }
 
+/// Has `app` tell the features when its windows and the app itself come and go.
+fn hooked(app: App<AppState>) -> App<AppState> {
+    app.on_focus(windows::on_focus)
+        .on_close(windows::on_close)
+        .on_reopen(windows::on_reopen)
+        .on_quit(history::on_session_end)
+        .on_quit_cleanup(QUIT_WAIT, history::on_quit)
+}
+
 fn main() {
     rune::prewarm_gpu();
     let faces = ui::fonts::for_args(&std::env::args().collect::<Vec<_>>());
@@ -361,11 +370,8 @@ fn main() {
         .srgb_blend(true)
         .chrome(windows::chrome())
         .standard_menus()
-        .keep_running()
-        .on_focus(windows::on_focus)
-        .on_close(windows::on_close)
-        .on_reopen(windows::on_reopen)
-        .on_quit_cleanup(QUIT_WAIT, history::on_quit);
+        .keep_running();
+    let app = hooked(app);
     let (host, ready) = (Host::new(app.handle()), app.handle());
     let menus = host.clone();
     let app = app.on_frame_drawn(move |rt| menus.sync_menu(&rt.state));

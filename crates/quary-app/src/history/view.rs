@@ -21,7 +21,8 @@ use super::{LIST, Panel, SEARCH};
 
 /// Opens the current entry in a new tab, where the query's Run would otherwise take the keys.
 const OPEN_KEYS: &str = "mod+enter";
-/// Deletes the current entry while the search is empty, where the keys would edit nothing.
+/// Deletes the chosen entry while the search is empty, where the keys would edit nothing. Holding
+/// them down, as when clearing the search, deletes nothing.
 const DELETE_KEYS: &str = "mod+backspace";
 const ROW_HEIGHT: f32 = 40.0;
 const CONFIRM_WIDTH: f32 = 340.0;
@@ -50,7 +51,7 @@ fn list_key(ev: &KeyEvent, searching: bool) -> Option<ListKey> {
     }
 }
 
-fn on_key(s: &mut AppState, id: WorkspaceId, ev: &KeyEvent, tx: &mut Tx) -> bool {
+pub(super) fn on_key(s: &mut AppState, id: WorkspaceId, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let is = |keys: &str, tx: &Tx| Chord::parse(keys).is_ok_and(|chord| chord.matches_tx(ev, tx));
     let Some(w) = s.workspace_mut(id) else { return false };
     let searching = !w.history.search.text.is_empty();
@@ -59,7 +60,9 @@ fn on_key(s: &mut AppState, id: WorkspaceId, ev: &KeyEvent, tx: &mut Tx) -> bool
         return true;
     }
     if !searching && is(DELETE_KEYS, tx) {
-        commands::press(s, DELETE, tx);
+        if w.history.is_chosen() && !tx.key_repeat() {
+            commands::press(s, DELETE, tx);
+        }
         return true;
     }
     match list_key(ev, searching) {
@@ -67,11 +70,7 @@ fn on_key(s: &mut AppState, id: WorkspaceId, ev: &KeyEvent, tx: &mut Tx) -> bool
         Some(ListKey::Insert) => {
             commands::press(s, INSERT, tx);
         }
-        Some(ListKey::ClearSearch) => {
-            w.history.search = rune::TextEdit::new("");
-            w.history.search.focused = true;
-            w.history.selected = None;
-        }
+        Some(ListKey::ClearSearch) => w.history.clear_search(tx),
         Some(ListKey::Close) => w.toggle_history(tx),
         None => return false,
     }
@@ -88,6 +87,7 @@ pub fn view(s: &AppState, w: &Workspace, t: &Theme) -> El {
         .min_h(0.0)
         .child_exit_motion(rune::Anim::INSTANT);
     if !panel.pane.is_open() {
+        panel.forget_listing();
         return page;
     }
     let listing = panel.listing();
@@ -117,8 +117,7 @@ fn search(w: &Workspace, t: &Theme) -> El {
         .on_edit_opt(move |s: &mut AppState| s.workspace_mut(id).map(|w| &mut w.history.search))
         .on_change(move |s: &mut AppState, tx: &mut Tx| {
             if let Some(w) = s.workspace_mut(id) {
-                w.history.selected = None;
-                tx.scroll_to_y(LIST, 0.0);
+                w.history.searched(tx);
             }
         })
         .on_key(move |s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| on_key(s, id, ev, tx))
@@ -143,9 +142,10 @@ fn notice(panel: &Panel, t: &Theme) -> Option<El> {
 
 /// What stands in for a list with nothing in it.
 fn empty(panel: &Panel, t: &Theme) -> El {
-    let (keeping, recording) = {
+    let (keeping, recording, unread) = {
         let shared = panel.journal.lock();
-        (shared.keeping, shared.recording)
+        let unread = shared.ledger.history().is_empty() && !shared.ledger.is_empty();
+        (shared.keeping, shared.recording, unread)
     };
     let (title, detail) = if keeping == Keeping::Loading {
         ("Loading…", None)
@@ -153,6 +153,11 @@ fn empty(panel: &Panel, t: &Theme) -> El {
         (
             "No Matches",
             Some(format!("No statement contains “{}”.", panel.query())),
+        )
+    } else if unread {
+        (
+            "Nothing to Show",
+            Some("This version of Quary cannot read what the history file holds. Clear… deletes it.".to_owned()),
         )
     } else if !recording {
         (
@@ -335,4 +340,41 @@ pub fn confirm(w: &Workspace, t: &Theme, layer: &mut Vec<El>) {
         .on_close(keep)
         .footer(row().w_full().gap(t.space.md).justify_end().child(cancel).child(clear))
         .build(&t.kit, layer);
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::Mods;
+
+    use super::*;
+
+    fn key(key: Key) -> KeyEvent {
+        KeyEvent {
+            key,
+            mods: Mods::default(),
+        }
+    }
+
+    #[test]
+    fn arrows_step_return_inserts_and_escape_clears_before_it_closes() {
+        for searching in [true, false] {
+            assert_eq!(list_key(&key(Key::Up), searching), Some(ListKey::Step(-1)));
+            assert_eq!(list_key(&key(Key::Down), searching), Some(ListKey::Step(1)));
+            assert_eq!(list_key(&key(Key::Enter), searching), Some(ListKey::Insert));
+            assert_eq!(list_key(&key(Key::Left), searching), None);
+        }
+        assert_eq!(list_key(&key(Key::Escape), true), Some(ListKey::ClearSearch));
+        assert_eq!(list_key(&key(Key::Escape), false), Some(ListKey::Close));
+    }
+
+    #[test]
+    fn a_key_with_a_modifier_is_left_to_the_field_and_the_shortcuts() {
+        let mods = Mods {
+            shift: true,
+            ..Mods::default()
+        };
+        for key in [Key::Up, Key::Down, Key::Enter, Key::Escape] {
+            assert_eq!(list_key(&KeyEvent { key, mods }, false), None);
+        }
+    }
 }

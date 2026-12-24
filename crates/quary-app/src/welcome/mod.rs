@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use quary_core::connection::{
-    ConnectionConfig, ConnectionFilter, ConnectionId, ConnectionStore, FileStorage, GroupId, Step, Storage, StoreError,
-    Timestamp, after_removing, format_connection_url, keep, reachable, sections, step,
+    ConnectionConfig, ConnectionFilter, ConnectionId, ConnectionStore, FileStorage, GroupId, Password, Step, Storage,
+    StoreError, Timestamp, after_removing, format_connection_url, keep, reachable, sections, step,
 };
 use quary_core::secrets::{SecretKind, SecretVault, Secrets};
 use rune::TextEdit;
@@ -294,11 +294,21 @@ pub fn connect(s: &mut AppState, id: &ConnectionId) {
                     None
                 }
             };
-            if let Some(source) = Source::saved(&config, password.as_ref()) {
-                windows::open_workspace(s, source);
-            }
+            open_saved(s, &config, password.as_ref());
         },
     );
+}
+
+/// Opens a window on `config`, unless the connection was deleted while the Keychain was asked: its
+/// history would get a file that nothing deletes.
+fn open_saved(s: &mut AppState, config: &ConnectionConfig, password: Option<&Password>) {
+    let is_saved = s
+        .welcome
+        .store()
+        .is_some_and(|store| store.connection(&config.id).is_some());
+    if is_saved && let Some(source) = Source::saved(config, password) {
+        windows::open_workspace(s, source);
+    }
 }
 
 /// Deletes a connection's secrets off the UI thread, then the connection itself. When the

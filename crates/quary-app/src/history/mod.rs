@@ -11,6 +11,7 @@ mod view;
 mod tests;
 
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use rune::{QuitCleanup, TextEdit, Tx};
 use rune_kit::shell::PaneState;
@@ -31,6 +32,9 @@ pub const SEARCH: &str = "history-search";
 /// The key of the list's viewport.
 const LIST: &str = "history-list";
 
+/// How long a logout or shutdown is held up for the files. The system ends an app that takes long.
+const SESSION_END_WAIT: Duration = Duration::from_millis(500);
+
 const WIDTH: f32 = 320.0;
 const MIN_WIDTH: f32 = 240.0;
 const MAX_WIDTH: f32 = 560.0;
@@ -45,7 +49,14 @@ pub struct Panel {
     /// Whether clearing everything waits for the user to confirm it.
     clearing: bool,
     clock: Clock,
-    built: Mutex<Option<Built>>,
+    cache: Mutex<Cache>,
+}
+
+#[derive(Default)]
+struct Cache {
+    /// Counts the listings made, so no two have the same version.
+    made: u64,
+    built: Option<Built>,
 }
 
 /// The listing drawn last and what it was made of.
@@ -65,7 +76,7 @@ impl Panel {
             selected: None,
             clearing: false,
             clock: Clock::default(),
-            built: Mutex::new(None),
+            cache: Mutex::default(),
         }
     }
 
@@ -77,25 +88,31 @@ impl Panel {
     pub fn listing(&self) -> Arc<Listing> {
         let today = self.clock.today();
         let shared = self.journal.lock();
-        let mut built = self.built.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(built) = built.as_ref()
+        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(built) = cache.built.as_ref()
             && built.revision == shared.revision
             && built.query == self.query()
             && built.today == today
         {
             return Arc::clone(&built.listing);
         }
+        cache.made += 1;
         let listing = Arc::new(Listing {
-            version: built.as_ref().map_or(0, |built| built.listing.version + 1),
+            version: cache.made,
             ..Listing::new(shared.ledger.history(), self.query(), self.clock)
         });
-        *built = Some(Built {
+        cache.built = Some(Built {
             revision: shared.revision,
             query: self.query().to_owned(),
             today,
             listing: Arc::clone(&listing),
         });
         listing
+    }
+
+    /// Lets go of the listing, which holds the start of every statement, while none is shown.
+    fn forget_listing(&self) {
+        self.cache.lock().unwrap_or_else(PoisonError::into_inner).built = None;
     }
 
     /// The entry the keys act on while the panel is open: the selected one, else the first.
@@ -120,6 +137,29 @@ impl Panel {
         if let Some(id) = self.selected {
             tx.scroll_into_view_in(LIST, listing::entry_key(id));
         }
+    }
+
+    /// The search changed: its first match is meant, and once it is empty again the entry that
+    /// was meant last stays so, in view among the rest.
+    fn searched(&mut self, tx: &mut Tx) {
+        if !self.query().is_empty() {
+            self.selected = self.listing().ids.first().copied();
+            tx.scroll_to_y(LIST, 0.0);
+        } else if let Some(id) = self.selected {
+            tx.scroll_into_view_in(LIST, listing::entry_key(id));
+        }
+    }
+
+    fn clear_search(&mut self, tx: &mut Tx) {
+        self.search = TextEdit::new("");
+        self.search.focused = true;
+        self.searched(tx);
+    }
+
+    /// Whether the current entry was chosen, by the arrows, a click or a search, rather than
+    /// being the newest for want of a choice.
+    fn is_chosen(&self) -> bool {
+        self.selected.is_some() && self.selected == self.current()
     }
 
     /// Deletes the entry the keys act on and selects its neighbour.
@@ -153,10 +193,9 @@ impl Workspace {
 
     fn open_from_history(&mut self) {
         let Some(sql) = self.history.current_sql() else { return };
-        self.open_query_tab();
+        let end = sql.len();
+        self.open_query_with(sql);
         if let Some(query) = self.active_query_mut() {
-            let end = sql.len();
-            query.sql = TextEdit::new(sql);
             query.sql.set_caret(end);
             query.sql.focused = true;
         }
@@ -217,10 +256,23 @@ pub fn start(s: &mut AppState) {
     }
 }
 
-/// The app quits: what still runs is recorded as stopped, and quitting waits for the files.
-pub fn on_quit(s: &mut AppState, cleanup: QuitCleanup, _: &mut Tx) {
+fn stop_runs(s: &mut AppState) {
     for workspace in &mut s.workspaces {
         workspace.stop_queries();
     }
+}
+
+/// The app quits: what still runs is recorded as stopped, and quitting waits for the files.
+pub fn on_quit(s: &mut AppState, cleanup: QuitCleanup, _: &mut Tx) {
+    stop_runs(s);
     s.histories.flush(move || cleanup.finish());
+}
+
+/// A logout, restart or shutdown, for which [`on_quit`] is not called and the app ends as soon as
+/// this returns: the same, waiting for the files here, and not for long.
+pub fn on_session_end(s: &mut AppState, _: &mut Tx) {
+    if rune::session_ending() {
+        stop_runs(s);
+        s.histories.flush_within(SESSION_END_WAIT);
+    }
 }

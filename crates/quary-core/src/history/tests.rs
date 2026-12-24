@@ -6,13 +6,10 @@ use crate::connection::ConnectionId;
 
 fn entry(at: u64, sql: &str) -> Entry {
     Entry {
-        at: Timestamp::from_unix_millis(at),
-        sql: sql.to_owned(),
         database: Some("shop".to_owned()),
         took_ms: 12,
         rows: Some(3),
-        error: None,
-        cancelled: false,
+        ..Entry::new(Timestamp::from_unix_millis(at), sql)
     }
 }
 
@@ -35,8 +32,8 @@ fn stored(entries: Vec<Entry>) -> Stored {
     let lines: String = entries.iter().filter_map(Entry::line).collect();
     Stored {
         bytes: lines.len(),
-        lines: entries.len(),
         entries,
+        unread: Vec::new(),
         intact: true,
     }
 }
@@ -139,12 +136,19 @@ fn what_the_file_held_comes_before_what_ran_while_it_was_read() {
     assert_eq!(found(ledger.history(), ""), ["SELECT 'new'", "SELECT 3", "SELECT 2"]);
 }
 
+fn line(at: u64, sql: &str) -> Vec<u8> {
+    entry(at, sql).line().expect("an entry is a line").into_bytes()
+}
+
 #[test]
 fn a_history_cleared_before_it_was_read_stays_empty() {
     let mut ledger = Ledger::default();
     ledger.clear();
-    ledger.loaded(stored(vec![entry(1, "SELECT 1")]));
-    assert!(ledger.history().is_empty());
+    ledger.loaded(Stored {
+        unread: b"{\"at\":\"noon\"}\n".to_vec(),
+        ..stored(vec![entry(1, "SELECT 1")])
+    });
+    assert!(ledger.is_empty());
     assert_eq!(ledger.take_write(), Some(Write::Remove));
     assert_eq!(ledger.take_write(), None);
 }
@@ -155,11 +159,10 @@ fn a_run_adds_a_line_and_a_removal_writes_the_rest_again() {
     ledger.loaded(stored(vec![entry(1, "SELECT 1")]));
     assert_eq!(ledger.take_write(), None);
     ledger.push(entry(2, "SELECT 2"));
-    let line = entry(2, "SELECT 2").line().expect("an entry is a line");
-    assert_eq!(ledger.take_write(), Some(Write::Append(line.clone())));
+    assert_eq!(ledger.take_write(), Some(Write::Append(line(2, "SELECT 2"))));
     let first = ledger.history().search("1").next().map(|record| record.id);
     assert!(ledger.remove(first.expect("the first entry is listed")));
-    assert_eq!(ledger.take_write(), Some(Write::Replace(line)));
+    assert_eq!(ledger.take_write(), Some(Write::Replace(line(2, "SELECT 2"))));
     assert!(!ledger.remove(99));
     assert_eq!(ledger.take_write(), None);
 }
@@ -170,11 +173,27 @@ fn a_write_that_failed_is_made_up_for_by_the_next() {
     ledger.push(entry(1, "SELECT 1"));
     assert!(matches!(ledger.take_write(), Some(Write::Append(_))));
     ledger.write_failed();
+    let first = line(1, "SELECT 1");
+    assert_eq!(ledger.take_write(), Some(Write::Replace(first.clone())));
+    ledger.write_failed();
     ledger.push(entry(2, "SELECT 2"));
-    let Some(Write::Replace(lines)) = ledger.take_write() else {
-        panic!("the file is not written whole");
-    };
-    assert_eq!(lines.lines().count(), 2);
+    let both = [first, line(2, "SELECT 2")].concat();
+    assert_eq!(ledger.take_write(), Some(Write::Replace(both)));
+}
+
+#[test]
+fn what_waits_to_be_written_is_never_more_than_the_limits_keep() {
+    let mut ledger = Ledger::new(limits(3));
+    for n in 0..100 {
+        ledger.push(entry(n, &format!("SELECT {n}")));
+    }
+    let newest = [line(97, "SELECT 97"), line(98, "SELECT 98"), line(99, "SELECT 99")];
+    assert_eq!(ledger.take_write(), Some(Write::Append(newest.concat())));
+
+    ledger.push(entry(100, "SELECT 'secret'"));
+    ledger.clear();
+    assert!(!format!("{ledger:?}").contains("secret"));
+    assert_eq!(ledger.take_write(), Some(Write::Remove));
 }
 
 #[test]
@@ -187,7 +206,7 @@ fn the_file_is_written_again_once_a_tenth_of_it_was_dropped() {
         match ledger.take_write() {
             Some(Write::Append(_)) => lines += 1,
             Some(Write::Replace(all)) => {
-                lines = all.lines().count();
+                lines = all.iter().filter(|byte| **byte == b'\n').count();
                 replaced += 1;
             }
             other => panic!("{other:?}"),
@@ -198,33 +217,85 @@ fn the_file_is_written_again_once_a_tenth_of_it_was_dropped() {
 }
 
 #[test]
-fn the_file_reads_back_what_was_written_and_passes_over_broken_lines() {
+fn reading_a_file_changes_nothing_even_one_over_the_limits_or_without_an_entry() {
+    let mut ledger = Ledger::new(limits(2));
+    ledger.loaded(stored((0..9).map(|n| entry(n, "SELECT 1")).collect()));
+    assert_eq!(ledger.take_write(), None);
+
+    let mut ledger = Ledger::default();
+    ledger.loaded(Stored {
+        unread: b"not json\n".to_vec(),
+        intact: false,
+        ..Stored::default()
+    });
+    assert_eq!(ledger.take_write(), None);
+    assert!(ledger.history().is_empty() && !ledger.is_empty());
+}
+
+#[test]
+fn lines_and_fields_this_version_does_not_know_outlive_a_rewrite() {
+    let folder = Folder::new("newer");
+    let file = folder.file();
+    let known = "{\"at\":1,\"sql\":\"SELECT 1\",\"took_ms\":2,\"plan\":{\"cost\":7}}\n";
+    let newer = "{\"at\":\"2030-01-01\",\"sql\":\"SELECT 2\"}\n";
+    let cut = "{\"at\":3,\"sq";
+    let doomed = line(2, "SELECT 'doomed'");
+    let held = [known.as_bytes(), newer.as_bytes(), &doomed, cut.as_bytes()].concat();
+    assert_eq!(file.write(&Write::Append(held)), Ok(()));
+
+    let mut ledger = Ledger::default();
+    ledger.loaded(file.read().expect("the file reads"));
+    assert_eq!(ledger.take_write(), None);
+    ledger.push(entry(4, "SELECT 4"));
+    let write = ledger.take_write().expect("an entry is new");
+    assert!(matches!(write, Write::Append(_)));
+    assert_eq!(file.write(&write), Ok(()));
+    let read = file.read().expect("the file reads");
+    assert_eq!(read.entries.len(), 3);
+    assert_eq!(read.unread, format!("{newer}{cut}\n").into_bytes());
+
+    let doomed = ledger.history().search("doomed").next().map(|record| record.id);
+    assert!(ledger.remove(doomed.expect("it is listed")));
+    let write = ledger.take_write().expect("an entry is gone");
+    assert_eq!(file.write(&write), Ok(()));
+    let text = fs::read_to_string(file.path()).expect("the file reads");
+    assert!(text.contains(known) && text.contains(newer) && text.contains(cut));
+    assert!(text.contains("SELECT 4") && !text.contains("doomed"));
+}
+
+#[test]
+fn the_file_reads_back_what_was_written() {
     let folder = Folder::new("read");
     let file = folder.file();
-    assert_eq!(
-        file.read(),
-        Ok(Stored {
-            intact: true,
-            ..Stored::default()
-        })
-    );
-    let line = |n| entry(n, &format!("SELECT {n}")).line().expect("an entry is a line");
-    assert_eq!(file.write(&Write::Append(line(1))), Ok(()));
-    assert_eq!(file.write(&Write::Append("not json\n".into())), Ok(()));
-    assert_eq!(file.write(&Write::Append(line(2))), Ok(()));
-    let read = file.read().expect("the file reads");
-    assert_eq!(read.entries, [entry(1, "SELECT 1"), entry(2, "SELECT 2")]);
-    assert_eq!((read.lines, read.intact), (3, true));
-
-    assert_eq!(file.write(&Write::Append("{\"at\":3,\"sq".into())), Ok(()));
-    let read = file.read().expect("the file reads");
-    assert_eq!((read.entries.len(), read.intact), (2, false));
-
-    assert_eq!(file.write(&Write::Replace(line(4))), Ok(()));
-    assert_eq!(file.read().expect("the file reads").entries, [entry(4, "SELECT 4")]);
+    let nothing = Stored {
+        intact: true,
+        ..Stored::default()
+    };
+    assert_eq!(file.read(), Ok(nothing));
+    assert_eq!(file.write(&Write::Append(line(1, "SELECT 1"))), Ok(()));
+    assert_eq!(file.write(&Write::Append(line(2, "SELECT 2"))), Ok(()));
+    let both = stored(vec![entry(1, "SELECT 1"), entry(2, "SELECT 2")]);
+    assert_eq!(file.read(), Ok(both));
+    assert_eq!(file.write(&Write::Replace(line(4, "SELECT 4"))), Ok(()));
+    assert_eq!(file.read(), Ok(stored(vec![entry(4, "SELECT 4")])));
     assert_eq!(file.write(&Write::Remove), Ok(()));
     assert!(!file.path().exists());
     assert_eq!(file.write(&Write::Remove), Ok(()));
+}
+
+#[test]
+fn deleting_the_file_deletes_the_partial_copies_a_crash_left_of_it() {
+    let folder = Folder::new("partial");
+    let (file, other) = (folder.file(), folder.file());
+    for file in [&file, &other] {
+        file.write(&Write::Append(line(1, "SELECT 1"))).expect("it is written");
+        let partial = format!("{}.tmp-1-0", file.path().display());
+        fs::write(partial, "SELECT 'secret'").expect("the folder is ours");
+    }
+    assert_eq!(file.write(&Write::Remove), Ok(()));
+    let left = fs::read_dir(folder.0.join("history")).expect("the folder is there");
+    assert_eq!(left.count(), 2);
+    assert!(other.path().exists());
 }
 
 #[cfg(unix)]
@@ -233,13 +304,20 @@ fn only_its_owner_can_read_the_file_or_open_its_folder() {
     use std::os::unix::fs::PermissionsExt;
     let folder = Folder::new("mode");
     let file = folder.file();
+    let inside = file.path().parent().expect("it has a folder");
     let mode = |path: &std::path::Path| fs::metadata(path).expect("it exists").permissions().mode() & 0o777;
-    file.write(&Write::Append("one\n".into())).expect("it is written");
+    let open_up = || {
+        fs::set_permissions(file.path(), fs::Permissions::from_mode(0o644)).expect("it is ours");
+        fs::set_permissions(inside, fs::Permissions::from_mode(0o755)).expect("it is ours");
+    };
+    file.write(&Write::Append(b"one\n".to_vec())).expect("it is written");
+    assert_eq!((mode(file.path()), mode(inside)), (0o600, 0o700));
+    open_up();
+    file.read().expect("the file reads");
+    assert_eq!((mode(file.path()), mode(inside)), (0o600, 0o700));
+    open_up();
+    file.write(&Write::Append(b"two\n".to_vec())).expect("it is written");
     assert_eq!(mode(file.path()), 0o600);
-    assert_eq!(mode(file.path().parent().expect("it has a folder")), 0o700);
-    fs::set_permissions(file.path(), fs::Permissions::from_mode(0o644)).expect("it is ours");
-    file.write(&Write::Append("two\n".into())).expect("it is written");
-    assert_eq!(mode(file.path()), 0o600);
-    file.write(&Write::Replace("three\n".into())).expect("it is written");
+    file.write(&Write::Replace(b"three\n".to_vec())).expect("it is written");
     assert_eq!(mode(file.path()), 0o600);
 }

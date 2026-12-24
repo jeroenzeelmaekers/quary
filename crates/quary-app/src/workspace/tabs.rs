@@ -3,12 +3,10 @@
 
 use quary_core::object::{ObjectKind, ObjectRef};
 
-use quary_core::prefs::Settings;
-
 use crate::query_tab::{self, QueryTab};
 use crate::table_tab::TableTab;
 
-use super::{Tab, TabId, TabKind, Workspace};
+use super::{Question, Tab, TabId, TabKind, Workspace};
 
 /// How many closed tabs a workspace remembers for reopening.
 const REMEMBERED: usize = 20;
@@ -32,8 +30,10 @@ pub enum Closing {
     Closed,
     /// The tab holds unsaved changes or a run, and closing it waits for the user to confirm.
     Asked,
-    /// No tab is left, so the window closes.
-    Empty,
+    /// The window closes: no tab is left, or the user let every tab go.
+    Window,
+    /// The app quits.
+    Quit,
 }
 
 impl Workspace {
@@ -113,12 +113,12 @@ impl Workspace {
     pub fn close_active(&mut self) -> Closing {
         match self.active_tab {
             Some(id) => self.request_close(id),
-            None => Closing::Empty,
+            None => Closing::Window,
         }
     }
 
-    /// Closes the tab `id`, or asks first when it holds unsaved changes or a run. While one
-    /// close waits for an answer, asking for another changes nothing.
+    /// Closes the tab `id`, or asks first when it holds unsaved changes or a run. While a
+    /// question waits for an answer, asking another changes nothing.
     pub fn request_close(&mut self, id: TabId) -> Closing {
         if self.confirm.is_some() {
             return Closing::Asked;
@@ -126,30 +126,11 @@ impl Workspace {
         match self.tab(id) {
             Some(tab) if tab.asks_before_closing() => {
                 self.active_tab = Some(id);
-                self.confirm = Some(id);
+                self.confirm = Some(Question::Tab(id));
                 Closing::Asked
             }
             _ => self.close_tab(id),
         }
-    }
-
-    /// The user confirmed closing the tab that asked.
-    pub fn confirm_close(&mut self) -> Closing {
-        match self.confirm.take() {
-            Some(id) => self.close_tab(id),
-            None if self.tabs.is_empty() => Closing::Empty,
-            None => Closing::Closed,
-        }
-    }
-
-    /// The user kept the tab that asked.
-    pub fn cancel_close(&mut self) {
-        self.confirm = None;
-    }
-
-    /// The tab waiting for the user to confirm its closing.
-    pub fn confirming(&self) -> Option<&Tab> {
-        self.tab(self.confirm?)
     }
 
     /// Closes the tab `id` without asking, stopping its run in flight and letting its session
@@ -159,7 +140,7 @@ impl Workspace {
             let tab = self.tabs.remove(index);
             self.remember(tab, index);
             self.sessions.close_tab(id);
-            if self.confirm == Some(id) {
+            if self.confirm == Some(Question::Tab(id)) {
                 self.confirm = None;
             }
             if self.active_tab == Some(id) {
@@ -170,7 +151,7 @@ impl Workspace {
             }
         }
         if self.tabs.is_empty() {
-            Closing::Empty
+            Closing::Window
         } else {
             Closing::Closed
         }
@@ -213,7 +194,7 @@ impl Workspace {
                     kind,
                     object,
                     self.source.driver.dialect(),
-                    u64::from(Settings::TABLE_PAGE_SIZE),
+                    u64::from(self.prefs.get().table_page_size),
                 );
                 (TabKind::Table(Box::new(table)), true)
             }
@@ -322,9 +303,9 @@ mod tests {
         assert_eq!(w.active_tab, Some(ids[2]));
         assert_eq!(w.close_active(), Closing::Closed);
         assert_eq!(w.active_tab, Some(ids[0]));
-        assert_eq!(w.close_active(), Closing::Empty);
+        assert_eq!(w.close_active(), Closing::Window);
         assert_eq!(w.active_tab, None);
-        assert_eq!(w.close_active(), Closing::Empty);
+        assert_eq!(w.close_active(), Closing::Window);
     }
 
     #[test]
@@ -339,12 +320,12 @@ mod tests {
         let (mut w, ids) = with_tabs(2);
         edit(&mut w, ids[0], "SELECT 1");
         assert_eq!(w.request_close(ids[0]), Closing::Asked);
-        assert_eq!(w.confirming().map(|t| t.id), Some(ids[0]));
+        assert_eq!(w.confirm, Some(Question::Tab(ids[0])));
         assert_eq!(w.active_tab, Some(ids[0]));
         assert_eq!(w.request_close(ids[1]), Closing::Asked);
         assert_eq!(w.tabs.len(), 2);
         w.cancel_close();
-        assert!(w.confirming().is_none());
+        assert_eq!(w.confirm, None);
         assert_eq!(w.tabs.len(), 2);
         assert_eq!(w.request_close(ids[0]), Closing::Asked);
         assert_eq!(w.confirm_close(), Closing::Closed);
@@ -365,10 +346,10 @@ mod tests {
         }
         assert_eq!(w.close_active(), Closing::Asked);
         assert_eq!(w.sessions.tab_count(), 1);
-        assert_eq!(w.confirm_close(), Closing::Empty);
+        assert_eq!(w.confirm_close(), Closing::Window);
         assert_eq!(w.sessions.tab_count(), 0);
         assert!(w.tab(id).is_none());
-        assert_eq!(w.confirm_close(), Closing::Empty);
+        assert_eq!(w.confirm_close(), Closing::Window);
     }
 
     #[test]

@@ -312,6 +312,20 @@ fn refreshing_one_schema_keeps_the_others_and_restarts_loads_in_flight() {
 }
 
 #[test]
+fn a_refresh_remembers_that_the_database_has_no_schemas() {
+    let mut cache = SchemaCache::default();
+    assert!(cache.has_schemas());
+    cache.set_has_schemas(false);
+    let Some(ticket) = cache.load_objects(None) else {
+        panic!("the objects load");
+    };
+    cache.store_objects(ticket, None, Ok(Vec::new()));
+    assert!(cache.objects(None).is_some());
+    cache.refresh();
+    assert!(!cache.has_schemas() && cache.objects(None).is_none());
+}
+
+#[test]
 fn a_statement_that_changes_the_schema_refreshes_the_cache() {
     let mut cache = SchemaCache::default();
     let Some(ticket) = cache.load_schemas() else {

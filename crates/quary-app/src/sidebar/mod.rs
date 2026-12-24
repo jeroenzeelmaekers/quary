@@ -21,9 +21,7 @@ use crate::state::AppState;
 use crate::ui::theme::SIZE;
 use crate::workspace::WorkspaceId;
 
-#[cfg(test)]
-pub use commands::TOGGLE;
-pub use commands::{COMMANDS, menu_key};
+pub use commands::{COMMANDS, TOGGLE, menu_key};
 pub use outline::Node;
 pub use view::view;
 
@@ -69,7 +67,7 @@ impl Sidebar {
     }
 
     /// Builds the tree again from what `cache` holds, keeping the open nodes, the row the
-    /// cursor is on and the filter.
+    /// cursor is on and the filter. A context menu goes with the row it was open on.
     pub fn rebuild(&mut self, cache: &SchemaCache) {
         let cursor = self.tree.cursor().map(str::to_owned).or(self.cursor.take());
         self.tree.clear();
@@ -86,6 +84,11 @@ impl Sidebar {
                 self.tree.set_expanded(id, true);
             }
         }
+        if let Some((node, _)) = &self.menu
+            && !self.tree.contains(node)
+        {
+            self.menu = None;
+        }
         self.apply_filter();
         match cursor {
             Some(cursor) if self.tree.contains(&cursor) => self.tree.select(&cursor),
@@ -93,14 +96,19 @@ impl Sidebar {
         }
     }
 
-    /// Opens the nodes a connection first shows open, once its schemas are known.
+    /// Opens the nodes a connection first shows open, once its schemas are known, or at once
+    /// when it has none.
     pub fn seed(&mut self, cache: &SchemaCache) {
-        if !self.seeded
-            && let Some(Load::Loaded(schemas)) = cache.schemas()
-        {
-            self.expanded.extend(outline::first_expanded(schemas));
-            self.seeded = true;
+        if self.seeded {
+            return;
         }
+        let open = match cache.schemas() {
+            _ if !cache.has_schemas() => vec![outline::group_id(None, outline::Group::Tables)],
+            Some(Load::Loaded(schemas)) => outline::first_expanded(schemas),
+            _ => return,
+        };
+        self.expanded.extend(open);
+        self.seeded = true;
     }
 
     /// Narrows the tree to the objects whose names match the filter field, keeping rows that are
@@ -128,8 +136,15 @@ impl Sidebar {
     }
 
     /// The schemas whose objects should load now and have not started to: the one a flat tree
-    /// shows, the open ones, and every one while the filter looks for a name.
-    pub fn wanted(&self, cache: &SchemaCache) -> Vec<String> {
+    /// shows, the open ones, and every one while the filter looks for a name. `None` stands for
+    /// the whole of a database without schemas.
+    pub fn wanted(&self, cache: &SchemaCache) -> Vec<Option<String>> {
+        if !cache.has_schemas() {
+            return match cache.objects(None) {
+                None => vec![None],
+                Some(_) => Vec::new(),
+            };
+        }
         let Some(Load::Loaded(schemas)) = cache.schemas() else {
             return Vec::new();
         };
@@ -138,7 +153,7 @@ impl Sidebar {
             .iter()
             .filter(|s| all || self.expanded.contains(&outline::schema_id(&s.name)))
             .filter(|s| cache.objects(Some(&s.name)).is_none())
-            .map(|s| s.name.clone())
+            .map(|s| Some(s.name.clone()))
             .collect()
     }
 

@@ -24,6 +24,7 @@ const EVERY_FLAVOR: &Verdicts = &[
     ),
     ("with t as (select 1) values (1)", true),
     ("with t as (select 1)", true),
+    ("with merge as (select 1) select * from merge", true),
     ("explain select 1", true),
     ("explain delete from t", true),
     ("select 'into' from t", true),
@@ -54,7 +55,6 @@ const EVERY_FLAVOR: &Verdicts = &[
     ("set x = 1", false),
     ("begin", false),
     ("commit", false),
-    ("call p()", false),
     ("selection", false),
     ("select_all", false),
     ("'select'", false),
@@ -89,6 +89,11 @@ fn postgres_adds_table_show_fetch_and_returning_on_all_dml() {
                 true,
             ),
             ("select $$ into $$", true),
+            ("execute recent_orders(10)", true),
+            ("call totals(null)", true),
+            ("prepare recent_orders as select 1", false),
+            ("handler t read first", false),
+            ("help 'select'", false),
             ("select * into backup from t", false),
             ("with x as (select 1) select * into y from x", false),
             ("replace into t values (1) returning *", false),
@@ -120,6 +125,18 @@ fn mysql_adds_show_describe_table_maintenance_and_mariadb_returning() {
             ("optimize table t", true),
             ("repair table t", true),
             ("select `into` from t", true),
+            ("handler t read first", true),
+            ("HANDLER t READ `PRIMARY` = (1) WHERE a > 2 LIMIT 3", true),
+            ("handler t open", false),
+            ("handler t open as `read`", false),
+            ("handler t close", false),
+            ("help 'select'", true),
+            ("xa recover", true),
+            ("XA RECOVER CONVERT XID", true),
+            ("xa start 'recover'", false),
+            ("xa commit 'x' one phase", false),
+            ("execute stmt using @a", true),
+            ("call p()", true),
             ("insert into t values (1) returning id", true),
             ("replace into t values (1) returning *", true),
             ("delete from t returning *", true),
@@ -152,6 +169,7 @@ fn sqlite_adds_pragma_queries_and_returning_but_has_no_table_or_show() {
             ("replace into t values (1) returning *", true),
             ("insert or replace into t values (1) returning [id]", true),
             ("select * into y from x", true),
+            ("call p()", false),
             ("pragma foreign_keys = on", false),
             ("pragma journal_mode=wal", false),
             ("table t", false),
@@ -184,6 +202,7 @@ fn generic_takes_every_query_word_and_ansi_returning() {
                 true,
             ),
             ("replace into t values (1) returning *", false),
+            ("call p()", false),
             ("pragma table_info(t)", false),
             ("fetch all from c", false),
             ("analyze table t", false),
@@ -225,6 +244,15 @@ fn data_modifying_verbs_and_with_queries_are_marked_as_changing_data() {
             assert_eq!(only(sql, flavor).modifies_data, *expected, "{flavor:?}: {sql:?}");
         }
     }
-    assert!(only("replace into t values (1)", Flavor::MySql).modifies_data);
-    assert!(!only("replace into t values (1)", Flavor::Postgres).modifies_data);
+    for (flavor, replaces) in [
+        (Flavor::Generic, false),
+        (Flavor::Postgres, false),
+        (Flavor::MySql, true),
+        (Flavor::Sqlite, true),
+    ] {
+        let sql = "replace into t values (1)";
+        assert_eq!(only(sql, flavor).modifies_data, replaces, "{flavor:?}: {sql:?}");
+    }
+    let sql = "with t as (select 1) replace into u select * from t";
+    assert!(only(sql, Flavor::Sqlite).modifies_data);
 }

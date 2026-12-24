@@ -372,14 +372,10 @@ fn a_closed_table_tab_reopens_kept_and_loaded() {
     assert_eq!(active(&w).grid.len(), 1_000);
 }
 
-/// Needs a server: `QUARY_TEST_POSTGRES_URL=postgres://… cargo test -- --ignored`.
 #[test]
 #[ignore = "needs a Postgres server"]
 fn a_table_tab_pages_the_fixture_s_big_table_and_its_keyless_table() {
-    let Ok(url) = std::env::var("QUARY_TEST_POSTGRES_URL") else {
-        eprintln!("QUARY_TEST_POSTGRES_URL is not set: skipped");
-        return;
-    };
+    let Some(url) = quary_testkit::pg_url() else { return };
     let mut w = Workspace::new(WorkspaceId(0), Source::postgres(url), None);
     w.connect();
     w.open_object(ObjectKind::Table, &table("public", "big_table"));

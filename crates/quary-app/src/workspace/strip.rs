@@ -1,19 +1,18 @@
-//! The workspace's tab strip above the active tab, and the question a tab asks before it closes.
+//! The workspace's tab strip above the active tab.
 
 use rune::{Cx, El, Tx, row};
 use rune_kit::shell::{TabDragState, TabItem, TabItemStatus, TabOrientation, TabOverflow, TabReorder, TabStrip};
-use rune_kit::{Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, glyphs};
+use rune_kit::{IconButton, IconButtonVariant, glyphs};
 
 use crate::commands;
 use crate::state::AppState;
 use crate::ui::Theme;
 
 use super::commands::NEW;
-use super::{Closing, Tab, Workspace, WorkspaceId};
+use super::{Tab, Workspace, WorkspaceId, confirm};
 
 const STRIP: &str = "tabs";
 const PREVIEW_HELP: &str = "Preview: the next table you open takes its place. Double-click to keep it.";
-const CONFIRM_WIDTH: f32 = 340.0;
 /// Tabs share the strip down to a width that still shows their title, then it scrolls.
 const OVERFLOW: TabOverflow = TabOverflow::ShrinkThenScroll {
     min_width: 120.0,
@@ -29,12 +28,6 @@ fn drag_mut(s: &mut AppState, id: WorkspaceId) -> &mut TabDragState {
     match workspaces.iter_mut().find(|w| w.id == id) {
         Some(workspace) => &mut workspace.tab_drag,
         None => &mut detached.tab_drag,
-    }
-}
-
-fn closed(closing: Closing, tx: &mut Tx) {
-    if closing == Closing::Empty {
-        tx.close_window();
     }
 }
 
@@ -95,7 +88,7 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>, t: &Theme) -> El
         })
         .on_close(move |s: &mut AppState, key: &str, tx: &mut Tx| {
             if let (Some(w), Some(tab)) = (s.workspace_mut(id), Tab::parse_key(key)) {
-                closed(w.request_close(tab), tx);
+                confirm::follow(w.request_close(tab), tx);
             }
         })
         .on_reorder(move |s: &mut AppState, r: TabReorder, _: &mut Tx| {
@@ -112,46 +105,4 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>, t: &Theme) -> El
         .center_y()
         .fill(k.c.bg_base)
         .child(strip)
-}
-
-/// Asks whether to close the tab that holds unsaved SQL or a run, into `layer`.
-pub fn confirm(w: &Workspace, t: &Theme, layer: &mut Vec<El>) {
-    let k = &t.kit;
-    let id = w.id;
-    let tab = w.confirming();
-    let title = tab.map_or_else(String::new, |tab| format!("Close “{}”?", tab.title));
-    let why = match tab {
-        Some(tab) if tab.is_running() => "Its query is still running. Closing the tab stops it.",
-        _ => "Its SQL has changes that will be lost.",
-    };
-    let cancel = Button::new("Cancel")
-        .variant(ButtonVariant::Ghost)
-        .on_press(move |s: &mut AppState| {
-            if let Some(w) = s.workspace_mut(id) {
-                w.cancel_close();
-            }
-        })
-        .build(k)
-        .key("confirm/cancel");
-    let close = Button::new("Close Tab")
-        .variant(ButtonVariant::Danger)
-        .on_press(move |s: &mut AppState, tx: &mut Tx| {
-            if let Some(w) = s.workspace_mut(id) {
-                closed(w.confirm_close(), tx);
-            }
-        })
-        .build(k)
-        .key("confirm/close");
-    Dialog::new("close-tab", title)
-        .open(tab.is_some())
-        .width(CONFIRM_WIDTH)
-        .fit()
-        .description(why)
-        .on_close(move |s: &mut AppState| {
-            if let Some(w) = s.workspace_mut(id) {
-                w.cancel_close();
-            }
-        })
-        .footer(row().w_full().gap(t.space.md).justify_end().child(cancel).child(close))
-        .build(k, layer);
 }

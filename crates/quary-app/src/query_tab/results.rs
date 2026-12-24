@@ -4,11 +4,12 @@
 use std::borrow::Cow;
 
 use quary_core::script::OnError;
-use rune::{Align, Cx, El, Tx, row};
+use rune::{Cx, El, Tx, row};
 use rune_kit::shell::{TabItem, TabOrientation, TabOverflow, TabStrip};
-use rune_kit::{Cell, Checkbox, IconButton, IconButtonVariant, Table, TableColumn, TableState};
+use rune_kit::{Cell, Checkbox, IconButton, IconButtonVariant, Table, TableState};
 
 use crate::commands;
+use crate::grid::{Layout, ROW_NUMBER, columns, decorate, finish, header_menu, number_cell};
 use crate::state::AppState;
 use crate::ui::Theme;
 use crate::ui::cells::Cells;
@@ -20,7 +21,6 @@ use super::{QueryTab, Shown, sort_dir};
 
 const STRIP: &str = "result-tabs";
 const MESSAGES: &str = "messages";
-const ROW_NUMBER: &str = "#";
 const OVERFLOW: TabOverflow = TabOverflow::ShrinkThenScroll {
     min_width: 96.0,
     max_width: 176.0,
@@ -137,7 +137,8 @@ fn table_mut(s: &mut AppState, at: TabAt) -> &mut TableState {
 pub fn grid(s: &AppState, q: &QueryTab, at: TabAt, t: &Theme) -> Option<El> {
     let set = q.output.shown_set()?;
     let cells = Cells::new(t);
-    let digits = set.grid.len().max(1).ilog10() as f32 + 1.0;
+    let columns = columns(&set.grid, set.grid.len() as u64, t);
+    let layout = Layout::new(&set.table_key(), &columns, &set.table, t);
     let mut table = Table::new(
         move |s: &AppState| table(s, at),
         move |s: &mut AppState| table_mut(s, at),
@@ -151,50 +152,39 @@ pub fn grid(s: &AppState, q: &QueryTab, at: TabAt, t: &Theme) -> Option<El> {
     .scroll_wide(true)
     .virtual_columns(true)
     .frozen_columns(1)
-    .selectable_cells(true)
     .scroll_bar(true)
-    .zebra(true)
-    .column(
-        TableColumn::new(ROW_NUMBER, ROW_NUMBER)
-            .label("Row")
-            .width(digits * t.size.mono_digit + t.space.xxl)
-            .align(Align::End)
-            .resizable(false),
-    );
-    for c in &set.grid.columns {
-        let column = TableColumn::new(c.id.clone(), c.name.clone())
-            .width(c.width)
-            .min(t.size.column_min)
-            .sortable();
-        table = table.column(if c.is_numeric() {
-            column.align(Align::End)
-        } else {
+    .zebra(true);
+    for column in columns {
+        table = table.column(if column.id() == ROW_NUMBER {
             column
+        } else {
+            column.sortable()
         });
     }
-    Some(
-        table
-            .cell(move |s: &AppState, i, id| {
-                let Some(g) = s.query(at).and_then(QueryTab::grid) else {
-                    return Cell::text("");
-                };
-                if id == ROW_NUMBER {
-                    return Cell::text((g.row_number(i) + 1).to_string()).mono().muted();
-                }
-                let Some(c) = g.column_index(id) else {
-                    return Cell::text("");
-                };
-                cells.cell(id, g.columns[c].class, g.value(i, c))
-            })
-            .on_sort(move |s: &mut AppState, column, dir, _| {
-                if let Some(q) = s.query_mut(at) {
-                    q.sort(column, sort_dir(dir));
-                }
-            })
-            .build(s, &t.kit)
-            .grow(1.0)
-            .min_h(0.0),
-    )
+    let table = table
+        .cell(move |s: &AppState, i, id| {
+            let Some(g) = s.query(at).and_then(QueryTab::grid) else {
+                return Cell::text("");
+            };
+            if id == ROW_NUMBER {
+                return number_cell(s, at, i, u64::from(g.row_number(i)) + 1);
+            }
+            let Some(c) = g.column_index(id) else {
+                return Cell::text("");
+            };
+            cells.cell(id, g.columns[c].class, g.value(i, c))
+        })
+        .on_sort(move |s: &mut AppState, column, dir, _| {
+            if let Some(q) = s.query_mut(at) {
+                q.sort(column, sort_dir(dir));
+            }
+        })
+        .row(decorate(at, &layout, t))
+        .on_header_secondary_press(header_menu(at))
+        .build(s, &t.kit)
+        .grow(1.0)
+        .min_h(0.0);
+    Some(finish(table, s, at, &layout))
 }
 
 #[cfg(test)]

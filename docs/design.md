@@ -73,6 +73,8 @@ cell from them, for table tabs and query results alike; what it writes comes fro
 
 The marks and the `…` of a cut text are in `types.null`, so a real tab does not look like a typed `⇥`. A joiner or a
 variation selector stays unmarked where a script or an emoji uses it (`quary_core::marks`).
+The marks do not cover trailing plain spaces (Postgres pads `char(n)` with them), a composed letter against
+the same letter decomposed, or a joiner or variation selector that changes nothing where it stands.
 
 VoiceOver reads the last three as "null value", "empty text" and "default value", and says "with marks for hidden
 characters" after a value that has them.
@@ -143,6 +145,9 @@ Rune draws SF Symbols only in native menus (`MenuItem::symbol`); an element in a
 `rune::Icon`, and Apple's licence forbids shipping the symbols as files. So the set is drawn in
 `ui/icons.rs` as Quary's own work, under the repository's licence, and nothing third-party is bundled. Each
 icon also names the SF Symbol that means the same (`icon.sf_symbol()`), for native menus to use.
+
+The app's own icon is `packaging/macos/AppIcon.svg`: a Q that is also a magnifier over result rows, in the
+dark theme's neutrals with the default accent, on the macOS icon grid (an 824 pt tile in 1024).
 
 ## Gallery
 

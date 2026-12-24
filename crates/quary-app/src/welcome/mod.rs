@@ -10,14 +10,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use quary_core::connection::{
-    ConnectionConfig, ConnectionFilter, ConnectionId, ConnectionStore, FileStorage, GroupId, Step, Storage, StoreError,
-    Timestamp, after_removing, format_connection_url, keep, reachable, sections, step,
+    ConnectionConfig, ConnectionFilter, ConnectionId, ConnectionStore, GroupId, Step, StoreError, Timestamp,
+    after_removing, format_connection_url, keep, reachable, sections, step,
 };
+use quary_core::diagnostics::{Level, Redacted};
 use quary_core::secrets::{SecretKind, SecretVault, Secrets};
+use quary_core::storage::{FileStorage, Storage};
 use rune::TextEdit;
 use rune_kit::shell::Reorder;
 
 use crate::connection_form::{ConnectionForm, Spare};
+use crate::diagnostics;
 use crate::keychain::Keychain;
 use crate::prefs;
 use crate::source::Source;
@@ -99,6 +102,11 @@ impl Welcome {
             issued: 0,
             written: Arc::default(),
         }
+    }
+
+    /// Whether the connection form or a question is open over the list.
+    pub fn has_overlay(&self) -> bool {
+        self.form.is_some() || self.confirm_delete.is_some()
     }
 
     pub fn store(&self) -> Option<&ConnectionStore> {
@@ -202,7 +210,13 @@ pub fn load(s: &mut AppState) {
 fn read(storage: &dyn Storage) -> Saved {
     match ConnectionStore::load(storage) {
         Ok(store) => Saved::Loaded(store),
-        Err(err) => Saved::Failed(err.to_string()),
+        Err(err) => {
+            diagnostics::note(
+                Level::Error,
+                &Redacted::fixed("The saved connections could not be read"),
+            );
+            Saved::Failed(err.to_string())
+        }
     }
 }
 
@@ -260,10 +274,29 @@ pub(crate) fn persist(s: &mut AppState) {
         move || write_newest(&written, change, &store, storage.as_ref()),
         |s, saved| {
             if let Err(err) = saved {
+                diagnostics::note(
+                    Level::Error,
+                    &Redacted::fixed("The saved connections could not be written"),
+                );
                 s.welcome.notice = Some(format!("The connections could not be saved: {err}"));
             }
         },
     );
+}
+
+/// Runs `done` once the latest change to the connections is written, writing it when no worker
+/// has yet, for the quit hooks.
+pub fn flush_then(s: &AppState, done: impl FnOnce() + Send + 'static) {
+    let w = &s.welcome;
+    let (Some(storage), Some(store)) = (w.storage.clone(), w.store().cloned()) else {
+        done();
+        return;
+    };
+    let (change, written) = (w.issued, Arc::clone(&w.written));
+    let _ = rune::task::spawn("quary.welcome.flush", move || {
+        let _ = write_newest(&written, change, &store, storage.as_ref());
+        done();
+    });
 }
 
 /// Opens a window on a saved connection, with its password read from the Keychain on the way.
@@ -337,6 +370,7 @@ fn remove(s: &mut AppState, id: &ConnectionId) {
     }
     w.reselect();
     persist(s);
+    s.prefs.forget_connection(id);
 }
 
 /// Copies a connection, right after it, and selects the copy. Its secrets stay with the

@@ -5,7 +5,8 @@
 use std::ops::Range;
 
 use crate::dialect::bool_value;
-use crate::grid::{display, push_visible, thousands};
+use crate::grid::thousands;
+use crate::marks::Line;
 use crate::type_class::TypeClass;
 
 /// The most characters of a value a cell shows.
@@ -65,8 +66,11 @@ pub struct Shown {
     pub text: String,
     pub kind: Kind,
     pub face: Face,
-    /// The byte ranges of `text` that are JSON punctuation, in order.
-    pub punctuation: Vec<Range<usize>>,
+    /// The byte ranges of `text` to draw dimmed, in order: JSON punctuation, the marks for
+    /// characters that would not show, and the `…` of a value cut short.
+    pub dimmed: Vec<Range<usize>>,
+    /// Whether `text` has a mark for a character that would not show.
+    pub marked: bool,
 }
 
 impl Shown {
@@ -75,7 +79,8 @@ impl Shown {
             text: text.to_owned(),
             kind,
             face: Face::Sans,
-            punctuation: Vec::new(),
+            dimmed: Vec::new(),
+            marked: false,
         };
         let value = match value {
             CellValue::Null => return word("NULL", Kind::Null),
@@ -83,23 +88,21 @@ impl Shown {
             CellValue::Text("") => return word("EMPTY", Kind::Empty),
             CellValue::Text(value) => value,
         };
-        let (text, punctuation) = match class {
+        let line = match class {
             TypeClass::Json => json(value),
-            TypeClass::Binary => (binary(value), Vec::new()),
-            TypeClass::Bool => (
-                bool_value(value).map_or_else(|| display(value), |on| on.to_string()),
-                Vec::new(),
-            ),
-            _ => (display(value), Vec::new()),
+            TypeClass::Binary => binary(value),
+            TypeClass::Bool => bool_value(value).map_or_else(|| Line::of(value, MAX), |on| on.to_string().into()),
+            _ => Line::of(value, MAX),
         };
         Shown {
-            text,
+            text: line.text,
             kind: Kind::Value,
             face: match class {
                 TypeClass::Number | TypeClass::Uuid | TypeClass::Binary => Face::Mono,
                 _ => Face::Sans,
             },
-            punctuation,
+            dimmed: line.dimmed,
+            marked: line.marked,
         }
     }
 }
@@ -108,18 +111,19 @@ fn head(value: &str) -> &str {
     &value[..value.floor_char_boundary(HEAD)]
 }
 
-/// JSON on one line, with the space around its structure closed up, and where its punctuation
-/// is. Text inside strings is kept.
-fn json(value: &str) -> (String, Vec<Range<usize>>) {
+/// JSON on one line, with the space around its structure closed up and its punctuation dimmed.
+/// Text inside strings is kept.
+fn json(value: &str) -> Line {
     let read = head(value);
-    let mut out = String::with_capacity(read.len().min(MAX + 4));
-    let mut punctuation: Vec<Range<usize>> = Vec::new();
+    let mut line = Line::with_capacity(read.len().min(MAX + 4));
     let (mut in_string, mut escaped, mut space, mut opened) = (false, false, false, true);
     let mut written = 0;
     let mut cut = read.len() < value.len();
     let mut last = None;
-    for ch in read.chars() {
+    let mut chars = read.chars().peekable();
+    while let Some(ch) = chars.next() {
         let before = last.replace(ch);
+        let after = chars.peek().copied();
         if !in_string && ch.is_ascii_whitespace() {
             space = true;
             continue;
@@ -131,50 +135,48 @@ fn json(value: &str) -> (String, Vec<Range<usize>>) {
         if in_string {
             in_string = escaped || ch != '"';
             escaped = !escaped && ch == '\\';
-            push_visible(&mut out, before, ch);
+            line.push(before, ch, after);
             written += 1;
             continue;
         }
         if space && !opened && !matches!(ch, '}' | ']') {
-            out.push(' ');
+            line.text.push(' ');
             written += 1;
         }
         space = false;
         opened = matches!(ch, '{' | '[');
         in_string = ch == '"';
-        let start = out.len();
-        push_visible(&mut out, before, ch);
-        written += 1;
         if matches!(ch, '{' | '}' | '[' | ']' | ',' | ':') {
-            match punctuation.last_mut() {
-                Some(last) if last.end == start => last.end = out.len(),
-                _ => punctuation.push(start..out.len()),
-            }
+            line.push_dimmed(ch.encode_utf8(&mut [0; 4]));
+        } else {
+            line.push(before, ch, after);
         }
+        written += 1;
     }
     if cut {
-        out.push('…');
+        line.push_dimmed("…");
     }
-    (out, punctuation)
+    line
 }
 
 /// A binary value as its size and its first bytes. Only Postgres's hex form, `\x00ff`, says how
 /// many bytes there are; any other is shown as it was sent.
-fn binary(value: &str) -> String {
+fn binary(value: &str) -> Line {
     let digits = value
         .strip_prefix("\\x")
         .filter(|hex| hex.bytes().take(BINARY_PREFIX * 2).all(|b| b.is_ascii_hexdigit()));
     let Some(digits) = digits else {
-        return display(value);
+        return Line::of(value, MAX);
     };
     let bytes = digits.len() / 2;
     let unit = if bytes == 1 { "byte" } else { "bytes" };
     let size = format!("{} {unit}", thousands(bytes as u64));
-    match digits.get(..BINARY_PREFIX * 2) {
+    let text = match digits.get(..BINARY_PREFIX * 2) {
         Some(prefix) if prefix.len() < digits.len() => format!("{size} {prefix}…"),
         _ if digits.is_empty() => size,
         _ => format!("{size} {digits}"),
-    }
+    };
+    text.into()
 }
 
 #[cfg(test)]
@@ -183,6 +185,10 @@ mod tests {
 
     fn text(value: &str, class: TypeClass) -> String {
         Shown::new(CellValue::Text(value), class).text
+    }
+
+    fn dimmed(shown: &Shown) -> Vec<&str> {
+        shown.dimmed.iter().map(|r| &shown.text[r.clone()]).collect()
     }
 
     #[test]
@@ -211,7 +217,19 @@ mod tests {
 
     #[test]
     fn json_marks_what_would_not_show_in_a_string() {
-        assert_eq!(text("[\"a\u{200b}\"]", TypeClass::Json), "[\"a<U+200B>\"]");
+        let shown = Shown::new(CellValue::Text("[\"a\u{200b}\"]"), TypeClass::Json);
+        assert_eq!(shown.text, "[\"a<U+200B>\"]");
+        assert_eq!(dimmed(&shown), ["[", "<U+200B>", "]"]);
+        assert!(shown.marked);
+    }
+
+    #[test]
+    fn a_cut_or_punctuated_value_is_not_a_marked_one() {
+        let long = "x".repeat(1_000);
+        for (value, class) in [(long.as_str(), TypeClass::Text), ("[1]", TypeClass::Json)] {
+            let shown = Shown::new(CellValue::Text(value), class);
+            assert!(!shown.marked && !shown.dimmed.is_empty(), "{class:?}");
+        }
     }
 
     #[test]
@@ -248,8 +266,7 @@ mod tests {
             TypeClass::Json,
         );
         assert_eq!(shown.text, r#"{"a, b": [1, 2], "c": "say \"hi\": {}"}"#);
-        let marked: Vec<&str> = shown.punctuation.iter().map(|r| &shown.text[r.clone()]).collect();
-        assert_eq!(marked, ["{", ":", "[", ",", "],", ":", "}"]);
+        assert_eq!(dimmed(&shown), ["{", ":", "[", ",", "],", ":", "}"]);
     }
 
     #[test]
@@ -258,7 +275,7 @@ mod tests {
         let shown = Shown::new(CellValue::Text(&value), TypeClass::Json);
         assert!(shown.text.ends_with('…'));
         assert!(shown.text.chars().count() <= MAX + 2);
-        assert!(shown.punctuation.iter().all(|r| shown.text.get(r.clone()).is_some()));
+        assert!(shown.dimmed.iter().all(|r| shown.text.get(r.clone()).is_some()));
     }
 
     #[test]

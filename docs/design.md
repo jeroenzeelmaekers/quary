@@ -66,16 +66,21 @@ cell from them, for table tabs and query results alike; what it writes comes fro
 | JSON | On one line, its punctuation in `types.null` |
 | UUID | Monospaced |
 | Binary | Its size and first 8 bytes in hex, monospaced: `16 bytes 89504e470d0a1a0a…` |
-| Text | On one line, cut with `…` after 240 characters. A line break is `↵`, a tab `⇥`, a carriage return `␍`, and any other control, zero-width or bidirectional character its code: `<U+200B>` |
+| Text | On one line, cut with `…` after 240 characters. A line break is `↵`, a tab `⇥`, a carriage return `␍`, and any other character that shows as nothing or as a space its code: `<U+00A0>`, `<U+200B>` |
 | `NULL` | Italic `NULL`, in `types.null` |
 | Empty text | Italic `EMPTY`, in `types.empty` |
 | A default to be filled in | Italic `DEFAULT`, in `types.null` |
 
-VoiceOver reads the last three as "null value", "empty text" and "default value".
+The marks and the `…` of a cut text are in `types.null`, so a real tab does not look like a typed `⇥`. A joiner or a
+variation selector stays unmarked where a script or an emoji uses it (`quary_core::marks`).
+
+VoiceOver reads the last three as "null value", "empty text" and "default value", and says "with marks for hidden
+characters" after a value that has them.
 
 A cell is drawn once and reused (`rune::memo`) until its value changes. `ui::cells::Header` draws a column's
 header: its name, a glyph for a primary and for a foreign key, and its type underneath when asked for (only the
-`cells` scene does). `quary_core::widths` sizes the columns for what the cells and headers write.
+`cells` scene does). `quary_core::widths` sizes the columns for what the cells and headers write,
+from average advances per script.
 
 ## Spacing
 

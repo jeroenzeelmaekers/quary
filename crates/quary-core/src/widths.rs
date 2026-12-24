@@ -1,8 +1,10 @@
 //! How wide a grid's columns start out: room for what their cells and headers write.
 //!
-//! Text is measured by an advance per character, no less than the widest of the faces it is drawn
-//! in: SF Pro and SF Mono in the app, Inter and IBM Plex Mono in the scenes, at 13 points (sans,
-//! regular and medium) and 12 points (monospaced). A real shaper needs the UI.
+//! Text is estimated by an advance per character, as a real shaper needs the UI. ASCII and the
+//! monospaced face get no less than the widest of the faces they are drawn in: SF Pro and SF Mono in
+//! the app, Inter and IBM Plex Mono in the scenes, at 13 points (sans, regular and medium) and 12
+//! points (monospaced). Other scripts get a little over the average of their words, so a word of
+//! only wide letters can be cut.
 
 use crate::display::{CellValue, Face, Shown};
 use crate::type_class::TypeClass;
@@ -20,7 +22,7 @@ const PADDING: f32 = 22.0;
 /// The arrow of a sorted column.
 const SORT_ARROW: f32 = 14.0;
 
-/// The width of `text` in `face`, no less than it is drawn at.
+/// About the width `text` is drawn at in `face`, rather more than less.
 pub fn text(text: &str, face: Face) -> f32 {
     match face {
         Face::Mono => text.chars().count() as f32 * MONO,
@@ -51,7 +53,15 @@ fn sans(ch: char) -> f32 {
         'A'..='Z' | '&' => 10.0,
         'a'..='z' | '_' | '^' => 8.1,
         ' '..='~' => 8.7,
-        '\0'..='\u{24f}' => 10.0,
+        '\u{300}'..='\u{36f}' | '\u{200b}'..='\u{200f}' | '\u{fe00}'..='\u{fe0f}' | '\u{1f3fb}'..='\u{1f3ff}' => 0.0,
+        'Æ' | 'æ' | 'Œ' | 'œ' => 14.8,
+        '\0'..='\u{2ff}' => 10.0,
+        '\u{370}'..='\u{58f}' if ch.is_uppercase() => 10.5,
+        '\u{600}'..='\u{97f}' | '\u{a00}'..='\u{aff}' | '\u{e00}'..='\u{eff}' => 6.8,
+        '\u{370}'..='\u{10ff}' => 8.4,
+        '\u{1200}'..='\u{1fff}' => 11.0,
+        '\u{2600}'..='\u{27bf}' | '\u{2b00}'..='\u{2bff}' | '\u{1f000}'..='\u{1faff}' => 19.0,
+        '\u{ff61}'..='\u{ff9f}' => 7.0,
         '…' => 11.1,
         _ => 13.5,
     }
@@ -101,6 +111,27 @@ mod tests {
             assert!(width >= drawn + CELL_PADDING, "{value:?} has {width}");
         }
         assert!(text("customer_id", Face::Sans) >= 77.2);
+    }
+
+    /// Widths drawn by the wider of SF Pro and the scenes' Inter at 13 points, medium.
+    #[test]
+    fn other_scripts_and_emoji_have_room_without_much_to_spare() {
+        for (value, drawn) in [
+            ("Москва, улица Ленина", 146.6),
+            ("МОСКВА", 58.1),
+            ("Αθήνα Ελλάδα", 95.2),
+            ("สวัสดีครับ", 53.7),
+            ("مرحبا بالعالم", 67.6),
+            ("שלום עולם", 60.9),
+            ("नमस्ते दुनिया", 62.2),
+            ("日本語テキスト", 88.0),
+            ("😀🚀🎉🎁🌍🔥", 114.0),
+            ("👍🏽", 19.0),
+            ("œuvre Æsir", 71.4),
+        ] {
+            let width = text(value, Face::Sans);
+            assert!((drawn..=drawn * 1.45).contains(&width), "{value} has {width}");
+        }
     }
 
     #[test]

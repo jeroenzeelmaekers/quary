@@ -82,9 +82,11 @@ the result grid and a status line.
 - **Grid**: sort by clicking a column header (numbers sort as numbers), select cells,
   and see `NULL`, empty text and values told apart. JSON is shown on one line, a boolean as `true` or
   `false`, and a binary value as its size and first bytes. A long value is cut short with `…`. A
-  line break shows as `↵`, a tab as `⇥`, a carriage return as `␍`, and other characters that would
-  not show, such as a zero-width space, as their code. A table tab marks the columns of
-  its primary and foreign keys.
+  line break shows as `↵`, a tab as `⇥`, a carriage return as `␍`, and other characters that show as
+  nothing or as a space, such as a zero-width or a no-break space, as their code. These marks are
+  dimmed, which tells them from the same text typed out. Joiners and variation selectors that a
+  script or an emoji uses are not marked. A table tab marks the columns of its primary and foreign
+  keys.
 - **Status line**: row and column counts, how long the query took, and the server's error
   message when a query fails.
 - **Tabs**: each window holds query and table tabs, each with its own connection, and each query
@@ -254,8 +256,10 @@ the build profiles that every crate shares.
 
 | File | What it holds |
 | --- | --- |
-| `crates/quary-core/src/grid.rs` | The result set: columns, rows, sorting and column widths |
+| `crates/quary-core/src/grid.rs` | The result set: columns, rows and sorting |
 | `crates/quary-core/src/display.rs` | How a cell writes a value of each type on one line |
+| `crates/quary-core/src/marks.rs` | The marks for characters that would not show |
+| `crates/quary-core/src/widths.rs` | How wide a column starts out |
 | `crates/quary-core/src/query/` | The `TableQuery` behind a table tab, and in `page.rs` the order that keeps its pages stable and what it knows of the row count |
 | `crates/quary-core/src/sql.rs` | SQL text helpers: quoting identifiers, telling queries from other statements |
 | `crates/quary-core/src/session.rs` | What keeps sessions open: their health, reconnect waits, the stop handle of a run |

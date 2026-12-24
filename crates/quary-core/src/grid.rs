@@ -178,50 +178,6 @@ fn compare(a: &str, b: &str, numeric: bool) -> Ordering {
     a.cmp(b)
 }
 
-/// A value as one grid line: characters that would not show are marked, and long
-/// values are cut short.
-pub fn display(value: &str) -> String {
-    const MAX: usize = 240;
-    let mut out = String::with_capacity(value.len().min(MAX + 4));
-    let mut before = None;
-    for (n, ch) in value.chars().enumerate() {
-        if n == MAX {
-            out.push('…');
-            break;
-        }
-        push_visible(&mut out, before.replace(ch), ch);
-    }
-    out
-}
-
-/// Writes `ch`, which follows `before` in a value: a line break as `↵`, a tab as `⇥`, a carriage
-/// return as `␍`, and any other control, zero-width or bidirectional character by its code, as in
-/// `<U+200B>`. A joiner after a letter or an emoji outside ASCII stays, since it shapes them.
-pub(crate) fn push_visible(out: &mut String, before: Option<char>, ch: char) {
-    let shapes = matches!(ch, '\u{200c}' | '\u{200d}') && before.is_some_and(|b| !b.is_ascii());
-    match ch {
-        '\n' => out.push('↵'),
-        '\t' => out.push('⇥'),
-        '\r' => out.push('␍'),
-        _ if shapes || !is_invisible(ch) => out.push(ch),
-        _ => out.push_str(&format!("<U+{:04X}>", u32::from(ch))),
-    }
-}
-
-fn is_invisible(ch: char) -> bool {
-    ch.is_control()
-        || matches!(
-            ch,
-            '\u{ad}'
-                | '\u{61c}'
-                | '\u{180e}'
-                | '\u{200b}'..='\u{200f}'
-                | '\u{2028}'..='\u{202e}'
-                | '\u{2060}'..='\u{206f}'
-                | '\u{feff}'
-        )
-}
-
 pub fn thousands(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
@@ -354,23 +310,6 @@ mod tests {
         g.columns[0].width = widths::MAX;
         g.fit_keys(|_| 2);
         assert_eq!(g.columns[0].width, widths::MAX);
-    }
-
-    #[test]
-    fn display_flattens_line_breaks_and_cuts_long_values() {
-        assert_eq!(display("a\nb\tc"), "a↵b⇥c");
-        let long = "x".repeat(1000);
-        assert_eq!(display(&long).chars().count(), 241);
-    }
-
-    #[test]
-    fn display_marks_what_would_not_show() {
-        assert_eq!(display("a\r\nb"), "a␍↵b");
-        assert_eq!(display("admin\u{200b}"), "admin<U+200B>");
-        assert_eq!(display("\u{202e}txt.exe"), "<U+202E>txt.exe");
-        assert_eq!(display("\u{7}"), "<U+0007>");
-        assert_eq!(display("ad\u{200d}min"), "ad<U+200D>min");
-        assert_eq!(display("👩\u{200d}🔬"), "👩\u{200d}🔬");
     }
 
     #[test]

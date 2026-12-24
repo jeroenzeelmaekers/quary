@@ -448,6 +448,7 @@ fn the_cells_scene_shows_every_kind_of_value_at_both_densities() {
         for value in [
             "1024.50",
             "Call before delivery.↵Gate code on file",
+            "Walnut<U+00A0>desk<U+200B>, with marks for hidden characters",
             "true",
             "16 bytes 89504e470d0a1a0a…",
             "null value",

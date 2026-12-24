@@ -15,7 +15,7 @@ const VALUE: f32 = 340.0;
 const LONG: &str = "Ordered by telephone; the customer asked for delivery before noon, and for the old desk to be \
                     taken away on the same day.";
 
-const SAMPLES: [(&str, TypeClass, CellValue<'static>); 17] = [
+const SAMPLES: [(&str, TypeClass, CellValue<'static>); 19] = [
     ("number", TypeClass::Number, CellValue::Text("1024.50")),
     ("text", TypeClass::Text, CellValue::Text("Walnut desk")),
     ("long text", TypeClass::Text, CellValue::Text(LONG)),
@@ -23,6 +23,16 @@ const SAMPLES: [(&str, TypeClass, CellValue<'static>); 17] = [
         "multi-line text",
         TypeClass::Text,
         CellValue::Text("Call before delivery.\nGate code on file"),
+    ),
+    (
+        "hidden characters",
+        TypeClass::Text,
+        CellValue::Text("Walnut\u{a0}desk\u{200b}"),
+    ),
+    (
+        "typed marks",
+        TypeClass::Text,
+        CellValue::Text("Walnut<U+00A0>desk<U+200B>"),
     ),
     ("true", TypeClass::Bool, CellValue::Text("t")),
     ("false", TypeClass::Bool, CellValue::Text("f")),

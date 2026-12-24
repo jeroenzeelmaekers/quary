@@ -46,11 +46,12 @@ impl Cells {
             Kind::Empty => (font.italic(), self.types.empty),
             Kind::Value => (font, self.types.of(class)),
         };
-        let punctuation: Vec<Span> = shown
-            .punctuation
+        let dimmed: Vec<Span> = shown
+            .dimmed
             .iter()
             .map(|r| Span::new(r.start, r.end).color(self.types.null))
             .collect();
+        let label = spoken(&shown);
         let cell = text(shown.text.as_str())
             .font(font)
             .color(color)
@@ -59,15 +60,11 @@ impl Cells {
             .shrink()
             .min_w(0.0)
             .help_when_truncated(shown.text);
-        let cell = match spoken(shown.kind) {
+        let cell = match label {
             Some(words) => cell.label(words),
             None => cell,
         };
-        if punctuation.is_empty() {
-            cell
-        } else {
-            cell.spans(punctuation)
-        }
+        if dimmed.is_empty() { cell } else { cell.spans(dimmed) }
     }
 }
 
@@ -80,13 +77,16 @@ pub fn align(class: TypeClass) -> Align {
     }
 }
 
-/// What VoiceOver reads for a word that stands for something else; a value is read as it is.
-fn spoken(kind: Kind) -> Option<&'static str> {
-    match kind {
-        Kind::Null => Some("null value"),
-        Kind::Default => Some("default value"),
-        Kind::Empty => Some("empty text"),
-        Kind::Value => None,
+/// What VoiceOver reads for a word that stands for something else, and for a value with marks in
+/// it; any other value is read as it is.
+fn spoken(shown: &Shown) -> Option<String> {
+    match shown.kind {
+        Kind::Null => Some("null value".to_owned()),
+        Kind::Default => Some("default value".to_owned()),
+        Kind::Empty => Some("empty text".to_owned()),
+        Kind::Value => shown
+            .marked
+            .then(|| format!("{}, with marks for hidden characters", shown.text)),
     }
 }
 
@@ -197,6 +197,13 @@ mod tests {
         assert_eq!(align(TypeClass::Number), Align::End);
         assert_eq!(align(TypeClass::Text), Align::Start);
         assert_eq!(align(TypeClass::DateTime), Align::Start);
+    }
+
+    #[test]
+    fn a_mark_is_read_apart_from_the_same_text_typed_out() {
+        let read = |value| spoken(&Shown::new(CellValue::Text(value), TypeClass::Text));
+        assert_eq!(read("a⇥b"), None);
+        assert_eq!(read("a\tb").as_deref(), Some("a⇥b, with marks for hidden characters"));
     }
 
     #[test]

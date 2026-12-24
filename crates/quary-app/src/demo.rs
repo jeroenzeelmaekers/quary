@@ -284,7 +284,7 @@ fn rows(offset: u64, count: u64) -> Vec<Row> {
                 some(format!("SKU-{:05}", r >> 9 & 0xffff)),
                 some(pick(&PRODUCTS, r >> 3).to_owned()),
                 some((r >> 13 & 7).wrapping_add(1).to_string()),
-                some(format!("{}.{:02}", r >> 17 & 0x3ff, (r >> 27) & (0x7f % 100))),
+                some(format!("{}.{:02}", r >> 17 & 0x3ff, (r >> 27 & 0x7f) % 100)),
                 (r >> 31 & 3 == 0).then(|| format!("0.{:02}", (r >> 33 & 7) * 5).into_boxed_str()),
                 some(pick(&CURRENCIES, r >> 37).to_owned()),
                 some(pick(&STATUSES, r >> 41).to_owned()),
@@ -314,6 +314,8 @@ fn rows(offset: u64, count: u64) -> Vec<Row> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
 
     fn run_with(sql: &str, options: &RunOptions) -> Vec<Event> {
@@ -441,6 +443,19 @@ mod tests {
             .expect("the demo describes its tables");
         assert_eq!(events.row_key(), None);
         assert!(session.table_structure(&ObjectRef::new(None, "nothing")).is_err());
+    }
+
+    #[test]
+    fn unit_prices_have_every_number_of_cents_from_0_to_99() {
+        let price = COLUMNS
+            .iter()
+            .position(|c| c.0 == "unit_price")
+            .expect("order lines have a price");
+        let cents: BTreeSet<u64> = rows(0, 10_000)
+            .iter()
+            .filter_map(|row| row[price].as_deref()?.split_once('.')?.1.parse().ok())
+            .collect();
+        assert_eq!(cents, (0..100).collect::<BTreeSet<u64>>());
     }
 
     #[test]

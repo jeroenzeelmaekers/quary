@@ -41,6 +41,12 @@ pub trait Dialect: Send + Sync {
     /// column of `class`.
     fn literal(&self, value: Option<&str>, class: TypeClass) -> String;
 
+    /// `value` as an `INSERT` or `UPDATE` gives it to a column of `class`. The column has to end up
+    /// with the value the text spells, or the server has to refuse it.
+    fn stored(&self, value: &str, class: TypeClass) -> String {
+        self.literal(Some(value), class)
+    }
+
     /// The clause that returns `limit` rows after skipping `offset`.
     fn limit_offset(&self, limit: u64, offset: u64) -> String;
 

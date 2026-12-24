@@ -89,6 +89,11 @@ pub trait Session: Send {
     /// A handle that stops the run in flight, usable from another thread. A cancel while nothing
     /// runs does nothing, so it never reaches a later run.
     fn canceller(&self) -> Box<dyn Cancel>;
+    /// Where the transaction stands after the last run, [`Transaction::Idle`] when the run lost its
+    /// connection. [`apply`](crate::changes::apply) refuses a driver that does not report an open one.
+    fn transaction_state(&self) -> Transaction {
+        Transaction::Idle
+    }
     /// Whether the connection is gone, so the session can never answer again.
     fn is_closed(&self) -> bool {
         false

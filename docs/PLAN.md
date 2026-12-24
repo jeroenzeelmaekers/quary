@@ -119,6 +119,11 @@ with `tableoid`, `xmin` and the table's file node, because `VACUUM` gives a free
 row and `VACUUM FULL` or `CLUSTER` moves rows to a new file. A Postgres table that others inherit
 from uses the row id even when it has a key, which does not cover their rows. A table with none of
 these is read-only, as is a materialized view, and says why (`query::identity`).
+An update also requires the columns it writes to hold the values they were read with, and a delete
+every column that was read, so a commit never overwrites someone else's change: a statement that does
+not touch exactly one row rolls everything back. Deletes run first, then updates, then inserts, and a
+row gives up a unique value before another takes it (`quary_core::changes`). Rows that trade their
+keys cannot be committed at once.
 `ChangeSet -> Vec<Statement>` is a pure function per dialect and the most heavily unit-tested code
 in the project.
 

@@ -261,6 +261,7 @@ the build profiles that every crate shares.
 | --- | --- |
 | `crates/quary-core/src/grid.rs` | The result set: columns, rows, sorting and column widths |
 | `crates/quary-core/src/query/` | The `TableQuery` behind a table tab, and in `page.rs` the order that keeps its pages stable and what it knows of the row count, and in `identity.rs` how a row is addressed |
+| `crates/quary-core/src/changes/` | The `ChangeSet`: edits staged on a table with their undo history, the SQL they become, and committing it in one transaction |
 | `crates/quary-core/src/sql.rs` | SQL text helpers: quoting identifiers, telling queries from other statements |
 | `crates/quary-core/src/session.rs` | What keeps sessions open: their health, reconnect waits, the stop handle of a run |
 | `crates/quary-pg/src/lib.rs` | Postgres access on worker threads: listing tables, streaming results |

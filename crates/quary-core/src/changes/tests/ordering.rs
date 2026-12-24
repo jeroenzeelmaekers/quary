@@ -1,0 +1,140 @@
+use super::*;
+use crate::schema::Index;
+
+fn placed(id: &str, place: &str) -> ReadRow {
+    row(id, &[("place", Some(place)), ("name", Some("a"))])
+}
+
+fn child(id: &str, parent: Option<&str>) -> ReadRow {
+    row(id, &[("parent", parent)])
+}
+
+fn touched(changes: &ChangeSet) -> Vec<Change> {
+    let statements = changes.to_statements(&AnsiDialect).expect("the edits can be written");
+    statements.into_iter().map(|statement| statement.change).collect()
+}
+
+fn updates(ids: &[&str]) -> Vec<Change> {
+    ids.iter().map(|id| Change::Update(key(id))).collect()
+}
+
+fn deletes(ids: &[&str]) -> Vec<Change> {
+    ids.iter().map(|id| Change::Delete(key(id))).collect()
+}
+
+#[test]
+fn rows_keep_the_order_they_were_first_edited_in() {
+    let mut changes = changes();
+    for id in ["3", "1", "2", "10"] {
+        edit(&mut changes, &placed(id, id), "name", text("b"));
+    }
+    edit(&mut changes, &placed("3", "3"), "name", text("c"));
+    assert_eq!(touched(&changes), updates(&["3", "1", "2", "10"]));
+    for id in ["2", "3"] {
+        delete(&mut changes, &placed(id, id));
+    }
+    assert_eq!(
+        touched(&changes),
+        [deletes(&["3", "2"]), updates(&["1", "10"])].concat()
+    );
+}
+
+#[test]
+fn a_unique_value_is_given_up_before_another_row_takes_it() {
+    let mut changes = changes();
+    edit(&mut changes, &placed("a", "1"), "place", text("2"));
+    edit(&mut changes, &placed("b", "2"), "place", text("3"));
+    edit(&mut changes, &placed("c", "3"), "place", text("4"));
+    assert_eq!(touched(&changes), updates(&["c", "b", "a"]));
+}
+
+#[test]
+fn a_value_set_to_null_or_an_expression_is_given_up_too() {
+    for new in [NewValue::Null, NewValue::Default, NewValue::expr("place + 9")] {
+        let mut changes = changes();
+        edit(&mut changes, &placed("a", "1"), "place", text("2"));
+        edit(&mut changes, &placed("b", "2"), "place", new);
+        assert_eq!(touched(&changes), updates(&["b", "a"]));
+    }
+}
+
+#[test]
+fn a_unique_index_orders_its_rows_as_a_constraint_does() {
+    let mut structure = structure();
+    structure.unique_keys.clear();
+    structure.indexes = vec![Index {
+        name: "i".to_owned(),
+        columns: names(&["place", "active"]),
+        unique: true,
+        primary: false,
+        method: "btree".to_owned(),
+        predicate: None,
+        definition: String::new(),
+    }];
+    let mut changes = ChangeSet::new(items(), &structure, identity(&["id"]));
+    let at = |id: &str, place: &str| row(id, &[("place", Some(place)), ("active", Some("t"))]);
+    edit(&mut changes, &at("a", "1"), "place", text("2"));
+    edit(&mut changes, &at("b", "2"), "place", text("3"));
+    assert_eq!(touched(&changes), updates(&["b", "a"]));
+}
+
+#[test]
+fn rows_that_trade_a_unique_value_are_left_to_the_server() {
+    let mut changes = changes();
+    edit(&mut changes, &placed("a", "1"), "place", text("2"));
+    edit(&mut changes, &placed("b", "2"), "place", text("1"));
+    let mut order = touched(&changes);
+    assert_eq!(order, touched(&changes));
+    order.reverse();
+    assert_eq!(order, updates(&["a", "b"]));
+}
+
+#[test]
+fn a_key_is_given_up_before_another_row_takes_it() {
+    let mut changes = changes();
+    edit(&mut changes, &placed("1", "1"), "id", text("2"));
+    edit(&mut changes, &placed("2", "2"), "id", text("3"));
+    assert_eq!(touched(&changes), updates(&["2", "1"]));
+}
+
+#[test]
+fn rows_that_change_their_key_come_last() {
+    let mut changes = changes();
+    edit(&mut changes, &placed("1", "1"), "id", text("02"));
+    edit(&mut changes, &placed("2", "2"), "name", text("b"));
+    assert_eq!(touched(&changes), updates(&["2", "1"]));
+}
+
+#[test]
+fn rows_that_trade_keys_are_refused() {
+    let mut changes = changes();
+    edit(&mut changes, &placed("1", "1"), "id", text("2"));
+    edit(&mut changes, &placed("2", "2"), "id", text("3"));
+    edit(&mut changes, &placed("3", "3"), "id", text("1"));
+    assert_eq!(changes.to_statements(&AnsiDialect), Err(ChangeError::KeysTraded));
+    edit(&mut changes, &placed("3", "3"), "id", text("4"));
+    assert_eq!(touched(&changes), updates(&["3", "2", "1"]));
+}
+
+#[test]
+fn a_deleted_row_comes_before_the_one_it_references() {
+    let mut changes = changes();
+    delete(&mut changes, &child("1", None));
+    delete(&mut changes, &child("2", Some("1")));
+    delete(&mut changes, &child("3", Some("2")));
+    delete(&mut changes, &child("4", Some("4")));
+    delete(&mut changes, &child("5", Some("99")));
+    assert_eq!(touched(&changes), deletes(&["3", "2", "1", "4", "5"]));
+}
+
+#[test]
+fn a_deleted_row_frees_its_values_for_updates_and_an_updated_one_for_inserts() {
+    let mut changes = changes();
+    let id = insert(&mut changes, &[("place", text("1"))]);
+    edit(&mut changes, &placed("a", "1"), "place", text("2"));
+    delete(&mut changes, &placed("b", "2"));
+    assert_eq!(
+        touched(&changes),
+        [Change::Delete(key("b")), Change::Update(key("a")), Change::Insert(id)]
+    );
+}

@@ -332,6 +332,14 @@ impl Session for PgSession {
         Box::new(PgCancel(self.runs.clone()))
     }
 
+    fn transaction_state(&self) -> Transaction {
+        if self.is_closed() {
+            Transaction::Idle
+        } else {
+            self.transaction
+        }
+    }
+
     /// Also when a new connection was needed and could not be opened.
     fn is_closed(&self) -> bool {
         self.client.as_ref().is_none_or(Client::is_closed)

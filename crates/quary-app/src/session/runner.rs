@@ -174,7 +174,7 @@ impl Runner {
         }
         self.repeating = false;
         self.held = false;
-        let patient = self.drops.is_reconnecting() && self.may_wait(job);
+        let patient = self.drops.is_down() && self.may_wait(job);
         let mut events = VecDeque::from([Event::Job { patient }]);
         while let Some(event) = events.pop_front() {
             let was = matches!(self.state, State::Reconnecting { .. });
@@ -193,6 +193,9 @@ impl Runner {
                 let gave_up = matches!(health, Health::Lost(_) | Health::Stopped(_));
                 if gave_up && self.drops.is_reconnecting() {
                     return None;
+                }
+                if matches!(health, Health::Connected | Health::Lost(_)) {
+                    self.drops.settled();
                 }
                 (self.deliver)(Report::Health {
                     generation: self.generation,

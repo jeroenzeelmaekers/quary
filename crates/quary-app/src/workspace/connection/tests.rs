@@ -1,7 +1,7 @@
 use quary_core::connection::{ConnectionConfig, DriverKind, SshSettings};
 use quary_core::schema::Load;
 use quary_core::split::RunScope;
-use rune::TextEdit;
+use rune::{Key, KeyEvent, Mods, TextEdit};
 
 use super::machine::Stage;
 use super::*;
@@ -293,6 +293,56 @@ fn a_failure_fills_an_empty_window_and_is_a_banner_over_a_written_query() {
     let (keys, texts) = drawn(scenes::tunnel, "");
     assert!(has(&keys, CANCEL) && !has(&keys, RETRY));
     assert!(has(&keys, EDIT) && has(&texts, "Starting the SSH tunnel"));
+}
+
+#[test]
+fn an_editor_that_was_typed_in_and_cleared_stays_on_screen() {
+    let typed_and_cleared = |w: &mut Workspace| {
+        scenes::failed(w);
+        if let Some(q) = w.active_query_mut() {
+            q.sql.replace_text_recorded("SELECT 1");
+            q.sql.replace_text_recorded("");
+        }
+    };
+    let (keys, _) = drawn(typed_and_cleared, "");
+    let has = |key: &str| keys.iter().any(|k| k.contains(key));
+    assert!(has("connection-banner") && has("sql") && !has("connection-page"));
+}
+
+#[test]
+fn return_retries_from_the_page_and_escape_cancels() {
+    let press = |s: &mut AppState, key: Key| {
+        let plain = KeyEvent {
+            key,
+            mods: Mods::default(),
+        };
+        crate::commands::on_key(s, &plain, &mut Tx::default())
+    };
+    let server = Server::default();
+    server.refuse(true);
+    let mut s = AppState::new(None);
+    windows::open_workspace(&mut s, server.source());
+    assert!(!press(&mut s, Key::Escape), "nothing is being opened");
+    server.refuse(false);
+    assert!(press(&mut s, Key::Enter));
+    assert!(s.current().is_some_and(|w| w.conn == shop()));
+    assert!(!press(&mut s, Key::Enter), "an open window has no page");
+
+    if let Some(w) = s.current_mut() {
+        w.conn = Conn::Connecting(Stage::Server);
+    }
+    assert!(press(&mut s, Key::Escape));
+    assert!(s.current().is_some_and(|w| w.conn == Conn::Cancelled));
+}
+
+#[test]
+fn a_connection_that_comes_back_is_announced_once() {
+    let mut w = open(&Server::default());
+    let mut tx = Tx::default();
+    for health in [Health::Reconnecting, Health::Connected, Health::Connected] {
+        announce_return(&mut w, &mut tx, |w| w.health(health));
+    }
+    assert_eq!(tx.requested().announcements().count(), 1);
 }
 
 /// The whole window against a real server that restarts. Ignored by default, and it runs only

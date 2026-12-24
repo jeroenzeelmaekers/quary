@@ -2,7 +2,7 @@
 //! tabs once they hold something.
 
 use quary_core::error::DbError;
-use rune::{El, Tx, col, row, text};
+use rune::{El, Key, KeyEvent, Mods, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Callout, ControlSize, Spinner};
 
 use crate::commands;
@@ -11,7 +11,7 @@ use crate::ui::Theme;
 
 use super::commands::{CANCEL, EDIT, RETRY};
 use super::machine::Stage;
-use super::{Conn, Workspace};
+use super::{Conn, Tab, Workspace};
 
 /// One thing to do about the connection.
 struct Action {
@@ -82,8 +82,8 @@ fn notice(w: &Workspace) -> Option<Notice> {
             detail: vec![(
                 "note",
                 format!(
-                    "The connection to {name} dropped. A query that only reads waits for it; anything else stops \
-                     and has to be run again."
+                    "The connection to {name} dropped. A query that only reads waits for it, unless its \
+                     tab had settings of its own. Anything else stops and has to be run again."
                 ),
             )],
             busy: true,
@@ -125,9 +125,21 @@ fn button(s: &AppState, action: &Action, size: ControlSize, t: &Theme) -> El {
     button.build(&t.kit).key(id)
 }
 
-/// Whether the connection has the pane to itself: it never opened, and no tab holds anything.
+/// Whether the connection has the pane to itself: it never opened, and no tab holds anything or
+/// was typed in.
 fn fills_the_pane(w: &Workspace) -> bool {
-    w.conn.database().is_none() && w.tabs.iter().all(|tab| w.is_blank(tab.id))
+    let is_untouched = |tab: &Tab| w.is_blank(tab.id) && !tab.as_query().is_some_and(|query| query.sql.has_history());
+    w.conn.database().is_none() && w.tabs.iter().all(is_untouched)
+}
+
+/// Return and Escape on the page, which stand for its Retry and its Cancel.
+pub fn connection_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let shown = s.current().is_some_and(|w| !w.conn.is_ready() && fills_the_pane(w));
+    match ev.key {
+        Key::Enter if shown && ev.mods == Mods::default() => commands::press(s, RETRY, tx),
+        Key::Escape if shown && ev.mods == Mods::default() => commands::press(s, CANCEL, tx),
+        _ => false,
+    }
 }
 
 /// The connection in place of the tab's pane, while there is nothing in the tabs to look at.

@@ -24,6 +24,9 @@ struct Shared {
     dropped: AtomicU64,
     /// How many sessions are opening a new connection after a drop.
     reconnecting: AtomicUsize,
+    /// The server was gone when a session last knew, and nobody has got through or given up since.
+    /// A run that is stopped while it waits leaves this set, for the run that takes its place.
+    down: AtomicBool,
     hurries: AtomicU64,
     closed: AtomicBool,
 }
@@ -42,10 +45,21 @@ impl Drops {
         self.0.reconnecting.load(Ordering::Relaxed) > 0
     }
 
+    /// Whether a job that has to connect first should wait for the server, as after a drop.
+    pub fn is_down(&self) -> bool {
+        self.is_reconnecting() || self.0.down.load(Ordering::Relaxed)
+    }
+
+    /// A session got through to the server, or gave up on it.
+    pub fn settled(&self) {
+        self.0.down.store(false, Ordering::Relaxed);
+    }
+
     /// One session went from `was` reconnecting to `is`.
     pub fn moved(&self, was: bool, is: bool) {
         match (was, is) {
             (false, true) => {
+                self.0.down.store(true, Ordering::Relaxed);
                 self.0.reconnecting.fetch_add(1, Ordering::Relaxed);
             }
             (true, false) => {

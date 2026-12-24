@@ -280,6 +280,66 @@ fn a_run_on_a_tab_without_a_session_waits_while_another_reconnects() {
     assert!(server.ran().contains(&"SELECT 2 (read-only)".to_owned()));
 }
 
+/// Waits until the session of the last job reports that it reconnects.
+fn until_reconnecting(rx: &Receiver<Report>) {
+    let waits = |report: &Report| {
+        matches!(
+            report,
+            Report::Health {
+                health: Health::Reconnecting,
+                ..
+            }
+        )
+    };
+    while !waits(&rx.recv_timeout(Duration::from_secs(5)).expect("the tab reconnects")) {}
+}
+
+#[test]
+fn a_run_that_replaces_the_only_one_waiting_takes_over_its_wait() {
+    for next_tab in [1, 2] {
+        let server = Server::default();
+        let (mut sessions, rx) = with_workers(server.source());
+        sessions.run(job(1, 0, "SELECT 1")).expect("a worker starts");
+        until_ended(&rx, 0, Duration::from_secs(5));
+        server.restart();
+        server.refuse(true);
+        let waiting = job(1, 1, "SELECT 1");
+        let stop = waiting.stop.clone();
+        sessions.run(waiting).expect("a worker starts");
+        until_reconnecting(&rx);
+        stop.request();
+        until_ended(&rx, 1, Duration::from_secs(5));
+        let refused = server.refusals();
+        sessions.run(job(next_tab, 2, "SELECT 2")).expect("a worker starts");
+        until_reconnecting(&rx);
+        assert!(server.refusals() > refused, "it tried before it waited");
+        server.refuse(false);
+        let reports = until_ended(&rx, 2, Duration::from_secs(8));
+        assert_eq!(ended(&reports, 2), Some(Ok(())), "tab {next_tab}: {reports:?}");
+        assert!(server.ran().contains(&"SELECT 2 (read-only)".to_owned()));
+    }
+}
+
+#[test]
+fn a_run_that_can_write_does_not_take_over_a_wait() {
+    let server = Server::default();
+    let (mut sessions, rx) = with_workers(server.source());
+    sessions.run(job(1, 0, "SELECT 1")).expect("a worker starts");
+    until_ended(&rx, 0, Duration::from_secs(5));
+    server.restart();
+    server.refuse(true);
+    let waiting = job(1, 1, "SELECT 1");
+    let stop = waiting.stop.clone();
+    sessions.run(waiting).expect("a worker starts");
+    until_reconnecting(&rx);
+    stop.request();
+    sessions.run(job(1, 2, "DELETE FROM a")).expect("a worker starts");
+    let reports = until_ended(&rx, 2, Duration::from_secs(5));
+    assert!(matches!(ended(&reports, 2), Some(Err(_))), "{reports:?}");
+    server.refuse(false);
+    assert!(!server.ran().iter().any(|sql| sql.starts_with("DELETE")));
+}
+
 #[test]
 fn a_query_whose_connection_drops_in_a_transaction_is_not_repeated() {
     let server = Server::default();

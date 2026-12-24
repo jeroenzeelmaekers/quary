@@ -81,7 +81,8 @@ the result grid and a status line.
   The same goes for the first run after a Stop that cost the tab its connection.
 - **Connection states**: a window opens at once and shows what it waits for: the SSH tunnel, the
   server, then the schema, with Cancel, which also ends the tunnel. When it cannot connect it shows
-  the error and a hint on what to try, with Retry and Edit Connection. A server that accepts a
+  the error and a hint on what to try, with Retry (Return) and Edit Connection; Escape is Cancel
+  while the window opens. A server that accepts a
   connection and then says nothing is given up on after twice the connect timeout, 20 s in all
   unless the connection sets `connect_timeout`. Edit Connection opens the
   form of a saved connection, and saving it connects the same window again under the tabs it has. A

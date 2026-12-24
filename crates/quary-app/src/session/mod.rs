@@ -21,7 +21,7 @@ use rune::AppHandle;
 
 use crate::source::Source;
 use crate::state::AppState;
-use crate::workspace::{TabId, WorkspaceId};
+use crate::workspace::{TabId, WorkspaceId, announce_return};
 
 pub use runner::{Describe, Job, RunJob, StructureJob, TabJob};
 
@@ -148,9 +148,9 @@ impl Sessions {
         match handle {
             Some(handle) if !source.driver.is_immediate() => {
                 let deliver: Deliver = Arc::new(move |report| {
-                    handle.update(move |s, _| {
+                    handle.update(move |s, tx| {
                         if let Some(workspace) = s.workspace_mut(id) {
-                            workspace.receive(report);
+                            announce_return(workspace, tx, |w| w.receive(report));
                         }
                     })
                 });

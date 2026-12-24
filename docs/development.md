@@ -226,7 +226,7 @@ The restart tests stop `postgres-restart`, which ends every session on it; its c
 server again after a second, on the same port and with the same data, and it holds no fixture schema.
 `docker compose --profile restart up -d --wait` starts it, and `quary_testkit::restart::pg_restart()`
 finds it. `crates/quary-pg/tests/restart.rs` checks the driver and the reconnect waits and runs in
-CI. The test that restarts it under an open window is in
+CI, once: `scripts/integration` skips the restart tests for the second Postgres version. The test that restarts it under an open window is in
 `crates/quary-app/src/workspace/connection/tests.rs`, so it runs only on a Mac, with
 `scripts/check integration`. The same rules run in CI against the fake server in
 `crates/quary-app/src/session/fake.rs`, which restarts, refuses and drops when a test says so.

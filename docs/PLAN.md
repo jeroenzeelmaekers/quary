@@ -104,6 +104,7 @@ pub trait Session: Send {                // one live connection
   when that cannot be known, as after a call to an unknown function, Quary asks too. This narrows
   issue #23, where every run waited. A tab gives the number of the last loss it showed back with each
   run, so a run asked for before the tab heard of it is refused, not run outside its transaction.
+  A read that replaces a waiting one takes over its wait.
 - A Stop keeps the connection only when its cancel request is known to have landed and no transaction
   is left; otherwise a late request could stop the next run. A connection given up after a Stop counts
   as a lost one.

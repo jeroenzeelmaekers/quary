@@ -132,7 +132,7 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     match chosen {
         Some(id) if is_held_back(s, id) => true,
         Some(id) => press(s, id, tx),
-        None => false,
+        None => workspace::connection_key(s, ev, tx),
     }
 }
 

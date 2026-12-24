@@ -10,6 +10,7 @@ use quary_core::driver::{ServerInfo, Transaction};
 use quary_core::error::DbError;
 use quary_core::object::DbObject;
 use quary_core::session::Health;
+use rune::{LiveRegion, Tx};
 
 use crate::query_tab::QueryTab;
 use crate::session::Sessions;
@@ -21,6 +22,7 @@ pub use commands::{COMMANDS, missing};
 pub use machine::Conn;
 #[cfg(test)]
 pub(super) use machine::Stage;
+pub use view::connection_key;
 pub(super) use view::{banner, page};
 
 use machine::{Effect, Event, step};
@@ -31,6 +33,16 @@ pub enum Again {
     Retry,
     /// With new sessions to this source, which ends the ones before.
     With(Box<Source>),
+}
+
+/// Makes `change`, and says so when it brought a dropped connection back: the banner that told
+/// of the drop only goes away.
+pub fn announce_return(w: &mut Workspace, tx: &mut Tx, change: impl FnOnce(&mut Workspace)) {
+    let was_gone = matches!(w.conn, Conn::Reconnecting { .. } | Conn::Lost { .. });
+    change(w);
+    if was_gone && w.conn.is_ready() {
+        tx.announce(format!("Connected to {} again.", w.source.name), LiveRegion::Polite);
+    }
 }
 
 impl Workspace {

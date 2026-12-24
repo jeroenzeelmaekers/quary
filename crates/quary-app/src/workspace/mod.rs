@@ -29,7 +29,9 @@ use crate::state::AppState;
 
 pub use commands::COMMANDS;
 pub use confirm::{Question, Risk};
-pub use connection::{Again, COMMANDS as CONNECTION_COMMANDS, Conn, missing, scenes as connection_scenes};
+pub use connection::{
+    Again, COMMANDS as CONNECTION_COMMANDS, Conn, announce_return, connection_key, missing, scenes as connection_scenes,
+};
 pub use tab::{Tab, TabAt, TabId, TabKind};
 pub use tabs::Closing;
 pub use view::view;

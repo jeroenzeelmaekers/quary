@@ -40,10 +40,12 @@ export QUARY_TEST_POSTGRES_TLS_URL="postgres://quary:quary@localhost:$tls/quary?
 export QUARY_TEST_POSTGRES_TLS_CERTS="$PWD/target/tls-fixture"
 export QUARY_TEST_POSTGRES_RESTART_URL="postgres://quary:quary@127.0.0.1:$restart/quary"
 export QUARY_TEST_MYSQL_DUMPS="$PWD/target/fixture-dumps/mysql"
+args=(--ignored)
 for service in postgres postgres-oldest; do
   port="$(port_of "$service")"
   QUARY_TEST_POSTGRES_DUMPS="$PWD/target/fixture-dumps/$service" \
     QUARY_TEST_POSTGRES_URL="postgres://quary:quary@127.0.0.1:$port/quary" \
-    cargo test "${packages[@]}" --locked --profile "$profile" -- --ignored
+    cargo test "${packages[@]}" --locked --profile "$profile" -- "${args[@]}"
+  args=(--ignored --skip restart)
 done
 scripts/fixture-dumps restore

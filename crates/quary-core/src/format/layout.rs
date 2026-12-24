@@ -1,27 +1,26 @@
 //! Writes the pieces of one statement back out, over several lines or on one.
 
 use std::borrow::Cow;
-
-use crate::split::Syntax;
+use std::ops::Range;
 
 use super::KeywordCase;
-use super::piece::{Comment, Piece, closes_up, continues_string, gap, pieces};
+use super::piece::{Comment, Piece, closes_up, continues_string, gap, on_one_line};
 use super::reader::{Break, Mark, read};
+use super::wrap::wrap;
 
 const INDENT: &str = "  ";
 
-/// `sql` with one clause per line. Every line after the first starts with `margin`.
-pub(super) fn format(sql: &str, syntax: Syntax, case: KeywordCase, margin: &str) -> String {
-    let pieces = pieces(sql, syntax);
-    if holds_a_client_command(&pieces) {
-        return sql.to_owned();
+/// The `selected` pieces of a statement, with one clause per line. Every line after the first
+/// starts with `margin`.
+pub(super) fn format(sql: &str, pieces: &[Piece], selected: Range<usize>, case: KeywordCase, margin: &str) -> String {
+    if pieces[selected.clone()].iter().any(|piece| piece.is_symbol(";")) {
+        return change_case(sql, pieces, selected, case);
     }
-    if pieces.iter().any(|piece| piece.is_symbol(";")) {
-        return with_case(sql, &pieces, case);
-    }
-    let marks = read(&pieces);
+    let mut marks = marks(pieces, selected.clone());
+    let pieces = &pieces[selected];
+    wrap(pieces, &mut marks);
     let mut lines = Lines {
-        out: String::with_capacity(sql.len() + sql.len() / 4),
+        out: String::new(),
         margin,
         indent: 0,
         queries: vec![0],
@@ -36,43 +35,54 @@ pub(super) fn format(sql: &str, syntax: Syntax, case: KeywordCase, margin: &str)
     lines.out
 }
 
-/// `sql` with its keywords in `case` and everything else as it was.
-pub(super) fn change_case(sql: &str, syntax: Syntax, case: KeywordCase) -> String {
-    let pieces = pieces(sql, syntax);
-    if holds_a_client_command(&pieces) {
-        return sql.to_owned();
+/// The lines of the selected pieces on their own, with the keywords the whole statement has: a
+/// name that comes first in a selection is still a name.
+fn marks(pieces: &[Piece], selected: Range<usize>) -> Vec<Mark> {
+    let whole = read(pieces);
+    if selected.len() == pieces.len() {
+        return whole;
     }
-    with_case(sql, &pieces, case)
+    let mut marks = read(&pieces[selected.clone()]);
+    for (mark, whole) in marks.iter_mut().zip(&whole[selected]) {
+        mark.keyword = whole.keyword;
+    }
+    marks
 }
 
-fn with_case(sql: &str, pieces: &[Piece], case: KeywordCase) -> String {
-    let mut out = String::with_capacity(sql.len());
-    let mut end = 0;
-    for (piece, mark) in pieces.iter().zip(read(pieces)) {
+/// The text of the `selected` pieces with its keywords in `case` and everything else as it was.
+pub(super) fn change_case(sql: &str, pieces: &[Piece], selected: Range<usize>, case: KeywordCase) -> String {
+    let marks = read(pieces);
+    let mut out = String::new();
+    let mut end = pieces.get(selected.start).map_or(0, |piece| piece.start);
+    for (piece, mark) in pieces[selected.clone()].iter().zip(&marks[selected]) {
         out.push_str(&sql[end..piece.start]);
-        out.push_str(&cased(piece, mark, case));
+        out.push_str(&cased(piece, *mark, case));
         end = piece.end;
     }
-    out.push_str(&sql[end..]);
     out
 }
 
-/// `sql` on one line, but for the lines inside a string or a block comment and the line end that
-/// makes two strings one.
-pub(super) fn minify(sql: &str, syntax: Syntax) -> String {
-    let pieces = pieces(sql, syntax);
-    if holds_a_client_command(&pieces) {
-        return sql.to_owned();
-    }
-    let mut out = String::with_capacity(sql.len());
+/// The pieces on one line, but for the lines inside a string or a block comment and the line ends
+/// that make two strings one.
+pub(super) fn minify(pieces: &[Piece]) -> String {
+    let mut out = String::new();
     for (at, piece) in pieces.iter().enumerate() {
-        for comment in &piece.comments {
-            out.push(' ');
-            out.push_str(&on_one_line(comment.text));
-        }
-        if let Some(before) = at.checked_sub(1).map(|before| &pieces[before]) {
+        let before = at.checked_sub(1).map(|before| &pieces[before]);
+        if before.is_some_and(|before| continues_string(before, piece)) {
+            for comment in &piece.comments {
+                out.push(' ');
+                out.push_str(comment.text.trim_end());
+                out.push('\n');
+            }
+            if piece.comments.is_empty() {
+                out.push('\n');
+            }
+        } else if let Some(before) = before {
+            for comment in &piece.comments {
+                out.push(' ');
+                out.push_str(&on_one_line(comment.text));
+            }
             out.push_str(match gap(before, piece) {
-                _ if continues_string(before, piece) => "\n",
                 _ if !piece.comments.is_empty() && !closes_up(piece) => " ",
                 gap => gap,
             });
@@ -82,24 +92,16 @@ pub(super) fn minify(sql: &str, syntax: Syntax) -> String {
     out
 }
 
-/// A `--` or `#` comment as a block comment, and any other as it is.
-pub(super) fn on_one_line(comment: &str) -> Cow<'_, str> {
-    if comment.starts_with("/*") {
-        return Cow::Borrowed(comment);
-    }
-    let text = comment
-        .strip_prefix("--")
-        .or_else(|| comment.strip_prefix('#'))
-        .unwrap_or(comment)
-        .trim()
-        .replace("*/", "* /")
-        .replace("/*", "/ *");
-    Cow::Owned(format!("/* {text} */"))
+/// Whether a statement holds text that is not SQL: a psql command, which starts with a backslash
+/// and ends with its line, or a `$$ … $$` body in a flavor that has no such strings. MySQL takes
+/// one for a routine in another language.
+pub(super) fn holds_other_text(pieces: &[Piece]) -> bool {
+    pieces.iter().any(|piece| piece.is_symbol("\\")) || dollar_tags(pieces) > 0
 }
 
-/// A backslash starts a command of psql, which ends with its line.
-fn holds_a_client_command(pieces: &[Piece]) -> bool {
-    pieces.iter().any(|piece| piece.is_symbol("\\"))
+pub(super) fn dollar_tags(pieces: &[Piece]) -> usize {
+    let is_tag = |pair: &&[Piece]| pair[0].is_symbol("$") && pair[1].touches && pair[1].text.contains('$');
+    pieces.windows(2).filter(is_tag).count()
 }
 
 fn cased<'a>(piece: &Piece<'a>, mark: Mark, case: KeywordCase) -> Cow<'a, str> {
@@ -202,10 +204,10 @@ impl Lines<'_> {
     }
 
     fn nest(&mut self, piece: &Piece, mark: Mark) {
-        if piece.is_symbol("(") {
+        if mark.opens || piece.is_symbol("(") {
             self.queries
                 .push(if mark.opens { self.indent + 1 } else { self.query() });
-        } else if piece.is_symbol(")") && self.queries.len() > 1 {
+        } else if (mark.closes || piece.is_symbol(")")) && self.queries.len() > 1 {
             self.queries.pop();
         }
     }

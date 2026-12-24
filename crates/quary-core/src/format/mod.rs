@@ -10,6 +10,7 @@ mod keywords;
 mod layout;
 mod piece;
 mod reader;
+mod wrap;
 
 #[cfg(test)]
 mod tests;
@@ -19,6 +20,8 @@ use std::ops::Range;
 use serde::{Deserialize, Serialize};
 
 use crate::split::{Flavor, Statement, Syntax, TokenKind, split, tokens};
+
+use self::piece::{Piece, pieces};
 
 /// How [`Rewrite::Format`] writes keywords.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -45,12 +48,16 @@ pub enum Rewrite {
     Minify,
 }
 
-/// The text to put in place of `selection`, bytes of `sql`, or `None` when nothing would change or
-/// the script would no longer read the same.
+/// The text to put in place of `selection`, bytes of `sql`, or `None` when nothing would change,
+/// the selection starts inside a word, a string or a comment, or the script would no longer read
+/// the same.
 pub fn rewrite(sql: &str, syntax: impl Into<Syntax>, selection: Range<usize>, how: Rewrite) -> Option<String> {
     let syntax = syntax.into();
     let selected = sql.get(selection.clone())?;
     let statements = split(sql, syntax);
+    if starts_inside_a_token(sql, &statements, syntax, selection.start) {
+        return None;
+    }
     let mut script = Script {
         sql,
         syntax,
@@ -58,55 +65,84 @@ pub fn rewrite(sql: &str, syntax: impl Into<Syntax>, selection: Range<usize>, ho
         out: String::with_capacity(selected.len()),
         end: selection.start,
         follows: None,
+        in_body: false,
+        texts: Vec::with_capacity(statements.len()),
     };
     for statement in &statements {
         let extent = statement.extent();
         let part = extent.start.max(selection.start)..extent.end.min(selection.end);
-        if part.start < part.end {
+        let text = if part.start < part.end {
             script.gap(part.start, true);
-            script.statement(statement, part);
-        }
+            script.statement(statement, part)
+        } else {
+            script.pass(statement);
+            None
+        };
+        script.texts.push(text);
     }
     script.gap(selection.end, false);
-    let new = script.out;
+    let (new, texts) = (script.out, script.texts);
     if new == selected {
         return None;
     }
     let whole = [&sql[..selection.start], new.as_str(), &sql[selection.end..]].concat();
-    says_the_same(sql, &statements, &whole, syntax, how).then_some(new)
+    says_the_same(sql, &statements, &texts, &whole, syntax).then_some(new)
 }
 
-fn says_the_same(sql: &str, statements: &[Statement], new: &str, syntax: Syntax, how: Rewrite) -> bool {
+/// Whether byte `at` stands between two bytes of one token, or of a comment.
+fn starts_inside_a_token(sql: &str, statements: &[Statement], syntax: Syntax, at: usize) -> bool {
+    let next = statements.partition_point(|statement| statement.range.end <= at);
+    let part = match statements.get(next) {
+        Some(statement) if statement.range.start < at => statement.range.clone(),
+        found => {
+            let start = next.checked_sub(1).map_or(0, |before| statements[before].extent().end);
+            start..found.map_or(sql.len(), |statement| statement.range.start)
+        }
+    };
+    let text = sql.get(part.clone()).unwrap_or_default();
+    tokens(text, syntax)
+        .map(|token| part.start + token.range.start..part.start + token.range.end)
+        .take_while(|token| token.start < at)
+        .any(|token| at < token.end)
+}
+
+/// Whether the script still splits into the same statements. `texts` holds the new text of each
+/// one that changed, already compared with the old.
+fn says_the_same(sql: &str, statements: &[Statement], texts: &[Option<String>], new: &str, syntax: Syntax) -> bool {
     let after = split(new, syntax);
     statements.len() == after.len()
-        && statements.iter().zip(&after).all(|(a, b)| {
-            let data = |statement: &Statement, text: &str| {
-                let range = statement.copy_data.clone()?;
-                text.get(range).map(str::to_owned)
-            };
+        && statements.iter().zip(texts).zip(&after).all(|((a, text), b)| {
             a.unterminated == b.unterminated
-                && data(a, sql) == data(b, new)
-                && piece::reads_the_same(a.text(sql), b.text(new), syntax, how != Rewrite::Minify)
+                && copied_rows(a, sql) == copied_rows(b, new)
+                && text.as_deref().unwrap_or_else(|| a.text(sql)) == b.text(new)
         })
 }
 
-/// Where the caret at byte `at` of `before` belongs in `after`, a [`rewrite`] of it: at the same
-/// character, counted without whitespace.
-pub fn caret_after(before: &str, after: &str, at: usize) -> usize {
-    let at = before.floor_char_boundary(at);
-    let (left, right) = before.split_at(at);
-    let is_solid = |c: &char| !c.is_whitespace();
-    let count = left.chars().filter(is_solid).count();
-    let starts_word =
-        right.chars().next().is_some_and(|c| is_solid(&c)) && left.chars().next_back().is_none_or(char::is_whitespace);
-    let mut solid = after.char_indices().filter(|(_, c)| is_solid(c));
-    if starts_word {
-        return solid.nth(count).map_or(after.len(), |(start, _)| start);
+fn copied_rows<'a>(statement: &Statement, sql: &'a str) -> Option<&'a str> {
+    sql.get(statement.copy_data.clone()?)
+}
+
+/// Where the caret at byte `at` of `before` belongs in `after`, a [`rewrite`] of it: in the same
+/// word, string or comment, or behind the same one.
+pub fn caret_after(before: &str, after: &str, syntax: impl Into<Syntax>, at: usize) -> usize {
+    let syntax = syntax.into();
+    let mut place = None;
+    for (index, token) in tokens(before, syntax).enumerate() {
+        if token.range.start > at {
+            break;
+        }
+        let offset = (at < token.range.end).then(|| at - token.range.start);
+        place = Some((index, offset));
+        if at <= token.range.end {
+            break;
+        }
     }
-    match count.checked_sub(1) {
-        None => 0,
-        Some(last) => solid.nth(last).map_or(after.len(), |(start, c)| start + c.len_utf8()),
-    }
+    let Some((index, offset)) = place else { return 0 };
+    let Some(token) = tokens(after, syntax).nth(index) else {
+        return after.len();
+    };
+    let within = offset.map_or(token.range.end, |offset| token.range.start + offset);
+    after.floor_char_boundary(within.min(token.range.end))
 }
 
 struct Script<'a> {
@@ -117,6 +153,9 @@ struct Script<'a> {
     end: usize,
     /// Whether the statement before ended in `COPY` data, or `None` before the first.
     follows: Option<bool>,
+    /// Inside a `$$ … $$` body that the splitter took for statements.
+    in_body: bool,
+    texts: Vec<Option<String>>,
 }
 
 impl Script<'_> {
@@ -125,6 +164,7 @@ impl Script<'_> {
         let gap = &self.sql[self.end..to];
         self.end = to;
         match self.how {
+            _ if self.in_body => self.out.push_str(gap),
             Rewrite::Minify => self.minified_gap(gap, leads),
             Rewrite::Format(_) if leads => self.formatted_gap(gap),
             _ => self.out.push_str(gap),
@@ -159,7 +199,7 @@ impl Script<'_> {
                 self.out.push(' ');
             }
             if token.kind == TokenKind::Comment {
-                self.out.push_str(&layout::on_one_line(text));
+                self.out.push_str(&piece::on_one_line(text));
             } else {
                 self.out.push_str(text);
             }
@@ -169,46 +209,75 @@ impl Script<'_> {
         }
     }
 
-    /// Writes `part` of `statement`: all of it, or as much as is selected.
-    fn statement(&mut self, statement: &Statement, part: Range<usize>) {
-        let part_end = part.end;
-        let sql_end = part_end.min(statement.range.end).max(part.start);
-        let part_sql = &self.sql[part.start..sql_end];
-        let mut own = tokens(part_sql, self.syntax).filter(|token| token.kind != TokenKind::Comment);
-        let first = own.next();
-        let last = own.last().or_else(|| first.clone());
-        if let (Some(first), Some(last), false) = (first, last, statement.unterminated) {
-            let start = part.start + first.range.start;
-            let core = &self.sql[start..part.start + last.range.end];
-            let new = self.rewritten(core, start, statement);
-            self.out.push_str(&part_sql[..first.range.start]);
-            if piece::reads_the_same(core, &new, self.syntax, self.how != Rewrite::Minify) {
-                self.out.push_str(&new);
-            } else {
-                self.out.push_str(core);
-            }
-            self.out.push_str(&part_sql[last.range.end..]);
-        } else {
-            self.out.push_str(part_sql);
+    /// Reads past a statement that is not selected.
+    fn pass(&mut self, statement: &Statement) {
+        let text = statement.text(self.sql);
+        if self.syntax.flavor != Flavor::Postgres && text.contains('$') {
+            self.follow_body(&pieces(text, self.syntax));
         }
-        self.out.push_str(&self.sql[sql_end..part_end]);
-        self.end = part_end;
-        self.follows = Some(statement.copy_data.is_some());
     }
 
-    fn rewritten(&self, core: &str, start: usize, statement: &Statement) -> String {
-        match self.how {
-            Rewrite::UppercaseKeywords => layout::change_case(core, self.syntax, KeywordCase::Upper),
-            Rewrite::Minify => layout::minify(core, self.syntax),
+    fn follow_body(&mut self, pieces: &[Piece]) {
+        self.in_body ^= layout::dollar_tags(pieces) % 2 == 1;
+    }
+
+    /// Writes `part` of `statement`: all of it, or as much as is selected. Returns the text of the
+    /// whole statement when it changed.
+    fn statement(&mut self, statement: &Statement, part: Range<usize>) -> Option<String> {
+        self.end = part.end;
+        self.follows = Some(statement.copy_data.is_some());
+        let text = statement.text(self.sql);
+        let pieces = pieces(text, self.syntax);
+        let was_in_body = self.in_body;
+        self.follow_body(&pieces);
+        let new = if was_in_body || statement.unterminated || layout::holds_other_text(&pieces) {
+            None
+        } else {
+            self.rewritten(statement, &pieces, &part)
+        };
+        let Some((old, new)) = new else {
+            self.out.push_str(&self.sql[part]);
+            return None;
+        };
+        let start = statement.range.start;
+        self.out.push_str(&self.sql[part.start..start + old.start]);
+        self.out.push_str(&new);
+        self.out.push_str(&self.sql[start + old.end..part.end]);
+        Some([&text[..old.start], new.as_str(), &text[old.end..]].concat())
+    }
+
+    /// The bytes of the statement that `part` covers in whole pieces, with their new text, or
+    /// `None` when that is the old one or would not read the same.
+    fn rewritten(
+        &self,
+        statement: &Statement,
+        pieces: &[Piece],
+        part: &Range<usize>,
+    ) -> Option<(Range<usize>, String)> {
+        let start = statement.range.start;
+        let from = pieces.partition_point(|piece| start + piece.start < part.start);
+        let to = pieces.partition_point(|piece| start + piece.end <= part.end);
+        let selected = pieces.get(from..to)?;
+        let old = selected.first()?.start..selected.last()?.end;
+        let text = statement.text(self.sql);
+        let new = match self.how {
+            Rewrite::UppercaseKeywords => layout::change_case(text, pieces, from..to, KeywordCase::Upper),
+            Rewrite::Minify => layout::minify(selected),
             Rewrite::Format(case) => {
-                let margin = if start > statement.range.start {
-                    self.margin(start)
+                let margin = if old.start > 0 {
+                    self.margin(start + old.start)
                 } else {
                     ""
                 };
-                layout::format(core, self.syntax, case, margin)
+                layout::format(text, pieces, from..to, case, margin)
             }
+        };
+        if new == text[old.clone()] {
+            return None;
         }
+        let whole = [&text[..old.start], new.as_str(), &text[old.end..]].concat();
+        let is_safe = piece::reads_the_same(pieces, &whole, self.syntax, self.how == Rewrite::Minify);
+        is_safe.then_some((old, new))
     }
 
     /// The whitespace the line of byte `at` starts with.

@@ -112,6 +112,7 @@ const MODIFIERS: &[&str] = &[
     "replace",
     "temp",
     "temporary",
+    "unique",
     "unlogged",
     "virtual",
 ];
@@ -155,11 +156,13 @@ pub(super) fn is_pair(first: &str, second: &str) -> bool {
         "after" | "before" => matches!(second, "insert" | "update" | "delete" | "truncate"),
         "analyze" | "lock" => second == "table",
         "begin" | "start" => second == "transaction",
+        "check" => second == "option",
         "delete" | "update" => matches!(second, "cascade" | "restrict"),
         "each" => matches!(second, "row" | "statement"),
         "execute" => matches!(second, "function" | "procedure"),
         "explain" => second == "analyze",
         "for" => matches!(second, "each" | "update" | "share"),
+        "force" | "ignore" | "use" => second == "index",
         "group" | "order" | "partition" => second == "by",
         "insert" => second == "ignore",
         "instead" => second == "of",
@@ -170,7 +173,7 @@ pub(super) fn is_pair(first: &str, second: &str) -> bool {
         "rename" => matches!(second, "to" | "column"),
         "skip" => second == "locked",
         "when" => second == "matched",
-        "with" => matches!(second, "check" | "ordinality"),
+        "with" => matches!(second, "check" | "ordinality" | "ties"),
         "within" => second == "group",
         _ => false,
     }
@@ -199,6 +202,14 @@ pub(super) fn qualifies_join(word: &str) -> bool {
     matches!(
         word,
         "left" | "right" | "inner" | "outer" | "cross" | "full" | "natural"
+    )
+}
+
+/// Words after the arguments of a `CREATE FUNCTION` that say how it behaves.
+pub(super) fn describes_routine(word: &str) -> bool {
+    matches!(
+        word,
+        "deterministic" | "immutable" | "leakproof" | "stable" | "strict" | "volatile"
     )
 }
 

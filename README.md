@@ -53,9 +53,12 @@ the result grid and a status line.
 - **Formatting**: Format (⌃⌥F) lays the selection, or the whole editor when nothing is selected,
   out with one clause per line, indented lists and subqueries, and keywords in capitals. Uppercase
   Keywords changes only the keywords, and Minify to One Line puts each statement on one line, all
-  in the Query menu and each one undo step. Names, strings and comments stay as they are, except
-  that minifying turns `--` comments into `/* … */`. A statement whose meaning a new layout could
-  change is left alone, and a routine body keeps its lines.
+  in the Query menu and each one undo step. A `CASE` or a list in parentheses of more than 100
+  characters gets several lines. Names, strings and comments stay as they are, except that minifying
+  turns `--` comments into `/* … */`. MySQL and SQLite name a result column without an alias after
+  its text, so that name follows the new spacing and case. A statement whose meaning a new layout
+  could change is left alone, a routine body keeps its lines, and a selection that starts inside a
+  word, a string or a comment changes nothing.
 - **Streaming results**: a single `SELECT`, `WITH`, `VALUES` or `TABLE` query that changes no data
   is read through a server-side cursor in a transaction that commits when the run ends, so
   `FOR UPDATE` and functions such as `nextval()` behave as they would on their own. The first 500

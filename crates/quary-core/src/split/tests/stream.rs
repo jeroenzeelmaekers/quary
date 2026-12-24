@@ -77,6 +77,7 @@ fn a_streamed_script_splits_like_the_whole_one_whatever_the_chunks() {
         "create rule r as on delete to v do instead (delete from a; delete from b;); select 1",
         "delimiter $$\ncreate procedure p() begin select 'é;'; end$$\ndelimiter ;\nselect 2; # done",
         "copy t from stdin; -- rows\n1\tfirst\n2\tsecond\n\\.\n\\unrestrict abcdefghijklmnopqrstuvwxyz\nselect 1;",
+        "select E'a' -- one; comment\n   -- and; another\r\n 'it\\'s; one' ; select 'b'\n'x\\'; select 3",
         "copy t from stdin;\r\n1\r\n\\.\r\ndelete from t",
         "/*!50003 create*/ /*!50003 trigger t begin set a = 1; end */; explain analyze delete from t;",
     ];

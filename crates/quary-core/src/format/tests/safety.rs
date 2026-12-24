@@ -1,4 +1,4 @@
-use super::{FORMAT, assert_format, assert_minified, whole};
+use super::{FORMAT, assert_format, assert_minified, assert_rewrites, whole};
 use crate::format::{KeywordCase, Rewrite, rewrite};
 use crate::split::{Flavor, TokenKind, split, tokens};
 
@@ -13,7 +13,6 @@ const REWRITES: [Rewrite; 4] = [
 #[test]
 fn text_a_server_reads_by_its_spacing_is_left_alone() {
     assert_format(Flavor::Postgres, "select 'a'\n'b'", "SELECT 'a'\n  'b'");
-    assert_minified(Flavor::Postgres, "select 'a' -- c\n'b'", "select 'a' /* c */\n'b'");
     assert_format(
         Flavor::MySql,
         "select count (*), max(a)",
@@ -21,6 +20,59 @@ fn text_a_server_reads_by_its_spacing_is_left_alone() {
     );
     assert_format(Flavor::Postgres, "select a < -1, b <-1", "SELECT\n  a < -1,\n  b <-1");
     assert_format(Flavor::MySql, "select 5 --\n1", "SELECT 5 --\n  1");
+}
+
+#[test]
+fn a_string_that_goes_on_after_a_line_comment_stays_one_string() {
+    let sql = "select 'a' -- c\n -- d\n\n'b' as  v";
+    assert_format(Flavor::Postgres, sql, "SELECT 'a' -- c\n  -- d\n  'b' AS v");
+    assert_minified(Flavor::Postgres, sql, "select 'a' -- c\n -- d\n'b' as v");
+    assert_minified(
+        Flavor::Postgres,
+        "select 'a' /* c */\n'b' as  v",
+        "select 'a' /* c */ 'b' as v",
+    );
+}
+
+#[test]
+fn the_later_part_of_an_escape_string_is_not_touched() {
+    let sql = "select E'a'\n'x\\'y' as p, 'z  Select  from  w' as q -- it's";
+    assert_format(
+        Flavor::Postgres,
+        sql,
+        "SELECT\n  E'a'\n    'x\\'y' AS p,\n  'z  Select  from  w' AS q -- it's",
+    );
+    assert_minified(
+        Flavor::Postgres,
+        sql,
+        "select E'a'\n'x\\'y' as p, 'z  Select  from  w' as q /* it's */",
+    );
+    assert_rewrites(
+        Flavor::Postgres,
+        Rewrite::UppercaseKeywords,
+        sql,
+        "SELECT E'a'\n'x\\'y' AS p, 'z  Select  from  w' AS q -- it's",
+    );
+}
+
+#[test]
+fn a_carriage_return_ends_a_line_comment_in_postgres() {
+    assert_minified(
+        Flavor::Postgres,
+        "select 1 as a -- one\r, 2 as b\n, 3 as c",
+        "select 1 as a /* one */, 2 as b, 3 as c",
+    );
+}
+
+#[test]
+fn a_mysql_routine_in_another_language_is_left_alone() {
+    let routine = "create function g(a int) returns int language javascript as $$\n  // the default\n  \
+                   let b = 1;\n  switch  (a) { case 1: return b }\n  return a\n$$";
+    let sql = format!("{routine};\nselect a,b from t");
+    for how in REWRITES {
+        assert_eq!(whole(routine, Flavor::MySql, how), None, "{how:?}");
+    }
+    assert_format(Flavor::MySql, &sql, &format!("{routine};\nSELECT\n  a,\n  b\nFROM t"));
 }
 
 #[test]
@@ -144,6 +196,15 @@ const FRAGMENTS: &[&str] = &[
     "\"q\"",
     "$1",
     "$$ z $$",
+    "E'a\\'' ",
+    "\n'x\\'y' ",
+    "\r",
+    " -- r\r",
+    "window ",
+    "w as (",
+    "fetch first ",
+    "lateral ",
+    "a_rather_long_column_name, a_rather_long_column_name, ",
     ":",
     ":=",
     "::",
@@ -237,12 +298,15 @@ fn any_selection_keeps_the_tokens_of_the_whole_script() {
         let start = sql.floor_char_boundary(generator.next(sql.len() + 1));
         let end = sql.floor_char_boundary(start + generator.next(sql.len() - start + 1));
         for flavor in FLAVORS {
-            if let Some(new) = rewrite(&sql, flavor, start..end, FORMAT) {
+            for how in REWRITES {
+                let Some(new) = rewrite(&sql, flavor, start..end, how) else {
+                    continue;
+                };
                 let after = [&sql[..start], new.as_str(), &sql[end..]].concat();
                 assert_eq!(
                     meaning(&after, flavor),
                     meaning(&sql, flavor),
-                    "{flavor:?}: {sql:?} {start}..{end}"
+                    "{flavor:?} {how:?}: {sql:?} {start}..{end}"
                 );
             }
         }

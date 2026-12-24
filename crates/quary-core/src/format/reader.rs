@@ -22,8 +22,12 @@ pub(super) enum Break {
 pub(super) struct Mark {
     pub keyword: bool,
     pub line: Option<Break>,
-    /// An opening parenthesis whose content gets lines of its own.
+    /// An opening parenthesis, or a `CASE`, whose content gets lines of its own.
     pub opens: bool,
+    /// The `END` of such a `CASE`.
+    pub closes: bool,
+    /// The parenthesis of a list of values, names or arguments.
+    pub is_list: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -49,6 +53,7 @@ enum Clause {
     Values,
     When,
     Where,
+    Window,
     With,
 }
 
@@ -63,6 +68,7 @@ impl Clause {
                 | Clause::Set
                 | Clause::Values
                 | Clause::Returning
+                | Clause::Window
                 | Clause::With
         )
     }
@@ -137,7 +143,7 @@ struct Reader<'a> {
 }
 
 pub(super) fn read<'a>(pieces: &'a [Piece<'a>]) -> Vec<Mark> {
-    let first = pieces.first().map_or("", |piece| piece.word.as_str());
+    let first = pieces.first().map_or("", |piece| &*piece.word);
     let opens = pieces.first().is_some_and(|piece| piece.is_symbol("("));
     let mut frame = Frame::new(Scope::Query);
     frame.wait = match first {
@@ -164,7 +170,7 @@ pub(super) fn read<'a>(pieces: &'a [Piece<'a>]) -> Vec<Mark> {
 
 impl<'a> Reader<'a> {
     fn word(&self, at: usize) -> &'a str {
-        self.pieces.get(at).map_or("", |piece| piece.word.as_str())
+        self.pieces.get(at).map_or("", |piece| &*piece.word)
     }
 
     fn word_before(&self, at: usize) -> &'a str {
@@ -240,7 +246,9 @@ impl<'a> Reader<'a> {
         } else {
             Scope::Inline
         });
-        frame.is_window = self.word_before(at) == "over";
+        let before = self.word_before(at);
+        frame.is_window = before == "over" || (before == "as" && self.frame.clause == Clause::Window);
+        self.marks[at].is_list = frame.scope == Scope::Inline && !frame.is_window;
         if frame.scope != Scope::Inline {
             self.opened = true;
             self.marks[at].opens = true;
@@ -286,7 +294,13 @@ impl<'a> Reader<'a> {
         };
         match self.pieces[before].kind {
             TokenKind::Symbol => self.is_any(before, &[")", "]", "*"]),
-            _ => !self.marks[before].keyword || matches!(self.word(before), "end" | "null" | "default" | "row"),
+            _ => {
+                let ends_operand = matches!(
+                    self.word(before),
+                    "end" | "null" | "default" | "row" | "rows" | "asc" | "desc" | "first" | "last" | "only"
+                );
+                !self.marks[before].keyword || ends_operand
+            }
         }
     }
 
@@ -336,6 +350,7 @@ impl<'a> Reader<'a> {
         starts_query
             || (word == "materialized" && self.is_symbol(at + 1, "("))
             || (word == "not" && self.word(at + 1) == "materialized")
+            || (word == "identity" && at >= 2 && matches!(self.word(at - 2), "always" | "default"))
     }
 
     /// Whether a word that may also be a name is a keyword at `at`, which is never 0.
@@ -344,7 +359,7 @@ impl<'a> Reader<'a> {
         let next = self.word(at + 1);
         let after_keyword = self.follows_keyword(at);
         if word == "by" {
-            let is_keyword = after_keyword && keywords::is_pair(before, word);
+            let is_keyword = after_keyword && (keywords::is_pair(before, word) || before == "generated");
             if is_keyword {
                 self.frame.orders = before == "order";
             }
@@ -353,13 +368,23 @@ impl<'a> Reader<'a> {
         if keywords::qualifies_join(word) {
             return self.is_join(at, word);
         }
-        if keywords::is_pair(word, next) || (after_keyword && keywords::is_pair(before, word)) {
+        let first = self.word(0);
+        let leads_pair = keywords::is_reserved(next)
+            || matches!(word, "for" | "partition" | "with")
+            || matches!(first, "alter" | "create");
+        if (leads_pair && keywords::is_pair(word, next)) || (after_keyword && keywords::is_pair(before, word)) {
             return true;
         }
-        let first = self.word(0);
+        if matches!(self.object, "function" | "procedure")
+            && self.is_top_level()
+            && let Some(is_keyword) = self.describes_routine(at, word)
+        {
+            return is_keyword;
+        }
         let has_next = at + 1 < self.pieces.len();
         let is_window = self.frame.is_window;
         match word {
+            "always" => after_keyword && before == "generated",
             "asc" | "desc" => (self.frame.orders || self.object == "index") && self.follows_operand(at),
             "begin" => {
                 matches!(self.object, "procedure" | "function" | "trigger" | "event")
@@ -374,20 +399,40 @@ impl<'a> Reader<'a> {
                     && (self.is_symbol(at + 1, "(") || matches!(next, "do" | "on"))
             }
             "current" => is_window && next == "row",
+            "data" => after_keyword && before == "no",
             "do" => self.frame.clause == Clause::Conflict && matches!(next, "nothing" | "update"),
             "duplicate" => before == "on" && next == "key",
             "end" => self.frame.open_cases > 0 && self.follows_operand(at),
-            "first" | "last" => after_keyword && before == "nulls",
+            "fetch" => matches!(next, "first" | "next") && self.follows_operand(at) && self.frame.has_rows,
+            "first" | "last" => after_keyword && matches!(before, "nulls" | "fetch"),
+            "generated" => matches!(next, "always" | "by") && matches!(first, "create" | "alter"),
             "if" => matches!(first, "create" | "drop" | "alter") && matches!(next, "exists" | "not"),
             "ignore" => after_keyword && before == "or" && at >= 2 && self.word(at - 2) == "insert",
             "key" => after_keyword && before == "duplicate",
+            "lateral" => {
+                let is_function = self.kind(at + 1) == Some(TokenKind::Word) && self.is_symbol(at + 2, "(");
+                matches!(self.frame.clause, Clause::From | Clause::Join)
+                    && (after_keyword || self.follows(at, &[","]))
+                    && (self.is_symbol(at + 1, "(") || is_function)
+            }
+            "next" => after_keyword && before == "fetch",
+            "no" => after_keyword && before == "with" && next == "data",
             "nothing" => after_keyword && before == "do",
             "nulls" => self.frame.orders && matches!(next, "first" | "last"),
             "offset" => {
                 let counts = matches!(self.kind(at + 1), Some(TokenKind::Number | TokenKind::Parameter));
                 self.follows_operand(at) && has_next && (self.frame.clause == Clause::Limit || counts)
             }
-            "over" | "filter" => self.follows(at, &[")"]) && self.is_symbol(at + 1, "("),
+            "only" => after_keyword && matches!(before, "row" | "rows"),
+            "filter" => self.follows(at, &[")"]) && self.is_symbol(at + 1, "("),
+            "over" => {
+                let names_window = match self.kind(at + 1) {
+                    Some(TokenKind::QuotedIdentifier) => true,
+                    Some(TokenKind::Word) => !keywords::is_reserved(next),
+                    _ => false,
+                };
+                self.follows(at, &[")"]) && (names_window || self.is_symbol(at + 1, "("))
+            }
             "preceding" | "following" => is_window && (self.follows_operand(at) || before == "unbounded"),
             "recursive" => after_keyword && before == "with" && next != "as" && !self.is_symbol(at + 1, "("),
             "replace" => after_keyword && before == "or",
@@ -403,17 +448,27 @@ impl<'a> Reader<'a> {
                     && !self.is_any(at + 1, &[",", ")", "="])
                     && next != "set"
             }
+            "row" | "rows" if self.counts_rows(at, before) => true,
             "row" => is_window && after_keyword && before == "current",
             "rows" | "range" | "groups" => {
                 is_window
                     && (matches!(next, "between" | "unbounded" | "current")
                         || self.kind(at + 1) == Some(TokenKind::Number))
             }
+            "skip" => self.frame.clause == Clause::Lock && next == "locked",
+            "type" => first == "alter" && at >= 2 && self.word(at - 2) == "column",
             "unbounded" => is_window && matches!(next, "preceding" | "following"),
+            "window" => {
+                self.word(at + 2) == "as"
+                    && self.is_symbol(at + 3, "(")
+                    && self.follows_operand(at)
+                    && self.frame.has_rows
+            }
             "with" => {
                 let is_name = matches!(self.kind(at + 1), Some(TokenKind::Word | TokenKind::QuotedIdentifier));
                 (self.is_symbol(at + 1, "(") && self.follows_operand(at))
                     || next == "recursive"
+                    || (next == "no" && self.word(at + 2) == "data")
                     || self.word(at + 2) == "as"
                     || (is_name && self.is_symbol(at + 2, "("))
             }
@@ -425,6 +480,38 @@ impl<'a> Reader<'a> {
             }
             _ => false,
         }
+    }
+
+    /// Whether `word` belongs to what follows the arguments of a `CREATE FUNCTION`, or `None` when
+    /// it has no meaning of its own there.
+    fn describes_routine(&self, at: usize, word: &str) -> Option<bool> {
+        let before = self.word_before(at);
+        let after_keyword = self.follows_keyword(at);
+        match word {
+            "definer" | "invoker" if before == "security" => Some(after_keyword),
+            "language" | "returns" => Some(self.starts_property(at)),
+            "security" => Some(matches!(self.word(at + 1), "definer" | "invoker")),
+            "setof" if before == "returns" => Some(after_keyword),
+            _ if keywords::describes_routine(word) => Some(self.starts_property(at)),
+            _ => None,
+        }
+    }
+
+    fn starts_property(&self, at: usize) -> bool {
+        let before = self.word_before(at);
+        let ends_property = keywords::describes_routine(before) || matches!(before, "not" | "definer" | "invoker");
+        self.follows_operand(at) || (self.follows_keyword(at) && ends_property)
+    }
+
+    /// The `ROWS` of `FETCH FIRST 5 ROWS` and `OFFSET 5 ROWS`.
+    fn counts_rows(&self, at: usize, before: &str) -> bool {
+        let after_count = self.follows(at, &[")"])
+            || at
+                .checked_sub(1)
+                .and_then(|before| self.kind(before))
+                .is_some_and(|kind| matches!(kind, TokenKind::Number | TokenKind::Parameter));
+        let after_fetch = self.follows_keyword(at) && matches!(before, "first" | "next");
+        self.frame.clause == Clause::Limit && (after_count || after_fetch)
     }
 
     fn is_join(&self, at: usize, word: &str) -> bool {
@@ -492,6 +579,8 @@ impl<'a> Reader<'a> {
                 self.start(at, Clause::Select, self.select_length(at));
                 self.frame.has_rows = true;
             }
+            "with" if matches!(next, "ordinality" | "ties") => {}
+            "with" if !self.frame.is_empty && matches!(next, "check" | "no") => self.start(at, Clause::Lock, 1),
             "with" if self.frame.is_empty || !self.is_symbol(at + 1, "(") => {
                 self.start(at, Clause::With, 1);
                 self.frame.has_rows = false;
@@ -522,7 +611,8 @@ impl<'a> Reader<'a> {
             }
             "where" => self.start(at, Clause::Where, 1),
             "having" => self.start(at, Clause::Having, 1),
-            "limit" => self.start(at, Clause::Limit, 1),
+            "window" => self.start(at, Clause::Window, 1),
+            "limit" | "fetch" => self.start(at, Clause::Limit, 1),
             "offset" if current != Clause::Limit => self.start(at, Clause::Limit, 1),
             "group" if next == "by" => self.start(at, Clause::Group, 2),
             "order" if next == "by" => self.start(at, Clause::Order, 2),

@@ -1,8 +1,10 @@
 mod dialects;
+mod guard;
 mod keywords;
 mod layout;
 mod safety;
 mod selection;
+mod speed;
 
 use super::{KeywordCase, Rewrite, rewrite};
 use crate::split::Flavor;

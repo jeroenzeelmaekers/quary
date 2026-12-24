@@ -4,7 +4,7 @@ use super::delimiter::{self, Delimiter};
 use super::draft::Draft;
 use super::rules::Rules;
 use super::scan;
-use super::token::{Lexeme, TokenKind, lex};
+use super::token::{Escapes, Lexeme, TokenKind, lex};
 use super::word::{Word, classify};
 use super::{Statement, Syntax};
 
@@ -22,6 +22,7 @@ pub(super) struct Splitter {
     draft: Draft,
     delimiter: Option<Delimiter>,
     at: usize,
+    escapes: Escapes,
     in_copy_data: bool,
 }
 
@@ -32,6 +33,7 @@ impl Splitter {
             draft: Draft::new(),
             delimiter: None,
             at: 0,
+            escapes: Escapes::default(),
             in_copy_data: false,
         }
     }
@@ -52,8 +54,9 @@ impl Splitter {
             return self.copy_data(bytes, is_whole);
         }
         loop {
-            self.at = scan::skip_space(bytes, self.at);
-            let at = self.at;
+            let at = scan::skip_space(bytes, self.at);
+            self.escapes.skip(&bytes[self.at..at]);
+            self.at = at;
             if !is_whole && bytes.len() - at <= LOOKAHEAD {
                 return Step::NeedsMore;
             }
@@ -72,6 +75,7 @@ impl Splitter {
                 continue;
             }
             if byte == b';' && self.delimiter.is_none() {
+                self.escapes = Escapes::default();
                 match self.terminator(bytes, is_whole) {
                     Some(step) => return step,
                     None => continue,
@@ -85,13 +89,14 @@ impl Splitter {
                 self.at = end;
                 continue;
             }
-            let lexeme = lex(bytes, at, byte, &self.rules, self.delimiter.as_ref());
+            let lexeme = lex(bytes, at, byte, &self.rules, self.delimiter.as_ref(), self.escapes);
             if !is_whole && lexeme.end.max(lexeme.read) + LOOKAHEAD > bytes.len() {
                 return Step::NeedsMore;
             }
             if !self.token(bytes, &lexeme, is_whole) {
                 return Step::NeedsMore;
             }
+            self.escapes.pass(byte, lexeme.kind);
         }
     }
 

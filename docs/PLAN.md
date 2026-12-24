@@ -128,7 +128,8 @@ pub trait Session: Send {                // one live connection
 - **Formatting** (`format` in core) is built on the splitter's tokens, not on the `sqlformat` crate:
   (0.5) reads `#` as a comment in every dialect, which breaks Postgres's `#>`, lays out the text
   inside dollar quotes, knows no nested comments and takes `'\'` for an open string. Quary compares
-  the tokens before and after and drops a rewrite that would read differently.
+  the tokens before and after and drops a rewrite that would read differently. Lines break on the
+  width of a list's text, never on where it was typed, so formatting twice gives the same text.
 
 ### Editing: the change set
 

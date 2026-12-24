@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use crate::split::{Syntax, TokenKind, tokens};
 
 const OPERATORS: &[u8] = b"+-*/<>=~!@#%^&|`?";
@@ -21,7 +23,7 @@ pub(super) struct Piece<'a> {
     pub start: usize,
     pub end: usize,
     /// The word in lower case, and empty for anything else.
-    pub word: String,
+    pub word: Cow<'a, str>,
     /// Nothing stands between this and the piece before it.
     pub touches: bool,
     /// A line ends right before it, after its comments.
@@ -48,6 +50,17 @@ impl Piece<'_> {
                 .iter()
                 .any(|comment| comment.after_newline || comment.is_line())
     }
+
+    /// The word in lower case. Most are typed that way, so few need text of their own.
+    fn folded(kind: TokenKind, text: &str) -> Cow<'_, str> {
+        match kind {
+            TokenKind::Word if text.bytes().any(|byte| byte.is_ascii_uppercase()) => {
+                Cow::Owned(text.to_ascii_lowercase())
+            }
+            TokenKind::Word => Cow::Borrowed(text),
+            _ => Cow::Borrowed(""),
+        }
+    }
 }
 
 /// The pieces of `sql`; comments after the last one belong to none.
@@ -58,7 +71,7 @@ pub(super) fn pieces(sql: &str, syntax: Syntax) -> Vec<Piece<'_>> {
     for token in tokens(sql, syntax) {
         let text = token.text(sql);
         let gap = sql.get(end..token.range.start).unwrap_or_default();
-        let after_newline = gap.contains('\n');
+        let after_newline = gap.contains(['\n', '\r']);
         end = token.range.end;
         if token.kind == TokenKind::Comment {
             comments.push(Comment { text, after_newline });
@@ -69,21 +82,18 @@ pub(super) fn pieces(sql: &str, syntax: Syntax) -> Vec<Piece<'_>> {
             text,
             start: token.range.start,
             end: token.range.end,
-            word: match token.kind {
-                TokenKind::Word => text.to_ascii_lowercase(),
-                _ => String::new(),
-            },
+            word: Piece::folded(token.kind, text),
             touches: gap.is_empty() && comments.is_empty() && !pieces.is_empty(),
             after_newline,
             comments: std::mem::take(&mut comments),
             spaced_operator: false,
         });
     }
-    mark_operators(&mut pieces);
+    mark_operators(sql, &mut pieces);
     pieces
 }
 
-fn mark_operators(pieces: &mut [Piece]) {
+fn mark_operators(sql: &str, pieces: &mut [Piece]) {
     let mut at = 0;
     while at < pieces.len() {
         let start = at;
@@ -94,9 +104,9 @@ fn mark_operators(pieces: &mut [Piece]) {
         while pieces.get(at).is_some_and(|piece| piece.touches && piece.is_operator()) {
             at += 1;
         }
-        let operator: String = pieces[start..at].iter().map(|piece| piece.text).collect();
+        let operator = sql.get(pieces[start].start..pieces[at - 1].end).unwrap_or_default();
         let is_qualified = start > 0 && pieces[start - 1].is_symbol(".");
-        if !is_qualified && SPACED_OPERATORS.contains(&operator.as_str()) {
+        if !is_qualified && SPACED_OPERATORS.contains(&operator) {
             for piece in &mut pieces[start..at] {
                 piece.spaced_operator = true;
             }
@@ -124,22 +134,26 @@ pub(super) fn gap(before: &Piece, after: &Piece) -> &'static str {
 }
 
 /// Two strings with a line end between them are one string in Postgres and the standard, and an
-/// error without it.
+/// error without it. Line comments may stand between them too, but a block comment may not.
 pub(super) fn continues_string(before: &Piece, after: &Piece) -> bool {
-    before.kind == TokenKind::String && after.kind == TokenKind::String && after.is_on_a_later_line()
+    before.kind == TokenKind::String
+        && after.kind == TokenKind::String
+        && after.is_on_a_later_line()
+        && after.comments.iter().all(Comment::is_line)
 }
 
-/// Whether both texts hold the same tokens, words in any case, and nothing the server reads from
-/// the space between them changed. `comments` asks for the same comments too.
-pub(super) fn reads_the_same(before: &str, after: &str, syntax: Syntax, comments: bool) -> bool {
-    let (before, after) = (pieces(before, syntax), pieces(after, syntax));
+/// Whether `after` holds the tokens of `before`, words in any case, with nothing the server reads
+/// from the space between them changed, and the same comments. `minified` lets a line comment
+/// become a block comment.
+pub(super) fn reads_the_same(before: &[Piece], after: &str, syntax: Syntax, minified: bool) -> bool {
+    let after = pieces(after, syntax);
     before.len() == after.len()
         && before.iter().zip(&after).all(|(a, b)| {
             let same_text = match a.kind {
                 TokenKind::Word => a.word == b.word,
                 _ => a.text == b.text,
             };
-            a.kind == b.kind && same_text && (!comments || same_comments(a, b))
+            a.kind == b.kind && same_text && same_comments(a, b, minified)
         })
         && before.windows(2).zip(after.windows(2)).all(|(a, b)| {
             let touching_matters = (a[0].is_operator() && a[1].is_operator())
@@ -149,11 +163,26 @@ pub(super) fn reads_the_same(before: &str, after: &str, syntax: Syntax, comments
         })
 }
 
-fn same_comments(before: &Piece, after: &Piece) -> bool {
+fn same_comments(before: &Piece, after: &Piece, minified: bool) -> bool {
     before.comments.len() == after.comments.len()
         && before
             .comments
             .iter()
             .zip(&after.comments)
-            .all(|(a, b)| a.text.trim_end() == b.text.trim_end())
+            .all(|(a, b)| a.text.trim_end() == b.text.trim_end() || (minified && on_one_line(a.text) == b.text))
+}
+
+/// A `--` or `#` comment as a block comment, and any other as it is.
+pub(super) fn on_one_line(comment: &str) -> Cow<'_, str> {
+    if comment.starts_with("/*") {
+        return Cow::Borrowed(comment);
+    }
+    let text = comment
+        .strip_prefix("--")
+        .or_else(|| comment.strip_prefix('#'))
+        .unwrap_or(comment)
+        .trim()
+        .replace("*/", "* /")
+        .replace("/*", "/ *");
+    Cow::Owned(format!("/* {text} */"))
 }

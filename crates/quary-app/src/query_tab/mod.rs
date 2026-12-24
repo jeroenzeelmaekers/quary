@@ -185,7 +185,7 @@ impl QueryTab {
         let (start, end) = if from < to {
             (from, from + new.len())
         } else {
-            let caret = format::caret_after(&self.sql.text, &new, from);
+            let caret = format::caret_after(&self.sql.text, &new, flavor, from);
             (caret, caret)
         };
         self.sql.undo_group(|sql| {

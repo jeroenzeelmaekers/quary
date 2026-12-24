@@ -1,5 +1,3 @@
-use super::error::{TunnelError, classify_stderr};
-
 const TEXT_LIMIT: usize = 16 * 1024;
 const NOISE: [&str; 3] = ["debug", "openssh_", "warning: permanently added"];
 
@@ -19,7 +17,7 @@ impl SshLog {
         if line.is_empty() || NOISE.iter().any(|noise| lower.starts_with(noise)) {
             return;
         }
-        if classify_stderr(line) == TunnelError::ForwardRefused {
+        if lower.contains("open failed") {
             self.refused_forwards += 1;
         }
         self.text.push_str(line);
@@ -72,10 +70,12 @@ mod tests {
         let mut log = SshLog::default();
         log.push_line("deploy@bastion: Permission denied (publickey).");
         assert_eq!(log.refused_forwards(), 0);
+        log.push_line("channel 2: open failed: connect failed: Permission denied");
+        assert_eq!(log.refused_forwards(), 1);
         for _ in 0..1000 {
             log.push_line("channel 2: open failed: connect failed: Connection refused");
         }
-        assert_eq!(log.refused_forwards(), 1000);
+        assert_eq!(log.refused_forwards(), 1001);
     }
 
     #[test]

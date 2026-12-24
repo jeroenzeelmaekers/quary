@@ -181,8 +181,67 @@ fn only_a_directory_private_to_this_user_counts() {
 
     fs::set_permissions(&shared, Permissions::from_mode(0o700)).unwrap();
     let uid = fs::symlink_metadata(&shared).unwrap().uid();
-    assert!(is_private_dir_of(&shared, uid));
-    assert!(!is_private_dir_of(&shared, uid.wrapping_add(1)));
+    assert!(Leftover::private_to(shared.clone(), uid).is_some());
+    assert!(Leftover::private_to(shared, uid.wrapping_add(1)).is_none());
+}
+
+fn found(dir: &Path) -> Leftover {
+    let uid = fs::symlink_metadata(dir).unwrap().uid();
+    Leftover::private_to(dir.to_path_buf(), uid).unwrap()
+}
+
+#[test]
+fn a_file_added_after_the_check_is_kept_with_its_directory() {
+    let base = Base::new();
+    let dir = base.dir_of(dead_pid());
+    leave_socket(&dir);
+    let leftover = found(&dir);
+    let checked = leftover.tunnel_files().unwrap();
+    fs::write(dir.join("notes.txt"), "keep").unwrap();
+    leftover.remove(&checked);
+    assert!(!dir.join(".s.PGSQL.5432").exists());
+    assert_eq!(fs::read_to_string(dir.join("notes.txt")).unwrap(), "keep");
+}
+
+#[test]
+fn a_socket_replaced_after_the_check_is_kept() {
+    let base = Base::new();
+    let dir = base.dir_of(dead_pid());
+    leave_socket(&dir);
+    let leftover = found(&dir);
+    let checked = leftover.tunnel_files().unwrap();
+    fs::remove_file(dir.join(".s.PGSQL.5432")).unwrap();
+    fs::write(dir.join(".s.PGSQL.5432"), "keep").unwrap();
+    leftover.remove(&checked);
+    assert_eq!(fs::read_to_string(dir.join(".s.PGSQL.5432")).unwrap(), "keep");
+}
+
+#[test]
+fn a_directory_swapped_for_a_symlink_after_the_check_leaves_its_target_alone() {
+    let base = Base::new();
+    let target = base.dir("someone-elses");
+    leave_socket(&target);
+    let dir = base.dir_of(dead_pid());
+    leave_socket(&dir);
+    let leftover = found(&dir);
+    let checked = leftover.tunnel_files().unwrap();
+    fs::rename(&dir, base.0.join("moved")).unwrap();
+    symlink(&target, &dir).unwrap();
+    leftover.remove(&checked);
+    assert!(target.join(".s.PGSQL.5432").exists());
+    assert!(fs::symlink_metadata(&dir).unwrap().is_symlink());
+}
+
+#[test]
+fn a_base_where_others_can_replace_directories_is_not_swept() {
+    let base = Base::new();
+    let dir = base.dir_of(dead_pid());
+    fs::set_permissions(&base.0, Permissions::from_mode(0o777)).unwrap();
+    base.sweep();
+    assert!(dir.exists());
+    fs::set_permissions(&base.0, Permissions::from_mode(0o1777)).unwrap();
+    base.sweep();
+    assert!(!dir.exists());
 }
 
 #[test]

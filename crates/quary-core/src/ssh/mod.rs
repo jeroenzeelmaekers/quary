@@ -9,6 +9,8 @@ mod error;
 mod log;
 mod shared;
 mod socket_dir;
+mod stop;
+mod sweep;
 mod tunnel;
 
 pub use args::{Forward, MAX_SOCKET_PATH, ssh_arguments};

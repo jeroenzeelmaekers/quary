@@ -10,7 +10,7 @@ use quary_core::schema::{SchemaCache, SchemaInfo, SchemaObject};
 use rune::{Env, Key, KeyEvent, Mods, Runtime, TextEdit, Tx};
 use rune_kit::TreeKey;
 
-use super::commands::{COPY_NAME, COPY_QUALIFIED, COPY_SELECT, OPEN, REFRESH, REFRESH_ALL, menu_for};
+use super::commands::{COPY_NAME, COPY_QUALIFIED, COPY_SELECT, OPEN, REFRESH, REFRESH_ALL, SEARCH, menu_for};
 use super::outline::{Entry, Group, compact, fuzzy, group_id, object_id, outline, schema_id};
 use super::*;
 use crate::commands::is_enabled;
@@ -513,6 +513,23 @@ fn five_thousand_tables_draw_only_the_rows_on_screen_and_scroll_quickly() {
     let filtered = started.elapsed();
     eprintln!("5,000 tables: filtering and drawing took {filtered:?}");
     assert!(filtered < Duration::from_secs(1), "filtering took {filtered:?}");
+}
+
+#[test]
+fn finding_in_the_sidebar_focuses_the_filter_of_the_window_in_front() {
+    let mut s = AppState::new(None);
+    let behind = windows::open_workspace(&mut s, Source::demo());
+    let front = windows::open_workspace(&mut s, Source::demo());
+    if let Some(w) = s.current_mut() {
+        w.sidebar.pane.set_open(false);
+    }
+    assert!(crate::commands::invoke(&mut s, SEARCH, &mut Tx::default()));
+    let filter = |id| {
+        s.workspace(id)
+            .map(|w| (w.sidebar.pane.is_open(), w.sidebar.filter.focused))
+    };
+    assert_eq!(filter(front), Some((true, true)));
+    assert_eq!(filter(behind), Some((true, false)));
 }
 
 #[test]

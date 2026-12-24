@@ -21,9 +21,7 @@ use crate::state::AppState;
 use crate::ui::theme::SIZE;
 use crate::workspace::WorkspaceId;
 
-#[cfg(test)]
-pub use commands::TOGGLE;
-pub use commands::{COMMANDS, menu_key};
+pub use commands::{COMMANDS, TOGGLE, menu_key};
 pub use outline::Node;
 pub use view::view;
 

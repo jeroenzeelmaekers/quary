@@ -140,11 +140,12 @@ absent it prints how to start it and returns `None`, and the test returns early;
 the variable that refuses fails the test, so CI can't pass by skipping. `scripts/check integration`
 starts the servers and runs the ignored tests once against each Postgres major; the CI job
 `driver integration tests` runs that step on Linux, where `quary-app` doesn't build (it uses the
-macOS Keychain), so its one server test runs only locally on a Mac. Stop the servers with `docker compose down`.
+macOS Keychain), so its one server test runs only locally on a Mac. Stop the servers with
+`docker compose --profile tls down`; without the profile, `postgres-tls` keeps running.
 
 The TLS tests in `crates/quary-pg/tests/tls.rs` use `postgres-tls`. It starts only with
 `--profile tls`, after `scripts/tls-fixture` has written a throwaway CA's `ca.pem`, a `server.pem`
-for `localhost` and a `client.pem` and `client.key` for the role `quary_cert` into
+for `localhost` and `127.0.0.1` and a `client.pem` and `client.key` for the role `quary_cert` into
 `target/tls-fixture`; the CA's key is deleted and every certificate expires in a week. Its
 `pg_hba.conf` and roles are in `fixtures/postgres-tls/`: `quary_cert` logs in only with the
 client certificate, and `quary` with its password, with or without TLS. `quary_testkit::tls::pg_tls()`
@@ -159,4 +160,6 @@ one. Name it with `QUARY_TEST_SSH_CONFIG` (an ssh config with the key, user, por
 database's `host:port` as the sshd sees it), then run the ignored tests in
 `crates/quary-core/tests/ssh_tunnel.rs`, `crates/quary-testkit/tests/ssh_tunnel.rs` and
 `crates/quary-app/src/source_tests.rs`, which opens a saved connection through the tunnel as the
-welcome window does. Without the variables they skip.
+welcome window does. Without the variables they skip. Give the sshd `PerSourcePenalties no`: the tests
+fail logins on purpose, and since OpenSSH 9.8 sshd then drops every connection from that address for
+15 seconds or more. `quary-core`'s tests wait that out; the others fail.

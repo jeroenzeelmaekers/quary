@@ -541,3 +541,16 @@ fn a_new_password_kept_for_the_session_leaves_the_keychain_one_when_its_delete_i
     assert!(notice.contains("denied") && !notice.contains("after"), "{notice}");
     assert_eq!(session_password(&f, &id).as_deref(), Some(SECRET));
 }
+
+#[test]
+fn the_empty_ca_field_says_what_its_mode_does_without_one() {
+    for mode in TlsMode::ALL {
+        let shown = super::view::ca_placeholder(mode);
+        assert_eq!(shown == "Required", mode.needs_ca_file(), "{mode:?}: {shown}");
+        assert_eq!(
+            shown.contains("system"),
+            mode == TlsMode::VerifyFull,
+            "{mode:?}: {shown}"
+        );
+    }
+}

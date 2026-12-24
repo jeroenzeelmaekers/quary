@@ -365,6 +365,16 @@ fn password(form: &ConnectionForm, t: &Theme) -> El {
         .min_w(0.0)
 }
 
+/// What a connection does with the CA certificate field left empty.
+pub(super) fn ca_placeholder(mode: TlsMode) -> &'static str {
+    match mode {
+        TlsMode::Disable => "Not used without TLS",
+        TlsMode::Prefer | TlsMode::Require => "None: the certificate is not checked",
+        TlsMode::VerifyCa => "Required",
+        TlsMode::VerifyFull => "The system's trusted roots",
+    }
+}
+
 fn tls(form: &ConnectionForm, t: &Theme, popups: &mut Vec<El>) -> El {
     let mode = Picker {
         part: "tls-mode",
@@ -397,7 +407,7 @@ fn tls(form: &ConnectionForm, t: &Theme, popups: &mut Vec<El>) -> El {
             form,
             TextField::CaCert,
             "CA certificate",
-            "The system's trusted roots",
+            ca_placeholder(form.draft.tls_mode),
             t,
         ))
         .child(file_field(form, TextField::ClientCert, "Client certificate", "None", t))

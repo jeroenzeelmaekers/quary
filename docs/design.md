@@ -46,16 +46,16 @@ Values for the default (blue) accent, in sRGB.
 | `environment.staging` fill / text | `#fff0db` / `#a25d00` | `#533c1b` / `#ff9f0a` |
 | `environment.production` fill / text | `#ffe4e2` / `#c82c23` | `#532726` / `#ff6e5f` |
 | `types` number, text, other | `#1a1c1f` | `#eff0f2` |
-| `types` bool | `#8f42b6` | `#ce82f7` |
-| `types` date and time | `#1b6f7e` | `#40cbe0` |
-| `types` json, array | `#965600` | `#ff9f0a` |
-| `types` uuid | `#5655d3` | `#919bf4` |
-| `types` enum | `#c4203f` | `#ff7684` |
-| `types` binary | `#656569` | `#a1a1a6` |
-| `types.null` | `#606369` | `#a2a5aa` |
-| `types.empty` | The kit's `text_faint`, moved to AA | The same |
+| `types` bool | `#8b3fb0` | `#d28df8` |
+| `types` date and time | `#1a6b7a` | `#40cbe0` |
+| `types` json, array | `#925300` | `#ff9f0a` |
+| `types` uuid | `#5452cc` | `#99a3f5` |
+| `types` enum | `#be1f3d` | `#ff838e` |
+| `types` binary | `#626265` | `#a8a8ad` |
+| `types.null` | `#5f6268` | `#a6a9ae` |
+| `types.empty` | `#606266` | `#a7a9ac` |
 
-Cell colours are held to AA on a plain row, a striped row and a selected row. `ui::cells::Cells` draws a
+Cell colours are held to AA on a plain row, a striped row, and either of them selected. `ui::cells::Cells` draws a
 cell from them, for table tabs and query results alike; what it writes comes from `quary_core::display`:
 
 | Value | Shown as |
@@ -66,13 +66,16 @@ cell from them, for table tabs and query results alike; what it writes comes fro
 | JSON | On one line, its punctuation in `types.null` |
 | UUID | Monospaced |
 | Binary | Its size and first 8 bytes in hex, monospaced: `16 bytes 89504e470d0a1a0a…` |
-| Text | On one line, a line break as `↵`, cut with `…` after 240 characters |
-| `NULL` | Italic, in `types.null` |
-| Empty text | `EMPTY` in `types.empty` |
-| A default to be filled in | `DEFAULT` in `types.null` |
+| Text | On one line, cut with `…` after 240 characters. A line break is `↵`, a tab `⇥`, a carriage return `␍`, and any other control, zero-width or bidirectional character its code: `<U+200B>` |
+| `NULL` | Italic `NULL`, in `types.null` |
+| Empty text | Italic `EMPTY`, in `types.empty` |
+| A default to be filled in | Italic `DEFAULT`, in `types.null` |
+
+VoiceOver reads the last three as "null value", "empty text" and "default value".
 
 A cell is drawn once and reused (`rune::memo`) until its value changes. `ui::cells::Header` draws a column's
-header: its name, a glyph for a primary and for a foreign key, and its type underneath when asked for.
+header: its name, a glyph for a primary and for a foreign key, and its type underneath when asked for (only the
+`cells` scene does). `quary_core::widths` sizes the columns for what the cells and headers write.
 
 ## Spacing
 

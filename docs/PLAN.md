@@ -131,8 +131,8 @@ most heavily unit-tested code in the project.
 ### Preferences and interface state
 
 - Settings live in `~/Library/Application Support/Quary/settings.json`: table page size (1,000),
-  query row cap (100,000), grid density, column types in grid headers, editor font size,
-  appearance (system, light, dark) and keymap overrides (command id to shortcut).
+  query row cap (100,000), grid density, editor font size, appearance (system, light, dark) and
+  keymap overrides (command id to shortcut).
 - What the interface remembers per connection lives next to it in `ui-state.json`, keyed by
   connection id: column widths, hidden columns and column order per table, pinned and recent
   objects, and sidebar expansion.

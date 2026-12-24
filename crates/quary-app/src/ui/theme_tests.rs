@@ -49,6 +49,10 @@ fn text_pairs(t: &Theme) -> Vec<(String, Color, Color)> {
         ("bg_base", c.bg_base),
         ("stripe", over_srgb(table.stripe, c.bg_base)),
         ("selected", over_srgb(table.selected, c.bg_base)),
+        (
+            "selected stripe",
+            over_srgb(table.selected, over_srgb(table.stripe, c.bg_base)),
+        ),
     ];
     let mut pairs = Vec::new();
     let on_page = [

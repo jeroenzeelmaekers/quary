@@ -5,7 +5,7 @@
 use std::ops::Range;
 
 use crate::dialect::bool_value;
-use crate::grid::{display, thousands};
+use crate::grid::{display, push_visible, thousands};
 use crate::type_class::TypeClass;
 
 /// The most characters of a value a cell shows.
@@ -52,11 +52,19 @@ pub enum Kind {
     Value,
 }
 
+/// The face a cell is written in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Face {
+    Sans,
+    Mono,
+}
+
 /// A value as a cell shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shown {
     pub text: String,
     pub kind: Kind,
+    pub face: Face,
     /// The byte ranges of `text` that are JSON punctuation, in order.
     pub punctuation: Vec<Range<usize>>,
 }
@@ -66,6 +74,7 @@ impl Shown {
         let word = |text: &str, kind| Shown {
             text: text.to_owned(),
             kind,
+            face: Face::Sans,
             punctuation: Vec::new(),
         };
         let value = match value {
@@ -86,6 +95,10 @@ impl Shown {
         Shown {
             text,
             kind: Kind::Value,
+            face: match class {
+                TypeClass::Number | TypeClass::Uuid | TypeClass::Binary => Face::Mono,
+                _ => Face::Sans,
+            },
             punctuation,
         }
     }
@@ -104,7 +117,9 @@ fn json(value: &str) -> (String, Vec<Range<usize>>) {
     let (mut in_string, mut escaped, mut space, mut opened) = (false, false, false, true);
     let mut written = 0;
     let mut cut = read.len() < value.len();
+    let mut last = None;
     for ch in read.chars() {
+        let before = last.replace(ch);
         if !in_string && ch.is_ascii_whitespace() {
             space = true;
             continue;
@@ -116,11 +131,7 @@ fn json(value: &str) -> (String, Vec<Range<usize>>) {
         if in_string {
             in_string = escaped || ch != '"';
             escaped = !escaped && ch == '\\';
-            out.push(match ch {
-                '\n' => '↵',
-                '\r' | '\t' => ' ',
-                ch => ch,
-            });
+            push_visible(&mut out, before, ch);
             written += 1;
             continue;
         }
@@ -132,7 +143,7 @@ fn json(value: &str) -> (String, Vec<Range<usize>>) {
         opened = matches!(ch, '{' | '[');
         in_string = ch == '"';
         let start = out.len();
-        out.push(ch);
+        push_visible(&mut out, before, ch);
         written += 1;
         if matches!(ch, '{' | '}' | '[' | ']' | ',' | ':') {
             match punctuation.last_mut() {
@@ -189,6 +200,21 @@ mod tests {
     }
 
     #[test]
+    fn only_values_that_line_up_by_character_are_monospaced() {
+        let face = |value, class| Shown::new(value, class).face;
+        for class in [TypeClass::Number, TypeClass::Uuid, TypeClass::Binary] {
+            assert_eq!(face(CellValue::Text("1"), class), Face::Mono);
+            assert_eq!(face(CellValue::Null, class), Face::Sans);
+        }
+        assert_eq!(face(CellValue::Text("1"), TypeClass::Text), Face::Sans);
+    }
+
+    #[test]
+    fn json_marks_what_would_not_show_in_a_string() {
+        assert_eq!(text("[\"a\u{200b}\"]", TypeClass::Json), "[\"a<U+200B>\"]");
+    }
+
+    #[test]
     fn dates_arrays_and_numbers_are_shown_as_sent() {
         for (value, class) in [
             ("2026-03-14 09:26:53.5+01", TypeClass::DateTime),
@@ -209,7 +235,7 @@ mod tests {
 
     #[test]
     fn long_and_multi_line_text_is_one_short_line() {
-        assert_eq!(text("a\nb\tc", TypeClass::Text), "a↵b c");
+        assert_eq!(text("a\nb\tc", TypeClass::Text), "a↵b⇥c");
         let long = text(&"é".repeat(5_000), TypeClass::Text);
         assert_eq!(long.chars().count(), MAX + 1);
         assert!(long.ends_with('…'));

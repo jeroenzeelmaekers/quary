@@ -65,6 +65,7 @@ fn a_column_knows_the_keys_it_is_part_of() {
     assert_eq!(keys("order_id"), (true, true));
     assert_eq!(keys("sku"), (true, false));
     assert_eq!(keys("note"), (false, false));
+    assert_eq!(["order_id", "sku", "note"].map(|name| table.keys_of(name)), [2, 1, 0]);
 }
 
 #[test]

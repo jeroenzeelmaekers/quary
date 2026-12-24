@@ -1,7 +1,7 @@
 //! How a grid draws its cells and its column headers: every type class in its own way, and
 //! `NULL`, empty text and defaults told apart from values that spell the same.
 
-use quary_core::display::{CellValue, Kind, Shown};
+use quary_core::display::{CellValue, Face, Kind, Shown};
 use quary_core::prefs::Density;
 use quary_core::type_class::TypeClass;
 use rune::{Align, Color, El, Span, col, icon, row, text};
@@ -37,13 +37,14 @@ impl Cells {
 
     pub fn draw(&self, class: TypeClass, value: CellValue<'_>) -> El {
         let shown = Shown::new(value, class);
-        let sans = self.style.font;
+        let font = match shown.face {
+            Face::Sans => self.style.font,
+            Face::Mono => self.style.mono,
+        };
         let (font, color) = match shown.kind {
-            Kind::Null => (sans.italic(), self.types.null),
-            Kind::Default => (sans, self.types.null),
-            Kind::Empty => (sans, self.types.empty),
-            Kind::Value if is_mono(class) => (self.style.mono, self.types.of(class)),
-            Kind::Value => (sans, self.types.of(class)),
+            Kind::Null | Kind::Default => (font.italic(), self.types.null),
+            Kind::Empty => (font.italic(), self.types.empty),
+            Kind::Value => (font, self.types.of(class)),
         };
         let punctuation: Vec<Span> = shown
             .punctuation
@@ -58,6 +59,10 @@ impl Cells {
             .shrink()
             .min_w(0.0)
             .help_when_truncated(shown.text);
+        let cell = match spoken(shown.kind) {
+            Some(words) => cell.label(words),
+            None => cell,
+        };
         if punctuation.is_empty() {
             cell
         } else {
@@ -75,8 +80,14 @@ pub fn align(class: TypeClass) -> Align {
     }
 }
 
-fn is_mono(class: TypeClass) -> bool {
-    matches!(class, TypeClass::Number | TypeClass::Uuid | TypeClass::Binary)
+/// What VoiceOver reads for a word that stands for something else; a value is read as it is.
+fn spoken(kind: Kind) -> Option<&'static str> {
+    match kind {
+        Kind::Null => Some("null value"),
+        Kind::Default => Some("default value"),
+        Kind::Empty => Some("empty text"),
+        Kind::Value => None,
+    }
 }
 
 /// What a column's header says beside its name.
@@ -85,7 +96,7 @@ pub struct Header<'a> {
     pub name: &'a str,
     pub primary_key: bool,
     pub foreign_key: bool,
-    /// The type under the name, when the setting for it is on.
+    /// The type under the name, for a header that is to show it.
     pub type_name: Option<&'a str>,
 }
 
@@ -177,6 +188,8 @@ pub fn table_style(t: &Theme, density: Density, types: bool) -> TableStyle {
 
 #[cfg(test)]
 mod tests {
+    use quary_core::widths;
+
     use super::*;
 
     #[test]
@@ -202,6 +215,12 @@ mod tests {
         };
         assert!(!full.is_plain());
         assert_eq!(full.label(), "id, bigint, primary key, foreign key");
+    }
+
+    #[test]
+    fn a_column_leaves_the_room_a_key_glyph_takes() {
+        let t = Theme::new(false, rune::SystemAccent::DEFAULT.accent(false));
+        assert!(widths::KEY_GLYPH >= KEY_ICON + t.space.xs);
     }
 
     #[test]

@@ -110,6 +110,11 @@ impl TableStructure {
             .is_some_and(|key| key.columns.iter().any(|c| c == name))
     }
 
+    /// How many kinds of key the column `name` is part of, each marked in its header.
+    pub fn keys_of(&self, name: &str) -> usize {
+        usize::from(self.in_primary_key(name)) + usize::from(self.in_foreign_key(name))
+    }
+
     /// Whether the column `name` is part of a key that points at another table.
     pub fn in_foreign_key(&self, name: &str) -> bool {
         self.foreign_keys

@@ -211,6 +211,7 @@ impl Theme {
             kit.c.bg_base,
             over_srgb(table.stripe, kit.c.bg_base),
             over_srgb(table.selected, kit.c.bg_base),
+            over_srgb(table.selected, over_srgb(table.stripe, kit.c.bg_base)),
         ];
         let cell = |c: Color| legible_on_all(c, &rows, AA);
         let plain = cell(kit.c.text_base);

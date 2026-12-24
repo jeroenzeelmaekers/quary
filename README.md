@@ -81,9 +81,10 @@ the result grid and a status line.
   ROLLBACK in Messages, as the server rolled it back.
 - **Grid**: sort by clicking a column header (numbers sort as numbers), select cells,
   and see `NULL`, empty text and values told apart. JSON is shown on one line, a boolean as `true` or
-  `false`, a binary value as its size and first bytes, a line break as `↵`, and a long value cut
-  short; the rest is the text the server sends. A table tab marks the columns of its primary and
-  foreign keys.
+  `false`, and a binary value as its size and first bytes. A long value is cut short with `…`. A
+  line break shows as `↵`, a tab as `⇥`, a carriage return as `␍`, and other characters that would
+  not show, such as a zero-width space, as their code. A table tab marks the columns of
+  its primary and foreign keys.
 - **Status line**: row and column counts, how long the query took, and the server's error
   message when a query fails.
 - **Tabs**: each window holds query and table tabs, each with its own connection, and each query

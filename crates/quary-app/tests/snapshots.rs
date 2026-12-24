@@ -410,7 +410,7 @@ fn status_line(tree: &Tree) -> String {
 fn the_query_scene_shows_the_rows_of_the_statement_under_the_caret() {
     let tree = scene_tree("query", "light");
     assert!(status_line(&tree).starts_with("480 rows · 14 columns · 12 ms"));
-    assert!(tree.by_text("NULL").is_some());
+    assert!(tree.by_text("null value").is_some());
     assert!(tree.by_key("capped").is_none());
 }
 
@@ -450,9 +450,9 @@ fn the_cells_scene_shows_every_kind_of_value_at_both_densities() {
             "Call before delivery.↵Gate code on file",
             "true",
             "16 bytes 89504e470d0a1a0a…",
-            "NULL",
-            "EMPTY",
-            "DEFAULT",
+            "null value",
+            "empty text",
+            "default value",
         ] {
             assert!(shown.contains(value), "{density} has no {value}");
         }
@@ -481,7 +481,7 @@ fn the_gallery_has_a_section_for_every_token_and_component() {
         );
     }
     assert!(tree.by_key("environment/production").is_some());
-    assert!(tree.by_text("NULL").is_some());
+    assert!(tree.by_text("null value").is_some());
 }
 
 #[test]

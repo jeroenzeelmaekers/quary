@@ -17,3 +17,4 @@ pub mod split;
 pub mod sql;
 pub mod ssh;
 pub mod type_class;
+pub mod widths;

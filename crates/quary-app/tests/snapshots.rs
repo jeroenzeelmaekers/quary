@@ -14,12 +14,19 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use support::image::{Image, compare};
 use support::tree::Tree;
 
-const SCENES: [&str; 34] = [
+const SCENES: [&str; 41] = [
     "demo",
     "table",
     "table-loading",
     "table-failed",
     "table-empty",
+    "structure",
+    "structure-triggers",
+    "structure-view",
+    "structure-loading",
+    "structure-failed",
+    "structure-empty",
+    "structure-long",
     "sidebar",
     "sidebar-loading",
     "sidebar-filtered",
@@ -279,6 +286,83 @@ fn a_table_opened_from_the_sidebar_pages_forward_and_back() {
     assert!(
         tree.by_key("unstable").is_none(),
         "a table with a key pages in a stable order"
+    );
+}
+
+#[test]
+fn the_structure_scene_lists_every_kind_of_object_and_marks_an_invalid_index() {
+    let tree = scene_tree("structure", "light");
+    for section in [
+        "columns",
+        "indexes",
+        "foreign-keys",
+        "referenced-by",
+        "checks",
+        "triggers",
+    ] {
+        assert!(
+            tree.by_key(&format!("section/{section}")).is_some(),
+            "no {section} section"
+        );
+    }
+    let facts = tree.by_key("structure-facts").expect("the header is drawn");
+    assert!(tree.text_within(facts).contains("~25,000 rows · 4.2 MB · 6 columns"));
+    let indexes = tree.by_key("section/indexes").expect("the indexes are drawn");
+    assert!(tree.text_within(indexes).contains("unique, invalid"));
+    assert!(tree.by_key("structure.copy_create").is_some());
+    assert!(tree.by_key("range").is_none(), "the rows are behind the structure");
+    let tree = scene_tree("structure-triggers", "dark");
+    assert!(tree.by_text("No indexes").is_some());
+    let triggers = tree.by_key("section/triggers").expect("the triggers are drawn");
+    assert!(
+        tree.text_within(triggers)
+            .contains("after insert or delete or truncate")
+    );
+}
+
+#[test]
+fn the_structure_scenes_show_a_view_loading_failing_empty_and_very_long() {
+    let tree = scene_tree("structure-view", "light");
+    let definition = tree.by_key("section/definition").expect("the definition is drawn");
+    assert!(tree.text_within(definition).contains("GROUP BY order_id;"));
+    assert!(
+        tree.by_key("section/indexes").is_none(),
+        "a view shows only what it has"
+    );
+    let tree = scene_tree("structure-loading", "light");
+    assert!(tree.by_text("Loading the structure…").is_some());
+    let tree = scene_tree("structure-failed", "dark");
+    assert!(tree.by_text("The structure could not be read").is_some());
+    assert!(tree.by_text("permission denied for schema public").is_some());
+    assert!(tree.by_key("structure-retry").is_some());
+    let tree = scene_tree("structure-empty", "light");
+    assert!(tree.by_text("This view has no columns").is_some());
+    let dump = tree_json("structure-long", "light");
+    assert!(dump.contains("UNION ALL"));
+    assert!(!dump.contains("measures_0900"), "lines off screen are not built");
+}
+
+/// How far down the window the structure's header stands, `None` once it is scrolled away.
+fn header_top(tree: &Tree) -> Option<f64> {
+    tree.by_key("structure-facts")?["bounds"][1].as_f64()
+}
+
+#[test]
+fn the_data_and_the_structure_keep_their_own_scroll() {
+    let data = play("structure", "structure-data");
+    assert_eq!(range(&data), "rows 1–1,000 of 25,000");
+    assert!(data.by_text("SKU-21617").is_some(), "the first row is drawn");
+    let scrolled = play("structure", "structure-scroll");
+    assert!(
+        scrolled.by_text("SKU-21617").is_none(),
+        "the rows stay where they were scrolled to"
+    );
+    let start = header_top(&scene_tree("structure", "light")).expect("the header is drawn");
+    let returned = play("structure", "structure-return");
+    assert!(returned.by_key("section/triggers").is_some(), "the structure is shown");
+    assert!(
+        header_top(&returned).is_none_or(|top| top < start),
+        "the structure stays where it was scrolled to"
     );
 }
 

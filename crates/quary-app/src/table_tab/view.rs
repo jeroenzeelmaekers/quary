@@ -17,8 +17,8 @@ use crate::ui::icons::Icon;
 use crate::ui::{Theme, cells, rule};
 use crate::workspace::{Conn, Tab, TabAt, Workspace};
 
-use super::TableTab;
 use super::commands::{COUNT, NEXT, PREVIOUS, REFRESH, STOP_COUNT};
+use super::{TableTab, structure};
 
 const ROW_NUMBER: &str = "#";
 /// How strongly the rows of the page shown fade while the next one loads.
@@ -56,7 +56,7 @@ fn page_sizes_mut(s: &mut AppState, at: TabAt) -> &mut SelectState {
         .map_or(&mut detached.select, |t| &mut t.page_sizes)
 }
 
-fn message(key: &str, title: &str, detail: Option<String>, action: Option<El>, t: &Theme) -> El {
+pub(super) fn message(key: &str, title: &str, detail: Option<String>, action: Option<El>, t: &Theme) -> El {
     let mut body = col()
         .items_center()
         .gap(t.space.sm)
@@ -85,7 +85,7 @@ fn message(key: &str, title: &str, detail: Option<String>, action: Option<El>, t
         .child(body)
 }
 
-fn command_button(s: &AppState, id: &'static str, title: &str, t: &Theme) -> El {
+pub(super) fn command_button(s: &AppState, id: &'static str, title: &str, t: &Theme) -> El {
     Button::new(title)
         .variant(ButtonVariant::Ghost)
         .control_size(ControlSize::Small)
@@ -117,7 +117,7 @@ fn unstable(t: &Theme) -> El {
         .help("No key or row locator tells every row of this relation apart, so rows that tie in every sortable column can change places between pages.")
 }
 
-fn icon_button(s: &AppState, id: &'static str, icon: &'static rune::Icon, label: &str, t: &Theme) -> El {
+pub(super) fn icon_button(s: &AppState, id: &'static str, icon: &'static rune::Icon, label: &str, t: &Theme) -> El {
     let keys = commands::shortcut(s, id);
     let label = if keys.is_empty() {
         label.to_owned()
@@ -308,6 +308,7 @@ fn bar(s: &AppState, tt: &TableTab, at: TabAt, t: &Theme, layer: &mut Vec<El>) -
         .center_y()
         .min_w(0.0)
         .shrink()
+        .child(structure::switch(s, tt, t))
         .child(text(range).key("range").font(t.ty.secondary).color(t.kit.c.text_muted));
     if let Some(count) = count(s, tt, t) {
         left = left.child(count);
@@ -346,14 +347,22 @@ fn bar(s: &AppState, tt: &TableTab, at: TabAt, t: &Theme, layer: &mut Vec<El>) -
         .child(right)
 }
 
-/// The pane of the table tab `tt`, which `at` finds again from a handler.
+/// The pane of the table tab `tt`, which `at` finds again from a handler. Both sides stay mounted
+/// once shown, so each keeps its own scroll.
 pub fn view(s: &AppState, w: &Workspace, tt: &TableTab, at: TabAt, t: &Theme, layer: &mut Vec<El>) -> El {
-    col()
+    let on_structure = tt.shows_structure();
+    let mut pane = col()
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .child_exit_motion(rune::Anim::INSTANT)
-        .child(body(s, w, tt, at, t))
-        .child(rule(t))
-        .child(bar(s, tt, at, t, layer))
+        .child(body(s, w, tt, at, t).hidden(on_structure));
+    if tt.pane.was_shown() {
+        pane = pane.child(structure::view(s, tt, at, t).hidden(!on_structure));
+    }
+    pane.child(rule(t)).child(if on_structure {
+        structure::bar(s, tt, t)
+    } else {
+        bar(s, tt, at, t, layer)
+    })
 }

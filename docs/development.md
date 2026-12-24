@@ -107,7 +107,8 @@ from Rune input scripts in `crates/quary-app/tests/scripts/` (`--script <file> -
 and the test asserts on the tree it ends with: `tab-keys.json` opens, switches, closes and reopens
 tabs from the keyboard, `run-statement.json` types a three-statement script, moves the caret
 into the second statement and runs it with ⌘↩, and `table-paging.json` opens a table from the
-sidebar and pages forward and back with ⌘], the next-page button and ⌘[.
+sidebar and pages forward and back with ⌘], the next-page button and ⌘[. The three `structure-*.json`
+scripts scroll a table tab's data and structure and switch between them with ⌃⌘] and ⌃⌘[.
 
 ## Fixture servers
 

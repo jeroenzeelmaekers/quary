@@ -21,7 +21,7 @@ pub const COMMANDS: &[Command] = &[
         title: "Previous Page",
         category: "Table",
         default_keys: "mod+[",
-        enabled: |s| active(s).is_some_and(TableTab::can_go_previous),
+        enabled: |s| on_rows(s).is_some_and(TableTab::can_go_previous),
         run: |s, _| act(s, TableTab::previous),
     },
     Command {
@@ -29,7 +29,7 @@ pub const COMMANDS: &[Command] = &[
         title: "Next Page",
         category: "Table",
         default_keys: "mod+]",
-        enabled: |s| active(s).is_some_and(TableTab::can_go_next),
+        enabled: |s| on_rows(s).is_some_and(TableTab::can_go_next),
         run: |s, _| act(s, TableTab::next),
     },
     Command {
@@ -37,7 +37,7 @@ pub const COMMANDS: &[Command] = &[
         title: "Refresh Rows",
         category: "Table",
         default_keys: "mod+r",
-        enabled: |s| active(s).is_some(),
+        enabled: |s| on_rows(s).is_some(),
         run: |s, _| act(s, TableTab::refresh),
     },
     Command {
@@ -101,8 +101,13 @@ pub const COMMANDS: &[Command] = &[
     },
 ];
 
-fn active(s: &AppState) -> Option<&TableTab> {
+pub(super) fn active(s: &AppState) -> Option<&TableTab> {
     s.current()?.active_table()
+}
+
+/// The active table tab while it shows its rows, not its structure.
+fn on_rows(s: &AppState) -> Option<&TableTab> {
+    active(s).filter(|table| !table.shows_structure())
 }
 
 fn act(s: &mut AppState, act: impl FnOnce(&mut TableTab, crate::workspace::TabId) -> Vec<crate::session::TabJob>) {

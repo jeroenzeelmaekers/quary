@@ -203,6 +203,7 @@ fn indexes(client: &mut Client, oid: u32) -> Result<Vec<Index>, DbError> {
                 columns: get(row, 4)?,
                 predicate: get(row, 5)?,
                 definition: get(row, 6)?,
+                valid: get(row, 7)?,
             })
         })
         .collect()

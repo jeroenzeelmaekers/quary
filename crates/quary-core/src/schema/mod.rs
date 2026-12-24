@@ -6,12 +6,14 @@
 //! a [`SchemaCache`].
 
 mod cache;
+mod create;
 mod ddl;
 
 #[cfg(test)]
 mod tests;
 
 pub use self::cache::{Load, SchemaCache, Ticket};
+pub use self::create::{create_table_sql, create_view_sql};
 pub use self::ddl::changes_schema;
 
 use crate::object::{DbObject, ObjectKind, ObjectRef};
@@ -218,6 +220,9 @@ pub struct Index {
     pub columns: Vec<String>,
     pub unique: bool,
     pub primary: bool,
+    /// Whether queries may use the index. One whose concurrent build failed or has not finished
+    /// is not valid, and a unique one then says nothing about which rows exist.
+    pub valid: bool,
     /// The access method: `btree`, `gin`, `hash`.
     pub method: String,
     /// The `WHERE` condition of a partial index.

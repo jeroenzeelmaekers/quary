@@ -36,6 +36,7 @@ const REGISTRY: &[&[Command]] = &[
     sidebar::COMMANDS,
     query_tab::COMMANDS,
     table_tab::COMMANDS,
+    table_tab::structure::COMMANDS,
 ];
 
 pub fn all() -> impl Iterator<Item = &'static Command> {

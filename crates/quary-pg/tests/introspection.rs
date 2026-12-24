@@ -8,7 +8,7 @@ use quary_core::driver::{Driver, RunOptions, Session};
 use quary_core::object::{ObjectKind, ObjectRef};
 use quary_core::schema::{
     ColumnInfo, ForeignKey, Generated, Identity, ReferentialAction, SchemaObject, TableStructure, TriggerEvent,
-    TriggerTiming,
+    TriggerTiming, create_table_sql, create_view_sql,
 };
 use quary_core::type_class::TypeClass;
 use quary_pg::PgDriver;
@@ -240,7 +240,7 @@ fn indexes_and_triggers() {
     assert_eq!(index_names, ["orders_customer_id_idx", "orders_pkey"]);
     let by_customer = &orders.indexes[0];
     assert_eq!(by_customer.columns, strings(&["customer_id"]));
-    assert!(!by_customer.unique && !by_customer.primary);
+    assert!(!by_customer.unique && !by_customer.primary && by_customer.valid);
     assert_eq!(by_customer.method, "btree");
     assert_eq!(by_customer.predicate, None);
     assert_eq!(
@@ -502,6 +502,84 @@ fn a_domain_over_a_domain_has_its_base_type_class() {
     assert_eq!(column(&reading, "f").type_class, TypeClass::Enum);
     assert_eq!(column(&reading, "f").enum_values, strings(&["low", "high"]));
     assert_eq!(column(&reading, "t").type_class, TypeClass::Array);
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn an_index_whose_concurrent_build_failed_is_listed_as_not_valid() {
+    let Some(mut session) = session() else { return };
+    let session = &mut *session;
+    let schema = "quary_invalid_index";
+    exec(session, &format!("DROP SCHEMA IF EXISTS {schema} CASCADE"));
+    exec(
+        session,
+        &format!(
+            "CREATE SCHEMA {schema}; \
+             CREATE TABLE {schema}.coupon (code text NOT NULL); \
+             INSERT INTO {schema}.coupon VALUES ('twice'), ('twice')"
+        ),
+    );
+    let build = format!("CREATE UNIQUE INDEX CONCURRENTLY coupon_code ON {schema}.coupon (code)");
+    session
+        .run(&build, &RunOptions::default(), &mut |_| {})
+        .expect_err("two rows hold the same code");
+    let coupon = structure(session, &ObjectRef::new(Some(schema), "coupon"));
+    exec(session, &format!("DROP SCHEMA {schema} CASCADE"));
+    assert_eq!(coupon.indexes.len(), 1);
+    assert!(coupon.indexes[0].unique && !coupon.indexes[0].valid);
+    assert_eq!(coupon.row_key(), None, "an index alone addresses no row");
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn the_create_statement_of_a_table_and_a_view_makes_them_again() {
+    let Some(mut session) = session() else { return };
+    let session = &mut *session;
+    let schema = "quary_create_again";
+    exec(session, &format!("DROP SCHEMA IF EXISTS {schema} CASCADE"));
+    exec(
+        session,
+        &format!(
+            "CREATE SCHEMA {schema}; \
+             CREATE FUNCTION {schema}.touch() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$; \
+             CREATE TABLE {schema}.node (\"Odd Id\" int GENERATED ALWAYS AS IDENTITY PRIMARY KEY, \
+               parent int CONSTRAINT node_parent REFERENCES {schema}.node ON UPDATE CASCADE ON DELETE SET NULL, \
+               code varchar(12) NOT NULL DEFAULT 'it''s' UNIQUE, a int CHECK (a > 0), \
+               twice int GENERATED ALWAYS AS (a * 2) STORED); \
+             CREATE UNIQUE INDEX node_upper ON {schema}.node (upper(code)) WHERE a > 1; \
+             COMMENT ON TABLE {schema}.node IS 'a \"tree\" of it''s own'; \
+             COMMENT ON COLUMN {schema}.node.code IS 'short code'; \
+             CREATE TRIGGER node_touch BEFORE UPDATE OF code ON {schema}.node \
+               FOR EACH ROW WHEN (OLD.a > 0) EXECUTE FUNCTION {schema}.touch(); \
+             ALTER TABLE {schema}.node DISABLE TRIGGER node_touch; \
+             CREATE MATERIALIZED VIEW {schema}.leaf AS SELECT code FROM {schema}.node; \
+             CREATE INDEX leaf_code ON {schema}.leaf (code); \
+             COMMENT ON MATERIALIZED VIEW {schema}.leaf IS 'the leaves'"
+        ),
+    );
+    let (node, leaf) = (
+        ObjectRef::new(Some(schema), "node"),
+        ObjectRef::new(Some(schema), "leaf"),
+    );
+    let read = |session: &mut dyn Session, object: &ObjectRef| TableStructure {
+        size_bytes: None,
+        estimated_rows: None,
+        ..structure(session, object)
+    };
+    let tables = read(session, &node);
+    let views = read(session, &leaf);
+    let objects = session.schema_objects(Some(schema)).expect("objects");
+    let definition = session.definition(find(&objects, "leaf")).expect("view definition");
+    let d = PgDriver.dialect();
+    let table_sql = create_table_sql(&node, &tables, d);
+    let view_sql = create_view_sql(&leaf, ObjectKind::MaterializedView, &definition, &views, d);
+    exec(session, &format!("DROP TABLE {schema}.node CASCADE"));
+    exec(session, &table_sql);
+    exec(session, &view_sql);
+    let (tables_again, views_again) = (read(session, &node), read(session, &leaf));
+    exec(session, &format!("DROP SCHEMA {schema} CASCADE"));
+    assert_eq!(tables_again, tables, "{table_sql}");
+    assert_eq!(views_again, views, "{view_sql}");
 }
 
 fn find_kind<'a>(objects: &'a [SchemaObject], name: &str) -> &'a SchemaObject {

@@ -45,6 +45,13 @@ the result grid and a status line.
   shown stays, faded, until the next one has arrived; an error shows in its place with Retry.
   Copy Page SQL and Open SQL in Query Tab in the Table menu hand on the page's `SELECT`. Paging
   or resizing a preview tab keeps it, as do double-clicking it and Keep Tab Open.
+- **Table structure**: ⌃⌘], or Structure at the left of the bottom bar, turns a table tab over to
+  how the table is built, read-only: its comment, row estimate and size, then a grid each for its
+  columns, indexes, foreign keys, the keys of other tables that point at it, checks and triggers.
+  An index whose build failed is marked *invalid*. A view shows its columns and its definition.
+  Copy CREATE Statement copies the SQL that makes the table or view again, without its owner,
+  grants, storage options or the sequence a `serial` column draws from; a partitioned or foreign
+  table has none. ⌃⌘[ goes back to the rows, and each side stays where it was scrolled to.
 - **Editor**: SQL with syntax highlighting and line numbers. ⌘↩ runs the selection, or the
   statement under the caret when nothing is selected; the statement splitter finds it, so
   semicolons in strings, comments and dollar quotes don't end it. ⇧⌘↩ runs the whole script, and
@@ -176,7 +183,8 @@ Example: `postgres://app@db.example.com/app?sslmode=verify-full&sslrootcert=/etc
 | <kbd>⌘</kbd> <kbd>.</kbd> | Stop the query that is running |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>E</kbd> | Put the caret where the last run failed |
 | <kbd>⌘</kbd> <kbd>[</kbd> · <kbd>⌘</kbd> <kbd>]</kbd> | In a table tab: show the previous or the next page |
-| <kbd>⌘</kbd> <kbd>R</kbd> (table tab in front) | Load the table tab's page again |
+| <kbd>⌘</kbd> <kbd>R</kbd> (table tab in front) | Load the table tab's page again, or its structure while that is shown |
+| <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>]</kbd> · <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>[</kbd> | In a table tab: show its structure or its data |
 | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>S</kbd> · <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>B</kbd> | Show or hide the sidebar |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>F</kbd> | Filter the sidebar's objects |
 | <kbd>↑</kbd> <kbd>↓</kbd> · <kbd>←</kbd> <kbd>→</kbd> · <kbd>↩</kbd> | In the sidebar: move, close or open a schema or group, open a table or view in the preview tab |
@@ -200,7 +208,8 @@ The same actions are in the menu bar: Welcome Window, New Connection, New Tab, R
 Close Tab, Open in New Tab and Keep Tab Open under File, Copy Name, Copy Qualified Name and Copy
 SELECT Statement under Edit, Run, Run All, Run Selection, Stop, Continue on Error, Jump to Error and
 Pin Result under Query, Previous Page, Next Page, Refresh Rows, Count Rows, Stop Counting, Copy
-Page SQL and Open SQL in Query Tab under Table, Toggle Sidebar, Find in Sidebar, Refresh and Refresh
+Page SQL, Open SQL in Query Tab, Show Structure, Show Data, Refresh Structure and Copy CREATE
+Statement under Table, Toggle Sidebar, Find in Sidebar, Refresh and Refresh
 All under View, and Cycle Through Windows, Show Next Tab, Show Previous Tab and Show Tab 1 to Show
 Last Tab under Window, and Find, Connect, Edit, Duplicate, Copy URL and Delete under Connection, with
 the form's Save, Save and Connect, Test, Stop Testing and Discard while it is open. Each acts on the
@@ -252,6 +261,7 @@ the build profiles that every crate shares.
 | --- | --- |
 | `crates/quary-core/src/grid.rs` | The result set: columns, rows, sorting and column widths |
 | `crates/quary-core/src/query/` | The `TableQuery` behind a table tab, and in `page.rs` the order that keeps its pages stable and what it knows of the row count |
+| `crates/quary-core/src/schema/create.rs` | The `CREATE` statements of a table or view, from its structure |
 | `crates/quary-core/src/sql.rs` | SQL text helpers: quoting identifiers, telling queries from other statements |
 | `crates/quary-core/src/session.rs` | What keeps sessions open: their health, reconnect waits, the stop handle of a run |
 | `crates/quary-pg/src/lib.rs` | Postgres access on worker threads: listing tables, streaming results |
@@ -268,6 +278,7 @@ the build profiles that every crate shares.
 | `crates/quary-app/src/sidebar/` | The object tree: its outline of the catalog, filter, context menu and commands |
 | `crates/quary-core/src/script.rs` | Running a script one statement at a time, and mapping a server's error position into it |
 | `crates/quary-app/src/table_tab/` | The tab that pages through a table: its loading state machine, paging, counting, bottom bar, commands and scenes |
+| `crates/quary-app/src/table_tab/structure/` | A table tab's structure side: its loading state machine, sections, definition, commands and scenes |
 | `crates/quary-app/src/query_tab/` | The tab with the editor, result tabs, messages and status line: what each run command sends, the run's state machine, error marks, pinning, cancelling, sorting and its scenes |
 | `crates/quary-app/src/ui/` | What every view draws with: the design tokens, icons, shared view helpers, the component gallery and the fonts scenes render with |
 | `crates/quary-app/snapshots/` | The reference PNG of every headless scene, in light and dark |

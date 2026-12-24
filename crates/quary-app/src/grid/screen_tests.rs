@@ -8,7 +8,7 @@ use quary_core::selection::{CellAt, Selection};
 use quary_core::split::{Flavor, RunScope};
 use quary_core::type_class::TypeClass;
 use rune::accesskit::Action;
-use rune::{ElementInfo, Env, Runtime, TextEdit};
+use rune::{Color, ElementInfo, Env, Runtime, TextEdit};
 
 use super::*;
 use crate::session::{Report, RunUpdate};
@@ -59,6 +59,19 @@ impl Screen {
         for _ in 0..3 {
             self.rt.frame(FRAME);
         }
+    }
+
+    /// Draws until what the pointer lights up has faded in or out.
+    fn settle(&mut self) {
+        for _ in 0..60 {
+            self.rt.frame(FRAME);
+        }
+    }
+
+    /// The fill of row `row` as it is painted, under its selection.
+    fn row_fill(&self, row: usize) -> Option<Color> {
+        let element = self.element(&row.to_string()).expect("the row is drawn");
+        element.effective_fill.filter(|fill| fill.a > 0.0)
     }
 
     fn scroll(&mut self, x: f32, y: f32) {
@@ -271,6 +284,28 @@ fn assistive_technology_selects_a_row_by_pressing_it_and_a_cell_by_pressing_that
     assert!(screen.press("3/c1", "gridcell"), "the cell takes no press");
     screen.draw();
     assert_eq!(screen.selection(), Some(cell(3, 1)));
+}
+
+#[test]
+fn a_row_with_a_selected_cell_has_no_hover_fill() {
+    let mut screen = Screen::with(5);
+    for row in [2, 3] {
+        let [x, y, width, height] = screen.part(row, "c1");
+        for (selection, lights_up) in [
+            (None, true),
+            (Some(cell(row, 1)), false),
+            (Some(Selection::row(row)), false),
+        ] {
+            screen.rt.pointer_move(1.0, 1.0);
+            screen.select(selection);
+            screen.settle();
+            let resting = screen.row_fill(row);
+            screen.rt.pointer_move(x + width / 2.0, y + height / 2.0);
+            screen.settle();
+            let hovered = screen.row_fill(row);
+            assert_eq!(hovered != resting, lights_up, "row {row}, {selection:?}");
+        }
+    }
 }
 
 #[test]

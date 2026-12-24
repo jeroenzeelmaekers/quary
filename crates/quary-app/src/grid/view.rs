@@ -1,7 +1,7 @@
 //! What a selection draws over a grid's rows, and the context menu.
 
 use rune::accesskit::Action;
-use rune::{Drag, El, KeyEvent, PointerPress, Tx, el};
+use rune::{Color, Drag, El, KeyEvent, PointerPress, Tx, el};
 use rune_kit::{Cell, MenuItem, State, TableStyle, context_menu};
 
 use crate::commands;
@@ -29,7 +29,8 @@ pub fn number_cell(s: &AppState, at: TabAt, i: usize, number: u64) -> Cell {
 }
 
 /// For `rune_kit::Table::row`: hears the presses on row `i` and draws the part of the selection
-/// that is on it.
+/// that is on it. Such a row has no hover fill: the tint over one leaves the text too little
+/// contrast.
 pub fn decorate(at: TabAt, layout: &Layout, t: &Theme) -> impl Fn(&AppState, usize, El) -> El + use<> {
     let tint = TableStyle::from_kit(&t.kit).selected;
     let ring = t.kit.c.border_focus;
@@ -64,6 +65,7 @@ pub fn decorate(at: TabAt, layout: &Layout, t: &Theme) -> impl Fn(&AppState, usi
                 None => row.a11y_selected(true),
                 Some(columns) => row.a11y_selected(false).description(columns),
             };
+            row = row.hover(Color::TRANSPARENT);
             if let Some(span) = layout.span(area.columns) {
                 row = row.child(over(SELECTED, span).fill(tint).paint_order(-1));
             }

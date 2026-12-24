@@ -138,6 +138,8 @@ fn editor_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 fn status_bar(w: &Workspace, q: &QueryTab, t: &Theme) -> El {
     let failed = match q.grid() {
+        _ if q.is_parting_unconfirmed() => true,
+        _ if q.commit_outcome().is_some() => q.commit_failed(),
         Some(grid) => matches!(grid.status, grid::Status::Failed(_)),
         None => q.output.has_failure(),
     };

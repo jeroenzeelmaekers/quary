@@ -105,7 +105,7 @@ pub fn step(seq: &mut Seq, state: &mut State, event: Event) -> Effects<Effect> {
         (State::Reconnecting { attempt, cause, .. }, Event::Stopped { attempt: a }) if *attempt == a => {
             let cause = cause.clone();
             *state = State::Lost(cause.clone());
-            Effects::one(Effect::Report(Health::Lost(cause)))
+            Effects::two(Effect::Report(Health::Lost(cause.clone())), Effect::Fail(cause))
         }
         (
             State::Reconnecting {
@@ -347,7 +347,7 @@ mod tests {
         let attempt = m.attempt();
         assert_eq!(
             m.step(Event::Stopped { attempt }),
-            [Effect::Report(Health::Lost(closed()))]
+            [Effect::Report(Health::Lost(closed())), Effect::Fail(closed())]
         );
         assert_eq!(m.state, State::Lost(closed()));
         assert_eq!(m.step(Event::Due { attempt }), []);

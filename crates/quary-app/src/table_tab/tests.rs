@@ -73,7 +73,7 @@ fn job_of(jobs: &[TabJob]) -> u64 {
     match jobs.first() {
         Some(TabJob::Run(run) | TabJob::Count(run)) => run.job,
         Some(TabJob::Structure(structure)) => structure.job,
-        None => panic!("a job was asked for"),
+        Some(TabJob::Commit(_)) | None => panic!("a job was asked for"),
     }
 }
 

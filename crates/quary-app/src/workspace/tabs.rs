@@ -28,7 +28,8 @@ enum ClosedKind {
 pub enum Closing {
     /// The tab closed and others are left.
     Closed,
-    /// The tab holds unsaved changes or a run, and closing it waits for the user to confirm.
+    /// The tab holds unsaved changes, a run or a transaction, and closing it waits for the user to
+    /// confirm.
     Asked,
     /// The window closes: no tab is left, or the user let every tab go.
     Window,
@@ -109,7 +110,7 @@ impl Workspace {
         self.tabs.insert(to, tab);
     }
 
-    /// Closes the active tab, or asks first when it holds unsaved changes or a run.
+    /// Closes the active tab, or asks first when it would lose something.
     pub fn close_active(&mut self) -> Closing {
         match self.active_tab {
             Some(id) => self.request_close(id),
@@ -117,7 +118,7 @@ impl Workspace {
         }
     }
 
-    /// Closes the tab `id`, or asks first when it holds unsaved changes or a run. While a
+    /// Closes the tab `id`, or asks first when it would lose something. While a
     /// question waits for an answer, asking another changes nothing.
     pub fn request_close(&mut self, id: TabId) -> Closing {
         if self.confirm.is_some() {
@@ -126,7 +127,7 @@ impl Workspace {
         match self.tab(id) {
             Some(tab) if tab.asks_before_closing() => {
                 self.active_tab = Some(id);
-                self.confirm = Some(Question::Tab(id));
+                self.ask(Question::Tab(id));
                 Closing::Asked
             }
             _ => self.close_tab(id),
@@ -138,9 +139,13 @@ impl Workspace {
     pub fn close_tab(&mut self, id: TabId) -> Closing {
         if let Some(index) = self.index_of(id) {
             let tab = self.tabs.remove(index);
+            if tab.ends_with_the_tab() {
+                self.leave(id);
+            } else {
+                self.sessions.close_tab(id);
+            }
             self.remember(tab, index);
-            self.sessions.close_tab(id);
-            if self.confirm == Some(Question::Tab(id)) {
+            if matches!(self.question(), Some(Question::Tab(asked) | Question::Disconnect(asked)) if asked == id) {
                 self.confirm = None;
             }
             if self.active_tab == Some(id) {
@@ -320,17 +325,17 @@ mod tests {
         let (mut w, ids) = with_tabs(2);
         edit(&mut w, ids[0], "SELECT 1");
         assert_eq!(w.request_close(ids[0]), Closing::Asked);
-        assert_eq!(w.confirm, Some(Question::Tab(ids[0])));
+        assert_eq!(w.question(), Some(Question::Tab(ids[0])));
         assert_eq!(w.active_tab, Some(ids[0]));
         assert_eq!(w.request_close(ids[1]), Closing::Asked);
         assert_eq!(w.tabs.len(), 2);
         w.cancel_close();
-        assert_eq!(w.confirm, None);
+        assert_eq!(w.question(), None);
         assert_eq!(w.tabs.len(), 2);
         assert_eq!(w.request_close(ids[0]), Closing::Asked);
         assert_eq!(w.confirm_close(), Closing::Closed);
         assert!(w.tab(ids[0]).is_none());
-        assert_eq!(w.confirm, None);
+        assert_eq!(w.question(), None);
     }
 
     #[test]
@@ -423,5 +428,32 @@ mod tests {
         w.open_table(0);
         assert_eq!(w.tabs.len(), 1);
         assert_eq!(w.active().map(|t| t.title.as_str()), Some("customers"));
+    }
+
+    #[test]
+    fn a_blank_tab_with_a_transaction_is_not_replaced_by_a_table() {
+        let (mut w, ids) = with_tabs(1);
+        edit(&mut w, ids[0], "BEGIN");
+        w.run(ids[0], RunScope::All);
+        edit(&mut w, ids[0], "");
+        assert_eq!(w.request_close(ids[0]), Closing::Asked);
+        w.cancel_close();
+        w.open_table(0);
+        assert_eq!(w.tabs.len(), 2);
+        assert!(w.tab(ids[0]).is_some_and(|tab| tab.as_query().is_some()));
+    }
+
+    #[test]
+    fn stopping_a_server_that_does_not_answer_asks_before_it_disconnects() {
+        let (mut w, _) = with_tabs(1);
+        crate::workspace::scenes::disconnect(&mut w);
+        let id = w.active_tab.expect("the scene opened a tab");
+        assert_eq!(w.question(), Some(Question::Disconnect(id)));
+        w.cancel_close();
+        assert!(w.active().is_some_and(Tab::is_running));
+        w.cancel_active();
+        assert_eq!(w.confirm_close(), Closing::Closed);
+        assert_eq!(w.tab(id).map(Tab::risks), Some(Vec::new()));
+        assert_eq!(w.tabs.len(), 2);
     }
 }

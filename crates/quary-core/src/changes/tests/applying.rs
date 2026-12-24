@@ -322,3 +322,48 @@ fn a_refused_delete_says_to_commit_waiting_moves_first() {
         assert_eq!(message.contains("commit that first"), waits, "{message}");
     }
 }
+
+fn open_transaction(commit: Commit) -> Scripted {
+    Scripted {
+        transaction: Transaction::Open,
+        commit,
+        ..Scripted::default()
+    }
+}
+
+#[test]
+fn an_open_transaction_is_committed_once() {
+    let mut session = open_transaction(Commit::Accepted);
+    assert_eq!(commit_open(&mut session), Ok(()));
+    assert_eq!(session.ran, ["COMMIT"]);
+    assert!(matches!(commit_open(&mut session), Err(ApplyError::NotCommitted(_))));
+    assert_eq!(session.ran, ["COMMIT"]);
+}
+
+#[test]
+fn committing_an_open_transaction_tells_a_refusal_from_a_lost_answer() {
+    for commit in [Commit::Refused, Commit::RolledBack] {
+        let result = commit_open(&mut open_transaction(commit));
+        assert!(matches!(result, Err(ApplyError::NotCommitted(_))), "{result:?}");
+    }
+    let result = commit_open(&mut open_transaction(Commit::Dropped));
+    assert!(matches!(result, Err(ApplyError::Unconfirmed(_))), "{result:?}");
+}
+
+#[test]
+fn a_transaction_that_cannot_be_committed_is_not_sent_a_commit() {
+    for (transaction, closed) in [
+        (Transaction::Failed, false),
+        (Transaction::Idle, false),
+        (Transaction::Idle, true),
+    ] {
+        let mut session = Scripted {
+            transaction,
+            closed,
+            ..Scripted::default()
+        };
+        assert!(matches!(commit_open(&mut session), Err(ApplyError::NotCommitted(_))));
+        assert!(session.ran.is_empty());
+        assert_eq!(session.transaction, transaction);
+    }
+}

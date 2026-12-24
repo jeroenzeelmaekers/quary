@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 
 use quary_core::connection::{Password, format_connection_url, parse_connection_url};
 use quary_core::dialect::Dialect;
-use quary_core::driver::{ConnectionTarget, Driver, Event, Finish, RunOptions, Session};
+use quary_core::driver::{
+    Cancel, ConnectionTarget, Disconnected, Driver, Event, Finish, OnDisconnected, RunOptions, Session, Transaction,
+};
 use quary_core::error::DbError;
 use quary_core::grid::{Column, Row};
 use quary_core::type_class::TypeClass;
@@ -380,6 +382,150 @@ fn cancelled_within_a_second(sql: &str) {
 #[ignore = "needs a Postgres server"]
 fn cancelling_stops_a_long_script_on_the_server() {
     cancelled_within_a_second("SELECT pg_sleep(30); SELECT 1");
+}
+
+const BACKEND: &str = "SELECT pg_backend_pid()";
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn cancelling_inside_a_transaction_fails_it_on_the_same_connection() {
+    let Some(mut session) = session() else { return };
+    let backend = single(&mut *session, BACKEND);
+    run(&mut *session, "BEGIN");
+    let canceller = session.canceller();
+    let stopper = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        canceller.cancel();
+    });
+    let sleeping = run(&mut *session, "SELECT pg_sleep(30)");
+    stopper.join().expect("the stopping thread does not panic");
+    assert_eq!(sleeping.finishes, [Finish::Cancelled]);
+    assert_eq!(session.transaction_state(), Transaction::Failed);
+    let ended = run(&mut *session, "COMMIT");
+    assert!(
+        matches!(ended.finishes[..], [Finish::RolledBack(_)]),
+        "{:?}",
+        ended.finishes
+    );
+    assert_eq!(single(&mut *session, BACKEND), backend);
+}
+
+/// Runs `sql` while another thread does `meanwhile` with the session's canceller after 300 ms.
+fn run_during(
+    session: &mut dyn Session,
+    sql: &str,
+    meanwhile: fn(&dyn Cancel),
+    sink: &mut dyn FnMut(Event),
+) -> Result<(), DbError> {
+    let canceller = session.canceller();
+    let other = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        meanwhile(&*canceller);
+    });
+    let ran = session.run(sql, &RunOptions::default(), sink);
+    assert!(other.join().is_ok(), "the other thread does not panic");
+    ran
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn disconnecting_ends_the_backend_that_holds_the_transaction_while_it_runs() {
+    let (Some(mut held), Some(mut other)) = (session(), session()) else {
+        return;
+    };
+    let backend = single(&mut *held, BACKEND).expect("a pid");
+    run(&mut *held, "BEGIN");
+    let started = Instant::now();
+    let _ = run_during(
+        &mut *held,
+        "SELECT pg_sleep(30)",
+        |canceller| canceller.disconnect(OnDisconnected::new(|_| {})),
+        &mut |_| {},
+    );
+    assert!(held.is_closed());
+    assert!(started.elapsed() < Duration::from_secs(5));
+    std::thread::sleep(Duration::from_millis(200));
+    let left = format!("SELECT count(*) FROM pg_stat_activity WHERE pid = {backend}");
+    assert_eq!(single(&mut *other, &left).as_deref(), Some("0"));
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_session_disconnected_between_runs_has_ended_and_runs_nothing_more() {
+    let Some(mut session) = session() else { return };
+    run(&mut *session, "BEGIN");
+    let (tx, rx) = std::sync::mpsc::channel();
+    session.canceller().disconnect(OnDisconnected::new(move |what| {
+        let _ = tx.send(what);
+    }));
+    assert_eq!(rx.try_recv(), Ok(Disconnected::Ended));
+    let refused = run(&mut *session, "SELECT 1");
+    assert_eq!((refused.finishes, refused.batches), (vec![Finish::Cancelled], 0));
+    assert!(session.is_closed());
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_commit_that_is_stopped_says_that_the_server_rolled_back() {
+    let Some(mut session) = session() else { return };
+    for sql in [
+        "CREATE TEMP TABLE orders (id int)",
+        "CREATE FUNCTION pg_temp.slowly() RETURNS trigger LANGUAGE plpgsql \
+            AS $$ BEGIN PERFORM pg_sleep(30); RETURN NULL; END $$",
+        "CREATE CONSTRAINT TRIGGER slowly AFTER INSERT ON orders DEFERRABLE INITIALLY DEFERRED \
+            FOR EACH ROW EXECUTE FUNCTION pg_temp.slowly()",
+        "BEGIN",
+        "INSERT INTO orders VALUES (1)",
+    ] {
+        run(&mut *session, sql);
+    }
+    let mut events = Vec::new();
+    run_during(&mut *session, "COMMIT", |canceller| canceller.cancel(), &mut |event| {
+        events.push(event)
+    })
+    .expect("a cancelled commit is not a failure");
+    assert_eq!(events.last(), Some(&Event::Finished(Finish::Cancelled)));
+    assert!(events.contains(&Event::Transaction(Transaction::Idle)), "{events:?}");
+    let said = |event: &Event| matches!(event, Event::Notice(notice) if notice.contains("rolled the transaction back"));
+    assert!(events.iter().any(said), "{events:?}");
+    assert_eq!(
+        single(&mut *session, "SELECT count(*) FROM orders").as_deref(),
+        Some("0")
+    );
+}
+
+/// The query stops at its next fetch, so the cancel request usually finds it already closed.
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_cancel_that_comes_after_its_query_ended_leaves_the_open_transaction_alone() {
+    let Some(mut session) = session() else { return };
+    let backend = single(&mut *session, BACKEND);
+    let options = RunOptions {
+        first_batch: 10,
+        batch: 10,
+        ..RunOptions::default()
+    };
+    let mut survived = 0;
+    for _ in 0..5 {
+        run(&mut *session, "BEGIN");
+        let canceller = session.canceller();
+        session
+            .run("SELECT generate_series(1, 1000)", &options, &mut |event| {
+                if matches!(event, Event::Rows(_)) {
+                    canceller.cancel();
+                }
+            })
+            .expect("a cancelled run is not a failure");
+        assert_ne!(session.transaction_state(), Transaction::Idle);
+        if session.transaction_state() == Transaction::Open {
+            survived += 1;
+            let after = single(&mut *session, "SELECT 'reached' FROM pg_sleep(0.3)");
+            assert_eq!(after.as_deref(), Some("reached"));
+        }
+        run(&mut *session, "ROLLBACK");
+        assert_eq!(single(&mut *session, BACKEND), backend);
+    }
+    assert!(survived > 0, "every cancel landed on the query, so nothing was tested");
 }
 
 #[test]

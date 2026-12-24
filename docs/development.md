@@ -147,7 +147,8 @@ from Rune input scripts in `crates/quary-app/tests/scripts/` (`--script <file> -
 and the test asserts on the tree it ends with: `tab-keys.json` opens, switches, closes and reopens
 tabs from the keyboard, `run-statement.json` types a three-statement script, moves the caret
 into the second statement and runs it with ⌘↩, `close-window-*.json` and `quit-*.json` send the
-close button's and the system's quit request (`close_request`, `quit_request`), and `table-paging.json` opens a table from the
+close button's and the system's quit request (`close_request`, `quit_request`), `transaction-*.json`
+begin a transaction and close the tab, the window or the app over it, and `table-paging.json` opens a table from the
 sidebar and pages forward and back with ⌘], the next-page button and ⌘[.
 
 Rune at the pinned `rev` panics when a scroll viewport fades out after its commit shrank the layout,

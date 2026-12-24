@@ -1,15 +1,32 @@
 //! What closing a tab, a window or the app would lose, and the one question asked before any of
-//! them does.
+//! them does. A transaction left open can be committed from it: then nothing closes until the
+//! server has confirmed every commit. What a tab would lose can change while the question is on
+//! screen, so an answer counts only for what the user read: after a change it is asked again.
 
-use rune::{El, Tx, col, row, text};
+use std::fmt::Display;
+
+use quary_core::changes::ApplyError;
+use quary_core::error::DbError;
+use rune::machine::Effects;
+use rune::{El, LiveRegion, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog};
 
+use crate::query_tab::commit_line;
 use crate::state::AppState;
 use crate::ui::Theme;
+use crate::windows;
 
-use super::{Closing, Tab, TabId, Workspace, WorkspaceId};
+use super::asking::{Asked, Asking};
+use super::commits::{Commit, Effect, Event, Loss};
+use super::{Closing, Commits, Tab, TabAt, TabId, Workspace, WorkspaceId};
 
 const WIDTH: f32 = 340.0;
+/// The width of a question with room for Commit beside its other two buttons.
+const WIDTH_WITH_COMMIT: f32 = 400.0;
+
+const CHANGED: &str = "What this would lose has changed";
+const REFUSED: &str = "Nothing was closed";
+const REFUSED_WHY: &str = "The server did not confirm every commit";
 
 /// What a workspace's window is asking the user to confirm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,6 +37,8 @@ pub enum Question {
     Window,
     /// Quitting, which closes every window: only one window asks.
     Quit,
+    /// Dropping this tab's connection, since the server does not answer its stop or its commit.
+    Disconnect(TabId),
 }
 
 /// Something closing a tab would take from the user.
@@ -29,6 +48,17 @@ pub enum Risk {
     Unsaved,
     /// A query is in flight.
     Running,
+    /// A transaction is open, and can be committed first.
+    Open,
+    /// A transaction is open under a query in flight, so it cannot be committed.
+    Held,
+    /// A transaction is open, and the run in flight commits it: whether it is saved is known only
+    /// once the server answers.
+    Saving,
+    /// A transaction failed, so the server only lets it be rolled back.
+    Failed,
+    /// The server has not answered a commit.
+    Committing,
 }
 
 impl Risk {
@@ -37,6 +67,11 @@ impl Risk {
         match self {
             Risk::Unsaved => "Unsaved SQL",
             Risk::Running => "Query running",
+            Risk::Open => "Transaction open",
+            Risk::Held => "Its open transaction is rolled back",
+            Risk::Saving => "Its script commits the transaction, unknown whether that is saved",
+            Risk::Failed => "Transaction failed, can only be rolled back",
+            Risk::Committing => "Commit not confirmed",
         }
     }
 
@@ -45,7 +80,21 @@ impl Risk {
         match self {
             Risk::Unsaved => "Its SQL has changes that will be lost.",
             Risk::Running => "Its query is still running. Closing the tab stops it.",
+            Risk::Open => "Its transaction is open: commit it, or roll it back.",
+            Risk::Held => "The transaction it runs in is rolled back.",
+            Risk::Saving => {
+                "Its script commits the transaction, and the server has not answered. Closing the tab now leaves unknown whether it was saved."
+            }
+            Risk::Failed => "Its transaction failed and can only be rolled back.",
+            Risk::Committing => {
+                "The server has not confirmed its commit. Closing the tab now leaves unknown whether it was saved."
+            }
         }
+    }
+
+    /// Whether closing rolls back a transaction.
+    pub(super) fn rolls_back(self) -> bool {
+        matches!(self, Risk::Open | Risk::Held | Risk::Failed)
     }
 }
 
@@ -75,29 +124,60 @@ impl Workspace {
         if !self.is_at_risk() {
             return Closing::Window;
         }
-        self.confirm = Some(Question::Window);
+        self.ask(Question::Window);
         Closing::Asked
     }
 
-    /// Asks in this window whether to quit, in place of any question it was asking.
-    pub fn ask_to_quit(&mut self) {
-        self.confirm = Some(Question::Quit);
+    /// What the window is asking the user, if anything.
+    pub fn question(&self) -> Option<Question> {
+        self.confirm.as_ref().map(|asking| asking.question)
+    }
+
+    /// Asks `question`, which is not about other windows, in place of any the window was asking.
+    pub fn ask(&mut self, question: Question) {
+        self.confirm = Some(Asking::new(question, self.asked(question)));
     }
 
     /// The user confirmed what the window asked.
     pub fn confirm_close(&mut self) -> Closing {
-        match self.confirm.take() {
+        match self.confirm.take().map(|asking| asking.question) {
             Some(Question::Tab(id)) => self.close_tab(id),
             Some(Question::Window) => Closing::Window,
             Some(Question::Quit) => Closing::Quit,
+            Some(Question::Disconnect(id)) => {
+                self.disconnect(id);
+                Closing::Closed
+            }
             None if self.tabs.is_empty() => Closing::Window,
             None => Closing::Closed,
         }
     }
 
-    /// The user kept what the window asked about, which is returned.
+    /// The user kept what the window asked about, which is returned. Commits in flight go on in
+    /// their tabs.
     pub fn cancel_close(&mut self) -> Option<Question> {
-        self.confirm.take()
+        self.confirm.take().map(|asking| asking.question)
+    }
+
+    /// The tabs of this window that `question` is about and that would lose something.
+    fn asked(&self, question: Question) -> Vec<Asked> {
+        self.at_risk()
+            .filter(|(tab, _)| match question {
+                Question::Tab(id) | Question::Disconnect(id) => tab.id == id,
+                Question::Window | Question::Quit => true,
+            })
+            .map(|(tab, risks)| Asked {
+                at: TabAt {
+                    workspace: self.id,
+                    tab: tab.id,
+                },
+                name: match question {
+                    Question::Quit => format!("{} · {}", self.source.name, tab.title),
+                    _ => tab.title.clone(),
+                },
+                risks,
+            })
+            .collect()
     }
 }
 
@@ -111,33 +191,214 @@ pub fn follow(closing: Closing, tx: &mut Tx) {
     }
 }
 
-fn cancel(s: &mut AppState, id: WorkspaceId, tx: &mut Tx) {
+/// Asks in the window of the workspace `id` whether to quit, in place of any question it was
+/// asking. Quitting again while the commits before it are in flight goes on waiting for them.
+pub fn ask_to_quit(s: &mut AppState, id: WorkspaceId) {
+    let Some(w) = s.workspace(id) else { return };
+    let is_waiting = w
+        .confirm
+        .as_ref()
+        .is_some_and(|asking| asking.question == Question::Quit && asking.commits.is_waiting());
+    if is_waiting {
+        return;
+    }
+    let shown = asked(s, w, Question::Quit);
+    if let Some(w) = s.workspace_mut(id) {
+        w.confirm = Some(Asking::new(Question::Quit, shown));
+    }
+}
+
+/// Every tab `question` is about that would lose something, in every window when it is about
+/// quitting.
+fn asked(s: &AppState, w: &Workspace, question: Question) -> Vec<Asked> {
+    match question {
+        Question::Quit => s.workspaces.iter().flat_map(|w| w.asked(question)).collect(),
+        _ => w.asked(question),
+    }
+}
+
+/// `what` with a line for each tab, as it is said aloud.
+fn said<N: Display>(what: &str, tabs: impl IntoIterator<Item = (N, String)>) -> String {
+    tabs.into_iter().fold(format!("{what}."), |text, (name, line)| {
+        format!("{text} {name}: {line}.")
+    })
+}
+
+/// Shows in the question of the workspace `id` what its tabs would lose by now, and returns whether
+/// that is more than it has shown, which is said aloud. One that waits for commits is left alone.
+fn ask_again(s: &mut AppState, id: WorkspaceId, tx: &mut Tx) -> bool {
+    let present = s.workspace(id).and_then(|w| {
+        let asking = w.confirm.as_ref().filter(|asking| asking.commits == Commits::None)?;
+        Some(asked(s, w, asking.question))
+    });
+    let asking = s.workspace_mut(id).and_then(|w| w.confirm.as_mut());
+    let (Some(present), Some(asking)) = (present, asking) else {
+        return false;
+    };
+    let new = asking.show_anew(present, tx.unix_ms());
+    if new.is_empty() {
+        return false;
+    }
+    let lines = new
+        .iter()
+        .map(|tab| (tab.name.as_str(), joined(&tab.risks, Risk::label, ", ")));
+    tx.announce(said(CHANGED, lines), LiveRegion::Assertive);
+    true
+}
+
+fn is_settling(s: &AppState, id: WorkspaceId, tx: &Tx) -> bool {
+    let asking = s.workspace(id).and_then(|w| w.confirm.as_ref());
+    asking.is_some_and(|asking| asking.is_settling(tx.unix_ms()))
+}
+
+/// Whether a press on a button of the question answers what the user read.
+fn answers_what_was_shown(s: &mut AppState, id: WorkspaceId, tx: &mut Tx) -> bool {
+    !ask_again(s, id, tx) && !is_settling(s, id, tx)
+}
+
+/// Keeping everything is harmless at any time, but a press meant for Stop Waiting must not put
+/// away the refusal that took its place before it was read.
+fn press_keep(s: &mut AppState, id: WorkspaceId, tx: &mut Tx) {
+    let is_refused = s
+        .workspace(id)
+        .and_then(|w| w.confirm.as_ref())
+        .is_some_and(|asking| matches!(asking.commits, Commits::Refused { .. }));
+    if is_refused && is_settling(s, id, tx) {
+        return;
+    }
     if s.workspace_mut(id).and_then(Workspace::cancel_close) == Some(Question::Quit) {
         tx.cancel_quit();
     }
 }
 
-/// The tabs a question lists, each with what it would lose: `(name, what)`.
-fn listed(s: &AppState, w: &Workspace, question: Question) -> Vec<(String, String)> {
-    let entry = |name: String, risks: Vec<Risk>| (name, joined(&risks, Risk::label, " · "));
-    match question {
-        Question::Tab(_) => Vec::new(),
-        Question::Window => w
-            .at_risk()
-            .map(|(tab, risks)| entry(tab.title.clone(), risks))
-            .collect(),
-        Question::Quit => s
-            .workspaces
-            .iter()
-            .flat_map(|w| {
-                w.at_risk()
-                    .map(move |(tab, risks)| entry(format!("{} · {}", w.source.name, tab.title), risks))
-            })
-            .collect(),
+fn press_close(s: &mut AppState, id: WorkspaceId, tx: &mut Tx) {
+    if !answers_what_was_shown(s, id, tx) {
+        return;
+    }
+    if let Some(w) = s.workspace_mut(id) {
+        follow(w.confirm_close(), tx);
     }
 }
 
-fn list(tabs: Vec<(String, String)>, t: &Theme) -> El {
+fn press_commit(s: &mut AppState, id: WorkspaceId, tx: &mut Tx) {
+    if answers_what_was_shown(s, id, tx) {
+        commit(s, id, tx);
+    }
+}
+
+/// Commits every transaction the window's question can offer to, and closes once all of them went
+/// through.
+fn commit(s: &mut AppState, id: WorkspaceId, tx: &mut Tx) {
+    let Some(asking) = s.workspace(id).and_then(|w| w.confirm.as_ref()) else {
+        return;
+    };
+    let mut tabs = Vec::new();
+    let mut accepted = Vec::new();
+    for Asked { at, name, mut risks } in asking.shown.clone() {
+        if risks.contains(&Risk::Open) {
+            risks.retain(|risk| *risk != Risk::Open);
+            tabs.push((at, name));
+        }
+        accepted.push((at, risks));
+    }
+    let committing: Vec<TabAt> = tabs.iter().map(|(at, _)| *at).collect();
+    step(s, id, Event::Start { tabs, accepted }, tx);
+    for at in committing {
+        if let Some(w) = s.workspace_mut(at.workspace) {
+            w.commit(at.tab);
+        }
+    }
+    settle(s, tx);
+}
+
+/// Hands an event to the commits of the question of the workspace `id`, and says aloud when one was
+/// refused: the dialog that takes the place of the wait has nothing that takes the focus.
+fn step(s: &mut AppState, id: WorkspaceId, event: Event, tx: &mut Tx) -> Effects<Effect> {
+    let Some(asking) = s.workspace_mut(id).and_then(|w| w.confirm.as_mut()) else {
+        return Effects::none();
+    };
+    let was_waiting = asking.commits.is_waiting();
+    let effects = asking.step(event, tx.unix_ms());
+    if was_waiting && let Commits::Refused { tabs } = &asking.commits {
+        let failed = answers(tabs.iter().filter(|commit| matches!(commit.answer, Some(Err(_)))));
+        let text = said(&format!("{REFUSED}. {REFUSED_WHY}"), failed);
+        tx.announce(text, LiveRegion::Assertive);
+    }
+    effects
+}
+
+/// Takes what changed in the tabs into the questions on screen: hands the ones that wait for commits
+/// the answers there are by now, closes what they asked about once all of them went through, and
+/// asks again where a tab would lose something else.
+pub fn settle(s: &mut AppState, tx: &mut Tx) {
+    let asking: Vec<WorkspaceId> = s
+        .workspaces
+        .iter()
+        .filter(|w| w.confirm.is_some())
+        .map(|w| w.id)
+        .collect();
+    for id in asking {
+        let commits = s.workspace(id).and_then(|w| w.confirm.as_ref()).map(|a| &a.commits);
+        for at in commits.map(Commits::unanswered).unwrap_or_default() {
+            let Some(event) = answer(s, at) else { continue };
+            for Effect::Close { accepted } in step(s, id, event, tx) {
+                close(s, id, &accepted, tx);
+            }
+        }
+        ask_again(s, id, tx);
+    }
+}
+
+/// What became of the commit of the tab `at`, `None` while the server has not said.
+fn answer(s: &AppState, at: TabAt) -> Option<Event> {
+    let Some(query) = s.query(at) else {
+        return Some(Event::Closed { at });
+    };
+    if query.is_committing() {
+        return None;
+    }
+    let answer = query.commit_outcome().cloned().unwrap_or_else(|| {
+        let error = DbError::new("the transaction is no longer open");
+        Err(ApplyError::NotCommitted(Box::new(error)))
+    });
+    Some(Event::Answered { at, answer })
+}
+
+/// Closes what the window of the workspace `id` asked about, unless a tab would by now lose more
+/// than the user `accepted`: then it asks again.
+fn close(s: &mut AppState, id: WorkspaceId, accepted: &[Loss], tx: &mut Tx) {
+    let Some(w) = s.workspace(id) else { return };
+    let Some(question) = w.question() else { return };
+    let is_accepted = |at: TabAt, risk: &Risk| accepted.iter().any(|(a, risks)| *a == at && risks.contains(risk));
+    if asked(s, w, question)
+        .iter()
+        .any(|tab| tab.risks.iter().any(|risk| !is_accepted(tab.at, risk)))
+    {
+        return;
+    }
+    match s.workspace_mut(id).map(Workspace::confirm_close) {
+        Some(Closing::Window) => windows::close_showing(s, id, tx),
+        Some(closing) => follow(closing, tx),
+        None => {}
+    }
+}
+
+/// One line of a dialog's list of tabs: its name, and what is said of it.
+type Line = (String, String);
+
+/// The tabs a question lists, each with what it would lose; one about a single tab lists none.
+fn listed(asking: &Asking) -> Vec<Line> {
+    if matches!(asking.question, Question::Tab(_) | Question::Disconnect(_)) {
+        return Vec::new();
+    }
+    asking
+        .shown
+        .iter()
+        .map(|tab| (tab.name.clone(), joined(&tab.risks, Risk::label, " · ")))
+        .collect()
+}
+
+fn list(tabs: Vec<Line>, t: &Theme) -> El {
     let rows = tabs.into_iter().enumerate().map(|(at, (name, what))| {
         col()
             .key(format!("confirm/tab-{at}"))
@@ -155,68 +416,180 @@ fn list(tabs: Vec<(String, String)>, t: &Theme) -> El {
         .children(rows)
 }
 
-/// The question the window of `w` is asking, if any, into `layer`.
-pub fn view(s: &AppState, w: &Workspace, t: &Theme, layer: &mut Vec<El>) {
-    let Some(question) = w.confirm else { return };
-    let k = &t.kit;
-    let id = w.id;
-    let tabs = listed(s, w, question);
-    let (key, title, why, action) = match question {
-        Question::Tab(tab) => {
-            let tab = w.tab(tab);
-            let risks = tab.map(Tab::risks).unwrap_or_default();
+/// What the dialog says and offers.
+struct Content {
+    key: &'static str,
+    title: String,
+    why: String,
+    tabs: Vec<Line>,
+    /// The button that leaves everything as it is.
+    keep: &'static str,
+    /// The button that goes on and loses what is listed.
+    close: Option<&'static str>,
+    /// Whether the open transactions can be committed first.
+    commit: bool,
+}
+
+/// `why` closing loses what is listed, and what committing first would save of it.
+fn why_closing(why: &str, commit: bool) -> String {
+    if commit {
+        format!("{why} loses this work. Commit saves the open transactions first, and nothing else:")
+    } else {
+        format!("{why} loses this work:")
+    }
+}
+
+fn question_content(w: &Workspace, asking: &Asking) -> Content {
+    let question = asking.question;
+    let about = &asking.shown;
+    let has = |test: fn(Risk) -> bool| about.iter().any(|tab| tab.risks.iter().any(|risk| test(*risk)));
+    let commit = has(|risk| risk == Risk::Open);
+    let rolls_back = has(Risk::rolls_back);
+    let tabs = listed(asking);
+    let title = |id| w.tab(id).map(|tab| tab.title.as_str()).unwrap_or_default();
+    let (key, title, why, close) = match question {
+        Question::Tab(id) => {
+            let risks = about.first().map(|tab| tab.risks.as_slice()).unwrap_or_default();
             (
                 "close-tab",
-                tab.map_or_else(String::new, |tab| format!("Close “{}”?", tab.title)),
-                joined(&risks, Risk::sentence, " "),
-                "Close Tab",
+                format!("Close “{}”?", title(id)),
+                joined(risks, Risk::sentence, " "),
+                if rolls_back { "Roll Back and Close" } else { "Close Tab" },
             )
         }
         Question::Window => (
             "close-window",
             format!("Close “{}”?", w.source.name),
-            "Closing the window loses this work:".to_owned(),
-            "Close Window",
+            why_closing("Closing the window", commit),
+            if rolls_back {
+                "Roll Back and Close"
+            } else {
+                "Close Window"
+            },
         ),
         Question::Quit => (
             "quit",
             "Quit Quary?".to_owned(),
-            "Quitting loses this work:".to_owned(),
-            "Quit",
+            why_closing("Quitting", commit),
+            if rolls_back { "Roll Back and Quit" } else { "Quit" },
         ),
+        Question::Disconnect(id) => {
+            let is_unknown = has(|risk| matches!(risk, Risk::Committing | Risk::Saving));
+            let why = if is_unknown {
+                "The server has not answered, and a commit may be under way. Disconnecting leaves unknown whether the transaction was saved."
+            } else {
+                "The server has not stopped its query yet. Disconnecting asks it to end the connection, which rolls back the open transaction."
+            };
+            (
+                "disconnect",
+                format!("Disconnect “{}”?", title(id)),
+                why.to_owned(),
+                "Disconnect",
+            )
+        }
     };
-    let nothing = match question {
-        Question::Tab(_) => why.is_empty(),
-        Question::Window | Question::Quit => tabs.is_empty(),
-    };
-    let why = if nothing {
-        "Nothing would be lost any more.".to_owned()
-    } else {
-        why
-    };
-    let keep = Button::new("Cancel")
-        .variant(ButtonVariant::Ghost)
-        .on_press(move |s: &mut AppState, tx: &mut Tx| cancel(s, id, tx))
-        .build(k)
-        .key("confirm/cancel");
-    let close = Button::new(action)
-        .variant(ButtonVariant::Danger)
-        .on_press(move |s: &mut AppState, tx: &mut Tx| {
-            if let Some(w) = s.workspace_mut(id) {
-                follow(w.confirm_close(), tx);
-            }
+    let nothing = about.is_empty() && !matches!(question, Question::Disconnect(_));
+    Content {
+        key,
+        title,
+        why: if nothing {
+            "Nothing would be lost any more.".to_owned()
+        } else {
+            why
+        },
+        tabs,
+        keep: match question {
+            Question::Disconnect(_) => "Keep Waiting",
+            _ => "Cancel",
+        },
+        close: Some(close),
+        commit: commit && !matches!(question, Question::Disconnect(_)),
+    }
+}
+
+fn answers<'a>(commits: impl IntoIterator<Item = &'a Commit>) -> Vec<Line> {
+    commits
+        .into_iter()
+        .map(|commit| {
+            let line = commit
+                .answer
+                .as_ref()
+                .map_or_else(|| "Committing…".to_owned(), commit_line);
+            (commit.name.clone(), line)
         })
+        .collect()
+}
+
+fn content(w: &Workspace, asking: &Asking) -> Content {
+    match &asking.commits {
+        Commits::None => question_content(w, asking),
+        Commits::Waiting { tabs, .. } => Content {
+            key: "commits",
+            title: "Committing…".to_owned(),
+            why: "Nothing closes until the server has confirmed every commit.".to_owned(),
+            tabs: answers(tabs),
+            keep: "Stop Waiting",
+            close: None,
+            commit: false,
+        },
+        Commits::Refused { tabs } => Content {
+            key: "not-committed",
+            title: REFUSED.to_owned(),
+            why: format!("{REFUSED_WHY}:"),
+            tabs: answers(tabs),
+            keep: "OK",
+            close: None,
+            commit: false,
+        },
+    }
+}
+
+/// The question the window of `w` is asking, if any, into `layer`. Return, Escape and a press
+/// outside all keep everything as it is. The buttons stand still while the question changes: Commit
+/// has a place of its own at the far end, and the one that closes only grows away from Cancel.
+pub fn view(w: &Workspace, t: &Theme, layer: &mut Vec<El>) {
+    let Some(asking) = &w.confirm else { return };
+    let k = &t.kit;
+    let id = w.id;
+    let content = content(w, asking);
+    let keep = Button::new(content.keep)
+        .variant(ButtonVariant::Ghost)
+        .on_press(move |s: &mut AppState, tx: &mut Tx| press_keep(s, id, tx))
         .build(k)
-        .key("confirm/close");
-    let mut dialog = Dialog::new(key, title)
+        .key("confirm/cancel")
+        .default_button();
+    let close = content.close.map(|action| {
+        Button::new(action)
+            .variant(ButtonVariant::Danger)
+            .on_press(move |s: &mut AppState, tx: &mut Tx| press_close(s, id, tx))
+            .build(k)
+            .key("confirm/close")
+    });
+    let commit = content.commit.then(|| {
+        Button::new("Commit")
+            .variant(ButtonVariant::Outline)
+            .on_press(move |s: &mut AppState, tx: &mut Tx| press_commit(s, id, tx))
+            .build(k)
+            .key("confirm/commit")
+    });
+    let buttons = row().w_full().gap(t.space.md).child(keep).children(close);
+    let has_commit_place = asking.has_commit_place();
+    let mut dialog = Dialog::new(content.key, content.title)
         .open(true)
-        .width(WIDTH)
+        .width(if has_commit_place { WIDTH_WITH_COMMIT } else { WIDTH })
         .fit()
-        .description(why)
-        .on_close_tx(move |s: &mut AppState, tx: &mut Tx| cancel(s, id, tx))
-        .footer(row().w_full().gap(t.space.md).justify_end().child(keep).child(close));
-    if !tabs.is_empty() {
-        dialog = dialog.body_padded(true).body_scrollable(true).child(list(tabs, t));
+        .description(content.why)
+        .on_close_tx(move |s: &mut AppState, tx: &mut Tx| press_keep(s, id, tx))
+        .footer(if has_commit_place {
+            buttons.child(row().grow(1.0)).children(commit)
+        } else {
+            buttons.justify_end()
+        });
+    if !content.tabs.is_empty() {
+        dialog = dialog
+            .body_padded(true)
+            .body_scrollable(true)
+            .child(list(content.tabs, t));
     }
     dialog.build(k, layer);
 }
@@ -250,7 +623,7 @@ mod tests {
         let id = edited(&mut s, &[]);
         let w = s.workspace_mut(id).expect("it is open");
         assert_eq!(w.request_close_window(), Closing::Window);
-        assert_eq!(w.confirm, None);
+        assert_eq!(w.question(), None);
     }
 
     #[test]
@@ -261,8 +634,9 @@ mod tests {
         assert_eq!(w.request_close_window(), Closing::Asked);
         assert_eq!(w.request_close_window(), Closing::Asked);
         let w = s.workspace(id).expect("it is open");
+        let asking = w.confirm.as_ref().expect("the window asks");
         assert_eq!(
-            listed(&s, w, Question::Window),
+            listed(asking),
             [
                 ("Query".to_owned(), "Unsaved SQL".to_owned()),
                 ("Query 3".to_owned(), "Unsaved SQL".to_owned())
@@ -270,7 +644,7 @@ mod tests {
         );
         let w = s.workspace_mut(id).expect("it is open");
         assert_eq!(w.cancel_close(), Some(Question::Window));
-        assert_eq!((w.confirm, w.tabs.len()), (None, 3));
+        assert_eq!((w.question(), w.tabs.len()), (None, 3));
         w.request_close_window();
         assert_eq!(w.confirm_close(), Closing::Window);
     }
@@ -281,14 +655,11 @@ mod tests {
         let a = edited(&mut s, &["Query 2"]);
         edited(&mut s, &["Query"]);
         let name = Source::demo().name;
-        let w = s.workspace(a).expect("it is open");
-        let names: Vec<String> = listed(&s, w, Question::Quit)
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect();
-        assert_eq!(names, [format!("{name} · Query 2"), format!("{name} · Query")]);
+        ask_to_quit(&mut s, a);
         let w = s.workspace_mut(a).expect("it is open");
-        w.ask_to_quit();
+        let asking = w.confirm.as_ref().expect("the window asks");
+        let names: Vec<String> = listed(asking).into_iter().map(|(name, _)| name).collect();
+        assert_eq!(names, [format!("{name} · Query 2"), format!("{name} · Query")]);
         assert_eq!(w.confirm_close(), Closing::Quit);
         assert_eq!(w.tabs.len(), 3);
     }

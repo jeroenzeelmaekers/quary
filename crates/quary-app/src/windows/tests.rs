@@ -1,11 +1,22 @@
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use rune::{
+    App, AppSpec, Env, Key, KeyEvent, LiveRegion, Mods, QuitReason, Runtime, SharedWindowSpec, Shell, TextEdit,
+};
+
+use quary_core::changes::ApplyError;
 use quary_core::connection::ConnectionStore;
+use quary_core::driver::{Event, Transaction};
+use quary_core::error::DbError;
 use quary_core::split::{Flavor, RunScope};
-use rune::{App, AppSpec, Env, Key, KeyEvent, Mods, QuitReason, Runtime, SharedWindowSpec, Shell, TextEdit};
 
 use super::*;
 use crate::commands;
-use crate::query_tab;
-use crate::workspace::TabId;
+use crate::query_tab::{self, QueryTab};
+use crate::session::fake::Server;
+use crate::session::{Report, RunUpdate};
+use crate::workspace::{Commits, Risk, TabId, scenes, settle};
 
 fn tx() -> Tx {
     Tx::default()
@@ -214,15 +225,25 @@ fn edit(s: &mut AppState, id: WorkspaceId) {
 }
 
 fn question(s: &AppState, id: WorkspaceId) -> Option<Question> {
-    s.workspace(id).and_then(|w| w.confirm)
+    s.workspace(id).and_then(Workspace::question)
+}
+
+fn commits(s: &AppState, id: WorkspaceId) -> Option<&Commits> {
+    s.workspace(id)?.confirm.as_ref().map(|asking| &asking.commits)
+}
+
+fn is_refused(s: &AppState, id: WorkspaceId) -> bool {
+    matches!(commits(s, id), Some(Commits::Refused { .. }))
 }
 
 /// The app with its real close and quit hooks, whose main window shows a workspace.
 fn app() -> (Runtime<AppState>, WorkspaceId) {
-    let spec = AppSpec {
-        on_key: Some(commands::on_key),
-        ..AppSpec::new("Quary", SIZE, || AppState::new(None), crate::view::view)
-    };
+    app_on(Source::demo())
+}
+
+fn app_on(source: Source) -> (Runtime<AppState>, WorkspaceId) {
+    let mut spec = AppSpec::new("Quary", SIZE, || AppState::new(None), crate::view::view);
+    spec.on_key = Some(commands::on_key);
     let mut rt = App::new(spec)
         .keep_running()
         .on_focus(on_focus)
@@ -230,7 +251,8 @@ fn app() -> (Runtime<AppState>, WorkspaceId) {
         .on_quit_request(on_quit_request)
         .on_close(on_close)
         .headless_runtime(SIZE, Env::new(false, 2.0));
-    let id = rt.state.open(Source::demo());
+    rt.set_wall_time(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000));
+    let id = rt.state.open(source);
     rt.state.windows.opened(MAIN, Role::Workspace(id));
     (rt, id)
 }
@@ -396,6 +418,360 @@ fn confirming_the_question_closes_the_window_or_quits_the_app() {
     assert_eq!(rt.take_shell_request(), None);
     rt.click("confirm/close");
     assert_eq!(rt.take_shell_request(), Some(Shell::Quit));
+}
+
+/// Leaves a transaction open in the active tab of the workspace `id`.
+fn begin(s: &mut AppState, id: WorkspaceId) {
+    let w = s.workspace_mut(id).expect("the workspace is open");
+    if let Some(q) = w.active_query_mut() {
+        q.sql = TextEdit::new("BEGIN");
+        q.mark_saved();
+    }
+    w.run_active(RunScope::All);
+    assert_eq!(transaction(s, id), Some(Transaction::Open));
+}
+
+fn transaction(s: &AppState, id: WorkspaceId) -> Option<Transaction> {
+    s.workspace(id)?.active_query().map(|q| q.transaction)
+}
+
+/// The app whose window waits for the two commits its question started, and their tabs.
+fn waiting_for_commits() -> (Runtime<AppState>, WorkspaceId, Vec<TabId>) {
+    let (mut rt, id) = app();
+    let w = rt.state.workspace_mut(id).expect("the workspace is open");
+    let blank = w.tabs.len();
+    scenes::committing(w);
+    let tabs = w.tabs.iter().skip(blank).map(|tab| tab.id).collect();
+    (rt, id, tabs)
+}
+
+/// The server answers the commits of `tabs`, as a worker reports it.
+fn answer(rt: &mut Runtime<AppState>, id: WorkspaceId, tabs: &[TabId], result: Result<(), ApplyError>) {
+    let tabs = tabs.to_vec();
+    rt.update(move |s, tx| {
+        for tab in tabs {
+            if let Some(w) = s.workspace_mut(id) {
+                let job = 2;
+                let update = RunUpdate::Event(Event::Transaction(Transaction::Idle));
+                w.receive(Report::Run { tab, job, update });
+                w.receive(Report::Committed {
+                    tab,
+                    job,
+                    result: result.clone(),
+                });
+            }
+            settle(s, tx);
+        }
+    });
+}
+
+fn unconfirmed() -> Result<(), ApplyError> {
+    Err(ApplyError::Unconfirmed(Box::new(DbError::new("connection closed"))))
+}
+
+#[test]
+fn committing_from_the_window_s_question_commits_and_closes_it() {
+    let (mut rt, id) = app();
+    begin(&mut rt.state, id);
+    assert_eq!(rt.request_close(), CloseResponse::Defer);
+    rt.click("confirm/commit");
+    assert_eq!(rt.take_shell_request(), Some(Shell::Close));
+    assert_eq!(transaction(&rt.state, id), Some(Transaction::Idle));
+}
+
+#[test]
+fn quitting_commits_the_transactions_of_every_window_first() {
+    let (mut rt, a) = app();
+    let b = beside(&mut rt);
+    begin(&mut rt.state, a);
+    begin(&mut rt.state, b);
+    rt.state.windows.focus(MAIN);
+    assert_eq!(rt.request_quit(QuitReason::User), QuitResponse::Defer);
+    assert_eq!(question(&rt.state, a), Some(Question::Quit));
+    rt.click("confirm/commit");
+    assert_eq!(rt.take_shell_request(), Some(Shell::Quit));
+    for id in [a, b] {
+        assert_eq!(transaction(&rt.state, id), Some(Transaction::Idle));
+    }
+}
+
+#[test]
+fn a_window_closes_only_once_every_commit_is_confirmed() {
+    let (mut rt, id, tabs) = waiting_for_commits();
+    answer(&mut rt, id, &tabs[..1], Ok(()));
+    assert_eq!(rt.request_close(), CloseResponse::Defer);
+    assert_eq!(rt.take_shell_request(), None);
+    answer(&mut rt, id, &tabs[1..], Ok(()));
+    assert_eq!(rt.take_shell_request(), Some(Shell::Close));
+}
+
+#[test]
+fn a_commit_whose_answer_is_lost_closes_nothing_and_says_so() {
+    let (mut rt, id, tabs) = waiting_for_commits();
+    answer(&mut rt, id, &tabs[..1], Ok(()));
+    answer(&mut rt, id, &tabs[1..], unconfirmed());
+    assert_eq!(rt.take_shell_request(), None);
+    assert!(is_refused(&rt.state, id));
+    rt.click("confirm/cancel");
+    assert!(is_refused(&rt.state, id), "the press was meant for Stop Waiting");
+    rt.advance_wall_time(Duration::from_secs(1));
+    rt.click("confirm/cancel");
+    assert_eq!(question(&rt.state, id), None);
+    assert_eq!(rt.take_shell_request(), None);
+    let q = rt.state.workspace(id).and_then(Workspace::active_query);
+    assert!(q.is_some_and(QueryTab::commit_failed));
+}
+
+#[test]
+fn something_new_to_lose_while_commits_were_awaited_asks_again() {
+    let (mut rt, id, tabs) = waiting_for_commits();
+    if let Some(w) = rt.state.workspace_mut(id) {
+        w.open_query_tab();
+    }
+    edit(&mut rt.state, id);
+    answer(&mut rt, id, &tabs, Ok(()));
+    assert_eq!(rt.take_shell_request(), None);
+    assert_eq!(question(&rt.state, id), Some(Question::Window));
+    assert_eq!(commits(&rt.state, id), Some(&Commits::None));
+}
+
+#[test]
+fn a_commit_that_is_never_answered_does_not_keep_the_app_from_quitting() {
+    let (mut rt, id, tabs) = waiting_for_commits();
+    if let Some(asking) = rt.state.workspace_mut(id).and_then(|w| w.confirm.as_mut()) {
+        asking.question = Question::Quit;
+    }
+    assert_eq!(rt.request_quit(QuitReason::User), QuitResponse::Defer);
+    assert!(commits(&rt.state, id).is_some_and(Commits::is_waiting));
+    rt.click("confirm/cancel");
+    assert_eq!(question(&rt.state, id), None);
+    answer(&mut rt, id, &tabs[..1], Ok(()));
+    assert_eq!(rt.take_shell_request(), None, "a late answer closes nothing");
+    assert_eq!(rt.request_quit(QuitReason::User), QuitResponse::Defer);
+    let asked = rt
+        .state
+        .workspace(id)
+        .and_then(|w| w.at_risk().next().map(|(_, risks)| risks));
+    assert_eq!(asked, Some(vec![Risk::Committing]));
+    rt.click("confirm/close");
+    assert_eq!(rt.take_shell_request(), Some(Shell::Quit));
+}
+
+#[test]
+fn a_refused_commit_closes_nothing() {
+    let (mut rt, id) = app();
+    begin(&mut rt.state, id);
+    if let Some(w) = rt.state.workspace_mut(id) {
+        w.connect();
+        if let Some(q) = w.active_query_mut() {
+            q.transaction = Transaction::Open;
+        }
+    }
+    assert_eq!(rt.request_close(), CloseResponse::Defer);
+    rt.click("confirm/commit");
+    assert_eq!(rt.take_shell_request(), None);
+    assert!(is_refused(&rt.state, id));
+}
+
+#[test]
+fn only_committing_sends_the_server_a_commit() {
+    for (button, sent) in [
+        ("confirm/close", &["BEGIN"][..]),
+        ("confirm/commit", &["BEGIN", "COMMIT"][..]),
+    ] {
+        let server = Arc::new(Server::default());
+        let (mut rt, id) = app_on(server.source());
+        begin(&mut rt.state, id);
+        assert_eq!(rt.request_close(), CloseResponse::Defer);
+        rt.click(button);
+        assert_eq!(rt.take_shell_request(), Some(Shell::Close), "{button}");
+        assert_eq!(server.state().ran, sent, "{button}");
+    }
+}
+
+/// Starts a query inside the open transaction of the workspace `id`, which stays in flight.
+fn run_inside(s: &mut AppState, id: WorkspaceId) -> (TabId, u64) {
+    let w = s.workspace_mut(id).expect("the workspace is open");
+    let tab = w.active_tab.expect("it has a tab");
+    let q = w.active_query_mut().expect("it is a query tab");
+    q.sql = TextEdit::new("SELECT 1");
+    q.mark_saved();
+    let run = q.start(tab, RunScope::All, Flavor::Postgres);
+    (tab, run.expect("the query runs").job)
+}
+
+/// The run `job` returns, as a worker reports it.
+fn ends(rt: &mut Runtime<AppState>, id: WorkspaceId, tab: TabId, job: u64) {
+    rt.update(move |s, tx| {
+        if let Some(w) = s.workspace_mut(id) {
+            let update = RunUpdate::Ended(Ok(()));
+            w.receive(Report::Run { tab, job, update });
+        }
+        settle(s, tx);
+    });
+}
+
+/// Where the button `key` starts and ends from left to right, once the dialog stands still.
+fn place(rt: &mut Runtime<AppState>, key: &str) -> Option<(f32, f32)> {
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+    let button = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key))?;
+    let [x, _, width, _] = button.rect;
+    Some((x, x + width))
+}
+
+#[test]
+fn a_press_meant_for_what_the_question_said_before_does_nothing() {
+    let (mut rt, id) = app();
+    begin(&mut rt.state, id);
+    let (tab, job) = run_inside(&mut rt.state, id);
+    assert_eq!(rt.request_close(), CloseResponse::Defer);
+    let before = ["confirm/cancel", "confirm/close"].map(|key| place(&mut rt, key));
+    assert!(before[1].is_some());
+    assert_eq!(place(&mut rt, "confirm/commit"), None, "a query is in flight");
+    ends(&mut rt, id, tab, job);
+    let after = ["confirm/cancel", "confirm/close"].map(|key| place(&mut rt, key));
+    assert_eq!(before, after, "no button moves");
+    let (commit, _) = place(&mut rt, "confirm/commit").expect("the transaction can be committed now");
+    assert!(before[1].is_some_and(|(_, end)| end < commit), "{before:?} {commit}");
+    for button in ["confirm/close", "confirm/commit"] {
+        rt.click(button);
+        assert_eq!(rt.take_shell_request(), None, "{button}");
+        assert_eq!(transaction(&rt.state, id), Some(Transaction::Open), "{button}");
+        assert_eq!(question(&rt.state, id), Some(Question::Window), "{button}");
+    }
+    rt.advance_wall_time(Duration::from_secs(1));
+    rt.click("confirm/close");
+    assert_eq!(rt.take_shell_request(), Some(Shell::Close));
+}
+
+/// The transaction of the run `job` stands as `transaction`, as a worker reports it.
+fn stands(s: &mut AppState, id: WorkspaceId, (tab, job): (TabId, u64), transaction: Transaction, tx: &mut Tx) {
+    if let Some(w) = s.workspace_mut(id) {
+        let update = RunUpdate::Event(Event::Transaction(transaction));
+        w.receive(Report::Run { tab, job, update });
+    }
+    settle(s, tx);
+}
+
+#[test]
+fn a_script_with_many_transactions_does_not_keep_its_window_open() {
+    let (mut rt, id) = app();
+    let w = rt.state.workspace_mut(id).expect("the workspace is open");
+    let tab = w.active_tab.expect("it has a tab");
+    let q = w.active_query_mut().expect("it is a query tab");
+    q.sql = TextEdit::new("BEGIN;\nUPDATE t SET a = 1;\nCOMMIT;");
+    q.mark_saved();
+    let run = q.start(tab, RunScope::All, Flavor::Postgres).expect("the script runs");
+    let run = (tab, run.job);
+    assert_eq!(rt.request_close(), CloseResponse::Defer);
+    for _ in 0..6 {
+        for transaction in [Transaction::Open, Transaction::Idle] {
+            rt.update(move |s, tx| stands(s, id, run, transaction, tx));
+            rt.advance_wall_time(Duration::from_millis(100));
+        }
+    }
+    rt.click("confirm/close");
+    assert_eq!(rt.take_shell_request(), Some(Shell::Close));
+}
+
+#[test]
+fn what_a_question_newly_shows_is_said_aloud_once() {
+    let (mut rt, id) = app();
+    begin(&mut rt.state, id);
+    let run = run_inside(&mut rt.state, id);
+    assert_eq!(rt.request_close(), CloseResponse::Defer);
+    let mut heard = |transaction| {
+        let mut tx = tx();
+        stands(&mut rt.state, id, run, transaction, &mut tx);
+        let said = tx.requested().announcements().map(|(text, _)| text.to_owned());
+        said.collect::<Vec<_>>()
+    };
+    assert_eq!(
+        heard(Transaction::Failed),
+        ["What this would lose has changed. Query: Query running, Transaction failed, can only be rolled back."]
+    );
+    assert!(heard(Transaction::Open).is_empty(), "it was shown before");
+    assert!(heard(Transaction::Failed).is_empty());
+}
+
+#[test]
+fn a_change_no_report_brought_is_asked_about_before_anything_closes() {
+    let (mut rt, id) = app();
+    edit(&mut rt.state, id);
+    assert_eq!(rt.request_close(), CloseResponse::Defer);
+    if let Some(q) = rt.state.workspace_mut(id).and_then(Workspace::active_query_mut) {
+        q.transaction = Transaction::Open;
+    }
+    rt.click("confirm/close");
+    assert_eq!(rt.take_shell_request(), None);
+    rt.advance_wall_time(Duration::from_secs(1));
+    rt.click("confirm/close");
+    assert_eq!(rt.take_shell_request(), Some(Shell::Close));
+}
+
+#[test]
+fn return_and_escape_keep_a_transaction_and_stop_does_nothing_behind_the_question() {
+    for key in [Key::Enter, Key::Escape] {
+        let (mut rt, id) = app();
+        begin(&mut rt.state, id);
+        run_inside(&mut rt.state, id);
+        assert_eq!(rt.request_close(), CloseResponse::Defer);
+        rt.frame(0.0);
+        rt.key(KeyEvent {
+            key: Key::Command('.'),
+            mods: Mods {
+                cmd: true,
+                ..Mods::default()
+            },
+        });
+        rt.frame(1.0 / 60.0);
+        assert_eq!(question(&rt.state, id), Some(Question::Window));
+        rt.key(KeyEvent::from(key.clone()));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(question(&rt.state, id), None, "{key:?}");
+        assert_eq!(rt.take_shell_request(), None, "{key:?}");
+        assert_eq!(transaction(&rt.state, id), Some(Transaction::Open), "{key:?}");
+        let q = rt.state.workspace(id).and_then(Workspace::active_query);
+        assert!(q.is_some_and(|q| q.is_running() && !q.is_stopping()), "{key:?}");
+    }
+}
+
+#[test]
+fn return_keeps_waiting_for_a_server_that_does_not_answer() {
+    let (mut rt, id) = app();
+    if let Some(w) = rt.state.workspace_mut(id) {
+        scenes::disconnect(w);
+    }
+    rt.frame(0.0);
+    assert!(matches!(question(&rt.state, id), Some(Question::Disconnect(_))));
+    rt.key(KeyEvent::from(Key::Enter));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(question(&rt.state, id), None);
+    let q = rt.state.workspace(id).and_then(Workspace::active_query);
+    assert!(q.is_some_and(QueryTab::is_stopping));
+}
+
+#[test]
+fn a_commit_that_failed_is_said_aloud() {
+    let (mut rt, id, tabs) = waiting_for_commits();
+    let mut said = Vec::new();
+    for tab in tabs {
+        let mut tx = tx();
+        if let Some(w) = rt.state.workspace_mut(id) {
+            let result = unconfirmed();
+            w.receive(Report::Committed { tab, job: 2, result });
+        }
+        settle(&mut rt.state, &mut tx);
+        said.extend(tx.requested().announcements().map(|(text, how)| (text.to_owned(), how)));
+    }
+    let [(text, LiveRegion::Assertive)] = &said[..] else {
+        panic!("{said:?}")
+    };
+    assert!(
+        text.starts_with("Nothing was closed") && text.contains("Commit not confirmed"),
+        "{text}"
+    );
 }
 
 /// Whether the button `key` of the window `rt` runs is disabled, as last drawn.

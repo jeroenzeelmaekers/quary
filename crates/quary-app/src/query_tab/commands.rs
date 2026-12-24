@@ -27,7 +27,7 @@ pub const COMMANDS: &[Command] = &[
         title: "Run",
         category: "Query",
         default_keys: "mod+enter, mod+r",
-        enabled: |s| active(s).is_some(),
+        enabled: |s| active(s).is_some_and(QueryTab::can_start),
         run: |s, _| run(s, RunScope::Current),
     },
     Command {
@@ -35,7 +35,7 @@ pub const COMMANDS: &[Command] = &[
         title: "Run All",
         category: "Query",
         default_keys: "mod+shift+enter",
-        enabled: |s| active(s).is_some(),
+        enabled: |s| active(s).is_some_and(QueryTab::can_start),
         run: |s, _| run(s, RunScope::All),
     },
     Command {
@@ -43,7 +43,7 @@ pub const COMMANDS: &[Command] = &[
         title: "Run Selection",
         category: "Query",
         default_keys: "",
-        enabled: |s| active(s).is_some_and(QueryTab::has_selection),
+        enabled: |s| active(s).is_some_and(|q| q.can_start() && q.has_selection()),
         run: |s, _| run(s, RunScope::Selection),
     },
     Command {
@@ -123,10 +123,13 @@ pub const COMMANDS: &[Command] = &[
     },
 ];
 
-/// Why the database cannot do what `id` asks.
+/// Why what `id` asks cannot be done: the database has no way to, or a transaction is in its way.
+/// Once a run was stopped, or a commit sent, Stop disconnects, which works for every database.
 pub fn missing(s: &AppState, id: &str) -> Option<String> {
     match id {
+        STOP if active(s).is_some_and(|q| q.is_stopping() || q.is_committing()) => None,
         STOP => s.current()?.cannot_stop(),
+        RUN | RUN_ALL | RUN_SELECTION => active(s)?.why_not_run().map(str::to_owned),
         _ => None,
     }
 }

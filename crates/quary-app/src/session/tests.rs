@@ -4,11 +4,12 @@ use std::time::{Duration, Instant};
 
 use quary_core::capabilities::Capabilities;
 use quary_core::dialect::{AnsiDialect, Dialect};
-use quary_core::driver::{Cancel, ConnectionTarget, Driver, DriverKind, Finish, RunOptions, Session};
+use quary_core::driver::{Cancel, ConnectionTarget, Driver, DriverKind, Finish, RunOptions, Session, Transaction};
 use quary_core::grid::Column;
 use quary_core::script::OnError;
 use quary_core::type_class::TypeClass;
 
+use super::fake::Server;
 use super::*;
 
 /// Counts its connections and drops one when told to, like a server that ends a backend.
@@ -23,6 +24,7 @@ struct FlakySession {
     connection: usize,
     drop_next: Arc<AtomicBool>,
     closed: bool,
+    transaction: Transaction,
 }
 
 impl Driver for Flaky {
@@ -46,6 +48,7 @@ impl Driver for Flaky {
             connection: self.connects.fetch_add(1, Ordering::Relaxed) + 1,
             drop_next: self.drop_next.clone(),
             closed: false,
+            transaction: Transaction::Idle,
         }))
     }
 }
@@ -64,10 +67,19 @@ impl Session for FlakySession {
     }
 
     /// Answers with the number of the connection it ran on, marked when it ran read-only.
-    fn run(&mut self, _sql: &str, options: &RunOptions, sink: &mut dyn FnMut(Event)) -> Result<(), DbError> {
+    fn run(&mut self, sql: &str, options: &RunOptions, sink: &mut dyn FnMut(Event)) -> Result<(), DbError> {
         if self.closed || self.drop_next.swap(false, Ordering::Relaxed) {
             self.closed = true;
             return Err(DbError::new("connection closed"));
+        }
+        if let "BEGIN" | "COMMIT" = sql {
+            self.transaction = match sql {
+                "BEGIN" => Transaction::Open,
+                _ => Transaction::Idle,
+            };
+            sink(Event::Transaction(self.transaction));
+            sink(Event::Finished(Finish::Changed(0, Duration::ZERO)));
+            return Ok(());
         }
         sink(Event::Begin(vec![Column::new(
             0,
@@ -86,6 +98,10 @@ impl Session for FlakySession {
 
     fn canceller(&self) -> Box<dyn Cancel> {
         Box::new(Ignored)
+    }
+
+    fn transaction_state(&self) -> Transaction {
+        self.transaction
     }
 
     fn is_closed(&self) -> bool {
@@ -212,6 +228,245 @@ fn a_dropped_change_is_not_repeated_but_the_next_run_has_a_connection() {
     assert_eq!(outcome(&reports, 2), (vec!["2".to_owned()], Some(Ok(()))));
 }
 
+fn commit(tab: u64, n: u64) -> TabJob {
+    TabJob::Commit(CommitJob {
+        tab: TabId(tab),
+        job: n,
+        stop: Arc::default(),
+    })
+}
+
+/// What was said of the commit `job`, once for each time.
+fn commits(reports: &[Report], job: u64) -> Vec<Result<(), ApplyError>> {
+    reports
+        .iter()
+        .filter_map(|r| match r {
+            Report::Committed { job: j, result, .. } if *j == job => Some(result.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_commit_runs_on_the_tab_s_session_and_only_when_a_transaction_is_open() {
+    let driver = Arc::new(Flaky::default());
+    let mut sessions = in_place(&driver);
+    sessions.run(job(1, 0, "BEGIN")).expect("runs in place");
+    sessions.submit(commit(1, 1)).expect("runs in place");
+    assert_eq!(commits(&sessions.drain(), 1), [Ok(())]);
+    sessions.submit(commit(1, 2)).expect("runs in place");
+    let again = commits(&sessions.drain(), 2);
+    assert!(matches!(again[..], [Err(ApplyError::NotCommitted(_))]), "{again:?}");
+    assert_eq!(driver.connects.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn a_commit_whose_connection_drops_is_said_once_to_be_unconfirmed() {
+    let driver = Arc::new(Flaky::default());
+    let mut sessions = in_place(&driver);
+    sessions.run(job(1, 0, "BEGIN")).expect("runs in place");
+    driver.drop_next.store(true, Ordering::Relaxed);
+    sessions.submit(commit(1, 1)).expect("runs in place");
+    let reports = sessions.drain();
+    let said = commits(&reports, 1);
+    assert!(matches!(said[..], [Err(ApplyError::Unconfirmed(_))]), "{said:?}");
+    assert_eq!(healths(&reports).last(), Some(&Health::Connected));
+}
+
+#[test]
+fn a_query_whose_transaction_was_lost_is_not_repeated_outside_it() {
+    let driver = Arc::new(Flaky::default());
+    let mut sessions = in_place(&driver);
+    sessions.run(job(1, 0, "BEGIN")).expect("runs in place");
+    driver.drop_next.store(true, Ordering::Relaxed);
+    sessions.run(job(1, 1, "SELECT 1")).expect("runs in place");
+    let lost = Some(Err(DbError::new("connection closed")));
+    assert_eq!(outcome(&sessions.drain(), 1), (Vec::new(), lost));
+}
+
+/// Every way the run `job` was said to end.
+fn ends(reports: &[Report], job: u64) -> Vec<Result<(), DbError>> {
+    reports
+        .iter()
+        .filter_map(|r| match r {
+            Report::Run {
+                job: j,
+                update: RunUpdate::Ended(result),
+                ..
+            } if *j == job => Some(result.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_connection_lost_after_its_last_answer_ends_the_transaction_at_once() {
+    let server = Arc::new(Server::default());
+    server.state().last_answer = Some("UPDATE t");
+    let mut sessions = Sessions::new(server.source(), None, WorkspaceId(0));
+    sessions.run(job(1, 0, "BEGIN")).expect("runs in place");
+    sessions.run(job(1, 1, "UPDATE t")).expect("runs in place");
+    let reports = sessions.drain();
+    let said = ends(&reports, 1);
+    assert!(
+        matches!(&said[..], [Err(err)] if err.message.contains("after the statement was answered")),
+        "{said:?}"
+    );
+    let place = |test: fn(&Report) -> bool| reports.iter().position(test);
+    let ended = place(|r| {
+        matches!(
+            r,
+            Report::Run {
+                update: RunUpdate::Ended(Err(_)),
+                ..
+            }
+        )
+    });
+    let reconnecting = place(|r| {
+        matches!(
+            r,
+            Report::Health {
+                health: Health::Reconnecting,
+                ..
+            }
+        )
+    });
+    assert!(ended.is_some() && ended < reconnecting, "{ended:?} {reconnecting:?}");
+    assert_eq!(server.state().ran, ["BEGIN", "UPDATE t"], "nothing is repeated");
+}
+
+#[test]
+fn a_connection_lost_after_it_answered_a_commit_lost_nothing() {
+    let server = Arc::new(Server::default());
+    server.state().last_answer = Some("COMMIT");
+    let mut sessions = Sessions::new(server.source(), None, WorkspaceId(0));
+    sessions.run(job(1, 0, "BEGIN")).expect("runs in place");
+    sessions.run(job(1, 1, "COMMIT")).expect("runs in place");
+    assert_eq!(ends(&sessions.drain(), 1), [Ok(())]);
+}
+
+/// Sessions on workers whose tab 1 began a transaction and waits in the statement `sql`.
+fn waiting_in(server: &Arc<Server>, sql: &str) -> (Sessions, Receiver<Report>, Arc<Stop>) {
+    let (mut sessions, rx) = with_workers(server.source());
+    sessions.run(job(1, 0, "BEGIN")).expect("a worker starts");
+    let waiting = job(1, 1, sql);
+    let stop = waiting.stop.clone();
+    sessions.run(waiting).expect("the worker takes it");
+    server.until_waiting();
+    (sessions, rx, stop)
+}
+
+/// Disconnects the tab `tab` and returns what was heard of it so far.
+fn disconnected(sessions: &mut Sessions, tab: u64) -> Result<Disconnected, mpsc::TryRecvError> {
+    let (tx, rx) = mpsc::channel();
+    let heard = OnDisconnected::new(move |what| {
+        let _ = tx.send(what);
+    });
+    sessions.disconnect_tab(TabId(tab), heard);
+    rx.try_recv()
+}
+
+#[test]
+fn a_tab_without_a_job_in_flight_is_disconnected_at_once() {
+    let server = Arc::new(Server::default());
+    let mut sessions = Sessions::new(server.source(), None, WorkspaceId(0));
+    assert_eq!(disconnected(&mut sessions, 1), Ok(Disconnected::Ended));
+    sessions.run(job(1, 0, "BEGIN")).expect("runs in place");
+    assert_eq!(disconnected(&mut sessions, 1), Ok(Disconnected::Ended));
+    assert_eq!((server.requests(), sessions.tab_count()), ((0, 0), 0));
+}
+
+#[test]
+fn a_stop_inside_a_transaction_keeps_its_connection() {
+    let server = Arc::new(Server::default());
+    let (mut sessions, rx, stop) = waiting_in(&server, "WAIT");
+    stop.request();
+    let reports = until_ended(&rx, 1, Duration::from_secs(5));
+    assert_eq!(ends(&reports, 1), [Ok(())]);
+    let failed = |r: &Report| {
+        matches!(
+            r,
+            Report::Run {
+                update: RunUpdate::Event(Event::Transaction(Transaction::Failed)),
+                ..
+            }
+        )
+    };
+    assert!(reports.iter().any(failed), "{reports:?}");
+    sessions.run(job(1, 2, "ROLLBACK")).expect("the worker takes it");
+    until_ended(&rx, 2, Duration::from_secs(5));
+    let state = server.state();
+    assert_eq!((state.connects, state.cancels, state.disconnects), (1, 1, 0));
+    assert_eq!(state.ran, ["BEGIN", "WAIT", "ROLLBACK"]);
+}
+
+#[test]
+fn a_stop_the_server_never_heard_is_sent_again_and_disconnecting_ends_the_connection() {
+    let server = Arc::new(Server::default());
+    server.state().is_deaf = true;
+    let (mut sessions, rx, stop) = waiting_in(&server, "WAIT");
+    stop.request();
+    stop.request();
+    assert_eq!(server.requests(), (2, 0));
+    assert_eq!(disconnected(&mut sessions, 1), Ok(Disconnected::Ended));
+    assert_eq!(server.requests(), (2, 1));
+    drop(sessions);
+    let reports: Vec<Report> = rx.iter().collect();
+    assert!(ends(&reports, 1).is_empty(), "nobody waits for it");
+    assert_eq!(healths(&reports), [Health::Connecting, Health::Connected]);
+}
+
+#[test]
+fn a_disconnect_reaches_a_replaced_run_that_has_not_returned() {
+    let server = Arc::new(Server::default());
+    server.state().is_deaf = true;
+    let (mut sessions, rx) = with_workers(server.source());
+    let replaced = job(1, 0, "WAIT");
+    let stop = replaced.stop.clone();
+    sessions.run(replaced).expect("a worker starts");
+    server.until_waiting();
+    stop.request();
+    sessions.run(job(1, 1, "SELECT 1")).expect("the worker takes it");
+    assert_eq!(disconnected(&mut sessions, 1), Ok(Disconnected::Ended));
+    assert_eq!(server.requests(), (1, 1));
+    drop(sessions);
+    while rx.recv().is_ok() {}
+    assert_eq!(server.state().ran, ["WAIT"], "the run after it is never sent");
+}
+
+#[test]
+fn a_commit_in_flight_is_left_alone_by_a_stop_and_ends_when_disconnected() {
+    let server = Arc::new(Server::default());
+    server.state().holds_commits = true;
+    let (mut sessions, rx) = with_workers(server.source());
+    sessions.run(job(1, 0, "BEGIN")).expect("a worker starts");
+    let commit = commit(1, 1);
+    commit.stop().request();
+    sessions.submit(commit).expect("the worker takes it");
+    server.until_waiting();
+    assert_eq!(server.state().cancels, 0);
+    assert_eq!(disconnected(&mut sessions, 1), Ok(Disconnected::Ended));
+    assert_eq!(server.state().disconnects, 1);
+    drop(sessions);
+    let reports: Vec<Report> = rx.iter().collect();
+    assert!(commits(&reports, 1).is_empty(), "{reports:?}");
+}
+
+#[test]
+fn a_statement_that_failed_by_itself_as_it_was_stopped_is_not_a_lost_connection() {
+    let server = Arc::new(Server::default());
+    server.state().fails_when_stopped = true;
+    let (mut sessions, rx) = with_workers(server.source());
+    let waiting = job(1, 0, "WAIT");
+    let stop = waiting.stop.clone();
+    sessions.run(waiting).expect("a worker starts");
+    server.until_waiting();
+    stop.request();
+    let reports = until_ended(&rx, 0, Duration::from_secs(5));
+    assert_eq!(ends(&reports, 0), [Err(DbError::new("division by zero"))]);
+    assert_eq!(healths(&reports), [Health::Connecting, Health::Connected]);
+}
+
 #[test]
 fn a_run_stopped_before_it_started_does_not_run() {
     let driver = Arc::new(Flaky::default());
@@ -219,7 +474,7 @@ fn a_run_stopped_before_it_started_does_not_run() {
     let stopped = job(1, 0, "SELECT 1");
     stopped.stop.request();
     sessions.run(stopped).expect("runs in place");
-    assert_eq!(outcome(&sessions.drain(), 0), (Vec::new(), None));
+    assert_eq!(outcome(&sessions.drain(), 0), (Vec::new(), Some(Ok(()))));
 }
 
 #[test]
@@ -415,6 +670,33 @@ mod postgres {
     #[ignore = "needs a Postgres server"]
     fn stop_ends_a_sleeping_script_within_a_second() {
         stopped_within_a_second("SELECT pg_sleep(30); SELECT 1");
+    }
+
+    #[test]
+    #[ignore = "needs a Postgres server"]
+    fn a_stop_inside_a_transaction_keeps_its_connection_and_reports_it_failed() {
+        let Some(source) = server("quary_stop_transaction") else {
+            return;
+        };
+        let (mut sessions, rx) = with_workers(source);
+        let backend = value(&run(&mut sessions, &rx, 1, 0, BACKEND), 0);
+        run(&mut sessions, &rx, 1, 1, "BEGIN");
+        let sleeping = job(1, 2, "SELECT pg_sleep(30)");
+        let stop = sleeping.stop.clone();
+        sessions.run(sleeping).expect("a worker starts");
+        std::thread::sleep(Duration::from_millis(500));
+        stop.request();
+        let reports = until_ended(&rx, 2, Duration::from_secs(5));
+        let transaction = reports.iter().rev().find_map(|r| match r {
+            Report::Run {
+                update: RunUpdate::Event(Event::Transaction(transaction)),
+                ..
+            } => Some(*transaction),
+            _ => None,
+        });
+        assert_eq!(transaction, Some(Transaction::Failed), "{reports:?}");
+        run(&mut sessions, &rx, 1, 3, "ROLLBACK");
+        assert_eq!(value(&run(&mut sessions, &rx, 1, 4, BACKEND), 4), backend);
     }
 
     #[test]

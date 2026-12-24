@@ -6,7 +6,7 @@ use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use std::time::Instant;
 
-use crate::driver::Cancel;
+use crate::driver::{Cancel, Disconnected, OnDisconnected};
 use crate::error::DbError;
 use crate::split::Flavor;
 use crate::sql::is_cursor_query;
@@ -54,6 +54,7 @@ pub struct Stop {
 #[derive(Default)]
 struct StopState {
     requested: bool,
+    disconnected: bool,
     canceller: Option<Box<dyn Cancel>>,
 }
 
@@ -61,10 +62,40 @@ impl Stop {
     pub fn request(&self) {
         let mut state = self.state();
         state.requested = true;
-        if let Some(canceller) = &state.canceller {
+        if let Some(canceller) = state.canceller.as_ref().filter(|_| !state.disconnected) {
             canceller.cancel();
         }
         self.requested.notify_all();
+    }
+
+    /// Stops the run by ending its session's connection, for a server that does not answer or a
+    /// session that is let go of with its transaction. Nobody waits for the run after this; `heard`
+    /// learns whether the connection ended, at once when no run is on it.
+    pub fn disconnect(&self, heard: OnDisconnected) {
+        let mut state = self.state();
+        state.requested = true;
+        state.disconnected = true;
+        let unasked = match &state.canceller {
+            Some(canceller) => {
+                canceller.disconnect(heard);
+                None
+            }
+            None => Some(heard),
+        };
+        self.requested.notify_all();
+        drop(state);
+        if let Some(heard) = unasked {
+            heard.say(Disconnected::Ended);
+        }
+    }
+
+    /// Whether the run is on its session and has not returned.
+    pub fn is_armed(&self) -> bool {
+        self.state().canceller.is_some()
+    }
+
+    pub fn is_disconnected(&self) -> bool {
+        self.state().disconnected
     }
 
     /// Waits up to `timeout` for the stop to be asked for, and tells whether it was.
@@ -93,7 +124,9 @@ impl Stop {
     /// was already asked for.
     pub fn arm(&self, canceller: Box<dyn Cancel>) {
         let mut state = self.state();
-        if state.requested {
+        if state.disconnected {
+            canceller.disconnect(OnDisconnected::new(|_| {}));
+        } else if state.requested {
             canceller.cancel();
         }
         state.canceller = Some(canceller);
@@ -132,7 +165,9 @@ mod tests {
     fn a_stop_reaches_the_session_whether_it_comes_before_or_after_the_run_starts() {
         let (cancels, canceller) = counting();
         let late = Stop::default();
+        assert!(!late.is_armed());
         late.arm(canceller);
+        assert!(late.is_armed());
         assert_eq!(cancels.load(Ordering::Relaxed), 0);
         late.request();
         assert_eq!(cancels.load(Ordering::Relaxed), 1);
@@ -146,13 +181,47 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_asked_for_again_is_sent_again_until_the_session_is_disconnected() {
+        struct Disconnecting(Arc<AtomicUsize>, Arc<AtomicUsize>);
+
+        impl Cancel for Disconnecting {
+            fn cancel(&self) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+
+            fn disconnect(&self, _heard: OnDisconnected) {
+                self.1.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        let (cancels, disconnects) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let counts = || (cancels.load(Ordering::Relaxed), disconnects.load(Ordering::Relaxed));
+        let stop = Stop::default();
+        stop.arm(Box::new(Disconnecting(cancels.clone(), disconnects.clone())));
+        stop.request();
+        stop.request();
+        assert_eq!(counts(), (2, 0));
+        assert!(!stop.is_disconnected());
+        stop.disconnect(OnDisconnected::new(|_| {}));
+        stop.request();
+        assert_eq!(counts(), (2, 1));
+        assert!(stop.is_requested() && stop.is_disconnected());
+    }
+
+    #[test]
     fn a_stop_after_the_run_returned_reaches_nothing() {
         let (cancels, canceller) = counting();
         let stop = Stop::default();
         stop.arm(canceller);
         stop.disarm();
+        assert!(!stop.is_armed());
         stop.request();
+        let (tx, rx) = std::sync::mpsc::channel();
+        stop.disconnect(OnDisconnected::new(move |what| {
+            tx.send(what).expect("the test listens")
+        }));
         assert_eq!(cancels.load(Ordering::Relaxed), 0);
+        assert_eq!(rx.try_recv(), Ok(Disconnected::Ended));
     }
 
     #[test]

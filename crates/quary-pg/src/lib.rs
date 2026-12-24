@@ -1,5 +1,6 @@
 //! Quary's Postgres driver: [`PgDriver`] opens sessions that speak the traits in `quary-core`.
 
+mod cancel;
 mod dialect;
 mod introspect;
 mod session;

@@ -388,6 +388,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let mut layer = Vec::new();
     confirm_delete(s, &t, &mut layer);
     crate::connection_form::view(s, &t, &mut layer);
+    crate::diagnostics::prompt(s, cx.window_key(), &t, &mut layer);
     rune_kit::root(page, layer)
 }
 

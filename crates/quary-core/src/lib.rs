@@ -1,6 +1,7 @@
 //! Quary's domain, with no UI and no drivers: result sets and SQL helpers.
 
 pub mod connection;
+pub mod diagnostics;
 pub mod dialect;
 pub mod driver;
 pub mod error;

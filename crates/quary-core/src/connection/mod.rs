@@ -5,7 +5,7 @@ mod config;
 mod draft;
 mod id;
 mod list;
-mod percent;
+pub(crate) mod percent;
 mod plan;
 mod storage;
 mod store;
@@ -21,6 +21,8 @@ pub use draft::{ConnectionDraft, DatabaseField, DriverFields, Problem, TextField
 pub use id::{ConnectionId, GroupId, InvalidId, Timestamp};
 pub use list::{ConnectionFilter, ListSection, Step, after_removing, keep, reachable, sections, step};
 pub use plan::ConnectPlan;
+#[cfg(test)]
+pub(crate) use storage::test_support;
 pub use storage::{FileStorage, Storage, StorageError};
 pub use store::{ConnectionStore, Migration, Schema, StoreError};
 pub use tls::CertificateCheck;

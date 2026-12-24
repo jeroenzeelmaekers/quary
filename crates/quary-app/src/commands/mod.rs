@@ -7,7 +7,7 @@ mod menu;
 use rune::{KeyEvent, Tx};
 
 use crate::state::AppState;
-use crate::{connection_form, query_tab, sidebar, table_tab, welcome, windows, workspace};
+use crate::{connection_form, diagnostics, query_tab, sidebar, table_tab, welcome, windows, workspace};
 
 pub use keymap::Keymap;
 pub use menu::MenuSync;
@@ -36,6 +36,7 @@ const REGISTRY: &[&[Command]] = &[
     sidebar::COMMANDS,
     query_tab::COMMANDS,
     table_tab::COMMANDS,
+    diagnostics::COMMANDS,
 ];
 
 pub fn all() -> impl Iterator<Item = &'static Command> {

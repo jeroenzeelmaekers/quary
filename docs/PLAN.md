@@ -139,6 +139,16 @@ most heavily unit-tested code in the project.
 - The app reads both off the UI thread at start-up and writes them off the UI thread, atomically,
   half a second after the last change and when it quits.
 
+### Diagnostics
+
+- A log in `~/Library/Logs/Quary/` rotates at 1 MB, and a panic writes a crash report beside it.
+  Both stay on the Mac: nothing is sent.
+- Only `Redacted` text can be logged: text fixed in the source, or cleaned by a `Redactor` that
+  knows the connection's password. SQL, server messages about a statement and panic messages with
+  values in them are never written, since they can quote a row.
+- Release builds keep their symbol table (`strip = "debuginfo"`), so a crash report's backtrace
+  names functions.
+
 ### App structure
 
 ```

@@ -1,6 +1,7 @@
 mod commands;
 mod connection_form;
 mod demo;
+mod diagnostics;
 mod keychain;
 mod prefs;
 mod query_tab;
@@ -299,7 +300,9 @@ fn failed(s: &mut AppState) {
 
 fn main() {
     rune::prewarm_gpu();
-    let faces = ui::fonts::for_args(&std::env::args().collect::<Vec<_>>());
+    let args: Vec<String> = std::env::args().collect();
+    diagnostics::start(&args);
+    let faces = ui::fonts::for_args(&args);
     let spec = AppSpec::<AppState> {
         fonts: faces.files,
         families: faces.families,
@@ -333,6 +336,7 @@ fn main() {
             ("welcome", welcome::scenes::welcome),
             ("welcome-empty", welcome::scenes::empty),
             ("welcome-search", welcome::scenes::searching),
+            ("crash-report", diagnostics::scene),
             ("connection-new", connection_form::scenes::new),
             ("connection-edit", connection_form::scenes::edit),
             ("connection-invalid", connection_form::scenes::invalid),
@@ -371,6 +375,7 @@ fn main() {
     .on_ready(move |_| {
         ready.update(|s, tx| {
             tx.instant();
+            diagnostics::look_for_crash(s);
             welcome::load(s);
             if let Some(Role::Workspace(id)) = s.windows.role(MAIN)
                 && let Some(w) = s.workspace_mut(id)

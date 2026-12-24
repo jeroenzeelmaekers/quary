@@ -110,6 +110,14 @@ the result grid and a status line.
   every connection opened from it gets a window of its own, with its own sessions. Closing a
   connection's window stops its queries and closes its sessions; closing the last one brings the
   welcome window back. The menu bar and shortcuts act on the window in front.
+- **Diagnostics**: Quary keeps a log in `~/Library/Logs/Quary/quary.log` of when it starts, its
+  connections and what fails, moving on to a new file at 1 MB and keeping three older ones. If it
+  panics it writes a crash report with a backtrace beside the log, and offers to reveal it on the
+  next launch. Neither holds passwords, connection URLs with credentials, SQL or rows: a failed
+  statement is logged by its SQLSTATE alone. A failed connection's message can name the server and
+  the user. Copy Diagnostics in the Help menu copies the version, the kinds of database that are
+  open and the last 200 log lines; Reveal Logs shows the log in the Finder. Nothing is sent
+  anywhere.
 
 Not built yet: creating groups, testing or opening other databases than Postgres, editing cells
 and query history.
@@ -195,7 +203,8 @@ Pin Result under Query, Previous Page, Next Page, Refresh Rows, Count Rows, Stop
 Page SQL and Open SQL in Query Tab under Table, Toggle Sidebar, Find in Sidebar, Refresh and Refresh
 All under View, and Cycle Through Windows, Show Next Tab, Show Previous Tab and Show Tab 1 to Show
 Last Tab under Window, and Find, Connect, Edit, Duplicate, Copy URL and Delete under Connection, with
-the form's Save, Save and Connect, Test, Stop Testing and Discard while it is open. Each acts on the
+the form's Save, Save and Connect, Test, Stop Testing and Discard while it is open, and Copy
+Diagnostics and Reveal Logs under Help. Each acts on the
 window in front; the sidebar's act on the row its cursor is on. In the form <kbd>↩</kbd> saves and
 <kbd>⎋</kbd> closes it.
 
@@ -264,6 +273,8 @@ the build profiles that every crate shares.
 | `crates/quary-app/src/ui/` | What every view draws with: the design tokens, icons, shared view helpers, the component gallery and the fonts scenes render with |
 | `crates/quary-app/snapshots/` | The reference PNG of every headless scene, in light and dark |
 | `crates/quary-app/tests/snapshots.rs` | Renders every scene and compares it with its reference, and replays the input scripts in `tests/scripts/` |
+| `crates/quary-core/src/diagnostics/` | Taking credentials out of text, the rotating log file, and crash reports |
+| `crates/quary-app/src/diagnostics/` | What is logged, the panic hook, the Help commands and the question after a crash |
 | `crates/quary-app/src/source.rs` | Where a workspace's data comes from: a driver and its target |
 | `crates/quary-app/src/session/` | A workspace's open sessions: a worker and a state machine each, cancel and reconnect |
 | `crates/quary-app/src/demo.rs` | The generated data behind `--demo` |

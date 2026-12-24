@@ -71,6 +71,7 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
     };
     let action = command_button(s, command, k).key(key);
     strip::confirm(w, &t, &mut layer);
+    crate::diagnostics::prompt(s, cx.window_key(), &t, &mut layer);
     let sidebar = sidebar::view(s, w, &t, &mut layer);
     let window = SplitView::new(main)
         .sidebar(

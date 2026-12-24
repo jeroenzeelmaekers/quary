@@ -313,7 +313,7 @@ fn a_conflict_says_when_tls_or_the_tunnel_gets_weaker_or_changes() {
         ),
         (
             |c| c.ssh = None,
-            "No SSH tunnel any more: it goes through bastion now",
+            "Saved with an SSH tunnel through bastion. The file would remove it.",
             true,
         ),
         (
@@ -477,7 +477,7 @@ fn whatever_replace_changes_shows_in_the_question() {
     for (n, edit) in edits.into_iter().enumerate() {
         let conflict = after(&connection("Orders"), edit);
         assert!(
-            conflict.moves() || conflict.name != conflict.name_in_file || !conflict.notes.is_empty(),
+            conflict.moves() || conflict.renamed() || !conflict.notes.is_empty(),
             "edit {n} does not show"
         );
     }
@@ -562,6 +562,115 @@ fn replacing_brings_a_group_that_is_not_saved_and_keeps_newer_fields() {
         (&saved.unknown, &saved.tls.unknown)
     );
     assert_eq!((outcome.replaced, outcome.added), (1, 2));
+}
+
+/// Text that would break out of its line, hide something or turn what follows around.
+const ODD: &str = "Shop\r\n\n  one\u{202e}gnp\u{2066}\u{200b}\u{7}\u{2028}end";
+const ODD_SHOWN: &str = "Shop one?gnp??? end";
+
+#[test]
+fn what_a_file_says_shows_on_one_line_of_a_bounded_length() {
+    assert_eq!(one_line(ODD, NAME_LENGTH), ODD_SHOWN);
+    assert_eq!(one_line("Café 東京 (staging)", NAME_LENGTH), "Café 東京 (staging)");
+    assert_eq!(one_line("abcdefghij", 10), "abcdefghij");
+    assert_eq!(one_line("abcdefghijk", 10), "abcde…hijk");
+
+    let mut saved = connection("Orders");
+    saved.tls.ca_cert = Some(PathBuf::from("ca.pem"));
+    let long = "x".repeat(5_000);
+    let conflict = after(&saved, |c| {
+        c.name = ODD.into();
+        c.user = Some(ODD.into());
+        c.database = Some(long.clone());
+        c.tls.ca_cert = Some(PathBuf::from(ODD));
+        c.tls.client_key = Some(PathBuf::from(&long));
+        c.ssh = Some(SshSettings {
+            host: ODD.into(),
+            user: Some(long.clone()),
+            jump_host: Some(ODD.into()),
+            identity_file: Some(PathBuf::from(ODD)),
+            ..SshSettings::default()
+        });
+    });
+    assert!(conflict.renamed() && conflict.moves());
+    assert_eq!(conflict.name_in_file, ODD_SHOWN);
+    let shown = [conflict.name_in_file.as_str(), conflict.address_in_file.as_str()];
+    for text in shown.into_iter().chain(texts(&conflict)) {
+        assert_eq!(one_line(text, 1_000), text, "it is one clean line under the limit");
+    }
+    assert!(texts(&conflict).iter().any(|text| text.contains(ODD_SHOWN)));
+}
+
+#[test]
+fn the_group_a_file_names_shows_on_one_line() {
+    let mut saved = ConnectionStore::new();
+    saved.create(connection("Orders")).unwrap();
+    let mut file = saved.clone();
+    let mut config = file.connections()[0].clone();
+    config.group_id = Some(file.create_group("Team\u{202e} \u{1b}one"));
+    file.update(config).unwrap();
+    let found = conflicts(&exported(&file), &saved);
+    assert_eq!(texts(&found[0]), ["Group changes: none → Team? ?one"]);
+}
+
+#[test]
+fn an_imported_name_is_saved_as_it_is_but_for_line_breaks() {
+    let odd = "Café \u{202e}東京  two spaces";
+    let mut store = ConnectionStore::new();
+    for name in [odd, "Orders\r\n team\u{2028}one"] {
+        let mut config = connection(name);
+        config.group_id = Some(store.create_group(name));
+        store.create(config).unwrap();
+    }
+    let import = Import::read(&store.to_bytes().unwrap()).unwrap();
+    let (merged, _) = merge(&import, &ConnectionStore::new(), OnConflict::KeepSaved);
+    let expected = [odd, "Orders team one"];
+    assert_eq!(names(&merged), expected);
+    let groups: Vec<&str> = merged.groups().iter().map(|group| group.name.as_str()).collect();
+    assert_eq!(groups, expected);
+    assert!(
+        conflicts(&import, &merged).is_empty(),
+        "reading it again changes nothing"
+    );
+    assert!(
+        conflicts(&import, &store).is_empty(),
+        "line breaks alone are no difference"
+    );
+}
+
+#[test]
+fn settings_that_read_the_same_and_differ_still_get_a_note() {
+    let mut saved = connection("Orders");
+    saved.tls.mode = TlsMode::Require;
+    saved.tls.ca_cert = Some(PathBuf::from("ca.pem, client certificate client.pem"));
+    saved.ssh = Some(SshSettings {
+        user: Some("deploy".into()),
+        host: "bastion".into(),
+        ..SshSettings::default()
+    });
+    let conflict = after(&saved, |c| {
+        c.tls.ca_cert = Some(PathBuf::from("ca.pem"));
+        c.tls.client_cert = Some(PathBuf::from("client.pem"));
+        c.ssh = Some(SshSettings {
+            host: "deploy@bastion".into(),
+            ..SshSettings::default()
+        });
+    });
+    assert_eq!(
+        texts(&conflict),
+        [
+            "TLS changes in a way that does not show here: require, CA ca.pem, client certificate client.pem",
+            "SSH tunnel changes in a way that does not show here: deploy@bastion",
+        ]
+    );
+    assert!(texts(&after(&saved, |c| c.name = "Renamed".into())).is_empty());
+
+    saved.database = Some("x".repeat(1_000));
+    let conflict = after(&saved, |c| {
+        c.database = Some(format!("{}y{}", "x".repeat(499), "x".repeat(500)));
+    });
+    assert!(conflict.moves());
+    assert_eq!(texts(&conflict), ["The address changes in a part that is not shown"]);
 }
 
 #[test]

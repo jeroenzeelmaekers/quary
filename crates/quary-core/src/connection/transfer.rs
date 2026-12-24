@@ -1,16 +1,31 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use super::changes::{Groups, Note, notes};
+use super::changes::{Groups, NAME_LENGTH, Note, PLACE_LENGTH, notes, one_line};
 use super::config::{ConnectionConfig, ConnectionGroup, TlsSettings, UnknownFields, is_secret_option};
 use super::id::ConnectionId;
 use super::store::{ConnectionStore, StoreError};
 use super::url::format_connection_url;
 
+/// A name as a file may give it, with a space for each line break and nothing else changed.
+fn without_line_breaks(name: &str) -> String {
+    let is_break = |c: char| matches!(c, '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}');
+    if !name.contains(is_break) {
+        return name.to_owned();
+    }
+    let lines: Vec<&str> = name
+        .split(is_break)
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    lines.join(" ")
+}
+
 /// What of a connection may leave this Mac: what this build understands, without anything whose
 /// name says it holds a secret, and without when it was last used here.
 fn portable(config: &ConnectionConfig) -> ConnectionConfig {
     let mut config = config.clone();
+    config.name = without_line_breaks(&config.name);
     config.options.retain(|name, _| !is_secret_option(name));
     config.unknown = UnknownFields::new();
     config.tls.unknown = UnknownFields::new();
@@ -23,6 +38,7 @@ fn portable(config: &ConnectionConfig) -> ConnectionConfig {
 
 fn portable_group(group: &ConnectionGroup) -> ConnectionGroup {
     ConnectionGroup {
+        name: without_line_breaks(&group.name),
         unknown: UnknownFields::new(),
         ..group.clone()
     }
@@ -75,7 +91,7 @@ impl From<StoreError> for ExportError {
 impl fmt::Display for ExportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if let Some(name) = &self.connection {
-            write!(f, "in “{name}”, ")?;
+            write!(f, "in “{}”, ", one_line(name, NAME_LENGTH))?;
         }
         write!(f, "{}", self.reason)
     }
@@ -208,6 +224,8 @@ enum Standing {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Conflict {
     saved: ConnectionConfig,
+    renamed: bool,
+    moves: bool,
     pub name: String,
     pub name_in_file: String,
     /// Where it goes now, as a URL without options.
@@ -219,25 +237,37 @@ pub struct Conflict {
 
 impl Conflict {
     fn new(saved: &ConnectionConfig, file: &ConnectionConfig, groups: &Groups) -> Conflict {
+        let (now, then) = (address(saved), address(file));
         let mut conflict = Conflict {
             saved: saved.clone(),
-            name: saved.name.clone(),
-            name_in_file: file.name.clone(),
-            address: address(saved),
-            address_in_file: address(file),
+            renamed: without_line_breaks(&saved.name) != file.name,
+            moves: now != then,
+            name: one_line(&saved.name, NAME_LENGTH),
+            name_in_file: one_line(&file.name, NAME_LENGTH),
+            address: one_line(&now, PLACE_LENGTH),
+            address_in_file: one_line(&then, PLACE_LENGTH),
             notes: notes(saved, file, groups),
         };
-        if conflict.name == conflict.name_in_file && !conflict.moves() && conflict.notes.is_empty() {
-            conflict.notes.push(Note {
-                text: "The same connection, written in another way".to_owned(),
-                weaker: false,
-            });
-        }
+        let unseen = match conflict.moves {
+            true if conflict.address == conflict.address_in_file => "The address changes in a part that is not shown",
+            false if !conflict.renamed && conflict.notes.is_empty() => "The same connection, written in another way",
+            _ => return conflict,
+        };
+        conflict.notes.push(Note {
+            text: unseen.to_owned(),
+            weaker: false,
+        });
         conflict
     }
 
+    /// Whether the file has another name for it.
+    pub fn renamed(&self) -> bool {
+        self.renamed
+    }
+
+    /// Whether the file has another address for it.
     pub fn moves(&self) -> bool {
-        self.address != self.address_in_file
+        self.moves
     }
 
     /// Whether Replace would take some of its protection away.

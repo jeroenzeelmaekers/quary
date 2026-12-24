@@ -757,7 +757,7 @@ fn a_question_about_many_conflicts_keeps_its_explanation_and_answers_on_screen()
         "Saved: postgres://shop-1.example.com",
         "In the file: postgres://moved-1.example.com",
         "Weaker TLS: verify-full → prefer",
-        "No SSH tunnel any more",
+        "Saved with an SSH tunnel through bastion.example.com. The file would remove it.",
     ] {
         assert!(shown.contains(text), "{text} is missing: {shown}");
     }

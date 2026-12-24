@@ -85,9 +85,9 @@ fn answer(label: &str, variant: ButtonVariant, on_conflict: OnConflict, part: &s
 /// One saved connection the file has other settings for: its name, where it goes now and in the
 /// file, and everything else Replace would change, what gets weaker first.
 fn difference(at: usize, conflict: &Conflict, t: &Theme) -> El {
-    let name = match conflict.name == conflict.name_in_file {
-        true => conflict.name.clone(),
-        false => format!("{} (“{}” in the file)", conflict.name, conflict.name_in_file),
+    let name = match conflict.renamed() {
+        true => format!("{} (“{}” in the file)", conflict.name, conflict.name_in_file),
+        false => conflict.name.clone(),
     };
     let detail = |line: String| text(line).font(t.ty.secondary).color(t.kit.c.text_muted).wrap();
     let addresses = match conflict.moves() {
@@ -108,7 +108,7 @@ fn difference(at: usize, conflict: &Conflict, t: &Theme) -> El {
         .key(key(&format!("conflict/{at}")))
         .w_full()
         .gap(t.space.xs)
-        .child(text(name).font(t.ty.body).wrap())
+        .child(text(name).font(t.ty.body).color(t.kit.c.text_base).wrap())
         .children(addresses)
         .children(notes)
 }

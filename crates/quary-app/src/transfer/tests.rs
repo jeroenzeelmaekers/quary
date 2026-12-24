@@ -3,12 +3,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use quary_core::connection::{ConnectionConfig, ConnectionStore, DriverKind, Password};
 use quary_core::secrets::{MemorySecrets, SecretKind, Secrets};
+use rune::{Color, ElementInfo, Env, Runtime};
+use rune_kit::Kit;
 
 use super::commands::{EXPORT, IMPORT};
 use super::*;
 use crate::commands as registry;
+use crate::prefs::Problem;
+use crate::ui::theme::{AA, tests::contrast};
 use crate::welcome::{Saved, Welcome};
-use crate::windows::{MAIN, Role};
+use crate::windows::{MAIN, MIN_SIZE, Role, SIZE};
 
 const SECRET: &str = "generated-test-secret";
 
@@ -260,4 +264,101 @@ fn an_answer_to_an_outdated_question_asks_again_and_loses_no_edit() {
     assert_eq!(asked.conflicts().len(), 2);
     let edited = [("Orders", "db.example.com"), ("Billing", "billing.example.com")];
     assert_eq!(hosts(&s), pairs(&edited));
+}
+
+type Scene = fn(&mut AppState);
+
+/// The elements of the window `scene` prepares, once its sheet has finished opening.
+fn drawn(scene: Scene, dark: bool, size: (f32, f32)) -> Vec<ElementInfo> {
+    let mut s = AppState::new(None);
+    scene(&mut s);
+    let mut rt = Runtime::new(s, crate::view::view, size, Env::new(dark, 2.0));
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    rt.elements()
+}
+
+/// The element at `at` and those around it, from the inside out.
+fn outwards(all: &[ElementInfo], at: usize) -> impl Iterator<Item = &ElementInfo> {
+    std::iter::successors(Some(at), move |&at| all[at].parent).map(move |at| &all[at])
+}
+
+#[test]
+fn every_text_of_an_export_or_an_import_is_readable_in_light_and_dark() {
+    let scenes: [(Scene, &str); 5] = [
+        (scenes::export, "All connections"),
+        (scenes::conflict, "Local shop"),
+        (scenes::many_conflicts, "Shop 2"),
+        (scenes::imported, "2 connections added, 1 connection kept as saved."),
+        (scenes::refused, "Nothing was imported"),
+    ];
+    for ((scene, expected), dark) in scenes.into_iter().flat_map(|scene| [(scene, false), (scene, true)]) {
+        let all = drawn(scene, dark, SIZE);
+        let page = Kit::neutral(dark).c.bg_base;
+        let mut read = Vec::new();
+        for (at, element) in all.iter().enumerate() {
+            let shown = element.text.as_deref().unwrap_or_default();
+            if shown.is_empty() || element.disabled || !element.path.contains("transfer/") {
+                continue;
+            }
+            let colour: Color = element.text_color.unwrap_or_else(|| panic!("{shown} has no colour"));
+            let mut fills = outwards(&all, at).filter_map(|element| element.effective_fill);
+            let surface = fills.find(|fill| fill.a > 0.99).unwrap_or(page);
+            let on_button = outwards(&all, at).any(|element| element.role == "button");
+            let least = if on_button { 3.0 } else { AA };
+            let ratio = contrast(colour, surface);
+            assert!(ratio >= least, "dark {dark}: {ratio:.2} for {shown}");
+            read.push(shown);
+        }
+        assert!(
+            read.iter().any(|text| text.starts_with(expected)),
+            "{expected} is not among {read:?}"
+        );
+    }
+}
+
+fn every_message(s: &mut AppState) {
+    scenes::refused(s);
+    s.welcome.notice = Some("The connections could not be saved, for a reason that takes a while. ".repeat(8));
+    s.prefs_problems.push(Problem::saving("settings.json", "disk full"));
+}
+
+fn older_notice(s: &mut AppState) {
+    crate::welcome::scenes::welcome(s);
+    s.welcome.notice = Some("Quary cannot open SQLite databases yet. ".repeat(3));
+}
+
+#[test]
+fn messages_above_the_list_leave_its_buttons_on_screen_and_line_up_with_the_search() {
+    let cases: [(Scene, &str); 4] = [
+        (scenes::imported, "transfer/note"),
+        (scenes::refused, "transfer/note"),
+        (older_notice, "welcome/notice"),
+        (every_message, "welcome/prefs"),
+    ];
+    for ((scene, message), size) in cases.into_iter().flat_map(|case| [(case, SIZE), (case, MIN_SIZE)]) {
+        let all = drawn(scene, false, size);
+        let find = |key: &str| {
+            let found = all.iter().find(|element| element.key.as_deref() == Some(key));
+            found.unwrap_or_else(|| panic!("{key} is not drawn"))
+        };
+        for key in ["welcome/search", "welcome/new", "welcome/demo"] {
+            let element = find(key);
+            let [_, y, _, height] = element.rect;
+            let bottom = y + height;
+            assert!(height > 16.0 && bottom <= size.1, "{key} ends at {bottom} in {size:?}");
+            let cut = element
+                .rect
+                .iter()
+                .zip(element.visible)
+                .any(|(a, b)| (a - b).abs() > 0.5);
+            assert!(!cut, "{key} is cut in {size:?}");
+        }
+        let list = find("sidebar-scroll").rect;
+        assert!(list[3] > 60.0, "the list is {} high in {size:?}", list[3]);
+        let (message, search) = (find(message).rect, find("welcome/search").rect);
+        assert!((message[0] - search[0]).abs() < 0.5, "{message:?} beside {search:?}");
+        assert!(message[1] < search[1], "the message is above the search");
+    }
 }

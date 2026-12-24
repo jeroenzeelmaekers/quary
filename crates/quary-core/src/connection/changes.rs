@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
+use std::path::Path;
 
-use super::config::{ConnectionConfig, SafeMode, SshSettings, TlsMode, TlsSettings};
+use super::config::{ConnectionConfig, SafeMode, SshSettings, TlsMode, TlsSettings, UnknownFields};
 
 /// Something Replace would change about a connection besides its name and address.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -11,14 +12,62 @@ pub struct Note {
 }
 
 impl Note {
-    /// `what` goes from `now` to `then`; `None` when the two read the same.
-    fn change(what: &str, now: &str, then: &str, weaker: bool) -> Option<Note> {
-        let text = match weaker {
-            true => format!("Weaker {what}: {now} → {then}"),
-            false => format!("{} changes: {now} → {then}", capitalised(what)),
+    /// `what` goes from `now` to `then`; `None` unless the settings themselves `differ`, which two
+    /// that read the same can.
+    fn change(what: &str, now: &str, then: &str, differ: bool, weaker: bool) -> Option<Note> {
+        let what = match weaker {
+            true => format!("Weaker {what}"),
+            false => format!("{} changes", capitalised(what)),
         };
-        (now != then).then_some(Note { text, weaker })
+        let text = match now == then {
+            true => format!("{what} in a way that does not show here: {now}"),
+            false => format!("{what}: {now} → {then}"),
+        };
+        differ.then_some(Note { text, weaker })
     }
+}
+
+/// The most characters of a name from a file that show.
+pub(super) const NAME_LENGTH: usize = 80;
+/// The most characters of an address or a path from a file that show.
+pub(super) const PLACE_LENGTH: usize = 200;
+
+/// Whether `c` draws nothing, or changes the direction of the text around it.
+fn is_hidden(c: char) -> bool {
+    let formats = matches!(
+        c,
+        '\u{ad}'
+            | '\u{61c}'
+            | '\u{180e}'
+            | '\u{200b}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}'
+            | '\u{e0000}'..='\u{e007f}'
+    );
+    c.is_control() || formats
+}
+
+/// What a file says, fit to show in a question: on one line, with a `?` for what would not show
+/// as itself, and without its middle when it is over `limit` characters.
+pub(super) fn one_line(text: &str, limit: usize) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let shown: Vec<char> = words
+        .join(" ")
+        .chars()
+        .map(|c| if is_hidden(c) { '?' } else { c })
+        .collect();
+    if shown.len() <= limit {
+        return shown.into_iter().collect();
+    }
+    let start = limit / 2;
+    let end = shown.len() - (limit - start - 1);
+    let head: String = shown[..start].iter().collect();
+    let tail: String = shown[end..].iter().collect();
+    format!("{head}…{tail}")
 }
 
 fn capitalised(text: &str) -> String {
@@ -48,6 +97,7 @@ pub(super) fn notes(saved: &ConnectionConfig, file: &ConnectionConfig, groups: &
             "environment",
             saved.environment.label(),
             file.environment.label(),
+            saved.environment != file.environment,
             false,
         ),
         group(saved, file, groups),
@@ -71,6 +121,10 @@ fn strength(tls: &TlsSettings) -> (u8, bool) {
     (mode, tls.ca_cert.is_some())
 }
 
+fn shown_path(path: &Path) -> String {
+    one_line(&path.to_string_lossy(), PLACE_LENGTH)
+}
+
 fn describe_tls(tls: &TlsSettings) -> String {
     let mut text = tls.mode.as_str().to_owned();
     for (what, path) in [
@@ -79,7 +133,7 @@ fn describe_tls(tls: &TlsSettings) -> String {
         ("client key", &tls.client_key),
     ] {
         if let Some(path) = path {
-            text.push_str(&format!(", {what} {}", path.display()));
+            text.push_str(&format!(", {what} {}", shown_path(path)));
         }
     }
     text
@@ -87,35 +141,45 @@ fn describe_tls(tls: &TlsSettings) -> String {
 
 fn tls(saved: &TlsSettings, file: &TlsSettings) -> Option<Note> {
     let weaker = strength(file) < strength(saved);
-    Note::change("TLS", &describe_tls(saved), &describe_tls(file), weaker)
+    let known = |tls: &TlsSettings| TlsSettings {
+        unknown: UnknownFields::new(),
+        ..tls.clone()
+    };
+    let differ = known(saved) != known(file);
+    Note::change("TLS", &describe_tls(saved), &describe_tls(file), differ, weaker)
 }
 
 fn describe_ssh(ssh: &SshSettings) -> String {
     let mut text = String::new();
     if let Some(user) = &ssh.user {
-        text.push_str(&format!("{user}@"));
+        text.push_str(&format!("{}@", one_line(user, NAME_LENGTH)));
     }
-    text.push_str(&ssh.host);
+    text.push_str(&one_line(&ssh.host, PLACE_LENGTH));
     if let Some(port) = ssh.port {
         text.push_str(&format!(":{port}"));
     }
     if let Some(jump) = &ssh.jump_host {
-        text.push_str(&format!(" via {jump}"));
+        text.push_str(&format!(" via {}", one_line(jump, PLACE_LENGTH)));
     }
     if let Some(identity) = &ssh.identity_file {
-        text.push_str(&format!(" with {}", identity.display()));
+        text.push_str(&format!(" with {}", shown_path(identity)));
     }
     text
 }
 
 fn ssh(saved: Option<&SshSettings>, file: Option<&SshSettings>) -> Option<Note> {
+    let known = |ssh: &SshSettings| SshSettings {
+        unknown: UnknownFields::new(),
+        ..ssh.clone()
+    };
+    let differ = saved.map(known) != file.map(known);
     match (saved.map(describe_ssh), file.map(describe_ssh)) {
         (Some(now), None) => Some(Note {
-            text: format!("No SSH tunnel any more: it goes through {now} now"),
+            text: format!("Saved with an SSH tunnel through {now}. The file would remove it."),
             weaker: true,
         }),
         (None, None) => None,
-        (now, Some(then)) => Note::change("SSH tunnel", now.as_deref().unwrap_or("none"), &then, false),
+        (now, Some(then)) => Note::change("SSH tunnel", now.as_deref().unwrap_or("none"), &then, differ, false),
     }
 }
 
@@ -135,22 +199,17 @@ fn binding(options: &BTreeMap<String, String>) -> (u8, &'static str) {
 
 fn channel_binding(saved: &BTreeMap<String, String>, file: &BTreeMap<String, String>) -> Option<Note> {
     let ((now_rank, now), (then_rank, then)) = (binding(saved), binding(file));
-    Note::change("channel binding", now, then, then_rank < now_rank)
+    Note::change("channel binding", now, then, now != then, then_rank < now_rank)
 }
 
 fn safe_mode(saved: SafeMode, file: SafeMode) -> Option<Note> {
-    Note::change("safe mode", saved.label(), file.label(), file < saved)
+    Note::change("safe mode", saved.label(), file.label(), saved != file, file < saved)
 }
 
 fn group(saved: &ConnectionConfig, file: &ConnectionConfig, groups: &Groups) -> Option<Note> {
-    (saved.group_id != file.group_id).then(|| Note {
-        text: format!(
-            "Group changes: {} → {}",
-            groups.saved.unwrap_or("none"),
-            groups.file.unwrap_or("none")
-        ),
-        weaker: false,
-    })
+    let shown = |name: Option<&str>| name.map_or("none".to_owned(), |name| one_line(name, NAME_LENGTH));
+    let differ = saved.group_id != file.group_id;
+    Note::change("group", &shown(groups.saved), &shown(groups.file), differ, false)
 }
 
 fn colour(saved: &ConnectionConfig, file: &ConnectionConfig) -> Option<Note> {
@@ -189,16 +248,16 @@ const PLAIN_VALUES: [&str; 10] = [
 /// The most options a note names of those added, changed or removed.
 const NAMED_OPTIONS: usize = 6;
 /// The most characters of an option's name a note shows.
-const NAME_LENGTH: usize = 40;
+const OPTION_LENGTH: usize = 40;
 
 /// An option's name as a file may spell it, on one line and of a bounded length.
 fn option_name(name: &str) -> String {
     let mut shown: String = name
         .chars()
-        .take(NAME_LENGTH)
+        .take(OPTION_LENGTH)
         .map(|c| if c.is_ascii_graphic() { c } else { '?' })
         .collect();
-    if name.chars().nth(NAME_LENGTH).is_some() {
+    if name.chars().nth(OPTION_LENGTH).is_some() {
         shown.push('…');
     }
     shown

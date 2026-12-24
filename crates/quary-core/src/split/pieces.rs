@@ -81,7 +81,7 @@ pub(crate) fn pieces(sql: &str, flavor: Flavor) -> Vec<Piece> {
     let rules = Rules::of(flavor.into());
     let mut pieces: Vec<Piece> = Vec::new();
     let mut escapes = Escapes::default();
-    let mut spelled = None;
+    let mut spelled: Option<(usize, bool)> = None;
     let mut at = 0;
     while let Some(first) = sql.get(at..).and_then(|rest| rest.chars().next()) {
         if is_blank(first) {

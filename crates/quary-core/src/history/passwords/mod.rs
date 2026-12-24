@@ -32,7 +32,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 
 use crate::split::Flavor;
-use crate::split::pieces::{Piece, PieceKind, Quoting, is_blank, pieces};
+use crate::split::pieces::{Piece, PieceKind, is_blank, pieces};
 
 use connection::Trust;
 use statement::{Reading, Statement, first_secret, is_nearly_secret};

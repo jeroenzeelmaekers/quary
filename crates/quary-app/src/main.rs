@@ -1,6 +1,7 @@
 mod commands;
 mod connection_form;
 mod demo;
+mod help;
 mod keychain;
 mod prefs;
 mod query_tab;

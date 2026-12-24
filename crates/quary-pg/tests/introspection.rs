@@ -4,11 +4,11 @@
 
 use std::time::Instant;
 
-use quary_core::driver::{Driver, RunOptions, Session};
+use quary_core::driver::{Driver, Event, RunOptions, Session};
 use quary_core::object::{ObjectKind, ObjectRef};
 use quary_core::schema::{
     ColumnInfo, ForeignKey, Generated, Identity, ReferentialAction, SchemaObject, TableStructure, TriggerEvent,
-    TriggerTiming, create_table_sql, create_view_sql,
+    TriggerTiming,
 };
 use quary_core::type_class::TypeClass;
 use quary_pg::PgDriver;
@@ -303,7 +303,7 @@ fn views_and_routines_show_their_definitions() {
         "{view}"
     );
     assert!(
-        view.contains("JOIN orders o ON o.customer_id = c.id") && view.ends_with(';'),
+        view.contains("JOIN public.orders o ON o.customer_id = c.id") && view.ends_with(';'),
         "{view}"
     );
     let totals = session
@@ -530,56 +530,230 @@ fn an_index_whose_concurrent_build_failed_is_listed_as_not_valid() {
     assert_eq!(coupon.row_key(), None, "an index alone addresses no row");
 }
 
+/// The rows of `sql`, each value as the server's text.
+fn rows(session: &mut dyn Session, sql: &str) -> Vec<Vec<Option<String>>> {
+    let mut found = Vec::new();
+    let result = session.run(sql, &RunOptions::default(), &mut |event| {
+        if let Event::Rows(batch) = event {
+            found.extend(
+                batch
+                    .iter()
+                    .map(|row| row.iter().map(|value| value.as_deref().map(str::to_owned)).collect()),
+            );
+        }
+    });
+    if let Err(err) = result {
+        panic!("{sql} failed: {err}");
+    }
+    found
+}
+
+/// What the server itself says about the relation `name`: its flags and options, then each
+/// column, constraint, index, trigger and owned sequence.
+fn described(session: &mut dyn Session, name: &str) -> Vec<Vec<Option<String>>> {
+    let parts = [
+        "SELECT 'relation', c.relkind, c.relpersistence, c.reloptions, kept.reloptions, c.relispopulated, \
+           obj_description(c.oid, 'pg_class'), CASE WHEN c.relkind IN ('v', 'm') THEN pg_get_viewdef(c.oid) END \
+         FROM pg_class c LEFT JOIN pg_class kept ON kept.oid = c.reltoastrelid WHERE c.oid = $",
+        "SELECT a.attname, format_type(a.atttypid, a.atttypmod), a.attcollation::regcollation, a.attnotnull, \
+           a.attidentity, a.attgenerated, pg_get_expr(d.adbin, d.adrelid), col_description(a.attrelid, a.attnum) \
+         FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum \
+         WHERE a.attrelid = $ AND a.attnum > 0 ORDER BY a.attnum",
+        "SELECT conname, contype, convalidated, pg_get_constraintdef(oid) \
+         FROM pg_constraint WHERE conrelid = $ ORDER BY conname",
+        "SELECT pg_get_indexdef(indexrelid), indisvalid FROM pg_index WHERE indrelid = $ ORDER BY 1",
+        "SELECT pg_get_triggerdef(oid), tgenabled FROM pg_trigger \
+         WHERE tgrelid = $ AND NOT tgisinternal ORDER BY tgname",
+        "SELECT d.refobjsubid, d.deptype, s.seqrelid::regclass, s.seqtypid::regtype, s.seqstart, s.seqincrement, \
+           s.seqmin, s.seqmax, s.seqcache, s.seqcycle, c.relpersistence \
+         FROM pg_depend d JOIN pg_sequence s ON s.seqrelid = d.objid JOIN pg_class c ON c.oid = s.seqrelid \
+         WHERE d.refobjid = $ AND d.classid = 'pg_class'::regclass ORDER BY 1",
+    ];
+    parts
+        .iter()
+        .flat_map(|sql| rows(session, &sql.replace('$', &format!("'{name}'::regclass"))))
+        .collect()
+}
+
+fn create_statement(session: &mut dyn Session, schema: &str, name: &str, kind: ObjectKind) -> String {
+    let object = SchemaObject {
+        object: ObjectRef::new(Some(schema), name),
+        kind,
+        estimated_rows: None,
+        comment: None,
+        arguments: None,
+    };
+    session
+        .create_statement(&object)
+        .unwrap_or_else(|err| panic!("the statement of {name}: {err}"))
+}
+
 #[test]
 #[ignore = "needs a Postgres server"]
-fn the_create_statement_of_a_table_and_a_view_makes_them_again() {
+fn the_server_says_the_same_of_what_the_create_statement_makes() {
     let Some(mut session) = session() else { return };
     let session = &mut *session;
-    let schema = "quary_create_again";
+    let (schema, other) = ("quary_create_again", "quary_create_other");
+    let reset = format!("DROP SCHEMA IF EXISTS {schema} CASCADE; DROP SCHEMA IF EXISTS {other} CASCADE");
+    exec(session, &reset);
+    exec(
+        session,
+        &format!(
+            "CREATE SCHEMA {schema}; CREATE SCHEMA {other}; SET search_path = {other}, {schema}, public; \
+             CREATE COLLATION {other}.nocase (provider = icu, locale = 'und-u-ks-level2', deterministic = false); \
+             CREATE TYPE {other}.mood AS ENUM ('fine', 'poor'); \
+             CREATE FUNCTION {other}.touch() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$; \
+             CREATE TABLE {schema}.pair (a int, b int, PRIMARY KEY (a, b)); \
+             CREATE TABLE {schema}.node ( \
+               \"Odd Id\" bigint GENERATED ALWAYS AS IDENTITY (START WITH 1000 INCREMENT BY 10) PRIMARY KEY, \
+               down int GENERATED BY DEFAULT AS IDENTITY (INCREMENT BY -2 MINVALUE -500 CACHE 5 CYCLE), \
+               serial serial, email text COLLATE {other}.nocase UNIQUE, tag text DEFAULT 'it''s', \
+               mood {other}.mood DEFAULT 'fine', since date DEFAULT '2024-02-01', room int, span int4range, \
+               a int, b int, code text NOT NULL, up text, \
+               twice int GENERATED ALWAYS AS (room * 2) STORED, \
+               CONSTRAINT room_positive CHECK (room > 0) NO INHERIT, \
+               UNIQUE NULLS NOT DISTINCT (tag), UNIQUE (code) DEFERRABLE INITIALLY DEFERRED, \
+               UNIQUE (room) INCLUDE (tag), EXCLUDE USING gist (span WITH &&) WHERE (room > 1), \
+               CONSTRAINT node_pair FOREIGN KEY (a, b) REFERENCES {schema}.pair \
+                 MATCH FULL ON DELETE SET NULL (b) DEFERRABLE \
+             ) WITH (fillfactor = 70, toast.autovacuum_enabled = false); \
+             CREATE UNIQUE INDEX node_up ON {schema}.node (up); \
+             CREATE INDEX node_tag ON {schema}.node (lower(tag)) WHERE mood = 'fine'; \
+             ALTER TABLE {schema}.node ADD CONSTRAINT node_self FOREIGN KEY (tag) REFERENCES {schema}.node (up); \
+             ALTER TABLE {schema}.node ADD CONSTRAINT node_later CHECK (a > 0) NOT VALID; \
+             COMMENT ON TABLE {schema}.node IS 'a \"tree\" of it''s own'; \
+             COMMENT ON COLUMN {schema}.node.code IS 'short code'; \
+             CREATE TRIGGER node_touch BEFORE UPDATE OF code ON {schema}.node \
+               FOR EACH ROW WHEN (OLD.a > 0) EXECUTE FUNCTION {other}.touch(); \
+             CREATE TRIGGER node_off AFTER INSERT ON {schema}.node EXECUTE FUNCTION {other}.touch(); \
+             ALTER TABLE {schema}.node ENABLE ALWAYS TRIGGER node_touch, DISABLE TRIGGER node_off; \
+             CREATE UNLOGGED TABLE {schema}.fast (id serial PRIMARY KEY, x text COLLATE \"C\"); \
+             CREATE VIEW {schema}.fine WITH (security_barrier, security_invoker) AS \
+               SELECT code, mood FROM {schema}.node WHERE mood = 'fine' WITH LOCAL CHECK OPTION; \
+             CREATE MATERIALIZED VIEW {schema}.leaf AS SELECT code FROM {schema}.node WITH NO DATA; \
+             CREATE INDEX leaf_code ON {schema}.leaf (code); \
+             COMMENT ON MATERIALIZED VIEW {schema}.leaf IS 'the leaves'; \
+             RESET search_path"
+        ),
+    );
+    let relations = [
+        ("node", ObjectKind::Table, "TABLE"),
+        ("fast", ObjectKind::Table, "TABLE"),
+        ("fine", ObjectKind::View, "VIEW"),
+        ("leaf", ObjectKind::MaterializedView, "MATERIALIZED VIEW"),
+    ];
+    exec(session, &format!("SET search_path = {other}, {schema}, public"));
+    let statements = relations.map(|(name, kind, _)| create_statement(session, schema, name, kind));
+    exec(session, "SET search_path = ''");
+    let whole = relations.map(|(name, ..)| described(session, &format!("{schema}.{name}")));
+    for (name, _, word) in relations {
+        exec(session, &format!("DROP {word} IF EXISTS {schema}.{name} CASCADE"));
+    }
+    for sql in &statements {
+        exec(session, sql);
+    }
+    let again = relations.map(|(name, ..)| described(session, &format!("{schema}.{name}")));
+    exec(session, &format!("{reset}; RESET search_path"));
+    for (((before, after), sql), (name, ..)) in whole.iter().zip(&again).zip(&statements).zip(relations) {
+        assert!(!sql.contains("--"), "nothing of {name} is left out: {sql}");
+        assert_eq!(after, before, "{sql}");
+    }
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn the_create_statement_names_what_it_leaves_out() {
+    let Some(mut session) = session() else { return };
+    let session = &mut *session;
+    let schema = "quary_left_out";
     exec(session, &format!("DROP SCHEMA IF EXISTS {schema} CASCADE"));
     exec(
         session,
         &format!(
-            "CREATE SCHEMA {schema}; \
-             CREATE FUNCTION {schema}.touch() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$; \
-             CREATE TABLE {schema}.node (\"Odd Id\" int GENERATED ALWAYS AS IDENTITY PRIMARY KEY, \
-               parent int CONSTRAINT node_parent REFERENCES {schema}.node ON UPDATE CASCADE ON DELETE SET NULL, \
-               code varchar(12) NOT NULL DEFAULT 'it''s' UNIQUE, a int CHECK (a > 0), \
-               twice int GENERATED ALWAYS AS (a * 2) STORED); \
-             CREATE UNIQUE INDEX node_upper ON {schema}.node (upper(code)) WHERE a > 1; \
-             COMMENT ON TABLE {schema}.node IS 'a \"tree\" of it''s own'; \
-             COMMENT ON COLUMN {schema}.node.code IS 'short code'; \
-             CREATE TRIGGER node_touch BEFORE UPDATE OF code ON {schema}.node \
-               FOR EACH ROW WHEN (OLD.a > 0) EXECUTE FUNCTION {schema}.touch(); \
-             ALTER TABLE {schema}.node DISABLE TRIGGER node_touch; \
-             CREATE MATERIALIZED VIEW {schema}.leaf AS SELECT code FROM {schema}.node; \
-             CREATE INDEX leaf_code ON {schema}.leaf (code); \
-             COMMENT ON MATERIALIZED VIEW {schema}.leaf IS 'the leaves'"
+            "CREATE SCHEMA {schema}; CREATE SEQUENCE {schema}.shared; \
+             CREATE TABLE {schema}.base (id int); \
+             CREATE TABLE {schema}.guarded (n int DEFAULT nextval('{schema}.shared'), code text) \
+               INHERITS ({schema}.base); \
+             ALTER TABLE {schema}.guarded ENABLE ROW LEVEL SECURITY, REPLICA IDENTITY FULL, \
+               ALTER code SET STORAGE EXTERNAL; \
+             CREATE POLICY mine ON {schema}.guarded USING (id = 1); \
+             CREATE RULE kept AS ON DELETE TO {schema}.guarded DO INSTEAD NOTHING; \
+             CREATE STATISTICS {schema}.pairs ON n, code FROM {schema}.guarded; \
+             GRANT SELECT ON {schema}.guarded TO PUBLIC; \
+             INSERT INTO {schema}.guarded (code) VALUES ('twice'), ('twice')"
         ),
     );
-    let (node, leaf) = (
-        ObjectRef::new(Some(schema), "node"),
-        ObjectRef::new(Some(schema), "leaf"),
-    );
-    let read = |session: &mut dyn Session, object: &ObjectRef| TableStructure {
-        size_bytes: None,
-        estimated_rows: None,
-        ..structure(session, object)
-    };
-    let tables = read(session, &node);
-    let views = read(session, &leaf);
-    let objects = session.schema_objects(Some(schema)).expect("objects");
-    let definition = session.definition(find(&objects, "leaf")).expect("view definition");
-    let d = PgDriver.dialect();
-    let table_sql = create_table_sql(&node, &tables, d);
-    let view_sql = create_view_sql(&leaf, ObjectKind::MaterializedView, &definition, &views, d);
-    exec(session, &format!("DROP TABLE {schema}.node CASCADE"));
-    exec(session, &table_sql);
-    exec(session, &view_sql);
-    let (tables_again, views_again) = (read(session, &node), read(session, &leaf));
+    session
+        .run(
+            &format!("CREATE UNIQUE INDEX CONCURRENTLY dup_code ON {schema}.guarded (code)"),
+            &RunOptions::default(),
+            &mut |_| {},
+        )
+        .expect_err("two rows hold the same code");
+    let sql = create_statement(session, schema, "guarded", ObjectKind::Table);
     exec(session, &format!("DROP SCHEMA {schema} CASCADE"));
-    assert_eq!(tables_again, tables, "{table_sql}");
-    assert_eq!(views_again, views, "{view_sql}");
+    let (comment, statements) = sql.split_once("\n\n").expect("a comment comes first");
+    assert_eq!(
+        comment,
+        format!(
+            "-- Not included in this statement:\n\
+             --   its grants\n\
+             --   that it inherits from {schema}.base\n\
+             --   row-level security\n\
+             --   policies: mine\n\
+             --   rules: kept\n\
+             --   invalid indexes: dup_code\n\
+             --   storage and statistics settings of columns: code\n\
+             --   extended statistics: pairs\n\
+             --   its replica identity\n\
+             --   sequences its defaults read: {schema}.shared"
+        )
+    );
+    assert!(!statements.contains("dup_code"), "{statements}");
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn reading_a_create_statement_leaves_the_search_path_as_it_was() {
+    let (Some(mut session), Some(mut other)) = (session(), session()) else {
+        return;
+    };
+    let (session, other) = (&mut *session, &mut *other);
+    let schema = "quary_kept_path";
+    let path = |session: &mut dyn Session| rows(session, "SHOW search_path");
+    exec(session, &format!("DROP SCHEMA IF EXISTS {schema} CASCADE"));
+    exec(
+        session,
+        &format!(
+            "CREATE SCHEMA {schema}; CREATE VIEW {schema}.v AS SELECT 1 AS n; \
+             SET search_path = {schema}, public"
+        ),
+    );
+    let before = path(session);
+    create_statement(session, schema, "v", ObjectKind::View);
+    assert_eq!(path(session), before);
+
+    exec(other, &format!("BEGIN; LOCK TABLE {schema}.v IN ACCESS EXCLUSIVE MODE"));
+    exec(session, "SET statement_timeout = '300ms'");
+    let view = SchemaObject {
+        object: ObjectRef::new(Some(schema), "v"),
+        kind: ObjectKind::View,
+        estimated_rows: None,
+        comment: None,
+        arguments: None,
+    };
+    let cancelled = session.create_statement(&view).expect_err("the view is locked");
+    assert_eq!(cancelled.sqlstate.as_deref(), Some("57014"), "{cancelled}");
+    assert_eq!(path(session), before, "after a read the server cancelled");
+    exec(other, "ROLLBACK");
+
+    exec(session, "RESET statement_timeout; BEGIN; CREATE TABLE mine (id int)");
+    create_statement(session, schema, "mine", ObjectKind::Table);
+    assert_eq!(path(session), before, "inside a transaction");
+    exec(session, "COMMIT");
+    let kept = structure(session, &ObjectRef::new(Some(schema), "mine"));
+    exec(session, &format!("DROP SCHEMA {schema} CASCADE"));
+    assert_eq!(names(&kept.columns), ["id"], "the transaction was still the user's");
 }
 
 fn find_kind<'a>(objects: &'a [SchemaObject], name: &str) -> &'a SchemaObject {

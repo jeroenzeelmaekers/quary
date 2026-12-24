@@ -84,28 +84,42 @@ pub struct DetailsJob {
     pub object: SchemaObject,
 }
 
-/// A table's or view's structure, and the text that creates it when the server keeps one, or why
-/// that could not be read.
+/// A table's or view's structure, with the text that defines it when the server keeps one and the
+/// statements that create it again when the driver can write them, or why each could not be read.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Details {
     pub structure: TableStructure,
     pub definition: Option<Result<String, String>>,
+    pub create: Option<Result<String, String>>,
 }
 
 impl DetailsJob {
     fn read(&self, session: &mut dyn Session) -> Result<Details, DbError> {
         let structure = session.table_structure(&self.object.object)?;
-        if !self.object.kind.has_definition() {
-            return Ok(Details {
-                structure,
-                definition: None,
-            });
-        }
-        let definition = match session.definition(&self.object) {
-            Err(err) if session.is_closed() => return Err(err),
-            read => Some(read.map_err(|err| err.message)),
+        let kind = self.object.kind;
+        let definition = if kind.has_definition() {
+            Some(unless_closed(session.definition(&self.object), session)?)
+        } else {
+            None
         };
-        Ok(Details { structure, definition })
+        let create = if kind.has_create_statement() {
+            Some(unless_closed(session.create_statement(&self.object), session)?)
+        } else {
+            None
+        };
+        Ok(Details {
+            structure,
+            definition,
+            create,
+        })
+    }
+}
+
+/// `read`, whose failure only fails itself, unless it closed the connection.
+fn unless_closed(read: Result<String, DbError>, session: &dyn Session) -> Result<Result<String, String>, DbError> {
+    match read {
+        Err(err) if session.is_closed() => Err(err),
+        read => Ok(read.map_err(|err| err.message)),
     }
 }
 
@@ -249,21 +263,20 @@ impl Runner {
                 deliver(Report::Described { generation, answer });
                 Event::Returned
             }
-            Job::Details(details) => {
-                let result = details.read(session);
-                if result.is_err() && session.is_closed() {
-                    return Event::Dropped {
-                        err: DbError::new("the connection closed"),
-                        repeatable: true,
-                    };
+            Job::Details(details) => match details.read(session) {
+                Err(err) if session.is_closed() => Event::Dropped {
+                    err,
+                    repeatable: !self.repeating,
+                },
+                result => {
+                    deliver(Report::Details {
+                        tab: details.tab,
+                        job: details.job,
+                        result,
+                    });
+                    Event::Returned
                 }
-                deliver(Report::Details {
-                    tab: details.tab,
-                    job: details.job,
-                    result,
-                });
-                Event::Returned
-            }
+            },
             Job::Structure(structure) if structure.stop.is_requested() => Event::Returned,
             Job::Structure(structure) => {
                 let result = session.table_structure(&structure.table);

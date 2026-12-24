@@ -92,6 +92,11 @@ fn trigger(name: &str, table: &str, timing: TriggerTiming, events: &[TriggerEven
     }
 }
 
+/// Stands for the statements the server's text makes, which no scene shows.
+fn created(name: &str) -> Option<Result<String, String>> {
+    Some(Ok(format!("CREATE {name}")))
+}
+
 /// `public.orders`: every kind of object the structure side lists, and a unique index whose
 /// build failed.
 pub(super) fn orders_details() -> Details {
@@ -181,6 +186,7 @@ pub(super) fn orders_details() -> Details {
     Details {
         structure,
         definition: None,
+        create: created("orders"),
     }
 }
 
@@ -222,6 +228,7 @@ fn products_details() -> Details {
             ..TableStructure::default()
         },
         definition: None,
+        create: created("products"),
     }
 }
 
@@ -243,6 +250,7 @@ pub(super) fn view_details() -> Details {
             comment: Some("What each order comes to.".to_owned()),
             ..TableStructure::default()
         },
+        create: created("order_totals"),
         definition: Some(Ok(
             "CREATE VIEW \"public\".\"order_totals\" AS\n SELECT order_id,\n    \
              sum(quantity::numeric * unit_price - discount) AS total,\n    count(*) AS lines\n   \
@@ -315,6 +323,17 @@ pub fn failed(w: &mut Workspace) {
     on_view(w, Some(Err(DbError::new("permission denied for schema public"))));
 }
 
+/// The structure read before, over which a refresh failed.
+pub fn stale(w: &mut Workspace) {
+    table(w);
+    let Some(tab) = w.active_tab else { return };
+    let Some(table) = w.active_table_mut() else { return };
+    let Some(job) = table.refresh_structure(tab) else {
+        return;
+    };
+    table.detailed(job.job, Err(DbError::new("the server closed the connection")));
+}
+
 /// A view that selects no columns.
 pub fn empty(w: &mut Workspace) {
     on_view(
@@ -322,6 +341,7 @@ pub fn empty(w: &mut Workspace) {
         Some(Ok(Details {
             structure: TableStructure::default(),
             definition: Some(Ok("CREATE VIEW \"public\".\"order_totals\" AS\n SELECT;".to_owned())),
+            create: created("order_totals"),
         })),
     );
 }

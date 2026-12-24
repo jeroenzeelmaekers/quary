@@ -13,7 +13,10 @@ mod ddl;
 mod tests;
 
 pub use self::cache::{Load, SchemaCache, Ticket};
-pub use self::create::{create_table_sql, create_view_sql};
+pub use self::create::{
+    ColumnSource, ColumnValue, ConstraintSource, CreateSource, SequenceOptions, SequenceSource, TriggerFiring,
+    TriggerSource, create_sql,
+};
 pub use self::ddl::changes_schema;
 
 use crate::object::{DbObject, ObjectKind, ObjectRef};
@@ -67,6 +70,15 @@ impl ObjectKind {
     /// Whether [`TableStructure`] describes the object.
     pub fn has_structure(self) -> bool {
         self.has_rows()
+    }
+
+    /// Whether a session can write the statements that create the object again. How a
+    /// partitioned table is partitioned and which server holds a foreign one are not read.
+    pub fn has_create_statement(self) -> bool {
+        matches!(
+            self,
+            ObjectKind::Table | ObjectKind::View | ObjectKind::MaterializedView
+        )
     }
 
     /// Whether the server keeps the text that created the object, so a session can show it.
@@ -221,7 +233,8 @@ pub struct Index {
     pub unique: bool,
     pub primary: bool,
     /// Whether queries may use the index. One whose concurrent build failed or has not finished
-    /// is not valid, and a unique one then says nothing about which rows exist.
+    /// is not valid, nor is a partitioned table's while a partition lacks its part of it, and a
+    /// unique one then says nothing about which rows exist.
     pub valid: bool,
     /// The access method: `btree`, `gin`, `hash`.
     pub method: String,

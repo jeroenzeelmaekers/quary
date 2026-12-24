@@ -76,13 +76,10 @@ fn what_the_tab_already_read_shows_until_the_rest_arrives() {
     assert_eq!(job.object.kind, ObjectKind::View);
     let details = t.pane.details.as_ref().expect("the columns show at once");
     assert_eq!(details.definition, Definition::Loading);
-    assert_eq!(t.create_sql(), None, "a view cannot be created without its definition");
+    assert_eq!(t.create_sql(), None, "what stands in is not what the server says now");
+    assert_eq!(t.create_blocked().as_deref(), Some("The structure is still loading"));
     t.detailed(job.job, Ok(view_details()));
-    let sql = t.create_sql().expect("the definition arrived");
-    assert!(
-        sql.starts_with("CREATE VIEW \"public\".\"order_totals\" AS\n SELECT order_id"),
-        "{sql}"
-    );
+    assert_eq!(t.create_sql(), Some("CREATE order_totals"));
 }
 
 #[test]
@@ -105,6 +102,91 @@ fn a_refresh_that_fails_keeps_what_was_read_for_the_next_one() {
     t.detailed(job.job, Err(DbError::new("timeout")));
     assert_eq!(t.pane.phase.error(), Some("timeout"));
     assert!(t.pane.details.is_some());
+    let job = t.refresh_structure(HERE).expect("a retry reads it again");
+    assert_eq!(t.create_sql(), None, "a refresh is on its way");
+    t.detailed(job.job, Ok(orders_details()));
+    assert_eq!(t.create_sql(), Some("CREATE orders"));
+}
+
+#[test]
+fn a_statement_read_before_a_failed_refresh_is_not_copied() {
+    let mut t = tab(ObjectKind::Table);
+    read(&mut t, Ok(orders_details()));
+    assert_eq!(t.create_blocked(), None);
+    let job = t.refresh_structure(HERE).expect("a refresh reads it again");
+    t.detailed(job.job, Err(DbError::new("timeout")));
+    assert_eq!(t.create_sql(), None);
+    assert_eq!(
+        t.create_blocked().as_deref(),
+        Some("The structure could not be read, so it may have changed")
+    );
+}
+
+#[test]
+fn what_stood_in_goes_when_the_first_read_fails() {
+    let mut t = tab(ObjectKind::View);
+    t.structure = Some(view_details().structure);
+    read(&mut t, Err(DbError::new("timeout")));
+    assert_eq!(t.pane.details, None);
+    assert_eq!(t.pane.phase.error(), Some("timeout"));
+}
+
+#[test]
+fn a_statement_that_could_not_be_read_says_why_it_cannot_be_copied() {
+    let mut t = tab(ObjectKind::Table);
+    read(
+        &mut t,
+        Ok(session::Details {
+            create: Some(Err("permission denied".to_owned())),
+            ..orders_details()
+        }),
+    );
+    assert_eq!(t.create_sql(), None);
+    assert_eq!(
+        t.create_blocked().as_deref(),
+        Some("It could not be read: permission denied")
+    );
+}
+
+#[test]
+fn a_demo_table_gives_its_create_statement() {
+    let mut w = demo(ObjectKind::Table, "orders");
+    w.active_structure_do(TableTab::show_structure);
+    let sql = active(&w).create_sql().expect("the demo writes the statement");
+    assert!(
+        sql.starts_with("CREATE TABLE \"public\".\"orders\" (\n    \"id\" "),
+        "{sql}"
+    );
+    assert!(
+        sql.ends_with("CONSTRAINT \"orders_pkey\" PRIMARY KEY (id)\n);"),
+        "{sql}"
+    );
+}
+
+#[test]
+fn the_commands_for_the_rows_are_off_while_the_structure_is_shown() {
+    use crate::commands::{invoke, is_enabled};
+    use crate::table_tab::commands::{COPY_SQL, COUNT, NEXT, OPEN_SQL, PREVIOUS, REFRESH as REFRESH_ROWS};
+
+    let mut s = crate::state::AppState::new(None);
+    crate::windows::open_workspace(&mut s, Source::demo());
+    if let Some(w) = s.current_mut() {
+        w.open_object(ObjectKind::Table, &ObjectRef::new(Some("public"), "orders"));
+    }
+    let tx = &mut rune::Tx::default();
+    assert!(invoke(&mut s, NEXT, tx));
+    let of_rows = [PREVIOUS, NEXT, REFRESH_ROWS, COUNT, COPY_SQL, OPEN_SQL];
+    for id in of_rows {
+        assert!(is_enabled(&s, id), "{id} acts on the rows");
+    }
+    assert!(!is_enabled(&s, REFRESH));
+    assert!(invoke(&mut s, SHOW, tx));
+    for id in of_rows {
+        assert!(!is_enabled(&s, id), "{id} acts on rows out of sight");
+    }
+    assert!(is_enabled(&s, REFRESH));
+    assert!(invoke(&mut s, SHOW_DATA, tx));
+    assert!(is_enabled(&s, COUNT) && !is_enabled(&s, REFRESH));
 }
 
 #[test]
@@ -131,7 +213,6 @@ fn a_definition_that_failed_leaves_the_columns_shown() {
     let details = t.pane.details.as_ref().expect("the columns arrived");
     assert_eq!(details.definition, Definition::Failed("permission denied".to_owned()));
     assert_eq!(details.structure.columns.len(), 3);
-    assert!(!t.has_create_sql());
 }
 
 #[test]
@@ -143,10 +224,10 @@ fn the_create_statement_is_given_for_tables_and_views_quary_reads_whole() {
     ] {
         let mut t = tab(kind);
         read(&mut t, Ok(orders_details()));
-        assert_eq!(t.has_create_sql(), given, "{kind:?}");
         assert_eq!(t.create_sql().is_some(), given, "{kind:?}");
+        assert_eq!(t.create_blocked().is_none(), given, "{kind:?}");
         t.show_data();
-        assert!(!t.has_create_sql(), "{kind:?}");
+        assert_eq!(t.create_sql(), None, "{kind:?}");
     }
 }
 
@@ -216,9 +297,11 @@ fn an_index_whose_build_failed_is_marked_and_explained() {
     assert_eq!(said(Section::Indexes, 1, "kind"), "primary");
     assert_eq!(said(Section::Indexes, 0, "condition"), "status = 'open'::order_status");
     let mut structure = orders_details().structure;
-    assert!(Section::Indexes.note(&structure).is_some());
+    let note = |structure: &TableStructure, kind| Section::Indexes.note(structure, kind).unwrap_or_default();
+    assert!(note(&structure, ObjectKind::Table).contains("its build failed"));
+    assert!(note(&structure, ObjectKind::PartitionedTable).contains("every partition"));
     structure.indexes.retain(|index| index.valid);
-    assert_eq!(Section::Indexes.note(&structure), None);
+    assert_eq!(note(&structure, ObjectKind::Table), "");
 }
 
 #[test]

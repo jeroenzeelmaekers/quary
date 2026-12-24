@@ -179,6 +179,11 @@ impl Section {
         id.unwrap_or_else(|| index.to_string())
     }
 
+    /// Where the row called `id` is.
+    pub fn position(self, s: &TableStructure, id: &str) -> Option<usize> {
+        (0..self.len(s)).find(|&index| self.row_id(s, index) == id)
+    }
+
     /// The cell of the row at `index` under the column `id`, cut to one line.
     pub fn cell(self, s: &TableStructure, index: usize, id: &str) -> Text {
         let cell = match self {
@@ -196,9 +201,15 @@ impl Section {
     }
 
     /// What a reader of the grid should know about it.
-    pub fn note(self, s: &TableStructure) -> Option<&'static str> {
-        (self == Section::Indexes && s.indexes.iter().any(|index| !index.valid))
-            .then_some("No query uses an invalid index: its build failed or has not finished.")
+    pub fn note(self, s: &TableStructure, kind: ObjectKind) -> Option<&'static str> {
+        if self != Section::Indexes || s.indexes.iter().all(|index| index.valid) {
+            return None;
+        }
+        Some(if kind == ObjectKind::PartitionedTable {
+            "An index is invalid until every partition has an index attached to it."
+        } else {
+            "No query uses an invalid index: its build failed or has not finished."
+        })
     }
 }
 

@@ -147,6 +147,31 @@ impl PgSession {
         Ok(rows.first().and_then(|row| row.get(0)) == Some("t"))
     }
 
+    /// Runs `read` under [`introspect::PORTABLE`] and takes those settings back however it ends:
+    /// they hold for a transaction of their own, or for a savepoint inside one the script began,
+    /// and a connection that cannot undo them is not used again.
+    fn with_portable_text<T>(&mut self, read: impl FnOnce(&mut Client) -> Result<T, DbError>) -> Result<T, DbError> {
+        let (begin, end) = if self.in_transaction()? {
+            (
+                "SAVEPOINT quary_text",
+                "ROLLBACK TO SAVEPOINT quary_text; RELEASE SAVEPOINT quary_text",
+            )
+        } else {
+            ("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY", "ROLLBACK")
+        };
+        let client = self.client()?;
+        client.batch_execute(begin).map_err(describe)?;
+        let read = client
+            .batch_execute(introspect::PORTABLE)
+            .map_err(describe)
+            .and_then(|()| read(client));
+        if let Err(err) = client.batch_execute(end) {
+            self.client = None;
+            return read.and(Err(describe(err)));
+        }
+        read
+    }
+
     fn fetch_through_cursor(
         &mut self,
         sql: &str,
@@ -282,7 +307,11 @@ impl Session for PgSession {
     }
 
     fn definition(&mut self, object: &SchemaObject) -> Result<String, DbError> {
-        introspect::definition(self.client()?, object)
+        self.with_portable_text(|client| introspect::definition(client, object))
+    }
+
+    fn create_statement(&mut self, object: &SchemaObject) -> Result<String, DbError> {
+        self.with_portable_text(|client| introspect::create_statement(client, object))
     }
 
     /// The canceller sends the server a cancel request, which stops the statement it is running,

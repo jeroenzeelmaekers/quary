@@ -82,6 +82,11 @@ pub trait Session: Send {
     fn definition(&mut self, _object: &SchemaObject) -> Result<String, DbError> {
         Err(not_described())
     }
+    /// The statements that create a table, view or materialized view again, which mean the same on
+    /// every connection, led by a comment that names what the object has that they leave out.
+    fn create_statement(&mut self, _object: &SchemaObject) -> Result<String, DbError> {
+        Err(not_described())
+    }
     /// Runs `sql` and streams what it returns to `sink`. Every result set ends with
     /// [`Event::Finished`], and a script can send several; the run ends when this returns, with
     /// a failure if there was one, even after a [`Event::Begin`].

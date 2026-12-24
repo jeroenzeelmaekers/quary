@@ -1,0 +1,6 @@
+[
+  {"t": 0.10, "focus_key": "columns"},
+  {"t": 0.30, "type": "key", "name": "Down"},
+  {"t": 0.60, "type": "key", "name": "PageDown"},
+  {"t": 0.90, "type": "key", "name": "PageDown"}
+]

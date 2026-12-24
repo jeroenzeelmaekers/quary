@@ -45,7 +45,7 @@ pub const COMMANDS: &[Command] = &[
         title: "Count Rows",
         category: "Table",
         default_keys: "",
-        enabled: |s| active(s).is_some_and(|t| t.has_page() && !t.is_counting()),
+        enabled: |s| on_rows(s).is_some_and(|t| t.has_page() && !t.is_counting()),
         run: |s, _| act(s, |t, tab| t.count(tab).into_iter().collect()),
     },
     Command {
@@ -66,7 +66,7 @@ pub const COMMANDS: &[Command] = &[
         title: "Copy Page SQL",
         category: "Table",
         default_keys: "",
-        enabled: |s| active(s).and_then(TableTab::sql).is_some(),
+        enabled: |s| on_rows(s).and_then(TableTab::sql).is_some(),
         run: |s, tx| {
             if let Some(sql) = active(s).and_then(TableTab::sql) {
                 tx.copy(sql);
@@ -78,7 +78,7 @@ pub const COMMANDS: &[Command] = &[
         title: "Open SQL in Query Tab",
         category: "Table",
         default_keys: "",
-        enabled: |s| active(s).and_then(TableTab::sql).is_some(),
+        enabled: |s| on_rows(s).and_then(TableTab::sql).is_some(),
         run: |s, _| {
             if let Some(w) = s.current_mut() {
                 w.open_table_sql();

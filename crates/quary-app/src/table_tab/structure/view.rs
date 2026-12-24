@@ -7,7 +7,7 @@ use quary_core::grid::thousands;
 use quary_core::object::ObjectKind;
 use quary_core::prefs::Density;
 use quary_core::schema::TableStructure;
-use rune::{El, GrowthSpec, ScrollSpec, Tx, col, row, text};
+use rune::{El, GrowthSpec, KeyEvent, ScrollSpec, Tx, col, row, text};
 use rune_kit::{
     Button, ButtonVariant, Cell, ScrollBar, SegmentedControl, Spinner, Table, TableColumn, TableState, TableStyle,
 };
@@ -20,6 +20,7 @@ use crate::workspace::{Tab, TabAt};
 
 use super::super::TableTab;
 use super::super::view::{command_button, icon_button, message};
+use super::scroll::{self, Rows};
 use super::sections::{self, Section, Tone};
 use super::{COPY_CREATE, Definition, Details, REFRESH, SHOW, SHOW_DATA};
 
@@ -99,27 +100,22 @@ pub fn bar(s: &AppState, tt: &TableTab, t: &Theme) -> El {
 
 /// The structure side of the table tab `tt`, which `at` finds again from a handler.
 pub fn view(s: &AppState, tt: &TableTab, at: TabAt, t: &Theme) -> El {
-    if let Some(error) = tt.pane.phase.error() {
-        let retry = Button::new("Retry")
-            .variant(ButtonVariant::Outline)
-            .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                commands::press(s, REFRESH, tx);
-            })
-            .build(&t.kit)
-            .key("structure-retry");
-        return message(
-            "structure-error",
-            "The structure could not be read",
-            Some(error.to_owned()),
-            Some(retry),
-            t,
-        );
-    }
+    let error = tt.pane.phase.error();
     let Some(details) = &tt.pane.details else {
+        if let Some(error) = error {
+            return message(
+                "structure-error",
+                "The structure could not be read",
+                Some(error.to_owned()),
+                Some(retry(t)),
+                t,
+            );
+        }
         let spinner = Spinner::new().size(t.size.icon).build(&t.kit);
         return message("structure-loading", "Loading the structure…", None, Some(spinner), t);
     };
     let mut page = col()
+        .key(scroll::CONTENT)
         .w_full()
         .padding(t.space.xl)
         .gap(t.space.xl)
@@ -130,14 +126,57 @@ pub fn view(s: &AppState, tt: &TableTab, at: TabAt, t: &Theme) -> El {
     if let Some(definition) = definition(&details.definition, at, t) {
         page = page.child(definition);
     }
-    col()
-        .key("structure")
+    let page = col()
+        .key(scroll::PAGE)
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: false })
+        .on_layout_tx(move |s: &mut AppState, [.., height]: [f32; 4], tx: &mut Tx| {
+            if let Some(table) = s.tab_mut(at).and_then(Tab::as_table_mut) {
+                table.pane.height = height;
+            }
+            tx.live_only();
+        })
         .child(page)
-        .scroll_bar(&t.kit)
+        .scroll_bar(&t.kit);
+    let mut side = col().key("structure-side").w_full().grow(1.0).min_h(0.0);
+    if let Some(error) = error {
+        side = side.child(stale(error, t));
+    }
+    side.child(page)
+}
+
+fn retry(t: &Theme) -> El {
+    Button::new("Retry")
+        .variant(ButtonVariant::Outline)
+        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+            commands::press(s, REFRESH, tx);
+        })
+        .build(&t.kit)
+        .key("structure-retry")
+}
+
+/// Says over a structure read before that reading it again failed with `error`.
+fn stale(error: &str, t: &Theme) -> El {
+    row()
+        .key("structure-stale")
+        .w_full()
+        .px(t.space.xl)
+        .py(t.space.sm)
+        .gap(t.space.lg)
+        .center_y()
+        .justify_between()
+        .child(
+            text(format!("The structure could not be read again: {error}"))
+                .grow(1.0)
+                .min_w(0.0)
+                .font(t.ty.body)
+                .color(t.kit.c.warning.icon)
+                .wrap()
+                .selectable(true),
+        )
+        .child(retry(t))
 }
 
 fn header(s: &AppState, tt: &TableTab, details: &Details, t: &Theme) -> El {
@@ -175,10 +214,9 @@ fn header(s: &AppState, tt: &TableTab, details: &Details, t: &Theme) -> El {
             .color(t.faint_text),
     );
     let copy = command_button(s, COPY_CREATE, "Copy CREATE Statement", t);
-    let copy = match tt.kind {
-        ObjectKind::PartitionedTable => copy.help("Quary does not read how the table is partitioned"),
-        ObjectKind::ForeignTable => copy.help("Quary does not read which server holds the table"),
-        _ => copy,
+    let copy = match tt.create_blocked() {
+        Some(reason) => copy.help(reason),
+        None => copy,
     };
     row()
         .key("structure-header")
@@ -267,7 +305,7 @@ fn section_view(s: &AppState, tt: &TableTab, structure: &TableStructure, section
     if count == 0 {
         return body.child(quiet(section.empty(tt.kind), t));
     }
-    if let Some(note) = section.note(structure) {
+    if let Some(note) = section.note(structure, tt.kind) {
         body = body.child(quiet(note, t));
     }
     body.child(grid(s, section, count, at, t))
@@ -281,6 +319,10 @@ fn grid(s: &AppState, section: Section, count: usize, at: TabAt, t: &Theme) -> E
         ..TableStyle::from_kit(&t.kit)
     };
     let height = style.header_height + style.row_height * count.min(MAX_ROWS) as f32;
+    let rows = Rows {
+        header: style.header_height,
+        row: style.row_height,
+    };
     let types = t.types;
     let warning = t.kit.c.warning.icon;
     let mut table = Table::new(
@@ -296,7 +338,12 @@ fn grid(s: &AppState, section: Section, count: usize, at: TabAt, t: &Theme) -> E
     .scroll_wide(true)
     .scroll_bar(true)
     .selectable_cells(true)
-    .zebra(true);
+    .zebra(true)
+    .on_select(move |s: &mut AppState, id: &str, tx: &mut Tx| {
+        if let Some(index) = structure(s, at).and_then(|structure| section.position(structure, id)) {
+            scroll::show(section.key(), index, rows, tx);
+        }
+    });
     for column in section.columns() {
         table = table.column(
             TableColumn::new(column.id, column.title)
@@ -320,7 +367,33 @@ fn grid(s: &AppState, section: Section, count: usize, at: TabAt, t: &Theme) -> E
             }
         })
         .build(s, &t.kit)
+        .chain_on_key_preview(move |s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
+            page_key(s, at, section, rows, ev, tx)
+        })
         .h(height)
+}
+
+/// Moves the cursor of `section` by what the page shows on Page Up and Page Down.
+fn page_key(s: &mut AppState, at: TabAt, section: Section, rows: Rows, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let Some(table) = s.tab(at).and_then(Tab::as_table) else {
+        return false;
+    };
+    let Some(structure) = table.pane.details.as_ref().map(|details| &details.structure) else {
+        return false;
+    };
+    let from = table
+        .pane
+        .grid(section)
+        .cursor()
+        .and_then(|id| section.position(structure, id));
+    let step = rows.per_page(table.pane.height);
+    let Some(to) = scroll::page_target(ev, from, section.len(structure), step) else {
+        return false;
+    };
+    let id = section.row_id(structure, to);
+    grid_state_mut(s, at, section).reveal(id, tx);
+    scroll::show(section.key(), to, rows, tx);
+    true
 }
 
 /// A view's definition, its lines built only as they scroll into view.

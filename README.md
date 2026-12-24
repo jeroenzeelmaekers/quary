@@ -48,10 +48,25 @@ the result grid and a status line.
 - **Table structure**: ⌃⌘], or Structure at the left of the bottom bar, turns a table tab over to
   how the table is built, read-only: its comment, row estimate and size, then a grid each for its
   columns, indexes, foreign keys, the keys of other tables that point at it, checks and triggers.
-  An index whose build failed is marked *invalid*. A view shows its columns and its definition.
-  Copy CREATE Statement copies the SQL that makes the table or view again, without its owner,
-  grants, storage options or the sequence a `serial` column draws from; a partitioned or foreign
-  table has none. ⌃⌘[ goes back to the rows, and each side stays where it was scrolled to.
+  An index that is not finished is marked *invalid*. A view shows its columns and its definition.
+  ⌃⌘[ goes back to the rows, and each side stays where it was scrolled to.
+- **Copy CREATE Statement**, on the structure side, copies the SQL that makes the table or view
+  again, from the server's own text: columns with their collations and identity options, every
+  constraint, indexes, triggers, storage parameters, view options, comments and the sequence behind
+  a `serial` column. Names outside `pg_catalog` carry their schema, so it means the same whatever the
+  `search_path`. What the table or view has that the SQL leaves out is named in a comment at its top:
+  - an owner other than you, grants, security labels, row-level security and its policies, rules;
+  - inheritance, being a partition, made from a type, temporary or part of an extension;
+  - invalid indexes, storage parameters of a key's index, tablespaces, the access method, the index
+    it is clustered on, foreign key checks that are switched off;
+  - storage and statistics settings of columns and indexes, extended statistics, replica identity,
+    publications, column defaults of a view, whether a sequence is logged when its table is not;
+  - comments on constraints, indexes and triggers, and sequences a default reads but no column owns.
+
+  Three things it does not detect: the types, functions and other tables the SQL refers to, which
+  have to exist already; the keys of other tables that point here; and how far a sequence has
+  counted. The rows are never in it. Copying is off, with the reason as its tooltip, while the
+  structure loads or could not be read again, and for partitioned and foreign tables.
 - **Editor**: SQL with syntax highlighting and line numbers. ⌘↩ runs the selection, or the
   statement under the caret when nothing is selected; the statement splitter finds it, so
   semicolons in strings, comments and dollar quotes don't end it. ⇧⌘↩ runs the whole script, and
@@ -269,7 +284,8 @@ the build profiles that every crate shares.
 | --- | --- |
 | `crates/quary-core/src/grid.rs` | The result set: columns, rows, sorting and column widths |
 | `crates/quary-core/src/query/` | The `TableQuery` behind a table tab, and in `page.rs` the order that keeps its pages stable and what it knows of the row count |
-| `crates/quary-core/src/schema/create.rs` | The `CREATE` statements of a table or view, from its structure |
+| `crates/quary-core/src/schema/create.rs` | The `CREATE` statements of a table or view, from the server's text for each part |
+| `crates/quary-pg/src/introspect/source.rs` | That text, read from Postgres as `pg_dump` reads it, and what the statements leave out |
 | `crates/quary-core/src/sql.rs` | SQL text helpers: quoting identifiers, telling queries from other statements |
 | `crates/quary-core/src/session.rs` | What keeps sessions open: their health, reconnect waits, the stop handle of a run |
 | `crates/quary-pg/src/lib.rs` | Postgres access on worker threads: listing tables, streaming results |

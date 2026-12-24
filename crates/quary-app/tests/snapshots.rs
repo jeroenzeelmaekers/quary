@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use support::image::{Image, compare};
 use support::tree::Tree;
 
-const SCENES: [&str; 41] = [
+const SCENES: [&str; 42] = [
     "demo",
     "table",
     "table-loading",
@@ -25,6 +25,7 @@ const SCENES: [&str; 41] = [
     "structure-view",
     "structure-loading",
     "structure-failed",
+    "structure-stale",
     "structure-empty",
     "structure-long",
     "sidebar",
@@ -132,12 +133,19 @@ fn render(scene: &str, theme: &str) -> PathBuf {
 
 /// Replays `tests/scripts/<script>.json` on `scene` and reads the tree once it has settled.
 fn play(scene: &str, script: &str) -> Tree {
+    play_at_size(scene, script, "1180x720")
+}
+
+/// [`play`] in a window of `size`, `WxH` points.
+fn play_at_size(scene: &str, script: &str, size: &str) -> Tree {
     let steps = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/scripts")
         .join(format!("{script}.json"));
     let args = [
         OsStr::new("--scene"),
         OsStr::new(scene),
+        OsStr::new("--size"),
+        OsStr::new(size),
         OsStr::new("--settle"),
         OsStr::new("--at"),
         OsStr::new("3"),
@@ -335,6 +343,11 @@ fn the_structure_scenes_show_a_view_loading_failing_empty_and_very_long() {
     assert!(tree.by_text("The structure could not be read").is_some());
     assert!(tree.by_text("permission denied for schema public").is_some());
     assert!(tree.by_key("structure-retry").is_some());
+    let tree = scene_tree("structure-stale", "light");
+    let refused = "The structure could not be read again: the server closed the connection";
+    assert!(tree.by_text(refused).is_some());
+    assert!(tree.by_key("structure-retry").is_some());
+    assert!(tree.by_key("section/columns").is_some(), "what was read stays");
     let tree = scene_tree("structure-empty", "light");
     assert!(tree.by_text("This view has no columns").is_some());
     let dump = tree_json("structure-long", "light");
@@ -364,6 +377,28 @@ fn the_data_and_the_structure_keep_their_own_scroll() {
         header_top(&returned).is_none_or(|top| top < start),
         "the structure stays where it was scrolled to"
     );
+}
+
+#[test]
+fn the_structure_page_follows_the_keyboard_cursor() {
+    for (script, row) in [
+        ("structure-cursor-down", "trigger/touch_updated_at"),
+        ("structure-cursor-up", "column/customer_id"),
+        ("structure-cursor-page", "column/placed_at"),
+    ] {
+        let tree = play_at_size("structure", script, "1180x420");
+        let row = tree
+            .by_key(row)
+            .unwrap_or_else(|| panic!("{script}: {row} is not drawn"));
+        let bar = tree.by_key("structure.refresh").expect("the bottom bar is drawn");
+        let (top, height) = (row["bounds"][1].as_f64(), row["bounds"][3].as_f64());
+        let bottom = top.zip(height).map(|(top, height)| top + height);
+        assert!(top.is_some_and(|top| top > 40.0), "{script}: the row is above the page");
+        assert!(
+            bottom < bar["bounds"][1].as_f64(),
+            "{script}: the row is below the page"
+        );
+    }
 }
 
 #[test]

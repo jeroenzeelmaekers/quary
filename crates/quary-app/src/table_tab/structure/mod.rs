@@ -4,6 +4,7 @@
 mod commands;
 mod load;
 pub mod scenes;
+mod scroll;
 mod sections;
 mod view;
 
@@ -12,7 +13,7 @@ mod tests;
 
 use quary_core::error::DbError;
 use quary_core::object::ObjectKind;
-use quary_core::schema::{SchemaObject, TableStructure, create_table_sql, create_view_sql};
+use quary_core::schema::{SchemaObject, TableStructure};
 use rune::machine::Seq;
 use rune_kit::TableState;
 
@@ -57,11 +58,33 @@ impl Definition {
     }
 }
 
+/// The statements that create the table or view again.
+#[derive(Clone, Debug, PartialEq)]
+enum Create {
+    /// Not read yet: what the tab had already stands in for the rest.
+    Loading,
+    Text(String),
+    Failed(String),
+    /// The driver writes none for this kind of object.
+    Absent,
+}
+
+impl Create {
+    fn of(read: Option<Result<String, String>>) -> Create {
+        match read {
+            None => Create::Absent,
+            Some(Ok(text)) => Create::Text(text),
+            Some(Err(error)) => Create::Failed(error),
+        }
+    }
+}
+
 /// What the structure side shows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Details {
     pub structure: TableStructure,
     pub definition: Definition,
+    create: Create,
 }
 
 /// The state of a table tab's structure side.
@@ -74,6 +97,8 @@ pub struct StructurePane {
     /// The scroll, column widths and selected rows of each section's grid, as [`Section::ALL`]
     /// orders them.
     grids: [TableState; Section::ALL.len()],
+    /// How tall the part of the page on screen is, which its page keys move by.
+    height: f32,
 }
 
 impl Default for StructurePane {
@@ -84,6 +109,7 @@ impl Default for StructurePane {
             phase: Phase::Idle,
             details: None,
             grids: Section::ALL.map(|section| TableState::new().key(section.key()).multi_select(true)),
+            height: 0.0,
         }
     }
 }
@@ -115,10 +141,14 @@ impl StructurePane {
                 self.details = Some(Details {
                     structure: read.structure,
                     definition: Definition::of(read.definition),
+                    create: Create::of(read.create),
                 });
                 None
             }
-            Err(error) => Some(error),
+            Err(error) => {
+                self.details = self.details.take().filter(|kept| kept.create != Create::Loading);
+                Some(error)
+            }
         };
         load::step(&mut self.seq, &mut self.phase, load::Event::Loaded { attempt, error });
     }
@@ -147,6 +177,7 @@ impl TableTab {
                 } else {
                     Definition::Absent
                 },
+                create: Create::Loading,
             });
         }
         self.read_structure(tab, load::Event::Show)
@@ -190,30 +221,33 @@ impl TableTab {
         }
     }
 
-    /// Whether [`TableTab::create_sql`] has a statement to give.
-    pub fn has_create_sql(&self) -> bool {
-        self.pane.shown
-            && self.pane.details.as_ref().is_some_and(|details| match self.kind {
-                ObjectKind::Table => true,
-                ObjectKind::View | ObjectKind::MaterializedView => {
-                    matches!(details.definition, Definition::Text { .. })
-                }
-                _ => false,
-            })
+    /// Why the `CREATE` statement cannot be copied now, `None` when it can. One read before the
+    /// structure on the server may have changed is not given.
+    pub fn create_blocked(&self) -> Option<String> {
+        match self.kind {
+            ObjectKind::PartitionedTable => return Some("Quary does not read how the table is partitioned".to_owned()),
+            ObjectKind::ForeignTable => return Some("Quary does not read which server holds the table".to_owned()),
+            _ => {}
+        }
+        let blocked = match (&self.pane.phase, self.pane.details.as_ref().map(|d| &d.create)) {
+            (Phase::Ready, Some(Create::Text(_))) => return None,
+            (Phase::Ready, Some(Create::Failed(error))) => return Some(format!("It could not be read: {error}")),
+            (Phase::Failed { .. }, _) => "The structure could not be read, so it may have changed",
+            (Phase::Ready, _) => "Quary cannot write it for this database",
+            (Phase::Idle | Phase::Loading { .. }, _) => "The structure is still loading",
+        };
+        Some(blocked.to_owned())
     }
 
-    /// The statements that create the table or view again, while its structure is shown. `None`
-    /// for a partitioned or foreign table, whose partition key or server is not read.
-    pub fn create_sql(&self) -> Option<String> {
-        if !self.has_create_sql() {
+    /// The statements that create the table or view again, while its structure is shown and is
+    /// what the server last said.
+    pub fn create_sql(&self) -> Option<&str> {
+        if !self.pane.shown || self.create_blocked().is_some() {
             return None;
         }
-        let details = self.pane.details.as_ref()?;
-        Some(match &details.definition {
-            Definition::Text { text, .. } => {
-                create_view_sql(&self.object, self.kind, text, &details.structure, self.dialect)
-            }
-            _ => create_table_sql(&self.object, &details.structure, self.dialect),
-        })
+        match &self.pane.details.as_ref()?.create {
+            Create::Text(sql) => Some(sql),
+            _ => None,
+        }
     }
 }

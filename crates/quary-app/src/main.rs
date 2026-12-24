@@ -323,6 +323,9 @@ fn main() {
             ("structure-failed", |s| {
                 script_run(s, table_tab::structure::scenes::failed)
             }),
+            ("structure-stale", |s| {
+                script_run(s, table_tab::structure::scenes::stale)
+            }),
             ("structure-empty", |s| {
                 script_run(s, table_tab::structure::scenes::empty)
             }),

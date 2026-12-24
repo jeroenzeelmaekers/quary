@@ -48,10 +48,10 @@ pub const COMMANDS: &[Command] = &[
         title: "Copy CREATE Statement",
         category: "Table",
         default_keys: "",
-        enabled: |s| active(s).is_some_and(TableTab::has_create_sql),
+        enabled: |s| active(s).and_then(TableTab::create_sql).is_some(),
         run: |s, tx| {
             if let Some(sql) = active(s).and_then(TableTab::create_sql) {
-                tx.copy(sql);
+                tx.copy(sql.to_owned());
             }
         },
     },

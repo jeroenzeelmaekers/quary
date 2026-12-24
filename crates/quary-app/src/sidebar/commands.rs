@@ -59,10 +59,13 @@ pub const COMMANDS: &[Command] = &[
         category: "View",
         default_keys: "mod+shift+f",
         enabled: |s| s.current().is_some(),
-        run: |s, tx| {
+        run: |s, _| {
             if let Some(w) = s.current_mut() {
                 w.sidebar.pane.set_open(true);
-                tx.focus(FILTER, true);
+                w.sidebar.filter.focused = true;
+                if let Some(q) = w.active_query_mut() {
+                    q.sql.focused = false;
+                }
             }
         },
     },

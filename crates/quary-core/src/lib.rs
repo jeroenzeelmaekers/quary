@@ -2,6 +2,7 @@
 
 pub mod capabilities;
 pub mod connection;
+pub mod diagnostics;
 pub mod dialect;
 pub mod driver;
 pub mod error;

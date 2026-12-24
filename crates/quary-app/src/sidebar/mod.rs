@@ -96,14 +96,19 @@ impl Sidebar {
         }
     }
 
-    /// Opens the nodes a connection first shows open, once its schemas are known.
+    /// Opens the nodes a connection first shows open, once its schemas are known, or at once
+    /// when it has none.
     pub fn seed(&mut self, cache: &SchemaCache) {
-        if !self.seeded
-            && let Some(Load::Loaded(schemas)) = cache.schemas()
-        {
-            self.expanded.extend(outline::first_expanded(schemas));
-            self.seeded = true;
+        if self.seeded {
+            return;
         }
+        let open = match cache.schemas() {
+            _ if !cache.has_schemas() => vec![outline::group_id(None, outline::Group::Tables)],
+            Some(Load::Loaded(schemas)) => outline::first_expanded(schemas),
+            _ => return,
+        };
+        self.expanded.extend(open);
+        self.seeded = true;
     }
 
     /// Narrows the tree to the objects whose names match the filter field, keeping rows that are
@@ -131,8 +136,15 @@ impl Sidebar {
     }
 
     /// The schemas whose objects should load now and have not started to: the one a flat tree
-    /// shows, the open ones, and every one while the filter looks for a name.
-    pub fn wanted(&self, cache: &SchemaCache) -> Vec<String> {
+    /// shows, the open ones, and every one while the filter looks for a name. `None` stands for
+    /// the whole of a database without schemas.
+    pub fn wanted(&self, cache: &SchemaCache) -> Vec<Option<String>> {
+        if !cache.has_schemas() {
+            return match cache.objects(None) {
+                None => vec![None],
+                Some(_) => Vec::new(),
+            };
+        }
         let Some(Load::Loaded(schemas)) = cache.schemas() else {
             return Vec::new();
         };
@@ -141,7 +153,7 @@ impl Sidebar {
             .iter()
             .filter(|s| all || self.expanded.contains(&outline::schema_id(&s.name)))
             .filter(|s| cache.objects(Some(&s.name)).is_none())
-            .map(|s| s.name.clone())
+            .map(|s| Some(s.name.clone()))
             .collect()
     }
 

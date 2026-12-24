@@ -64,6 +64,21 @@ fn ten_megabytes_of_sqlite_split_in_well_under_a_second() {
     assert_splits_fast(Flavor::Sqlite, &block, 5);
 }
 
+#[test]
+fn ten_megabytes_of_copied_rows_split_in_well_under_a_second() {
+    let sql = format!(
+        "COPY t FROM stdin;\n{}\\.\nSELECT 1;\n",
+        script("1042\tO'Brien; & sons\t\\N\t19.99\n")
+    );
+    let started = Instant::now();
+    let statements = split(&sql, Flavor::Postgres);
+    let elapsed = started.elapsed();
+    assert_eq!(statements.len(), 2);
+    if !cfg!(debug_assertions) {
+        assert!(elapsed < Duration::from_millis(500), "took {elapsed:?}");
+    }
+}
+
 fn assert_one_delimiter_line_splits_fast(delimiter: &str, filler: &str, expected: usize) {
     let sql = format!("DELIMITER {delimiter}\n{}", script(filler));
     let started = Instant::now();

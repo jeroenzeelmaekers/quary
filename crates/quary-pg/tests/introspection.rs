@@ -1,6 +1,6 @@
 //! The schema model read from a real server's catalog, checked against the fixture schema.
-//! Ignored by default and skipped when no server is named:
-//! `QUARY_TEST_POSTGRES_URL=postgres://… cargo test -p quary-pg --test introspection -- --ignored`.
+//! Ignored by default and skipped when the fixture server is absent:
+//! `docker compose up -d --wait && cargo test -p quary-pg --test introspection -- --ignored`.
 
 use std::time::Instant;
 

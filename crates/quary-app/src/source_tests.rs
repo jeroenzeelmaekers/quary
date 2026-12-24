@@ -50,6 +50,15 @@ fn a_saved_connection_keeps_its_name_and_takes_the_password_it_is_given() {
     assert!(!Source::supports(&sqlite) && Source::supports(&config));
 }
 
+#[test]
+fn only_a_kind_without_a_driver_gives_a_reason_it_cannot_connect() {
+    for driver in drivers() {
+        assert_eq!(no_driver(driver.kind()), None);
+    }
+    let reason = no_driver(DriverKind::Sqlite);
+    assert_eq!(reason.as_deref(), Some("Quary cannot connect to SQLite databases yet."));
+}
+
 struct Scratch(PathBuf);
 
 impl Drop for Scratch {
@@ -226,28 +235,16 @@ fn every_session_shares_one_tunnel_that_restarts_and_stops_with_its_workspace() 
 #[test]
 #[ignore = "needs an sshd and a Postgres server"]
 fn a_saved_connection_with_ssh_opens_through_a_real_tunnel() {
-    let (Ok(ssh_config), Ok(ssh_host), Ok(db)) = (
-        std::env::var("QUARY_TEST_SSH_CONFIG"),
-        std::env::var("QUARY_TEST_SSH_HOST"),
-        std::env::var("QUARY_TEST_SSH_DB"),
-    ) else {
-        eprintln!("QUARY_TEST_SSH_CONFIG, QUARY_TEST_SSH_HOST or QUARY_TEST_SSH_DB is not set: skipped");
+    let Some(server) = quary_testkit::ssh::ssh_server() else {
         return;
     };
-    let (db_host, db_port) = db.rsplit_once(':').expect("QUARY_TEST_SSH_DB is host:port");
     let mut config = ConnectionConfig::new("Through the bastion", DriverKind::Postgres);
-    config.host = db_host.into();
-    config.port = Some(db_port.parse().expect("QUARY_TEST_SSH_DB has a port"));
+    config.host = server.db_host.clone();
+    config.port = Some(server.db_port);
     config.user = Some("quary".into());
     config.database = Some("quary".into());
-    config.ssh = Some(SshSettings {
-        host: ssh_host,
-        ..SshSettings::default()
-    });
-    let options = TunnelOptions {
-        config_file: Some(PathBuf::from(ssh_config)),
-        ..TunnelOptions::default()
-    };
+    config.ssh = Some(server.settings());
+    let options = server.options();
     let password = Password::new("quary");
     let source = Source::saved_with(&config, Some(&password), options.clone()).expect("postgres has a driver");
     let mut w = Workspace::new(WorkspaceId(0), source.clone(), None);

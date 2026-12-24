@@ -14,15 +14,6 @@ impl DriverKind {
     /// The kinds a saved connection can have.
     pub const SAVEABLE: [DriverKind; 4] = [Self::Postgres, Self::MySql, Self::MariaDb, Self::Sqlite];
 
-    /// The port a server of this kind listens on by default; none where there is no server.
-    pub fn default_port(self) -> Option<u16> {
-        match self {
-            Self::Postgres => Some(5432),
-            Self::MySql | Self::MariaDb => Some(3306),
-            Self::Sqlite | Self::Demo => None,
-        }
-    }
-
     /// The URL scheme written when formatting a connection URL.
     pub fn scheme(self) -> &'static str {
         match self {

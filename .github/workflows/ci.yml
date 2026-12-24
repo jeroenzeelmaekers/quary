@@ -149,5 +149,3 @@ jobs:
         with:
           cache-on-failure: true
       - run: scripts/check integration
-      - if: ${{ failure() }}
-        run: docker compose logs --no-color

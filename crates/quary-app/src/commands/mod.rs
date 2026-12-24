@@ -56,6 +56,14 @@ pub fn is_enabled(s: &AppState, id: &str) -> bool {
     find(id).is_some_and(|c| (c.enabled)(s))
 }
 
+/// Why the database cannot do what the command `id` asks, for the tooltip of its disabled
+/// button; `None` when it can, whether or not the command is enabled now.
+pub fn missing(s: &AppState, id: &str) -> Option<String> {
+    connection_form::missing(s, id)
+        .or_else(|| query_tab::missing(s, id))
+        .or_else(|| table_tab::missing(s, id))
+}
+
 /// The commands that act on what a window shows, which a dialog or a menu open over it holds
 /// back. The others act on the windows themselves, or on the dialog.
 const HELD_BACK: &[&[Command]] = &[
@@ -128,8 +136,15 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
+    use std::sync::Arc;
+
+    use quary_core::capabilities::Capabilities;
+    use quary_core::dialect::Dialect;
+    use quary_core::driver::{ConnectionTarget, Driver, DriverKind, Session};
+    use quary_core::error::DbError;
 
     use super::*;
+    use crate::demo::DemoDriver;
     use crate::source::Source;
     use crate::workspace::{Conn, TabId};
     use quary_core::split::{Flavor, RunScope};
@@ -246,6 +261,57 @@ mod tests {
         assert!(is_enabled(&s, query_tab::STOP));
         assert!(invoke(&mut s, query_tab::STOP, &mut Tx::default()));
         assert!(!is_enabled(&s, query_tab::STOP));
+    }
+
+    /// The demo's data behind a database that cannot interrupt a statement.
+    struct Unstoppable;
+
+    impl Driver for Unstoppable {
+        fn kind(&self) -> DriverKind {
+            DriverKind::Demo
+        }
+
+        fn dialect(&self) -> &'static dyn Dialect {
+            DemoDriver.dialect()
+        }
+
+        fn capabilities(&self) -> Capabilities {
+            Capabilities {
+                cancel: false,
+                ..DemoDriver.capabilities()
+            }
+        }
+
+        fn connect(&self, target: &ConnectionTarget) -> Result<Box<dyn Session>, DbError> {
+            DemoDriver.connect(target)
+        }
+    }
+
+    #[test]
+    fn a_database_that_cannot_cancel_disables_stop_and_says_why() {
+        let mut s = demo();
+        assert_eq!(missing(&s, query_tab::STOP), None);
+        let source = Source::direct(Arc::new(Unstoppable), ConnectionTarget::default(), "Slow");
+        let id = windows::open_workspace(&mut s, source);
+        s.windows.opened(windows::MAIN, windows::Role::Workspace(id));
+        if let Some(q) = s.current_mut().and_then(|w| w.active_query_mut()) {
+            q.sql = rune::TextEdit::new("SELECT 1");
+            q.start(TabId(0), RunScope::All, Flavor::Postgres);
+        }
+        let running = s.current().and_then(|w| w.active_query()).map(|q| q.is_running());
+        assert_eq!(running, Some(true));
+        assert!(!is_enabled(&s, query_tab::STOP));
+        let reason = missing(&s, query_tab::STOP).expect("the reason is known");
+        assert!(reason.contains("cannot stop"), "{reason}");
+        assert!(missing(&s, "table.stop_count").is_some());
+        assert_eq!(missing(&s, query_tab::RUN), None);
+
+        let mut rt = rune::Runtime::new(s, crate::view::view, (1200.0, 800.0), rune::Env::new(false, 2.0));
+        rt.frame(0.0);
+        let button = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("stop"));
+        let button = button.expect("the toolbar shows Stop");
+        assert!(button.disabled);
+        assert!(button.help.is_some_and(|help| help.starts_with(&reason)));
     }
 
     /// The commands no dialog or menu holds back now, enabled or not.

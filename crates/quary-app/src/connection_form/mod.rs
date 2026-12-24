@@ -21,7 +21,7 @@ use crate::unsaved::{self, Unsaved};
 use crate::welcome::{self, Vault};
 use crate::workspace::WorkspaceId;
 
-pub use commands::COMMANDS;
+pub use commands::{COMMANDS, missing};
 pub use probe::State as Test;
 pub use view::view;
 
@@ -251,7 +251,7 @@ impl ConnectionForm {
 
     /// The pages the driver has fields for.
     pub fn panes(&self) -> Vec<Pane> {
-        let fields = self.draft.driver.fields();
+        let fields = self.draft.driver.form();
         [
             (Pane::Connection, true),
             (Pane::Details, true),

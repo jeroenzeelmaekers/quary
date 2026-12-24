@@ -31,7 +31,8 @@ pub struct RowLocator {
 }
 
 pub trait Dialect: Send + Sync {
-    /// How the statement splitter reads this dialect's scripts.
+    /// How the statement splitter reads this dialect's scripts under the server's default
+    /// settings; a [`Syntax`](crate::split::Syntax) made from it can be told of others.
     fn flavor(&self) -> Flavor {
         Flavor::Generic
     }

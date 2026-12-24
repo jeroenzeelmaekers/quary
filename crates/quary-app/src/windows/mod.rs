@@ -104,7 +104,7 @@ impl Windows {
 
     /// The key of the window commands act on: the focused one, else the first that shows a
     /// workspace, else the first.
-    fn current(&self) -> Option<&str> {
+    pub fn current(&self) -> Option<&str> {
         let workspace = || {
             self.open
                 .iter()

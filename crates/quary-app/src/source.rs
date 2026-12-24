@@ -6,6 +6,7 @@ use std::sync::Arc;
 use quary_core::connection::{
     ConnectPlan, ConnectionConfig, ConnectionId, DriverKind, Password, format_connection_url, parse_connection_url,
 };
+use quary_core::diagnostics::Redactor;
 use quary_core::driver::{ConnectionTarget, Driver, Session};
 use quary_core::error::DbError;
 use quary_core::ssh::{SharedTunnel, TunnelOptions};
@@ -164,6 +165,17 @@ impl Source {
             })),
         };
         Source { route, ..self.clone() }
+    }
+
+    /// What takes this source's password, and any other credential, out of a message about it.
+    pub fn redactor(&self) -> Redactor {
+        match &self.route {
+            Route::Direct(target) => Redactor::for_target(target.as_str()),
+            Route::Tunnel(tunnelled) => match &tunnelled.password {
+                Some(password) => Redactor::default().password(password),
+                None => Redactor::default(),
+            },
+        }
     }
 
     /// The target a direct source connects to; `None` behind a tunnel.

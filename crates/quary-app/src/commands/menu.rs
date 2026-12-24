@@ -88,7 +88,13 @@ const MENUS: &[(&str, &[&[&str]])] = &[
             ],
         ],
     ),
-    ("Help", &[&["help.guide", "help.report_issue"]]),
+    (
+        "Help",
+        &[
+            &["help.guide", "help.report_issue"],
+            &["help.copy_diagnostics", "help.reveal_logs"],
+        ],
+    ),
 ];
 
 /// The menus the system's own items come first in.
@@ -297,7 +303,10 @@ mod tests {
         };
         assert_eq!(
             ids(grouped("Help", &[&["help.report_issue"], &["help.nothing"]])),
-            [["help.report_issue"], ["help.guide"]]
+            [
+                vec!["help.report_issue"],
+                vec!["help.guide", "help.copy_diagnostics", "help.reveal_logs"]
+            ]
         );
     }
 

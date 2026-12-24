@@ -2,6 +2,7 @@
 
 pub mod capabilities;
 pub mod connection;
+pub mod diagnostics;
 pub mod dialect;
 pub mod driver;
 pub mod error;
@@ -16,4 +17,5 @@ pub mod session;
 pub mod split;
 pub mod sql;
 pub mod ssh;
+pub mod storage;
 pub mod type_class;

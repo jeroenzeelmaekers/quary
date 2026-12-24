@@ -756,6 +756,152 @@ fn reading_a_create_statement_leaves_the_search_path_as_it_was() {
     assert_eq!(names(&kept.columns), ["id"], "the transaction was still the user's");
 }
 
+fn as_table(schema: &str, name: &str) -> SchemaObject {
+    SchemaObject {
+        object: ObjectRef::new(Some(schema), name),
+        kind: ObjectKind::Table,
+        estimated_rows: None,
+        comment: None,
+        arguments: None,
+    }
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_table_replaced_since_it_was_listed_is_written_as_what_it_is_now() {
+    let Some(mut session) = session() else { return };
+    let session = &mut *session;
+    let schema = "quary_replaced";
+    let drop = format!(
+        "DROP SCHEMA IF EXISTS {schema} CASCADE; \
+         DROP FOREIGN DATA WRAPPER IF EXISTS {schema}_wrapper CASCADE"
+    );
+    exec(session, &drop);
+    exec(
+        session,
+        &format!(
+            "CREATE SCHEMA {schema}; \
+             CREATE TABLE {schema}.parts (id int) PARTITION BY RANGE (id); \
+             CREATE FOREIGN DATA WRAPPER {schema}_wrapper; \
+             CREATE SERVER {schema}_server FOREIGN DATA WRAPPER {schema}_wrapper; \
+             CREATE FOREIGN TABLE {schema}.far (id int) SERVER {schema}_server; \
+             CREATE VIEW {schema}.seen AS SELECT 1 AS id"
+        ),
+    );
+    let read = ["parts", "far", "seen"].map(|name| session.create_statement(&as_table(schema, name)));
+    exec(session, &drop);
+    let [parts, far, seen] = read;
+    let parts = parts.expect_err("its partition key is not read").message;
+    assert!(parts.contains("is a partitioned table"), "{parts}");
+    let far = far.expect_err("its server is not read").message;
+    assert!(far.contains("is a foreign table"), "{far}");
+    let seen = seen.expect("a view can be written");
+    assert!(seen.starts_with("CREATE VIEW"), "{seen}");
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn the_create_statement_is_the_same_whatever_the_session_writes_values_like() {
+    let Some(mut session) = session() else { return };
+    let session = &mut *session;
+    let schema = "quary_same_values";
+    exec(session, &format!("DROP SCHEMA IF EXISTS {schema} CASCADE"));
+    exec(
+        session,
+        &format!(
+            r"CREATE SCHEMA {schema}; CREATE TABLE {schema}.kept (
+                tag text DEFAULT E'x\\''; q' CHECK (tag <> E'a\\b'), raw bytea DEFAULT '\x00ff',
+                since date DEFAULT '2024-02-01', span interval DEFAULT '1 day 02:00',
+                ratio float8 DEFAULT 0.1::float8)"
+        ),
+    );
+    let usual = create_statement(session, schema, "kept", ObjectKind::Table);
+    exec(
+        session,
+        "SET datestyle = 'German'; SET intervalstyle = 'sql_standard'; SET bytea_output = 'escape'; \
+         SET extra_float_digits = -5; SET quote_all_identifiers = on",
+    );
+    let formatted = create_statement(session, schema, "kept", ObjectKind::Table);
+    let removed_in_19 = session.run(
+        "SET standard_conforming_strings = off",
+        &RunOptions::default(),
+        &mut |_| {},
+    );
+    let escaped = create_statement(session, schema, "kept", ObjectKind::Table);
+    exec(
+        session,
+        &format!("RESET standard_conforming_strings; DROP SCHEMA {schema} CASCADE"),
+    );
+    assert!(usual.contains(r"DEFAULT 'x\''; q'::text"), "{usual}");
+    assert!(usual.contains("DEFAULT '2024-02-01'::date"), "{usual}");
+    assert_eq!(formatted, usual);
+    assert_eq!(escaped, usual, "standard_conforming_strings: {removed_in_19:?}");
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn the_create_statement_names_what_the_columns_sequences_lose() {
+    let Some(mut session) = session() else { return };
+    let session = &mut *session;
+    let schema = "quary_sequence_notes";
+    exec(session, &format!("DROP SCHEMA IF EXISTS {schema} CASCADE"));
+    exec(
+        session,
+        &format!(
+            "CREATE SCHEMA {schema}; \
+             CREATE TABLE {schema}.plain (id serial, n int GENERATED ALWAYS AS IDENTITY); \
+             CREATE TABLE {schema}.counted (id serial, n int GENERATED ALWAYS AS IDENTITY); \
+             GRANT USAGE ON SEQUENCE {schema}.counted_id_seq TO PUBLIC; \
+             COMMENT ON SEQUENCE {schema}.counted_id_seq IS 'handed out'; \
+             COMMENT ON SEQUENCE {schema}.counted_n_seq IS 'counts'"
+        ),
+    );
+    let [plain, counted] = ["plain", "counted"].map(|name| create_statement(session, schema, name, ObjectKind::Table));
+    exec(session, &format!("DROP SCHEMA {schema} CASCADE"));
+    assert!(!plain.contains("--"), "{plain}");
+    let (comment, _) = counted.split_once("\n\n").expect("a comment comes first");
+    assert_eq!(
+        comment,
+        "-- Not included in this statement:\n\
+         --   grants on sequences: counted_id_seq\n\
+         --   comments on sequences: counted_id_seq, counted_n_seq"
+    );
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_locked_table_fails_the_read_instead_of_holding_it_up() {
+    let (Some(mut session), Some(mut other)) = (session(), session()) else {
+        return;
+    };
+    let (session, other) = (&mut *session, &mut *other);
+    let schema = "quary_locked";
+    exec(session, &format!("DROP SCHEMA IF EXISTS {schema} CASCADE"));
+    exec(
+        session,
+        &format!("CREATE SCHEMA {schema}; CREATE TABLE {schema}.busy (id int); SET lock_timeout = '1min'"),
+    );
+    let table = ObjectRef::new(Some(schema), "busy");
+    exec(
+        other,
+        &format!("BEGIN; LOCK TABLE {schema}.busy IN ACCESS EXCLUSIVE MODE"),
+    );
+    let refused = session
+        .table_structure_unless_locked(&table)
+        .expect_err("the table is locked");
+    exec(other, "ROLLBACK");
+    assert_eq!(refused.sqlstate.as_deref(), Some("55P03"), "{refused}");
+    let kept = rows(session, "SHOW lock_timeout");
+    let read = session.table_structure_unless_locked(&table);
+    exec(session, &format!("DROP SCHEMA {schema} CASCADE"));
+    assert_eq!(
+        kept,
+        [[Some("1min".to_owned())]],
+        "the setting is the session's own again"
+    );
+    assert_eq!(names(&read.expect("the lock is gone").columns), ["id"]);
+}
+
 fn find_kind<'a>(objects: &'a [SchemaObject], name: &str) -> &'a SchemaObject {
     objects
         .iter()

@@ -95,7 +95,7 @@ pub struct Details {
 
 impl DetailsJob {
     fn read(&self, session: &mut dyn Session) -> Result<Details, DbError> {
-        let structure = session.table_structure(&self.object.object)?;
+        let structure = session.table_structure_unless_locked(&self.object.object)?;
         let kind = self.object.kind;
         let definition = if kind.has_definition() {
             Some(unless_closed(session.definition(&self.object), session)?)

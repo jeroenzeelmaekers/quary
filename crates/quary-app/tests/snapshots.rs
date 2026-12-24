@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use support::image::{Image, compare};
-use support::tree::Tree;
+use support::tree::{Node, Tree};
 
 const SCENES: [&str; 44] = [
     "demo",
@@ -168,7 +168,7 @@ fn strip_tabs(tree: &Tree, strip: &str) -> (Vec<String>, Option<String>) {
         return (Vec::new(), None);
     };
     let within = Tree::parse(&strip.to_string());
-    let tabs: Vec<&support::tree::Node> = within.nodes().into_iter().filter(|n| n["role"] == "tab").collect();
+    let tabs: Vec<&Node> = within.nodes().into_iter().filter(|n| n["role"] == "tab").collect();
     let names = tabs
         .iter()
         .filter_map(|n| n["name"].as_str())
@@ -350,6 +350,15 @@ fn the_structure_scenes_show_a_view_loading_failing_empty_and_very_long() {
     assert!(tree.by_text(refused).is_some());
     assert!(tree.by_key("structure-retry").is_some());
     assert!(tree.by_key("section/columns").is_some(), "what was read stays");
+    let copy = tree.by_key("structure.copy_create").expect("the button stays");
+    let off = copy["states"]
+        .as_array()
+        .is_some_and(|states| states.iter().any(|state| state == "disabled"));
+    assert!(off, "{copy}");
+    assert_eq!(
+        copy["description"],
+        "The structure could not be read, so it may have changed"
+    );
     let tree = scene_tree("structure-empty", "light");
     assert!(tree.by_text("This view has no columns").is_some());
     let dump = tree_json("structure-long", "light");
@@ -381,6 +390,12 @@ fn the_data_and_the_structure_keep_their_own_scroll() {
     );
 }
 
+/// The top and the bottom of `node`, in points down the window.
+fn span(node: &Node) -> (f64, f64) {
+    let at = |i: usize| node["bounds"][i].as_f64().expect("the node has bounds");
+    (at(1), at(1) + at(3))
+}
+
 #[test]
 fn the_structure_page_follows_the_keyboard_cursor() {
     for (script, row) in [
@@ -392,13 +407,12 @@ fn the_structure_page_follows_the_keyboard_cursor() {
         let row = tree
             .by_key(row)
             .unwrap_or_else(|| panic!("{script}: {row} is not drawn"));
-        let bar = tree.by_key("structure.refresh").expect("the bottom bar is drawn");
-        let (top, height) = (row["bounds"][1].as_f64(), row["bounds"][3].as_f64());
-        let bottom = top.zip(height).map(|(top, height)| top + height);
-        assert!(top.is_some_and(|top| top > 40.0), "{script}: the row is above the page");
+        let page = tree.by_key("structure").expect("the page is drawn");
+        let ((top, bottom), (page_top, page_bottom)) = (span(row), span(page));
+        assert!(top >= page_top - 0.5, "{script}: {top} is above the page at {page_top}");
         assert!(
-            bottom < bar["bounds"][1].as_f64(),
-            "{script}: the row is below the page"
+            bottom <= page_bottom + 0.5,
+            "{script}: {bottom} is below the page, which ends at {page_bottom}"
         );
     }
 }

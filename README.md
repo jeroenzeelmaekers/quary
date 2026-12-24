@@ -49,6 +49,9 @@ the result grid and a status line.
   how the table is built, read-only: its comment, row estimate and size, then a grid each for its
   columns, indexes, foreign keys, the keys of other tables that point at it, checks and triggers.
   An index that is not finished is marked *invalid*. A view shows its columns and its definition.
+  Types, defaults and trigger text in the grids leave out schemas that are on the connection's
+  `search_path`; the definition and the copied SQL name them. A table that another session keeps
+  locked gives an error with Retry after 3 seconds.
   ⌃⌘[ goes back to the rows, and each side stays where it was scrolled to.
 - **Copy CREATE Statement**, on the structure side, copies the SQL that makes the table or view
   again, from the server's own text: columns with their collations and identity options, every
@@ -62,7 +65,8 @@ the result grid and a status line.
     it is clustered on, foreign key checks that are switched off;
   - storage and statistics settings of columns and indexes, extended statistics, replica identity,
     publications, column defaults of a view, whether a sequence is logged when its table is not;
-  - comments on constraints, indexes and triggers, and sequences a default reads but no column owns.
+  - comments on constraints, indexes and triggers, grants and comments on the sequence of a `serial`
+    or identity column, and sequences a default reads but no column owns.
 
   Three things it does not detect: the types, functions and other tables the SQL refers to, which
   have to exist already; the keys of other tables that point here; and how far a sequence has

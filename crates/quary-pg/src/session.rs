@@ -39,6 +39,10 @@ const LIST_OBJECTS: &str = "SELECT n.nspname, c.relname, c.relkind, c.reltuples:
 const PRINT_EXACTLY: &str = "SET extra_float_digits = 1; SET DateStyle = 'ISO'; \
     SET IntervalStyle = 'postgres'; SET bytea_output = 'hex'";
 
+/// How long a read of the structure side waits for a table another session has locked. It shares
+/// its connection with the sidebar, which would wait with it.
+const SHORT_WAIT: &str = "SET LOCAL lock_timeout = '3s'";
+
 /// How long opening a connection may take, a cancel request's included, unless the target says.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -156,14 +160,18 @@ impl PgSession {
         Ok(rows.first().and_then(|row| row.get(0)) == Some("t"))
     }
 
-    /// Runs `read` under [`introspect::PORTABLE`] and takes those settings back however it ends:
-    /// they hold for a transaction of their own, or for a savepoint inside one the script began,
-    /// and a connection that cannot undo them is not used again.
-    fn with_portable_text<T>(&mut self, read: impl FnOnce(&mut Client) -> Result<T, DbError>) -> Result<T, DbError> {
+    /// Runs `read` under `settings` and [`SHORT_WAIT`] and takes them back however it ends: they
+    /// hold for a transaction of their own, or for a savepoint inside one the script began, and a
+    /// connection that cannot undo them is not used again.
+    fn with_settings<T>(
+        &mut self,
+        settings: &str,
+        read: impl FnOnce(&mut Client) -> Result<T, DbError>,
+    ) -> Result<T, DbError> {
         let (begin, end) = if self.in_transaction()? {
             (
-                "SAVEPOINT quary_text",
-                "ROLLBACK TO SAVEPOINT quary_text; RELEASE SAVEPOINT quary_text",
+                "SAVEPOINT quary_read",
+                "ROLLBACK TO SAVEPOINT quary_read; RELEASE SAVEPOINT quary_read",
             )
         } else {
             ("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY", "ROLLBACK")
@@ -171,7 +179,7 @@ impl PgSession {
         let client = self.client()?;
         client.batch_execute(begin).map_err(describe)?;
         let read = client
-            .batch_execute(introspect::PORTABLE)
+            .batch_execute(&format!("{SHORT_WAIT}; {settings}"))
             .map_err(describe)
             .and_then(|()| read(client));
         if let Err(err) = client.batch_execute(end) {
@@ -315,12 +323,18 @@ impl Session for PgSession {
         introspect::table_structure(self.client()?, table)
     }
 
+    fn table_structure_unless_locked(&mut self, table: &ObjectRef) -> Result<TableStructure, DbError> {
+        self.with_settings("", |client| introspect::table_structure(client, table))
+    }
+
     fn definition(&mut self, object: &SchemaObject) -> Result<String, DbError> {
-        self.with_portable_text(|client| introspect::definition(client, object))
+        self.with_settings(introspect::PORTABLE, |client| introspect::definition(client, object))
     }
 
     fn create_statement(&mut self, object: &SchemaObject) -> Result<String, DbError> {
-        self.with_portable_text(|client| introspect::create_statement(client, object))
+        self.with_settings(introspect::PORTABLE, |client| {
+            introspect::create_statement(client, &object.object)
+        })
     }
 
     /// The canceller sends the server a cancel request, which stops the statement it is running,

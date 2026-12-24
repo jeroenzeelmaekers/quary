@@ -4,11 +4,12 @@
 
 use postgres::Client;
 
+use quary_core::dialect::Dialect;
 use quary_core::error::DbError;
-use quary_core::object::ObjectKind;
+use quary_core::object::{ObjectKind, ObjectRef};
 use quary_core::schema::{
-    ColumnSource, ColumnValue, ConstraintSource, CreateSource, SchemaObject, SequenceOptions, SequenceSource,
-    TriggerFiring, TriggerSource, create_sql,
+    ColumnSource, ColumnValue, ConstraintSource, CreateSource, SequenceOptions, SequenceSource, TriggerFiring,
+    TriggerSource, create_sql,
 };
 
 use crate::dialect::PgDialect;
@@ -16,9 +17,11 @@ use crate::session::describe;
 
 use super::{decode, find_table, get};
 
-/// The settings the text is read under, for the transaction or savepoint they are set in.
+/// The settings the text is read under, for the transaction or savepoint they are set in: every
+/// one that changes how the server writes a name or a constant.
 pub const PORTABLE: &str = "SET LOCAL search_path = ''; SET LOCAL datestyle = 'ISO'; \
-    SET LOCAL intervalstyle = 'postgres'; SET LOCAL extra_float_digits = 3";
+    SET LOCAL intervalstyle = 'postgres'; SET LOCAL extra_float_digits = 3; SET LOCAL bytea_output = 'hex'; \
+    SET LOCAL standard_conforming_strings = on; SET LOCAL quote_all_identifiers = off";
 
 const RELATION: &str = "\
 SELECT c.relpersistence = 'u', c.relispopulated,
@@ -229,7 +232,21 @@ CROSS JOIN LATERAL (VALUES
       AND own.refclassid = 'pg_class'::regclass AND own.refobjid = c.oid
       AND s.relpersistence <> c.relpersistence
   )),
-  (23, CASE WHEN EXISTS (
+  (23, (
+    SELECT 'grants on sequences: ' || string_agg(quote_ident(s.relname), ', ' ORDER BY s.relname)
+    FROM pg_depend own JOIN pg_class s ON s.oid = own.objid AND s.relkind = 'S'
+    WHERE own.classid = 'pg_class'::regclass AND own.deptype IN ('a', 'i')
+      AND own.refclassid = 'pg_class'::regclass AND own.refobjid = c.oid
+      AND s.relacl IS NOT NULL
+  )),
+  (24, (
+    SELECT 'comments on sequences: ' || string_agg(quote_ident(s.relname), ', ' ORDER BY s.relname)
+    FROM pg_depend own JOIN pg_class s ON s.oid = own.objid AND s.relkind = 'S'
+    WHERE own.classid = 'pg_class'::regclass AND own.deptype IN ('a', 'i')
+      AND own.refclassid = 'pg_class'::regclass AND own.refobjid = c.oid
+      AND obj_description(s.oid, 'pg_class') IS NOT NULL
+  )),
+  (25, CASE WHEN EXISTS (
       SELECT 1 FROM pg_description d WHERE d.objsubid = 0 AND (
         (d.classoid = 'pg_constraint'::regclass
           AND d.objoid IN (SELECT con.oid FROM pg_constraint con WHERE con.conrelid = c.oid))
@@ -239,10 +256,10 @@ CROSS JOIN LATERAL (VALUES
           AND d.objoid IN (SELECT t.oid FROM pg_trigger t WHERE t.tgrelid = c.oid))
       )
     ) THEN 'comments on its constraints, indexes and triggers' END),
-  (24, CASE WHEN EXISTS (
+  (26, CASE WHEN EXISTS (
       SELECT 1 FROM pg_seclabel l WHERE l.classoid = 'pg_class'::regclass AND l.objoid = c.oid
     ) THEN 'its security labels' END),
-  (25, (
+  (27, (
     SELECT 'that it belongs to an extension: ' || quote_ident(x.extname)
     FROM pg_depend d JOIN pg_extension x ON x.oid = d.refobjid
     WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e'
@@ -252,19 +269,26 @@ CROSS JOIN LATERAL (VALUES
 WHERE c.oid = $1 AND note.words IS NOT NULL
 ORDER BY note.place";
 
-/// The statements that create `object` again. The caller has set [`PORTABLE`].
-pub fn create_statement(client: &mut Client, object: &SchemaObject) -> Result<String, DbError> {
-    if !matches!(
-        object.kind,
-        ObjectKind::Table | ObjectKind::View | ObjectKind::MaterializedView
-    ) {
-        return Err(DbError::new(
-            "Quary cannot write the CREATE statement of this kind of object",
-        ));
-    }
-    let oid: u32 = get(&find_table(client, &object.object)?, 0)?;
-    let source = source(client, oid)?;
-    Ok(create_sql(&object.object, object.kind, &source, &PgDialect))
+/// The statements that create the table or view called `object` again, as the kind it has now: it
+/// can have been replaced since it was listed. The caller has set [`PORTABLE`].
+pub fn create_statement(client: &mut Client, object: &ObjectRef) -> Result<String, DbError> {
+    let found = find_table(client, object)?;
+    let kind = match get::<String>(&found, 1)?.as_str() {
+        "r" => ObjectKind::Table,
+        "v" => ObjectKind::View,
+        "m" => ObjectKind::MaterializedView,
+        "p" => return Err(not_written(object, "a partitioned table")),
+        _ => return Err(not_written(object, "a foreign table")),
+    };
+    let source = source(client, get(&found, 0)?)?;
+    Ok(create_sql(object, kind, &source, &PgDialect))
+}
+
+fn not_written(object: &ObjectRef, what: &str) -> DbError {
+    DbError::new(format!(
+        "{} is {what}, whose CREATE statement Quary cannot write",
+        PgDialect.qualified(object)
+    ))
 }
 
 fn source(client: &mut Client, oid: u32) -> Result<CreateSource, DbError> {

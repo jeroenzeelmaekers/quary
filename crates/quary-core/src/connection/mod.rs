@@ -1,6 +1,7 @@
 //! Saved connections: the secret-free config, the versioned store, the list the welcome window
 //! shows and connection URLs.
 
+mod changes;
 mod config;
 mod draft;
 mod form;
@@ -16,6 +17,7 @@ mod transfer;
 mod url;
 
 pub use crate::driver::DriverKind;
+pub use changes::Note;
 pub use config::{
     ConnectionConfig, ConnectionGroup, Environment, SafeMode, SshSettings, TlsMode, TlsSettings, UnknownFields,
     is_secret_option,
@@ -29,7 +31,7 @@ pub use plan::ConnectPlan;
 pub use storage::{FileStorage, Storage, StorageError};
 pub use store::{ConnectionStore, Migration, Schema, StoreError};
 pub use tls::CertificateCheck;
-pub use transfer::{Conflict, Import, ImportError, Merged, Note, OnConflict, Review, export_connections};
+pub use transfer::{Conflict, ExportError, Import, ImportError, Merged, OnConflict, Review, export_connections};
 pub use url::{
     ParsedUrl, Password, UrlError, UrlPart, format_connection_url, looks_like_connection_url, parse_connection_url,
 };

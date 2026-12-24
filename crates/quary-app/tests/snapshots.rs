@@ -700,12 +700,20 @@ fn the_transfer_sheets_list_what_they_are_about() {
         (
             "transfer-export",
             "Export Connections",
-            ["All connections", "Shop production", "Export…"],
+            &["All connections", "Shop production", "Export…"][..],
         ),
         (
             "transfer-conflict",
             "Some connections are already saved",
-            ["Production (“Shop production” in the file)", "Local shop", "Keep Saved"],
+            &[
+                "Production (“Shop production” in the file)",
+                "Keep Saved",
+                "Weaker safe mode: Read only →",
+                "Weaker channel binding: require → not set",
+                "Options: removes connect_timeout",
+                "Local shop",
+                "It would also take TLS checks, the SSH tunnel or another protection away from 1 of them, listed first.",
+            ][..],
         ),
     ] {
         let tree = scene_tree(scene, "light");
@@ -733,6 +741,7 @@ fn a_question_about_many_conflicts_keeps_its_explanation_and_answers_on_screen()
     let shown = tree.text_within(tree.by_role("dialog").expect("it asks"));
     for text in [
         "for 24 connections",
+        "away from 24 of them, listed first",
         "Replace takes the file's settings",
         "Saved: postgres://shop-1.example.com",
         "In the file: postgres://moved-1.example.com",

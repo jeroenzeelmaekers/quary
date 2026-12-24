@@ -83,7 +83,7 @@ fn answer(label: &str, variant: ButtonVariant, on_conflict: OnConflict, part: &s
 }
 
 /// One saved connection the file has other settings for: its name, where it goes now and in the
-/// file, and what gets weaker or changes about its security.
+/// file, and everything else Replace would change, what gets weaker first.
 fn difference(at: usize, conflict: &Conflict, t: &Theme) -> El {
     let name = match conflict.name == conflict.name_in_file {
         true => conflict.name.clone(),
@@ -113,8 +113,19 @@ fn difference(at: usize, conflict: &Conflict, t: &Theme) -> El {
         .children(notes)
 }
 
+/// What Replace would take away from `weakened` of the `asked` connections.
+fn lost_protection(asked: usize, weakened: usize) -> String {
+    let whose = match (asked, weakened) {
+        (_, 0) => return String::new(),
+        (1, _) => "it".to_owned(),
+        (_, 1) => "1 of them, listed first".to_owned(),
+        (_, n) => format!("{n} of them, listed first"),
+    };
+    format!(" It would also take TLS checks, the SSH tunnel or another protection away from {whose}.")
+}
+
 fn conflicts(review: &Review, t: &Theme, layer: &mut Vec<El>) {
-    let conflicts = review.conflicts();
+    let conflicts = review.riskiest_first();
     let differences = conflicts
         .iter()
         .enumerate()
@@ -123,8 +134,9 @@ fn conflicts(review: &Review, t: &Theme, layer: &mut Vec<El>) {
     let effect = format!(
         "The file has other settings for {}. Keep Saved leaves yours as they are. Keep Both adds the file's under a \
          new name. Replace takes the file's settings, and the password saved for the connection then goes to \
-         the server the file names.",
-        super::count(conflicts.len())
+         the server the file names.{}",
+        super::count(conflicts.len()),
+        lost_protection(conflicts.len(), review.weakened())
     );
     let footer = row()
         .w_full()

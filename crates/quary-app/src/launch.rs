@@ -43,6 +43,7 @@ mod tests {
 
     const BROKEN: &str = "postgres://app:hunter2@localhost:port/shop";
     const MYSQL: &str = "mysql://app:hunter2@localhost/shop";
+    const UNKNOWN_OPTION: &str = "postgres://app:hunter2@localhost/shop?schema=public";
     const UNQUOTED: &str = "host=localhost password=correct hunter2";
 
     fn open(args: &[&str], database_url: Option<&str>) -> Result<Opening, String> {
@@ -65,7 +66,7 @@ mod tests {
 
     #[test]
     fn a_bad_url_on_the_command_line_is_an_error_without_its_password() {
-        for url in [BROKEN, MYSQL, UNQUOTED] {
+        for url in [BROKEN, MYSQL, UNKNOWN_OPTION, UNQUOTED] {
             for args in [&[url][..], &["--url", url]] {
                 let err = open(args, None).err().expect("the URL is refused");
                 assert!(!err.contains("hunter2") && err.contains(LAUNCH_USAGE), "{err}");
@@ -75,7 +76,7 @@ mod tests {
 
     #[test]
     fn a_bad_url_in_the_environment_leaves_a_notice_without_its_password() {
-        for url in [BROKEN, MYSQL, UNQUOTED] {
+        for url in [BROKEN, MYSQL, UNKNOWN_OPTION, UNQUOTED] {
             let opening = open(&[], Some(url)).expect("the app starts");
             assert!(opening.source.is_none());
             let notice = opening.notice.expect("it says why");

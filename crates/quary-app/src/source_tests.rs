@@ -300,6 +300,8 @@ fn a_url_that_does_not_open_says_why_without_its_secrets() {
         "mysql://app:hunter2@localhost/shop",
         "https://app:hunter2@localhost/shop",
         "postgres://app@localhost/shop?sslpassword=hunter2",
+        "postgres://app:hunter2@localhost/shop?schema=public",
+        "postgres://app:hunter2@localhost/shop?schema=public&hostaddr=127.0.0.1",
         "hunter2",
     ] {
         let err = Source::from_url(&Password::new(url)).err().expect("it is refused");

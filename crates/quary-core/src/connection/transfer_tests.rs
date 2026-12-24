@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
 use super::*;
-use crate::connection::config::OVERRIDING_OPTIONS;
-use crate::connection::{ConnectPlan, Environment, Timestamp};
+use crate::connection::config::{OVERESCAPED, OVERRIDING_OPTIONS};
+use crate::connection::{ConnectPlan, Environment, SafeMode, SshSettings, Timestamp, TlsMode};
 use crate::driver::DriverKind;
 
 const SECRET: &str = "hunter2";
@@ -49,6 +49,10 @@ fn merge(import: &Import, store: &ConnectionStore, on_conflict: OnConflict) -> (
 
 fn conflicts(import: &Import, store: &ConnectionStore) -> Vec<Conflict> {
     import.clone().review(store.clone()).conflicts().to_vec()
+}
+
+fn texts(conflict: &Conflict) -> Vec<&str> {
+    conflict.notes.iter().map(|note| note.text.as_str()).collect()
 }
 
 fn names(store: &ConnectionStore) -> Vec<&str> {
@@ -160,7 +164,8 @@ fn a_saved_connection_with_other_settings_is_a_conflict_that_stays_unless_replac
     assert_eq!(conflicts[0].name, "Orders");
     assert_eq!(conflicts[0].address, "postgres://db.example.com");
     assert_eq!(conflicts[0].address_in_file, "postgres://elsewhere.example.com");
-    assert!(conflicts[0].moves() && conflicts[0].notes.is_empty());
+    assert!(conflicts[0].moves() && !conflicts[0].weakens());
+    assert_eq!(texts(&conflicts[0]), ["Environment changes: Local → Production"]);
     let (merged, outcome) = merge(&import, &store, OnConflict::KeepSaved);
     assert_eq!(merged, store);
     assert_eq!((outcome.kept, outcome.unchanged), (1, 2));
@@ -349,6 +354,193 @@ fn a_conflict_says_when_tls_or_the_tunnel_gets_weaker_or_changes() {
         assert_eq!(conflicts[0].notes, [note]);
         assert!(!conflicts[0].moves(), "{text}");
     }
+}
+
+/// The conflict between `saved` and what `edit` makes of it.
+fn after(saved: &ConnectionConfig, edit: impl Fn(&mut ConnectionConfig)) -> Conflict {
+    let mut store = ConnectionStore::new();
+    store.create(saved.clone()).unwrap();
+    let mut edited = saved.clone();
+    edit(&mut edited);
+    let mut file = ConnectionStore::new();
+    file.create(edited).unwrap();
+    conflicts(&exported(&file), &store).remove(0)
+}
+
+#[test]
+fn a_conflict_names_options_and_shows_only_values_known_to_be_harmless() {
+    let mut saved = connection("Orders");
+    for (name, value) in [
+        ("connect_timeout", "5"),
+        ("application_name", "private-before"),
+        ("keepalives", "1"),
+    ] {
+        saved.options.insert(name.into(), value.into());
+    }
+    let conflict = after(&saved, |c| {
+        c.options.insert("connect_timeout".into(), "10".into());
+        c.options.insert("application_name".into(), "private-after".into());
+        c.options.remove("keepalives");
+        c.options
+            .insert("options".into(), "-c search_path=private-schema".into());
+        c.options.insert("target_session_attrs".into(), "read-only".into());
+        c.options.insert("tcp_user_timeout".into(), "private-value".into());
+    });
+    assert!(!conflict.weakens());
+    assert_eq!(
+        texts(&conflict),
+        [
+            "Options: adds options, target_session_attrs=read-only, tcp_user_timeout; changes application_name, \
+          connect_timeout (5 → 10); removes keepalives"
+        ]
+    );
+    let crowded = after(&saved, |c| {
+        c.options.insert(format!("odd\nname {}", "x".repeat(500)), "1".into());
+        for n in 0..500 {
+            c.options.insert(format!("option_{n}"), "1".into());
+        }
+    });
+    let text = texts(&crowded)[0];
+    assert!(
+        text.contains("odd?name?xx") && text.contains("495 more") && text.len() < 300,
+        "{text}"
+    );
+}
+
+#[test]
+fn a_conflict_says_when_channel_binding_or_safe_mode_gets_weaker() {
+    let bind = |config: &mut ConnectionConfig, value: Option<&str>| {
+        config.options.remove("channel_binding");
+        if let Some(value) = value {
+            config.options.insert("channel_binding".into(), value.into());
+        }
+    };
+    for (now, then, text, weaker) in [
+        (Some("require"), None, "Weaker channel binding: require → not set", true),
+        (
+            Some("require"),
+            Some("prefer"),
+            "Weaker channel binding: require → prefer",
+            true,
+        ),
+        (
+            Some("require"),
+            Some("odd"),
+            "Weaker channel binding: require → another value",
+            true,
+        ),
+        (None, Some("disable"), "Weaker channel binding: not set → disable", true),
+        (None, Some("prefer"), "Channel binding changes: not set → prefer", false),
+        (
+            Some("disable"),
+            Some("require"),
+            "Channel binding changes: disable → require",
+            false,
+        ),
+        (Some("odd"), Some("other"), "Options: changes channel_binding", false),
+    ] {
+        let mut saved = connection("Orders");
+        bind(&mut saved, now);
+        let conflict = after(&saved, |c| bind(c, then));
+        assert_eq!((texts(&conflict), conflict.weakens()), (vec![text], weaker));
+    }
+    let mut saved = connection("Orders");
+    saved.safe_mode = SafeMode::ConfirmWrites;
+    let conflict = after(&saved, |c| c.safe_mode = SafeMode::Off);
+    assert_eq!(texts(&conflict), ["Weaker safe mode: Confirm writes → Off"]);
+    assert!(conflict.weakens());
+    let conflict = after(&saved, |c| c.safe_mode = SafeMode::ReadOnly);
+    assert_eq!(texts(&conflict), ["Safe mode changes: Confirm writes → Read only"]);
+    assert!(!conflict.weakens());
+}
+
+#[test]
+fn whatever_replace_changes_shows_in_the_question() {
+    type Edit = fn(&mut ConnectionConfig);
+    let edits: [Edit; 15] = [
+        |c| c.port = None,
+        |c| c.name = "Renamed".into(),
+        |c| c.driver = DriverKind::MySql,
+        |c| c.host = "elsewhere.example.com".into(),
+        |c| c.port = Some(6543),
+        |c| c.user = Some("app".into()),
+        |c| c.database = Some("shop".into()),
+        |c| drop(c.options.insert("application_name".into(), "quary".into())),
+        |c| c.tls.client_key = Some(PathBuf::from("client.key")),
+        |c| c.ssh = Some(SshSettings::default()),
+        |c| c.colour = Some("red".into()),
+        |c| c.environment = Environment::Staging,
+        |c| c.safe_mode = SafeMode::ReadOnly,
+        |c| drop(c.options.insert("channel_binding".into(), "require".into())),
+        |c| c.tls.mode = TlsMode::Require,
+    ];
+    for (n, edit) in edits.into_iter().enumerate() {
+        let conflict = after(&connection("Orders"), edit);
+        assert!(
+            conflict.moves() || conflict.name != conflict.name_in_file || !conflict.notes.is_empty(),
+            "edit {n} does not show"
+        );
+    }
+}
+
+#[test]
+fn a_conflict_names_the_groups_and_ignores_when_the_connection_was_made() {
+    let saved = store();
+    let id = id_of(&saved, "Orders");
+    let mut file = saved.clone();
+    let mut config = file.connection(&id).unwrap().clone();
+    config.group_id = None;
+    file.update(config.clone()).unwrap();
+    let found = conflicts(&exported(&file), &saved);
+    assert_eq!(texts(&found[0]), ["Group changes: Orders team → none"]);
+    let found = conflicts(&exported(&saved), &file);
+    assert_eq!(texts(&found[0]), ["Group changes: none → Orders team"]);
+
+    config.created_at = Timestamp::from_unix_millis(5);
+    let mut older = file.clone();
+    older.update(config).unwrap();
+    assert!(conflicts(&exported(&older), &file).is_empty());
+}
+
+#[test]
+fn the_connections_replace_protects_less_are_counted_and_come_first() {
+    let mut saved = store();
+    let last = id_of(&saved, "Scratch");
+    let mut config = saved.connection(&last).unwrap().clone();
+    config.tls.mode = TlsMode::VerifyFull;
+    saved.update(config).unwrap();
+    let mut file = saved.clone();
+    for mut config in saved.connections().to_vec() {
+        config.host = "elsewhere.example.com".into();
+        config.tls.mode = TlsMode::Prefer;
+        file.update(config).unwrap();
+    }
+    let review = exported(&file).review(saved.clone());
+    assert_eq!(review.weakened(), 1);
+    let shown: Vec<_> = review.riskiest_first().iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(shown, ["Scratch", "Orders", "Billing"]);
+    let (merged, outcome) = review.merge(OnConflict::Replace).unwrap();
+    assert_eq!(names(&merged), names(&saved));
+    assert_eq!(outcome.replaced, 3);
+}
+
+#[test]
+fn an_export_that_is_refused_names_the_connection_and_no_value() {
+    let store = ConnectionStore::from_bytes(&with_option("hostaddr", false)).unwrap();
+    let err = export_connections(&store, &all(&store)).unwrap_err();
+    assert_eq!(err.connection.as_deref(), Some("Orders"));
+    let text = err.to_string();
+    assert!(text.contains("“Orders”") && text.contains("hostaddr"), "{text}");
+    assert!(!text.contains("elsewhere.example"), "{text}");
+}
+
+#[test]
+fn a_file_with_a_name_escaped_too_often_is_refused() {
+    let name = format!("%{}6Fption", "25".repeat(100_000));
+    assert_eq!(
+        Import::read(&with_option(&name, false)),
+        Err(ImportError::OverridingOption(OVERESCAPED))
+    );
 }
 
 #[test]

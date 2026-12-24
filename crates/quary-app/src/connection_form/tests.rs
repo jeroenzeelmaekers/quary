@@ -194,6 +194,62 @@ fn a_url_that_does_not_parse_says_why_without_the_password() {
 }
 
 #[test]
+fn a_refused_url_is_neither_saved_nor_tested_until_it_is_put_right() {
+    let mut f = fixture();
+    let id = f.saved.clone();
+    open(&mut f.s, Some(&id));
+    form_mut(&mut f.s).probe = echo_password;
+    form_mut(&mut f.s).pane = Pane::Details;
+    type_in(&mut f.s, Edit::Url, "postgres://app@elsewhere.example.com:0/shop");
+    for command in [SAVE, SAVE_AND_CONNECT, TEST] {
+        form_mut(&mut f.s).focus(Edit::Password);
+        assert!(registry::invoke(&mut f.s, command, &mut tx()));
+        let form = form(&f.s);
+        assert!(form.url_error.is_some(), "{command}");
+        assert_eq!(form.test, Test::Idle, "{command}");
+        assert_eq!(form.pane, Pane::Connection, "{command}");
+        assert!(form.url.focused && !form.password.focused, "{command}");
+    }
+    let host = |f: &Fixture| {
+        let store = f.s.welcome.store().expect("the connections are loaded");
+        store.connection(&id).map(|config| config.host.clone())
+    };
+    assert_eq!(host(&f).as_deref(), Some("db.example.com"));
+    type_in(&mut f.s, Edit::Url, "postgres://app@elsewhere.example.com/shop");
+    assert!(registry::invoke(&mut f.s, SAVE, &mut tx()));
+    assert!(f.s.welcome.form.is_none());
+    assert_eq!(host(&f).as_deref(), Some("elsewhere.example.com"));
+}
+
+/// What is saved in `store`, with `option` added to its only connection by hand.
+fn with_option(store: &ConnectionStore, option: &str) -> ConnectionStore {
+    let mut file: serde_json::Value = serde_json::from_slice(&store.to_bytes().unwrap()).unwrap();
+    file["connections"][0]["options"] = serde_json::json!({ option: "127.0.0.1" });
+    ConnectionStore::from_bytes(&serde_json::to_vec(&file).unwrap()).unwrap()
+}
+
+#[test]
+fn a_saved_connection_that_is_refused_can_be_repaired_in_the_form() {
+    let mut f = fixture();
+    let id = f.saved.clone();
+    let refused = with_option(f.s.welcome.store().unwrap(), "hostaddr");
+    f.s.welcome.saved = Saved::Loaded(refused);
+    open(&mut f.s, Some(&id));
+    assert_eq!(form(&f.s).url.text, "postgres://app@db.example.com?hostaddr=127.0.0.1");
+    save(&mut f.s, false);
+    let notice = form(&f.s).notice.clone().expect("it is refused as it is");
+    assert!(notice.contains("hostaddr") && !notice.contains("127.0.0.1"), "{notice}");
+    type_in(&mut f.s, Edit::Url, "postgres://app@db.example.com");
+    save(&mut f.s, false);
+    assert!(f.s.welcome.form.is_none());
+    let store = f.s.welcome.store().unwrap();
+    assert_eq!(
+        store.connection(&id).and_then(|config| config.overriding_option()),
+        None
+    );
+}
+
+#[test]
 fn typing_in_a_field_rewrites_the_url() {
     let mut f = fixture();
     open(&mut f.s, None);

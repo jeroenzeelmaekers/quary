@@ -9,6 +9,7 @@ mod view;
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{self, Read};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use quary_core::connection::{
@@ -163,16 +164,27 @@ fn choose_file(tx: &mut Tx) {
     });
 }
 
-/// Reads the file's connections, and of a file that is or grows too large no more than it takes
-/// to know.
+/// Opens a pipe nobody writes to at once, instead of waiting for a writer.
+const O_NONBLOCK: i32 = if cfg!(target_os = "linux") { 0o4000 } else { 0x4 };
+
+/// Reads the connections of a regular file, and of one that is or grows too large no more than it
+/// takes to know.
 fn read(path: &Path) -> Result<Import, String> {
     let limit = Import::MAX_BYTES as u64;
     let explain = |err: io::Error| match err.kind() {
         io::ErrorKind::NotFound => "the file is gone".to_owned(),
         _ => err.to_string(),
     };
-    let file = File::open(path).map_err(explain)?;
-    if file.metadata().map_err(explain)?.len() > limit {
+    let file = File::options()
+        .read(true)
+        .custom_flags(O_NONBLOCK)
+        .open(path)
+        .map_err(explain)?;
+    let found = file.metadata().map_err(explain)?;
+    if !found.is_file() {
+        return Err("it is not a regular file".to_owned());
+    }
+    if found.len() > limit {
         return Err(ImportError::TooLarge.to_string());
     }
     let mut bytes = Vec::new();

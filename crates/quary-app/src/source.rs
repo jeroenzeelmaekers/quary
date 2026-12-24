@@ -70,8 +70,9 @@ impl Source {
     }
 
     /// The server a URL from outside the app names, as a temporary connection that can be saved.
-    /// A `key=value` connection string, or a URL with an option the form has a field for, opens
-    /// as it is but can't be saved. The error says what is wrong without repeating the URL.
+    /// A `key=value` connection string opens as it is but can't be saved, and neither can a URL
+    /// with an option that could send the connection elsewhere than its fields say. The error says
+    /// what is wrong, also with an option the driver doesn't know, without repeating the URL.
     pub fn from_url(url: &Password) -> Result<Source, String> {
         let text = url.expose().trim();
         let sends_elsewhere = |url: &str| {
@@ -79,8 +80,9 @@ impl Source {
                 parsed.config.driver == DriverKind::Postgres && parsed.config.overriding_option().is_some()
             })
         };
+        let check = || quary_pg::check(&ConnectionTarget::new(text)).map_err(|err| err.message);
         if (!text.contains("://") && text.contains('=')) || sends_elsewhere(text) {
-            quary_pg::check(&ConnectionTarget::new(text)).map_err(|err| err.message)?;
+            check()?;
             return Ok(Source::postgres(text.to_owned()));
         }
         let mut draft = ConnectionDraft::new(DriverKind::Postgres);
@@ -88,6 +90,7 @@ impl Source {
         if draft.driver != DriverKind::Postgres {
             return Err(format!("Quary cannot open {} databases yet", draft.driver.label()));
         }
+        check()?;
         let mut source = Source::postgres(text.to_owned());
         source.unsaved = Some(Unsaved {
             draft,

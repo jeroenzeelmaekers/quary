@@ -276,10 +276,27 @@ impl ConnectionForm {
         }
     }
 
-    /// Shows the problems, and the first page that has one; `false` when there are none.
+    /// Gives `edit` the focus.
+    fn focus(&mut self, edit: Edit) {
+        let texts = TextField::ALL.map(Edit::Field);
+        for each in texts.into_iter().chain([Edit::Url, Edit::Password]) {
+            if let Some(text) = self.edit_mut(each) {
+                text.focused = each == edit;
+            }
+        }
+    }
+
+    /// Whether the form can be used as it stands. If not it shows the problems, and the first
+    /// page that has one. A URL that was refused did not fill the fields, which then still hold
+    /// what they held before, so it is a problem like any other.
     fn check(&mut self) -> bool {
         self.settle_url();
         self.checked = true;
+        if self.url_error.is_some() {
+            self.pane = Pane::Connection;
+            self.focus(Edit::Url);
+            return false;
+        }
         match self.draft.problems().first() {
             Some(problem) => {
                 self.pane = Pane::of(problem.field);

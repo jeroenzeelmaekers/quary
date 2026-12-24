@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use quary_core::connection::{
-    ConnectionConfig, ConnectionStore, DriverKind, Import, ImportError, Merged, SshSettings, TlsMode,
+    ConnectionConfig, ConnectionStore, DriverKind, Import, ImportError, Merged, SafeMode, SshSettings, TlsMode,
     export_connections,
 };
 
@@ -21,7 +21,8 @@ pub fn export(s: &mut AppState) {
     }
 }
 
-/// An import of two connections that are saved with other settings, one under another name.
+/// An import of two connections that are saved with other settings, one under another name and
+/// with more protection.
 pub fn conflict(s: &mut AppState) {
     let mut store = populated();
     let ids: BTreeSet<_> = store.connections().iter().map(|config| config.id.clone()).collect();
@@ -30,6 +31,13 @@ pub fn conflict(s: &mut AppState) {
         if let Some(mut config) = store.connections().get(at).cloned() {
             config.name = name.to_owned();
             config.database = Some("shop_next".to_owned());
+            if at == 4 {
+                config.safe_mode = SafeMode::ReadOnly;
+                config.options.insert("connect_timeout".to_owned(), "10".to_owned());
+                config
+                    .options
+                    .insert("channel_binding".to_owned(), "require".to_owned());
+            }
             let _ = store.update(config);
         }
     }

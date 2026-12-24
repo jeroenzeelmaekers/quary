@@ -36,6 +36,8 @@ const CONNINFO_OPTIONS: [&str; 23] = [
     "sslpassword",
 ];
 
+const UNKNOWN_URL_OPTION: &str = "the URL has an option Quary does not know, or one with a value it cannot read";
+
 pub(crate) struct Target {
     pub config: Config,
     pub tls: TlsSettings,
@@ -72,7 +74,7 @@ fn from_url(target: &str) -> Result<(Config, TlsSettings, bool), DbError> {
     plain.tls = TlsSettings::default();
     let config = format_connection_url(&plain, parsed.password.as_ref())
         .parse()
-        .map_err(|err: postgres::Error| DbError::new(err.to_string()))?;
+        .map_err(|_: postgres::Error| DbError::new(UNKNOWN_URL_OPTION))?;
     Ok((config, parsed.config.tls, parsed.client_key_passphrase.is_some()))
 }
 
@@ -199,6 +201,17 @@ mod tests {
         for text in ["host", "host localhost", "password='hunter2"] {
             let err = conninfo_pairs(text).err().unwrap_or_else(|| panic!("{text} parsed"));
             assert!(!err.message.contains("hunter2"), "{}", err.message);
+        }
+    }
+
+    #[test]
+    fn an_unknown_option_in_a_url_is_an_error_that_does_not_repeat_it() {
+        for url in [
+            "postgres://app:secret@localhost/shop?schema=public",
+            "postgres://app:secret@localhost/shop?connect_timeout=soon",
+        ] {
+            let err = parse(url).err().unwrap_or_else(|| panic!("{url} parsed"));
+            assert_eq!(err.message, UNKNOWN_URL_OPTION);
         }
     }
 

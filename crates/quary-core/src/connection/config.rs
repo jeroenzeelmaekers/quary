@@ -193,11 +193,12 @@ impl ConnectionConfig {
 
     /// The first extra option that names something the connection has a field for, or that would
     /// send or secure it otherwise than its fields say; see [`OVERRIDING_OPTIONS`]. A connection
-    /// with one is neither saved, imported nor opened.
+    /// with one is neither saved, imported nor opened. A name escaped too often to read could be
+    /// any of them, and comes back as [`OVERESCAPED`].
     pub fn overriding_option(&self) -> Option<&'static str> {
-        self.options.keys().find_map(|key| {
-            let name = canonical_name(key);
-            OVERRIDING_OPTIONS.into_iter().find(|option| *option == name)
+        self.options.keys().find_map(|key| match canonical_name(key) {
+            Some(name) => OVERRIDING_OPTIONS.into_iter().find(|option| *option == name),
+            None => Some(OVERESCAPED),
         })
     }
 
@@ -272,25 +273,36 @@ pub(super) const OVERRIDING_OPTIONS: [&str; 26] = [
     "sslcrldir",
 ];
 
+/// How many times over a name may be percent-escaped and still be read.
+const MAX_ESCAPES: usize = 8;
+
+/// What an error calls an option whose name is escaped more than [`MAX_ESCAPES`] times over.
+pub(super) const OVERESCAPED: &str = "%25…";
+
 /// An option name in the one spelling every reader of it could take it for: percent-escapes
-/// undone, and only its letters and digits, in lower case.
-fn canonical_name(name: &str) -> String {
+/// undone, and only its letters and digits, in lower case. `None` when it is escaped more than
+/// [`MAX_ESCAPES`] times over.
+fn canonical_name(name: &str) -> Option<String> {
     let mut name = name.to_owned();
-    while let Ok(decoded) = percent::decode(&name)
-        && decoded != name
-    {
-        name = decoded;
+    for _ in 0..=MAX_ESCAPES {
+        match percent::decode(&name) {
+            Ok(decoded) if decoded != name => name = decoded,
+            _ => {
+                let plain = name.chars().filter(char::is_ascii_alphanumeric);
+                return Some(plain.map(|c| c.to_ascii_lowercase()).collect());
+            }
+        }
     }
-    name.chars()
-        .filter(char::is_ascii_alphanumeric)
-        .map(|c| c.to_ascii_lowercase())
-        .collect()
+    None
 }
 
 /// Whether an option name could be a secret's: it contains a word that names one, or ends in
-/// `key` or `pw`. A doubtful name counts as one, except the few known to hold none.
+/// `key` or `pw`. A doubtful name counts as one, except the few known to hold none. One escaped
+/// too often to read is left to [`ConnectionConfig::overriding_option`], which refuses it.
 pub fn is_secret_option(key: &str) -> bool {
-    let name = canonical_name(key);
+    let Some(name) = canonical_name(key) else {
+        return false;
+    };
     if HARMLESS_OPTIONS.contains(&name.as_str()) || name.ends_with("publickey") {
         return false;
     }
@@ -436,6 +448,22 @@ mod tests {
                 assert_eq!(config.overriding_option(), Some(name), "{spelled:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_name_escaped_too_often_is_refused_without_undoing_it_all() {
+        let escaped = |times: usize| format!("%{}6Fptions", "25".repeat(times - 1));
+        let refused = |name: String| {
+            let mut config = ConnectionConfig::new("x", DriverKind::Postgres);
+            config.options.insert(name, "x".into());
+            config.overriding_option()
+        };
+        assert_eq!(refused(escaped(1)), None);
+        assert_eq!(refused(escaped(MAX_ESCAPES)), None);
+        assert_eq!(refused(escaped(MAX_ESCAPES + 1)), Some(OVERESCAPED));
+        let started = std::time::Instant::now();
+        assert_eq!(refused(escaped(400_000)), Some(OVERESCAPED));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[test]

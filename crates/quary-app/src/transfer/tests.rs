@@ -200,6 +200,40 @@ fn an_export_is_not_written_over_the_store_itself() {
 }
 
 #[test]
+fn only_a_regular_file_is_read_and_a_pipe_is_not_waited_for() {
+    let scratch = Scratch::new();
+    let pipe = scratch.0.join("pipe.json");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status().unwrap();
+    assert!(made.success());
+    for path in [pipe, PathBuf::from("/dev/zero"), scratch.0.clone()] {
+        let (done, answer) = std::sync::mpsc::channel();
+        let file = path.clone();
+        std::thread::spawn(move || done.send(read(&file)));
+        let answer = answer.recv_timeout(std::time::Duration::from_secs(10));
+        let why = answer.expect("it answers at once").unwrap_err();
+        assert_eq!(why, "it is not a regular file", "{}", path.display());
+    }
+}
+
+#[test]
+fn an_export_that_is_refused_names_the_connection() {
+    let scratch = Scratch::new();
+    let mut file: serde_json::Value = serde_json::from_slice(&store().to_bytes().unwrap()).unwrap();
+    file["connections"][1]["options"] = serde_json::json!({ "hostaddr": "127.0.0.1" });
+    let mut s = app(ConnectionStore::from_bytes(&serde_json::to_vec(&file).unwrap()).unwrap());
+    start_export(&mut s);
+    toggle_all(&mut s);
+    export_to(&mut s, scratch.file(), None);
+    let Note { text, failed } = said(&s);
+    assert!(
+        failed && text.contains("“Billing”") && text.contains("hostaddr"),
+        "{text}"
+    );
+    assert!(!text.contains("127.0.0.1"), "{text}");
+    assert!(!scratch.file().exists());
+}
+
+#[test]
 fn a_file_over_the_limit_is_not_imported() {
     let scratch = Scratch::new();
     let file = File::create(scratch.file()).unwrap();

@@ -1,9 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use super::config::{
-    ConnectionConfig, ConnectionGroup, SshSettings, TlsMode, TlsSettings, UnknownFields, is_secret_option,
-};
+use super::changes::{Groups, Note, notes};
+use super::config::{ConnectionConfig, ConnectionGroup, TlsSettings, UnknownFields, is_secret_option};
 use super::id::ConnectionId;
 use super::store::{ConnectionStore, StoreError};
 use super::url::format_connection_url;
@@ -33,7 +32,7 @@ fn portable_group(group: &ConnectionGroup) -> ConnectionGroup {
 fn portable_store(
     store: &ConnectionStore,
     keep: impl Fn(&ConnectionConfig) -> bool,
-) -> Result<ConnectionStore, StoreError> {
+) -> Result<ConnectionStore, ExportError> {
     let picked: Vec<ConnectionConfig> = store
         .connections()
         .iter()
@@ -47,15 +46,47 @@ fn portable_store(
         }
     }
     for config in picked {
-        out.create(config)?;
+        let name = config.name.clone();
+        out.create(config).map_err(|reason| ExportError {
+            connection: Some(name),
+            reason,
+        })?;
     }
     Ok(out)
 }
 
+/// Why connections could not be exported, and which one is the cause if it is one of them. It
+/// repeats no option's value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportError {
+    pub connection: Option<String>,
+    pub reason: StoreError,
+}
+
+impl From<StoreError> for ExportError {
+    fn from(reason: StoreError) -> Self {
+        Self {
+            connection: None,
+            reason,
+        }
+    }
+}
+
+impl fmt::Display for ExportError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(name) = &self.connection {
+            write!(f, "in “{name}”, ")?;
+        }
+        write!(f, "{}", self.reason)
+    }
+}
+
+impl std::error::Error for ExportError {}
+
 /// The connections `ids` of `store` as a file to share, with their groups and never a password
 /// or a passphrase.
-pub fn export_connections(store: &ConnectionStore, ids: &BTreeSet<ConnectionId>) -> Result<Vec<u8>, StoreError> {
-    portable_store(store, |config| ids.contains(&config.id))?.to_bytes()
+pub fn export_connections(store: &ConnectionStore, ids: &BTreeSet<ConnectionId>) -> Result<Vec<u8>, ExportError> {
+    Ok(portable_store(store, |config| ids.contains(&config.id))?.to_bytes()?)
 }
 
 /// Why a file could not be imported. It says nothing of what the file holds, but for the name of
@@ -126,7 +157,7 @@ impl Import {
             StoreError::UnsupportedVersion { .. } => ImportError::NewerVersion,
             _ => ImportError::NotAnExport,
         })?;
-        let contents = portable_store(&file, |_| true).map_err(|err| match err {
+        let contents = portable_store(&file, |_| true).map_err(|err| match err.reason {
             StoreError::OverridingOption(option) => ImportError::OverridingOption(option),
             _ => ImportError::NotAnExport,
         })?;
@@ -141,9 +172,13 @@ impl Import {
         for file in self.contents.connections() {
             standings.push(match saved.get(&file.id) {
                 None => Standing::New,
-                Some(saved) if portable(saved) == *file => Standing::Same,
+                Some(saved) if portable(&replacing(saved, file)) == portable(saved) => Standing::Same,
                 Some(saved) => {
-                    conflicts.push(Conflict::new(saved, file));
+                    let groups = Groups {
+                        saved: group_name(&store, saved),
+                        file: group_name(&store, file).or_else(|| group_name(&self.contents, file)),
+                    };
+                    conflicts.push(Conflict::new(saved, file, &groups));
                     Standing::Differs
                 }
             });
@@ -157,19 +192,16 @@ impl Import {
     }
 }
 
+fn group_name<'a>(store: &'a ConnectionStore, config: &ConnectionConfig) -> Option<&'a str> {
+    let group = store.group(config.group_id.as_ref()?)?;
+    Some(&group.name)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Standing {
     New,
     Same,
     Differs,
-}
-
-/// Something Replace would change about how a connection is reached or secured.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Note {
-    pub text: String,
-    /// Whether it protects the connection less than what is saved.
-    pub weaker: bool,
 }
 
 /// A connection saved with other settings than the file has, as a person compares the two.
@@ -181,27 +213,36 @@ pub struct Conflict {
     /// Where it goes now, as a URL without options.
     pub address: String,
     pub address_in_file: String,
+    /// Everything else Replace would change.
     pub notes: Vec<Note>,
 }
 
 impl Conflict {
-    fn new(saved: &ConnectionConfig, file: &ConnectionConfig) -> Conflict {
-        let notes = [
-            tls_note(&saved.tls, &file.tls),
-            ssh_note(saved.ssh.as_ref(), file.ssh.as_ref()),
-        ];
-        Conflict {
+    fn new(saved: &ConnectionConfig, file: &ConnectionConfig, groups: &Groups) -> Conflict {
+        let mut conflict = Conflict {
             saved: saved.clone(),
             name: saved.name.clone(),
             name_in_file: file.name.clone(),
             address: address(saved),
             address_in_file: address(file),
-            notes: notes.into_iter().flatten().collect(),
+            notes: notes(saved, file, groups),
+        };
+        if conflict.name == conflict.name_in_file && !conflict.moves() && conflict.notes.is_empty() {
+            conflict.notes.push(Note {
+                text: "The same connection, written in another way".to_owned(),
+                weaker: false,
+            });
         }
+        conflict
     }
 
     pub fn moves(&self) -> bool {
         self.address != self.address_in_file
+    }
+
+    /// Whether Replace would take some of its protection away.
+    pub fn weakens(&self) -> bool {
+        self.notes.iter().any(|note| note.weaker)
     }
 }
 
@@ -210,85 +251,6 @@ fn address(config: &ConnectionConfig) -> String {
     plain.options.clear();
     plain.tls = TlsSettings::default();
     format_connection_url(&plain, None)
-}
-
-/// How well the settings protect a connection, to compare two: a CA file makes `require` check
-/// the certificate.
-fn strength(tls: &TlsSettings) -> (u8, bool) {
-    let mode = match tls.mode {
-        TlsMode::Disable => 0,
-        TlsMode::Prefer => 1,
-        TlsMode::Require if tls.ca_cert.is_none() => 2,
-        TlsMode::Require | TlsMode::VerifyCa => 3,
-        TlsMode::VerifyFull => 4,
-    };
-    (mode, tls.ca_cert.is_some())
-}
-
-fn describe_tls(tls: &TlsSettings) -> String {
-    let mut text = tls.mode.as_str().to_owned();
-    for (what, path) in [
-        ("CA", &tls.ca_cert),
-        ("client certificate", &tls.client_cert),
-        ("client key", &tls.client_key),
-    ] {
-        if let Some(path) = path {
-            text.push_str(&format!(", {what} {}", path.display()));
-        }
-    }
-    text
-}
-
-fn tls_note(saved: &TlsSettings, file: &TlsSettings) -> Option<Note> {
-    let (now, then) = (describe_tls(saved), describe_tls(file));
-    if now == then {
-        return None;
-    }
-    let weaker = strength(file) < strength(saved);
-    let what = if weaker { "Weaker TLS" } else { "TLS changes" };
-    Some(Note {
-        text: format!("{what}: {now} → {then}"),
-        weaker,
-    })
-}
-
-fn describe_ssh(ssh: &SshSettings) -> String {
-    let mut text = String::new();
-    if let Some(user) = &ssh.user {
-        text.push_str(&format!("{user}@"));
-    }
-    text.push_str(&ssh.host);
-    if let Some(port) = ssh.port {
-        text.push_str(&format!(":{port}"));
-    }
-    if let Some(jump) = &ssh.jump_host {
-        text.push_str(&format!(" via {jump}"));
-    }
-    if let Some(identity) = &ssh.identity_file {
-        text.push_str(&format!(" with {}", identity.display()));
-    }
-    text
-}
-
-fn ssh_note(saved: Option<&SshSettings>, file: Option<&SshSettings>) -> Option<Note> {
-    let (now, then) = (saved.map(describe_ssh), file.map(describe_ssh));
-    if now == then {
-        return None;
-    }
-    Some(match (now, then) {
-        (Some(now), None) => Note {
-            text: format!("No SSH tunnel any more: it goes through {now} now"),
-            weaker: true,
-        },
-        (now, then) => Note {
-            text: format!(
-                "SSH tunnel changes: {} → {}",
-                now.unwrap_or_else(|| "none".to_owned()),
-                then.unwrap_or_else(|| "none".to_owned())
-            ),
-            weaker: false,
-        },
-    })
 }
 
 /// A file's connections compared once with the saved ones, ready to merge into them.
@@ -305,6 +267,18 @@ impl Review {
     /// The connections saved with other settings, in the file's order.
     pub fn conflicts(&self) -> &[Conflict] {
         &self.conflicts
+    }
+
+    /// The conflicts in the order to ask about them: first those Replace would protect less.
+    pub fn riskiest_first(&self) -> Vec<&Conflict> {
+        let mut conflicts: Vec<&Conflict> = self.conflicts.iter().collect();
+        conflicts.sort_by_key(|conflict| !conflict.weakens());
+        conflicts
+    }
+
+    /// How many connections Replace would protect less.
+    pub fn weakened(&self) -> usize {
+        self.conflicts.iter().filter(|conflict| conflict.weakens()).count()
     }
 
     /// Whether `store` still is what the file was compared with.
@@ -370,10 +344,11 @@ impl Review {
     }
 }
 
-/// The file's settings in place of the saved ones, keeping what a file never holds: the last use
-/// and the fields a newer version saved.
+/// The file's settings in place of the saved ones, keeping what is not a setting: when it was
+/// made and last used, and the fields a newer version saved.
 fn replacing(saved: &ConnectionConfig, file: &ConnectionConfig) -> ConnectionConfig {
     let mut config = file.clone();
+    config.created_at = saved.created_at;
     config.last_used_at = saved.last_used_at;
     config.unknown = saved.unknown.clone();
     config.tls.unknown = saved.tls.unknown.clone();

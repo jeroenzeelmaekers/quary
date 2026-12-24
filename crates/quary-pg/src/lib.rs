@@ -27,8 +27,8 @@ impl Driver for PgDriver {
     }
 
     /// The target is a connection URL or a `key=value` connection string. TLS follows libpq's
-    /// `sslmode`, `sslrootcert`, `sslcert` and `sslkey`, through rustls; without a CA file the
-    /// server is checked against the macOS trust store.
+    /// `sslmode`, `sslrootcert`, `sslcert` and `sslkey`, through rustls; without a CA file
+    /// only `verify-full` checks the server, against the macOS trust store.
     fn connect(&self, target: &ConnectionTarget) -> Result<Box<dyn Session>, DbError> {
         Ok(Box::new(PgSession::connect(target)?))
     }

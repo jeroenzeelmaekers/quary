@@ -230,6 +230,12 @@ fn is_wrong_name(error: &CertificateError) -> bool {
     )
 }
 
+/// Whether the server's own certificate is marked as a CA's, which webpki refuses before it looks
+/// at the trusted roots. rustls passes the reason on only as text.
+fn is_ca_certificate(error: &CertificateError) -> bool {
+    matches!(error, CertificateError::Other(reason) if reason.to_string() == "CaUsedAsEndEntity")
+}
+
 const NO_TLS: &str = "server does not support TLS";
 
 /// A connection error in words that say what to change, when TLS is what failed.
@@ -237,9 +243,13 @@ pub(crate) fn explain(err: &postgres::Error, settings: &TlsSettings, host: &str)
     let mut source: Option<&(dyn StdError + 'static)> = Some(err);
     while let Some(error) = source {
         if error.to_string() == NO_TLS {
+            let plain = match (settings.mode, &settings.ca_cert) {
+                (TlsMode::VerifyFull, None) => "use sslmode=prefer without sslrootcert",
+                _ => "use sslmode=prefer",
+            };
             return Some(DbError::new(format!(
                 "the server does not accept TLS connections, and sslmode={} requires them; turn on ssl in \
-                 the server's postgresql.conf, or use sslmode=prefer to connect unencrypted",
+                 the server's postgresql.conf, or {plain} to connect unencrypted",
                 settings.mode.as_str()
             )));
         }
@@ -263,6 +273,12 @@ fn rustls_error<'a>(error: &'a (dyn StdError + 'static)) -> Option<&'a rustls::E
 fn describe(error: &rustls::Error, settings: &TlsSettings, host: &str) -> DbError {
     let message = match error {
         rustls::Error::InvalidCertificate(CertificateError::UnknownIssuer) => untrusted(settings, ""),
+        rustls::Error::InvalidCertificate(own) if is_ca_certificate(own) => {
+            "the server uses a CA certificate as its own, which Quary refuses even when sslrootcert holds that \
+             certificate; give the server a certificate signed by the CA, or use sslmode=require without \
+             sslrootcert to encrypt without checking the certificate"
+                .to_string()
+        }
         rustls::Error::InvalidCertificate(CertificateError::Other(reason)) if settings.ca_cert.is_none() => {
             untrusted(settings, &format!(" (macOS: {reason})"))
         }
@@ -272,7 +288,7 @@ fn describe(error: &rustls::Error, settings: &TlsSettings, host: &str) -> DbErro
                 None => "use sslmode=verify-ca with sslrootcert set to the CA that signed it",
             };
             format!(
-                "the server's certificate is not valid for the host name {host}; connect with a name the \
+                "the server's certificate is not valid for {host}; connect with a name or address the \
                  certificate lists, or {looser} to check the certificate but not the name"
             )
         }
@@ -292,24 +308,37 @@ fn describe(error: &rustls::Error, settings: &TlsSettings, host: &str) -> DbErro
 }
 
 fn untrusted(settings: &TlsSettings, reason: &str) -> String {
-    let (trust, unchecked) = match &settings.ca_cert {
-        Some(path) => (
-            format!("the CA certificate file {}", path.display()),
-            "remove sslrootcert and use sslmode=require",
-        ),
-        None => ("the system's trusted certificates".to_string(), "use sslmode=require"),
+    let trust = match &settings.ca_cert {
+        Some(path) => format!("the CA certificate file {}", path.display()),
+        None => "the system's trusted certificates".to_string(),
     };
     format!(
         "the server's certificate is not signed by a certificate authority in {trust}{reason}; set \
-         sslrootcert to the CA that signed it, or {unchecked} to encrypt without checking the certificate"
+         sslrootcert to the CA that signed it, or use sslmode=require without sslrootcert to encrypt without \
+         checking the certificate"
     )
 }
 
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+    use std::time::Duration;
 
     use super::*;
+
+    /// A generated certificate for `localhost` with `CA:TRUE`, as `openssl req -x509` makes them;
+    /// its key was thrown away.
+    const SELF_SIGNED_CA: &str = "\
+-----BEGIN CERTIFICATE-----\n\
+MIIBRzCB7qADAgECAgkA0zt0mxi2xwcwCgYIKoZIzj0EAwIwFDESMBAGA1UEAwwJ\n\
+bG9jYWxob3N0MB4XDTI2MTIyNDEzNDczNFoXDTM2MTIyMTEzNDczNFowFDESMBAG\n\
+A1UEAwwJbG9jYWxob3N0MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE1HN0OUVx\n\
+SSGzQXAFJUOuj4UHhxRsuH82d7PeQiHvtItj8nrjIj1QvQMrGOzD+vzJCrWGft0g\n\
+1SC0HSSTGHjFfaMpMCcwDwYDVR0TAQH/BAUwAwEB/zAUBgNVHREEDTALgglsb2Nh\n\
+bGhvc3QwCgYIKoZIzj0EAwIDSAAwRQIget9p6GgdmILmmHgPFZz72cVgzy0Y2Pf2\n\
+tnWMLK7dresCIQDk6YT6AKwBxurfTcVg9UOdnWZkQQDX9/7Ac745a9nU0Q==\n\
+-----END CERTIFICATE-----\n\
+";
 
     fn settings(mode: TlsMode) -> TlsSettings {
         TlsSettings {
@@ -408,7 +437,7 @@ mod tests {
             "db.example.com",
         );
         assert!(untrusted.message.contains("ca.pem"));
-        assert!(untrusted.message.contains("remove sslrootcert"));
+        assert!(untrusted.message.contains("sslmode=require without sslrootcert"));
 
         let wrong_name = describe(
             &rustls::Error::InvalidCertificate(CertificateError::NotValidForName),
@@ -417,6 +446,27 @@ mod tests {
         );
         assert!(wrong_name.message.contains("db.example.com"));
         assert!(wrong_name.message.contains("verify-ca"));
+    }
+
+    #[test]
+    fn a_self_signed_ca_certificate_used_by_the_server_itself_is_refused_with_its_own_advice() {
+        let cert = CertificateDer::from_pem_slice(SELF_SIGNED_CA.as_bytes()).expect("the certificate is PEM");
+        let provider = Arc::new(aws_lc_rs::default_provider());
+        let mut roots = RootCertStore::empty();
+        roots.add(cert.clone()).expect("a CA certificate can be trusted");
+        let verifier = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider)
+            .build()
+            .expect("one root is enough");
+        let name = ServerName::try_from("localhost").expect("a valid name");
+        let within_its_validity = UnixTime::since_unix_epoch(Duration::from_secs(1_900_000_000));
+        let error = AnyHostName(verifier)
+            .verify_server_cert(&cert, &[], &name, &[], within_its_validity)
+            .expect_err("a CA certificate is not a server's");
+        let mut trusting = settings(TlsMode::Prefer);
+        trusting.ca_cert = Some(PathBuf::from("server.pem"));
+        let text = describe(&error, &trusting, "localhost").message;
+        assert!(text.contains("uses a CA certificate as its own"), "{text}");
+        assert!(text.contains("sslmode=require without sslrootcert"), "{text}");
     }
 
     #[test]

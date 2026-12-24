@@ -114,10 +114,7 @@ fn a_host_the_certificate_does_not_name_fails_only_verify_full() {
     let ca = ca(&server);
     for host in ["db.example.com", "127.0.0.2"] {
         let message = refused(&at(&server, host, &format!("sslmode=verify-full&{ca}")));
-        assert!(
-            message.contains(&format!("not valid for the host name {host}")),
-            "{message}"
-        );
+        assert!(message.contains(&format!("not valid for {host};")), "{message}");
         assert!(message.contains("verify-ca"), "{message}");
         for options in [
             format!("sslmode=prefer&{ca}"),
@@ -230,14 +227,19 @@ fn a_server_without_tls_is_used_plain_by_prefer_and_refused_by_the_rest() {
         eprintln!("skipped: the server in {} has TLS on", Server::Postgres.env_var());
         return;
     }
-    for mode in ["disable", "prefer"] {
-        let mut session = connected(&with_options(&url, &format!("sslmode={mode}")));
-        assert!(!encrypted(&mut *session), "{mode}");
+    let tls = pg_tls();
+    let with_ca = |mode: &str| tls.as_ref().map(|server| format!("sslmode={mode}&{}", ca(server)));
+    let plain = ["sslmode=disable".to_string(), "sslmode=prefer".to_string()];
+    for options in plain.into_iter().chain(with_ca("prefer")) {
+        let mut session = connected(&with_options(&url, &options));
+        assert!(!encrypted(&mut *session), "{options}");
     }
-    for mode in ["require", "verify-full"] {
-        let message = refused(&with_options(&url, &format!("sslmode={mode}")));
-        assert!(message.contains("does not accept TLS"), "{mode}: {message}");
-        assert!(message.contains(&format!("sslmode={mode}")), "{message}");
+    let tls_only = ["sslmode=require".to_string(), "sslmode=verify-full".to_string()];
+    for options in tls_only.into_iter().chain(with_ca("verify-ca")) {
+        let message = refused(&with_options(&url, &options));
+        assert!(message.contains("does not accept TLS"), "{options}: {message}");
+        let mode = options.split('&').next().unwrap_or_default();
+        assert!(message.contains(mode), "{message}");
         assert!(message.contains("sslmode=prefer"), "{message}");
     }
 }

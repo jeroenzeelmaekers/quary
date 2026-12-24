@@ -157,6 +157,14 @@ Connections use TLS through rustls, set with libpq's options in the URL:
 | `sslrootcert=<file>` | The PEM file of the CA to trust instead of the macOS trust store; `system` means the trust store and `verify-full` |
 | `sslcert=<file>`, `sslkey=<file>` | A client certificate and its unencrypted PEM key, for servers that ask for one |
 
+Quary is stricter than libpq in three cases:
+
+- `prefer` never retries unencrypted after a failed TLS handshake.
+- A `sslrootcert` file that is missing is an error in every mode but `disable`.
+- A server that uses a CA certificate as its own, as a self-signed one from `openssl req -x509` often
+  is, is refused whenever the certificate is checked, even with that certificate in `sslrootcert`. Give
+  the server a certificate signed by the CA instead.
+
 Example: `postgres://app@db.example.com/app?sslmode=verify-full&sslrootcert=/etc/ssl/db-ca.pem`.
 
 ## Shortcuts

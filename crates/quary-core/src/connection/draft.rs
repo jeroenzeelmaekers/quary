@@ -186,6 +186,33 @@ impl ConnectionDraft {
         &self.base.id
     }
 
+    /// Makes this the draft of another connection, with an id of its own.
+    pub fn renew_id(&mut self) {
+        self.base.id = super::id::ConnectionId::generate();
+    }
+
+    /// Whether `other` goes to the same server and database, the same way and as the same user.
+    pub fn goes_where(&self, other: &ConnectionDraft) -> bool {
+        let ssh = |draft: &ConnectionDraft| {
+            let fields = [&draft.ssh_host, &draft.ssh_port, &draft.ssh_user, &draft.ssh_jump];
+            draft.use_ssh.then(|| fields.map(|field| field.trim().to_owned()))
+        };
+        let port = |draft: &ConnectionDraft| match draft.port.trim() {
+            "" => draft
+                .driver
+                .default_port()
+                .map(|port| port.to_string())
+                .unwrap_or_default(),
+            port => port.to_owned(),
+        };
+        let fields =
+            |draft: &ConnectionDraft| [&draft.host, &draft.user, &draft.database].map(|field| field.trim().to_owned());
+        self.driver == other.driver
+            && fields(self) == fields(other)
+            && port(self) == port(other)
+            && ssh(self) == ssh(other)
+    }
+
     pub fn text(&self, field: TextField) -> &str {
         match field {
             TextField::Name => &self.name,
@@ -364,6 +391,16 @@ impl ConnectionDraft {
             });
         }
         let config = parsed.config;
+        if let Some(option) = config.overriding_option() {
+            return Err(UrlError {
+                part: UrlPart::Options,
+                offset: None,
+                message: format!(
+                    "a saved connection cannot have the option {option}, which could send it elsewhere than its \
+                     fields say"
+                ),
+            });
+        }
         let keep = self.clone();
         let mut filled = ConnectionDraft::from_config(&config);
         filled.base = keep.base;

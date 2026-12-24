@@ -1366,3 +1366,25 @@ fn a_password_never_leaks_through_errors_debug_or_formatting() {
         format!("postgres://alice:{secret}@localhost/shop?application_name=quary")
     );
 }
+
+#[test]
+fn text_looks_like_a_url_once_something_follows_a_known_scheme() {
+    for text in [
+        "postgres://h",
+        " PostgreSQL://a:b@h/d ",
+        "mysql://[",
+        "sqlite:///tmp/a.db",
+    ] {
+        assert!(looks_like_connection_url(text), "{text}");
+    }
+    for text in [
+        "",
+        "shop",
+        "postgres",
+        "postgres://",
+        "https://example.com",
+        "orders://x",
+    ] {
+        assert!(!looks_like_connection_url(text), "{text}");
+    }
+}

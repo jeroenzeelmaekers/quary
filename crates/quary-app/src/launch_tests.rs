@@ -31,7 +31,7 @@ fn launch(files: Option<Files>) -> Runtime<AppState> {
     let spec = AppSpec::new("Quary", windows::SIZE, || AppState::new(None), view::view);
     let app = App::new(spec).keep_running();
     let host = Host::new(app.handle());
-    started(app, host, None, files).headless_runtime(windows::SIZE, Env::new(false, 2.0))
+    started(app, host, launch::Opening::default(), files).headless_runtime(windows::SIZE, Env::new(false, 2.0))
 }
 
 /// Lets worker threads run until `done`, moving the app's own clock too little for quitting to

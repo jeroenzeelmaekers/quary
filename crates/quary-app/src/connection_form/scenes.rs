@@ -88,3 +88,10 @@ pub fn ssh(s: &mut AppState) {
     }
     form.pane = Pane::Ssh;
 }
+
+/// The form filled from a pasted URL, its password in the password field.
+pub fn from_url(s: &mut AppState) {
+    show(s, populated());
+    let url = "postgres://app:generated-scene-password@db.example.com/orders";
+    super::open_on_url(s, Some(url.to_owned()));
+}

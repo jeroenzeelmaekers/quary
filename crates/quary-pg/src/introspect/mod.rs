@@ -84,10 +84,9 @@ pub fn table_structure(client: &mut Client, table: &ObjectRef) -> Result<TableSt
     constraints(client, oid, &mut structure)?;
     structure.indexes = indexes(client, oid)?;
     structure.triggers = triggers(client, oid)?;
-    structure.has_foreign_parts = client
-        .query_one(queries::FOREIGN_PARTS, &[&oid])
-        .map_err(describe)
-        .and_then(|row| get(&row, 0))?;
+    let parts = client.query_one(queries::PARTS, &[&oid]).map_err(describe)?;
+    structure.has_foreign_parts = get(&parts, 0)?;
+    structure.has_inheriting_tables = get(&parts, 1)?;
     Ok(structure)
 }
 

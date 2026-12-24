@@ -53,8 +53,9 @@ the result grid and a status line.
 - **Copy CREATE Statement**, on the structure side, copies the SQL that makes the table or view
   again, from the server's own text: columns with their collations and identity options, every
   constraint, indexes, triggers, storage parameters, view options, comments and the sequence behind
-  a `serial` column. Names outside `pg_catalog` carry their schema, so it means the same whatever the
-  `search_path`. What the table or view has that the SQL leaves out is named in a comment at its top:
+  a `serial` column. Names outside `pg_catalog` carry their schema, so it means the same whatever
+  the `search_path`. What the table or view has that the SQL leaves out is named in a comment at its
+  top:
   - an owner other than you, grants, security labels, row-level security and its policies, rules;
   - inheritance, being a partition, made from a type, temporary or part of an extension;
   - invalid indexes, storage parameters of a key's index, tablespaces, the access method, the index
@@ -283,7 +284,7 @@ the build profiles that every crate shares.
 | File | What it holds |
 | --- | --- |
 | `crates/quary-core/src/grid.rs` | The result set: columns, rows, sorting and column widths |
-| `crates/quary-core/src/query/` | The `TableQuery` behind a table tab, and in `page.rs` the order that keeps its pages stable and what it knows of the row count |
+| `crates/quary-core/src/query/` | The `TableQuery` behind a table tab, and in `page.rs` the order that keeps its pages stable and what it knows of the row count, and in `identity.rs` how a row is addressed |
 | `crates/quary-core/src/schema/create.rs` | The `CREATE` statements of a table or view, from the server's text for each part |
 | `crates/quary-pg/src/introspect/source.rs` | That text, read from Postgres as `pg_dump` reads it, and what the statements leave out |
 | `crates/quary-core/src/sql.rs` | SQL text helpers: quoting identifiers, telling queries from other statements |

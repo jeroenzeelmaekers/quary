@@ -110,6 +110,9 @@ pub struct TableStructure {
     /// Whether some of the rows a query on the table reads live on another server: one of its
     /// partitions or inheriting tables, at any depth, is a foreign table.
     pub has_foreign_parts: bool,
+    /// Whether other tables inherit from this one, so a query on it reads their rows too. Its keys
+    /// do not cover them: a parent's row and a child's can hold the same key.
+    pub has_inheriting_tables: bool,
 }
 
 impl TableStructure {
@@ -117,7 +120,8 @@ impl TableStructure {
         self.columns.iter().find(|c| c.name == name)
     }
 
-    /// The columns that address one row: the primary key, else the first unique key whose
+    /// The columns that address one row of this table itself, the rows of [inheriting
+    /// tables](TableStructure::has_inheriting_tables) left out: the primary key, else the first unique key whose
     /// columns are all `NOT NULL`. `None` when the table has neither.
     pub fn row_key(&self) -> Option<&[String]> {
         if let Some(key) = &self.primary_key {

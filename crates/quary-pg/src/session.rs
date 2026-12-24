@@ -32,6 +32,13 @@ const LIST_OBJECTS: &str = "SELECT n.nspname, c.relname, c.relkind, c.reltuples:
       AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_toast' \
     ORDER BY n.nspname, c.relname";
 
+/// Makes the server print values that read back as the same value, whatever the role, the database
+/// and the connection's `options` set: every digit of a float, dates in the ISO order, intervals and
+/// `bytea` in the forms the grid shows. A row is found again by the values it was read with. What a
+/// script sets later stays.
+const PRINT_EXACTLY: &str = "SET extra_float_digits = 1; SET DateStyle = 'ISO'; \
+    SET IntervalStyle = 'postgres'; SET bytea_output = 'hex'";
+
 /// How long opening a connection may take, a cancel request's included, unless the target says.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -76,10 +83,12 @@ impl PgSession {
     }
 
     fn open(&self) -> Result<Client, DbError> {
-        self.config.connect(self.connector.clone()).map_err(|err| {
+        let mut client = self.config.connect(self.connector.clone()).map_err(|err| {
             let host = self.config.get_hosts().first().map(host_name).unwrap_or_default();
             tls::explain(&err, &self.tls, &host).unwrap_or_else(|| describe(err))
-        })
+        })?;
+        client.batch_execute(PRINT_EXACTLY).map_err(describe)?;
+        Ok(client)
     }
 
     /// The open connection, opening a new one when the last was retired.

@@ -59,13 +59,14 @@ LEFT JOIN pg_description d
   ON d.objoid = c.oid AND d.classoid = 'pg_class'::regclass AND d.objsubid = 0
 WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind IN ('r', 'p', 'f', 'v', 'm')";
 
-pub const FOREIGN_PARTS: &str = "\
+pub const PARTS: &str = "\
 WITH RECURSIVE part(oid) AS (
   SELECT inhrelid FROM pg_inherits WHERE inhparent = $1
   UNION
   SELECT i.inhrelid FROM pg_inherits i JOIN part ON i.inhparent = part.oid
 )
-SELECT EXISTS (SELECT 1 FROM part JOIN pg_class c ON c.oid = part.oid WHERE c.relkind = 'f')";
+SELECT EXISTS (SELECT 1 FROM part JOIN pg_class c ON c.oid = part.oid WHERE c.relkind = 'f'),
+  EXISTS (SELECT 1 FROM part) AND (SELECT relkind FROM pg_class WHERE oid = $1) <> 'p'";
 
 pub const COLUMNS: &str = "\
 SELECT a.attname::text, format_type(a.atttypid, a.atttypmod), a.attnotnull,
@@ -146,7 +147,9 @@ JOIN pg_class sc ON sc.oid = con.conrelid
 JOIN pg_namespace sn ON sn.oid = sc.relnamespace
 LEFT JOIN pg_class fc ON fc.oid = con.confrelid
 LEFT JOIN pg_namespace fn ON fn.oid = fc.relnamespace
-WHERE r.outgoing OR r.incoming
+WHERE (r.outgoing OR r.incoming) AND NOT (con.contype IN ('p', 'u') AND EXISTS (
+  SELECT 1 FROM pg_index i WHERE i.indexrelid = con.conindid AND NOT i.indisvalid
+))
 ORDER BY con.conname, sn.nspname, sc.relname";
 
 pub const INDEXES: &str = "\

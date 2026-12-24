@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::capabilities::Capabilities;
 use crate::dialect::Dialect;
 use crate::error::DbError;
 use crate::grid::{Column, Row};
@@ -50,6 +51,8 @@ impl fmt::Debug for ConnectionTarget {
 pub trait Driver: Send + Sync {
     fn kind(&self) -> DriverKind;
     fn dialect(&self) -> &'static dyn Dialect;
+    /// What the database supports, which the interface reads instead of matching on the kind.
+    fn capabilities(&self) -> Capabilities;
     fn connect(&self, target: &ConnectionTarget) -> Result<Box<dyn Session>, DbError>;
     /// Whether every call answers at once from memory, so its sessions can run on the calling
     /// thread and need no worker.
@@ -64,12 +67,13 @@ pub trait Session: Send {
     fn databases(&mut self) -> Result<Vec<String>, DbError>;
     /// Tables and views outside the system's own schemas, ordered by schema then name.
     fn objects(&mut self) -> Result<Vec<DbObject>, DbError>;
-    /// The schemas of the connected database outside the system's own, ordered by name.
+    /// The schemas of the connected database outside the system's own, ordered by name. Not
+    /// called for a driver whose [`Capabilities::schemas`] is `false`.
     fn schemas(&mut self) -> Result<Vec<SchemaInfo>, DbError> {
         Err(not_described())
     }
-    /// Everything `schema` holds, in one round trip, ordered by name. `None` for a database
-    /// without namespaces.
+    /// Everything `schema` holds, in one round trip, ordered by name. `None` asks a database
+    /// without namespaces for everything it holds.
     fn schema_objects(&mut self, _schema: Option<&str>) -> Result<Vec<SchemaObject>, DbError> {
         Err(not_described())
     }

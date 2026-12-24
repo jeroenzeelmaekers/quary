@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use support::image::{Image, compare};
 use support::tree::Tree;
 
-const SCENES: [&str; 34] = [
+const SCENES: [&str; 36] = [
     "demo",
     "table",
     "table-loading",
@@ -35,6 +35,8 @@ const SCENES: [&str; 34] = [
     "tabs",
     "tab-overflow",
     "close-tab",
+    "close-window",
+    "quit",
     "connecting",
     "unreachable",
     "failed",
@@ -531,6 +533,46 @@ fn the_close_tab_scene_asks_why() {
     assert_eq!(dialog["name"], "Close “Query”?");
     assert_eq!(dialog["description"], "Its SQL has changes that will be lost.");
     assert!(tree.by_key("confirm/close").is_some() && tree.by_key("confirm/cancel").is_some());
+}
+
+/// What the question on screen is called, and the tabs it lists with what each would lose.
+fn asked(tree: &Tree) -> (String, String) {
+    let dialog = tree.by_role("dialog").expect("the question is asked");
+    let tabs = tree.by_key("confirm/tabs").expect("the tabs are listed");
+    (
+        dialog["name"].as_str().unwrap_or_default().to_owned(),
+        tree.text_within(tabs),
+    )
+}
+
+#[test]
+fn closing_the_window_or_quitting_asks_about_every_tab_that_would_lose_something() {
+    for (script, name) in [("close-window-ask", "Close “"), ("quit-ask", "Quit Quary?")] {
+        let (title, listed) = asked(&play("tabs", script));
+        assert!(title.starts_with(name), "{title}");
+        assert!(
+            listed.contains("Unsaved SQL") && listed.contains("Query running"),
+            "{listed}"
+        );
+        assert!(!listed.contains("order_lines"), "{listed}");
+    }
+}
+
+#[test]
+fn keeping_the_window_or_the_app_keeps_every_tab_and_holds_keys_back_meanwhile() {
+    for script in ["close-window-cancel", "quit-cancel"] {
+        let tree = play("tabs", script);
+        let (names, _) = tabs(&tree);
+        assert_eq!(names, ["order_lines", "Query", "Query 2", "Query 3"], "{script}");
+        assert!(tree.by_role("dialog").is_none(), "{script}");
+    }
+}
+
+#[test]
+fn the_quit_scene_names_the_connection_of_each_tab() {
+    let (title, listed) = asked(&scene_tree("quit", "light"));
+    assert_eq!(title, "Quit Quary?");
+    assert!(listed.contains("Shop staging · Query"), "{listed}");
 }
 
 #[test]

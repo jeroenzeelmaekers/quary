@@ -3,9 +3,6 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 profile="${QUARY_CHECK_PROFILE:-dev}"
 all_steps=(fmt size paths clippy test snapshots audit)
-postgres_newest_url=postgres://quary:quary@127.0.0.1:55432/quary
-postgres_oldest_url=postgres://quary:quary@127.0.0.1:55433/quary
-postgres_tls_url="postgres://quary:quary@localhost:55434/quary?hostaddr=127.0.0.1"
 steps=("$@")
 [ ${#steps[@]} -gt 0 ] || steps=("${all_steps[@]}")
 
@@ -32,18 +29,7 @@ for s in "${steps[@]}"; do
         echo "cargo-audit isn't installed here; skipped (CI runs it)"
       fi
       ;;
-    integration)
-      step integration
-      scripts/tls-fixture
-      docker compose --profile tls up -d --wait
-      packages=(--workspace)
-      [ "$(uname -s)" = Darwin ] || packages+=(--exclude quary-app)
-      for url in "$postgres_newest_url" "$postgres_oldest_url"; do
-        QUARY_TEST_POSTGRES_URL="$url" QUARY_TEST_POSTGRES_OLDEST_URL="$postgres_oldest_url" \
-          QUARY_TEST_POSTGRES_TLS_URL="$postgres_tls_url" QUARY_TEST_POSTGRES_TLS_CERTS="$PWD/target/tls-fixture" \
-          cargo test "${packages[@]}" --locked --profile "$profile" -- --ignored
-      done
-      ;;
+    integration) step integration; scripts/integration ;;
     *) echo "unknown step: $s (${all_steps[*]} integration)" >&2; exit 2 ;;
   esac
 done

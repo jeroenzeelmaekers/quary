@@ -1,8 +1,7 @@
 //! What the connection form does, as commands: its buttons, Return and the menu bar reach them.
 
-use quary_core::connection::DriverKind;
-
 use crate::commands::Command;
+use crate::source::no_driver;
 use crate::state::AppState;
 
 use super::{ConnectionForm, form};
@@ -29,7 +28,7 @@ pub const COMMANDS: &[Command] = &[
         title: "Save and Connect",
         category: CATEGORY,
         default_keys: "",
-        enabled: |s| open(s).is_some_and(|form| connectable(form.draft.driver)),
+        enabled: |s| open(s).is_some_and(|form| no_driver(form.draft.driver).is_none()),
         run: |s, _| super::save(s, true),
     },
     Command {
@@ -37,7 +36,7 @@ pub const COMMANDS: &[Command] = &[
         title: "Test Connection",
         category: CATEGORY,
         default_keys: "",
-        enabled: |s| open(s).is_some_and(|form| !form.testing() && connectable(form.draft.driver)),
+        enabled: |s| open(s).is_some_and(|form| !form.testing() && no_driver(form.draft.driver).is_none()),
         run: |s, _| super::test(s),
     },
     Command {
@@ -63,6 +62,10 @@ fn open(s: &AppState) -> Option<&ConnectionForm> {
     form(s).filter(|_| s.windows.welcome_active())
 }
 
-fn connectable(driver: DriverKind) -> bool {
-    driver == DriverKind::Postgres
+/// Why the form cannot do `id` for the kind of database chosen.
+pub fn missing(s: &AppState, id: &str) -> Option<String> {
+    match id {
+        TEST | SAVE_AND_CONNECT => no_driver(form(s)?.draft.driver),
+        _ => None,
+    }
 }

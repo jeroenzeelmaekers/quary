@@ -50,6 +50,16 @@ the result grid and a status line.
   semicolons in strings, comments and dollar quotes don't end it. ⇧⌘↩ runs the whole script, and
   Run Selection in the Query menu runs only the selection. A script runs one statement at a time,
   and the statement that is running is marked in the editor.
+- **Formatting**: Format (⌃⌥F) lays the selection, or the whole editor when nothing is selected,
+  out with one clause per line, indented lists and subqueries, and keywords in capitals, or as the
+  `keyword_case` setting says. Uppercase
+  Keywords changes only the keywords, and Minify to One Line puts each statement on one line, all
+  in the Query menu and each one undo step. A `CASE`, a list in parentheses or an
+  `ALTER TABLE` of more than 100 characters gets several lines. Names, strings and comments stay as they are, except that minifying
+  turns `--` comments into `/* … */`. MySQL and SQLite name a result column without an alias after
+  its text, so that name follows the new spacing and case. A statement whose meaning a new layout
+  could change is left alone, a routine body with a `;` in it keeps its lines, and a selection that
+  starts inside a word, a string or a comment changes nothing.
 - **Streaming results**: a single `SELECT`, `WITH`, `VALUES` or `TABLE` query that changes no data
   is read through a server-side cursor in a transaction that commits when the run ends, so
   `FOR UPDATE` and functions such as `nextval()` behave as they would on their own. The first 500
@@ -173,8 +183,9 @@ connection connects with the password stored for it in the Keychain, if any. New
 one there.
 
 Quary reads its settings from `settings.json` in the same folder when it starts. `table_page_size`
-(1,000) is the rows a new table tab loads per page, and `query_row_cap` (100,000) the most rows a
-query keeps per result set. An edit made while Quary runs is kept and takes effect at the next start.
+(1,000) is the rows a new table tab loads per page, `query_row_cap` (100,000) the most rows a
+query keeps per result set, and `keyword_case` (`upper`, `lower` or `keep`) how Format writes
+keywords. An edit made while Quary runs is kept and takes effect at the next start.
 If the settings cannot be read or saved, every window says why.
 
 The URL is a standard
@@ -212,6 +223,7 @@ Example: `postgres://app@db.example.com/app?sslmode=verify-full&sslrootcert=/etc
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>↩</kbd> | Run every statement in the editor |
 | <kbd>⌘</kbd> <kbd>.</kbd> | Stop the query that is running |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>E</kbd> | Put the caret where the last run failed |
+| <kbd>⌃</kbd> <kbd>⌥</kbd> <kbd>F</kbd> | Format the selection, or the whole editor |
 | <kbd>⌘</kbd> <kbd>[</kbd> · <kbd>⌘</kbd> <kbd>]</kbd> | In a table tab: show the previous or the next page |
 | <kbd>⌘</kbd> <kbd>R</kbd> (table tab in front) | Load the table tab's page again |
 | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>S</kbd> · <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>B</kbd> | Show or hide the sidebar |
@@ -240,7 +252,7 @@ Every action is also in the menu bar, with the keys it has now and disabled whil
 - **Edit**, after the system's own items: Copy Name, Copy Qualified Name and Copy SELECT Statement.
 - **View**: Show or Hide Sidebar, Find in Sidebar, Refresh and Refresh All.
 - **Query**: Run, Run Selection, Run All, Stop, Continue on Error (checked while it is on), Jump to
-  Error, and Pin or Unpin Result.
+  Error, Pin or Unpin Result, Format, Uppercase Keywords and Minify to One Line.
 - **Table**: Previous Page, Next Page, Refresh Rows, Count Rows, Stop Counting, Copy Page SQL and
   Open SQL in Query Tab.
 - **Connection**: Find, Connect, Edit, Duplicate, Copy URL and Delete, and the form's Save, Save and
@@ -302,6 +314,7 @@ the build profiles that every crate shares.
 | `crates/quary-core/src/grid.rs` | The result set: columns, rows, sorting and column widths |
 | `crates/quary-core/src/query/` | The `TableQuery` behind a table tab, and in `page.rs` the order that keeps its pages stable and what it knows of the row count, and in `identity.rs` how a row is addressed |
 | `crates/quary-core/src/sql.rs` | SQL text helpers: quoting identifiers, telling queries from other statements |
+| `crates/quary-core/src/format/` | Formatting SQL: which words are keywords, where lines break, and the check that a new layout reads the same |
 | `crates/quary-core/src/session.rs` | What keeps sessions open: their health, reconnect waits, the stop handle of a run |
 | `crates/quary-pg/src/lib.rs` | Postgres access on worker threads: listing tables, streaming results |
 | `crates/quary-pg/src/tls.rs` | TLS through rustls: the certificate checks each `sslmode` asks for, and handshake errors |

@@ -299,7 +299,7 @@ fn every_text_of_an_export_or_an_import_is_readable_in_light_and_dark() {
         let mut read = Vec::new();
         for (at, element) in all.iter().enumerate() {
             let shown = element.text.as_deref().unwrap_or_default();
-            if shown.is_empty() || element.disabled || !element.path.contains("transfer/") {
+            if shown.is_empty() || element.disabled || !element.path.contains("transfer%2F") {
                 continue;
             }
             let colour: Color = element.text_color.unwrap_or_else(|| panic!("{shown} has no colour"));

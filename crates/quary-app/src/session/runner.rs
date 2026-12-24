@@ -299,6 +299,18 @@ impl Runner {
         number
     }
 
+    /// The driver gave the connection up after `run` was stopped, and opens another for the next
+    /// one, which its tab has to hear of first when it kept anything on the old one.
+    fn let_go(&mut self, run: &RunJob, transaction: bool) {
+        if !self.touched {
+            return;
+        }
+        self.lose(transaction);
+        if transaction {
+            (self.deliver)(Report::TransactionLost { tab: run.tab });
+        }
+    }
+
     /// Whether `job` may wait for a new connection by itself: it only reads, and its tab kept
     /// nothing on the old one.
     fn may_wait(&self, job: &Job) -> bool {
@@ -434,7 +446,7 @@ impl Runner {
                     })
                 };
                 let mut sent = false;
-                let mut transaction = self.transaction;
+                let (mut before, mut transaction) = (self.transaction, self.transaction);
                 run.stop.arm(session.canceller());
                 let options = RunOptions {
                     row_cap: run.row_cap,
@@ -452,7 +464,7 @@ impl Runner {
                     &mut |event| {
                         sent |= !matches!(event, DriverEvent::Statement(_));
                         match &event {
-                            DriverEvent::Transaction(now) => transaction = *now,
+                            DriverEvent::Transaction(now) => (before, transaction) = (transaction, *now),
                             DriverEvent::Failed(err) => diagnostics::statement_failed(err),
                             _ => {}
                         }
@@ -467,7 +479,11 @@ impl Runner {
                         self.dropped(job, err, |err| cut_short(err, held), !again && !sent)
                     }
                     result => {
+                        let replaced = session.is_closed();
                         send(RunUpdate::Ended(result));
+                        if replaced {
+                            self.let_go(run, before != Transaction::Idle);
+                        }
                         Event::Returned
                     }
                 }

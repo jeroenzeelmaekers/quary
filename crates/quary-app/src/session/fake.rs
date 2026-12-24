@@ -20,6 +20,14 @@ use crate::source::Source;
 #[derive(Clone, Default)]
 pub struct Server(Arc<State>);
 
+/// What becomes of the connection of a statement that is stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stopped {
+    Kept,
+    /// The driver lets it go and opens another for the next statement.
+    Replaced,
+}
+
 #[derive(Default)]
 struct State {
     connects: AtomicUsize,
@@ -29,6 +37,8 @@ struct State {
     refuses: AtomicBool,
     refuses_next: AtomicUsize,
     refusals: AtomicUsize,
+    /// How the next statement is stopped, if it is.
+    stop: Mutex<Option<Stopped>>,
     refuses_schemas: AtomicBool,
     schema_reads: AtomicUsize,
     ran: Mutex<Vec<String>>,
@@ -58,6 +68,11 @@ impl Server {
     /// Refuses the next `times` connections.
     pub fn refuse_next(&self, times: usize) {
         self.0.refuses_next.store(times, Ordering::Relaxed);
+    }
+
+    /// Stops the next statement, as a cancel request does.
+    pub fn stop_next(&self, how: Stopped) {
+        *self.0.stop.lock().unwrap_or_else(PoisonError::into_inner) = Some(how);
     }
 
     /// How many connections were refused.
@@ -108,6 +123,7 @@ impl Driver for Server {
             number: self.0.connects.fetch_add(1, Ordering::Relaxed) + 1,
             server: self.0.clone(),
             closed: false,
+            let_go: false,
         }))
     }
 }
@@ -116,6 +132,8 @@ struct Connection {
     number: usize,
     server: Arc<State>,
     closed: bool,
+    /// Given up after a stop; the next statement opens another.
+    let_go: bool,
 }
 
 impl Connection {
@@ -172,7 +190,17 @@ impl Session for Connection {
     }
 
     fn run(&mut self, sql: &str, options: &RunOptions, sink: &mut dyn FnMut(Event)) -> Result<(), DbError> {
+        if std::mem::take(&mut self.let_go) {
+            self.number = self.server.connects.fetch_add(1, Ordering::Relaxed) + 1;
+        }
         self.work()?;
+        let stopped = self.server.stop.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(how) = stopped {
+            self.let_go = how == Stopped::Replaced;
+            sink(Event::Transaction(Transaction::Idle));
+            sink(Event::Finished(Finish::Cancelled));
+            return Ok(());
+        }
         let marked = if options.read_only {
             format!("{sql} (read-only)")
         } else {
@@ -195,11 +223,11 @@ impl Session for Connection {
     }
 
     fn is_closed(&self) -> bool {
-        self.closed
+        self.closed || self.let_go
     }
 
     fn was_ended(&mut self) -> bool {
-        self.alive().is_err()
+        !self.let_go && self.alive().is_err()
     }
 }
 

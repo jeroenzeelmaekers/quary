@@ -57,8 +57,10 @@ the result grid and a status line.
 - **Row cap**: a result set stops at 100,000 rows. The rest stays unread on the server, and a
   notice above the grid says the grid shows only the first rows.
 - **Stop**: sends the server a cancel request, which stops the statement it is running (a query or
-  a script), and keeps the rows that have already loaded. The tab's next run opens a new connection,
-  so a late cancel can never reach it. Running a new query replaces the one in flight.
+  a script), and keeps the rows that have already loaded. The tab keeps its connection and settings
+  once the server has answered the request. When it cannot be sure of that, as with a
+  `statement_timeout` or inside a transaction, the tab gets a new connection, so a late cancel can
+  never reach its next run. Running a new query replaces the one in flight.
 - **Sessions**: each tab keeps its own connection open between runs, beside one for the sidebar.
   When a connection drops, Quary opens a new one after 0.25 s, 1 s and 4 s, and shows the connection
   as lost once every try has failed. Only a query that just reads waits for the new connection and
@@ -66,6 +68,7 @@ the result grid and a status line.
   stops at once and says that the connection was replaced: Run sends it again. So does every run in
   a tab that had settings, temporary tables or a transaction on the old connection, or ran something
   that may have, since those are gone; a call to a function Quary does not know counts as that.
+  The same goes for the first run after a Stop that cost the tab its connection.
 - **Connection states**: a window opens at once and shows what it waits for: the SSH tunnel, the
   server, then the schema, with Cancel, which also ends the tunnel. When it cannot connect it shows
   the error and a hint on what to try, with Retry and Edit Connection. A server that accepts a

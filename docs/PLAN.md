@@ -104,9 +104,15 @@ pub trait Session: Send {                // one live connection
   when that cannot be known, as after a call to an unknown function, Quary asks too. This narrows
   issue #23, where every run waited. A tab gives the number of the last loss it showed back with each
   run, so a run asked for before the tab heard of it is refused, not run outside its transaction.
+- A Stop keeps the connection only when its cancel request is known to have landed and no transaction
+  is left; otherwise a late request could stop the next run. A connection given up after a Stop counts
+  as a lost one.
 - An idle connection is looked at after another one dropped: with an empty query and a time limit, or,
   when it may hold a transaction, by listening only, since a query would take the transaction's
-  snapshot. Where a transaction stands always comes from the driver's report.
+  snapshot. Where a transaction stands always comes from the driver's report. TCP keepalives notice a
+  silent connection within a minute, but not while data sent on it is unanswered: there the system's
+  own retransmission limit applies, which macOS offers no safe way to shorten. Stop frees the tab, and
+  its next run waits behind the old one.
 - **Cancel** is real: Postgres cancel request, `sqlite3_interrupt`, `KILL QUERY`.
 - `Event` stays a stream (`Begin(columns)`, `Rows`, `Notice`, `Finished(status)`), and a script can
   produce several result sets. A script runs one statement at a time on its tab's session

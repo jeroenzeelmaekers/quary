@@ -5,7 +5,7 @@
 use quary_core::object::ObjectRef;
 use quary_core::schema::SchemaCache;
 
-use super::super::fake::Server;
+use super::super::fake::{Server, Stopped};
 use super::*;
 
 fn sessions(server: &Server) -> Sessions {
@@ -127,6 +127,62 @@ fn what_may_write_or_count_on_lost_settings_runs_only_when_asked_for_again() {
         sessions.run(told(job(2, 3, sql), &reports)).expect("runs in place");
         assert_eq!(ended(&sessions.drain(), 3), Some(Ok(())), "{sql}: asked for again");
         assert_eq!(server.ran().last().map(String::as_str), Some(sql));
+    }
+}
+
+#[test]
+fn a_stop_that_costs_the_connection_is_told_before_anything_runs_on_another() {
+    for (before, transaction) in [("SET search_path = staging", false), ("BEGIN", true)] {
+        for restarts in [false, true] {
+            let server = Server::default();
+            let mut sessions = sessions(&server);
+            sessions.run(job(2, 0, "SELECT 1")).expect("runs in place");
+            sessions.run(job(1, 0, before)).expect("runs in place");
+            server.stop_next(Stopped::Replaced);
+            sessions.run(job(1, 1, "SELECT 2")).expect("runs in place");
+            let reports = sessions.drain();
+            let said = reports
+                .iter()
+                .any(|r| matches!(r, Report::TransactionLost { tab: TabId(1) }));
+            assert_eq!(said, transaction, "{before}");
+            if restarts {
+                server.restart();
+                sessions.run(job(2, 9, "SELECT 1")).expect("runs in place");
+                sessions.drain();
+            }
+            for (n, sql) in [(2, "DELETE FROM orders"), (3, "SELECT * FROM orders")] {
+                sessions.run(job(1, n, sql)).expect("runs in place");
+                let failed = failure(&sessions.drain(), n);
+                assert_eq!(failed.message, NOT_RUN, "{before}; {sql}");
+                let detail = failed.detail.unwrap_or_default();
+                assert_eq!(detail.contains("transaction"), transaction, "{detail}");
+            }
+            assert!(!server.ran().iter().any(|ran| ran.contains("orders")));
+            sessions.run(job(1, 4, "DELETE FROM orders")).expect("runs in place");
+            let reports = sessions.drain();
+            sessions
+                .run(told(job(1, 5, "DELETE FROM orders"), &reports))
+                .expect("runs in place");
+            assert_eq!(ended(&sessions.drain(), 5), Some(Ok(())));
+        }
+    }
+}
+
+#[test]
+fn a_stop_that_costs_a_tab_nothing_lets_the_next_run_go_on() {
+    for (before, how) in [
+        ("SET search_path = staging", Stopped::Kept),
+        ("SELECT 1", Stopped::Replaced),
+    ] {
+        let server = Server::default();
+        let mut sessions = sessions(&server);
+        sessions.run(job(1, 0, before)).expect("runs in place");
+        server.stop_next(how);
+        sessions.run(job(1, 1, "SELECT 2")).expect("runs in place");
+        sessions.drain();
+        sessions.run(job(1, 2, "DELETE FROM orders")).expect("runs in place");
+        assert_eq!(ended(&sessions.drain(), 2), Some(Ok(())), "{before}, {how:?}");
+        assert_eq!(server.ran(), [before, "DELETE FROM orders"]);
     }
 }
 

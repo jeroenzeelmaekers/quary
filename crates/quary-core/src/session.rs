@@ -51,9 +51,22 @@ const HARMLESS_BEFORE_PARENTHESIS: &str = " abs all and any array as avg between
 
 /// Whether `sql` is one query that, as far as its text shows, changes neither data nor the
 /// session it runs in, so it means the same on a new connection. A query that calls a function
-/// not known here is none, since that function could do anything.
+/// not known here is none, since that function could do anything, and neither is one that locks
+/// the rows it reads.
 pub fn only_reads(sql: &str, flavor: Flavor) -> bool {
-    is_cursor_query(sql, flavor) && !calls_unknown_function(sql, flavor)
+    is_cursor_query(sql, flavor) && !calls_unknown_function(sql, flavor) && !locks_rows(sql, flavor)
+}
+
+/// `FOR UPDATE` and its weaker kinds, or MySQL's `LOCK IN SHARE MODE`.
+fn locks_rows(sql: &str, flavor: Flavor) -> bool {
+    let words = tokens(sql, flavor).filter(|token| token.kind != TokenKind::Comment);
+    let words: Vec<String> = words.map(|token| token.text(sql).to_ascii_lowercase()).collect();
+    words.windows(2).any(|pair| {
+        matches!(
+            (pair[0].as_str(), pair[1].as_str()),
+            ("for", "update" | "share" | "no" | "key") | ("lock", "in")
+        )
+    })
 }
 
 fn calls_unknown_function(sql: &str, flavor: Flavor) -> bool {
@@ -234,6 +247,7 @@ mod tests {
             "VALUES (1), (2)",
             "SELECT 'delete_all()' -- purge()",
             "SELECT total::numeric(10, 2) FROM orders",
+            "SELECT substring(name FOR 3) FROM orders",
         ] {
             assert!(reads(sql), "{sql}");
         }
@@ -246,6 +260,9 @@ mod tests {
             "SELECT staging.count(1)",
             "SELECT \"count\"(1)",
             "SELECT nextval('ids')",
+            "SELECT * FROM orders FOR UPDATE",
+            "SELECT * FROM orders for /* weak */ key share",
+            "SELECT * FROM orders FOR NO KEY UPDATE SKIP LOCKED",
         ] {
             assert!(!reads(sql), "{sql}");
         }

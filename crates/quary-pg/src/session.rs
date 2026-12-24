@@ -54,6 +54,12 @@ const KEEPALIVE_RETRIES: u32 = 3;
 /// What the driver library takes `keepalives_idle` to be when the target does not say.
 const UNSET_KEEPALIVE_IDLE: Duration = Duration::from_secs(2 * 60 * 60);
 
+/// Tells whether the server ends statements by itself, with the same code as for a cancel request.
+const SHOW_STATEMENT_TIMEOUT: &str = "SHOW statement_timeout";
+
+/// Where a cancel request may land that is still on its way.
+const CATCH_CANCEL: &str = "SELECT pg_sleep(1)";
+
 /// How long to listen for the end of a connection the server closed earlier: long enough to read
 /// what has already arrived.
 const LISTEN: Duration = Duration::from_millis(50);
@@ -62,8 +68,8 @@ pub struct PgSession {
     config: Config,
     tls: TlsSettings,
     connector: MakeRustlsConnect,
-    /// `None` once a run was cancelled: a cancel request reaches the server some time after it is
-    /// sent, so the connection it was sent for is never used again, and the next call opens one.
+    /// `None` once a run was cancelled and its request may still be on the way, since that would
+    /// stop whatever runs next: the connection is never used again, and the next call opens one.
     client: Option<Client>,
     runs: Arc<Runs>,
     notices: Notices,
@@ -171,6 +177,19 @@ impl PgSession {
             }
             Err(_) => None,
         }
+    }
+
+    /// Whether the connection of a cancelled run can be used again, with the settings it has: its
+    /// request has landed, on the run or on a statement that waits for it, and no transaction is
+    /// left. A statement timeout looks the same as a request, so with one nobody can tell.
+    fn outlasts_cancel(&mut self, finish: &Result<Finish, DbError>) -> bool {
+        let answered = finish.as_ref().err().is_some_and(is_cancelled);
+        let landed = match self.query(SHOW_STATEMENT_TIMEOUT) {
+            Ok(rows) if rows.first().and_then(|row| row.get(0)) != Some("0") => false,
+            Ok(_) => answered || self.query(CATCH_CANCEL).err().as_ref().is_some_and(is_cancelled),
+            Err(err) => is_cancelled(&err),
+        };
+        landed && self.transaction() == Some(Transaction::Idle)
     }
 
     /// Whether a transaction the script began is open, which a query's cursor joins instead of
@@ -334,7 +353,9 @@ impl Session for PgSession {
         };
         let cancelled = self.runs.end();
         if cancelled {
-            self.client = None;
+            if !self.outlasts_cancel(&finish) {
+                self.client = None;
+            }
             self.transaction = Transaction::Idle;
             sink(Event::Transaction(Transaction::Idle));
         } else if let Some(transaction) = self.transaction() {
@@ -343,9 +364,7 @@ impl Session for PgSession {
         }
         self.notices.send(sink);
         let finish = match finish {
-            Err(err) if cancelled && err.sqlstate.as_deref() == Some(SqlState::QUERY_CANCELED.code()) => {
-                Finish::Cancelled
-            }
+            Err(err) if cancelled && is_cancelled(&err) => Finish::Cancelled,
             Err(err) => return Err(unshifted(err, skipped)),
             Ok(Finish::Changed(_, took)) if rolls_back => Finish::RolledBack(took),
             Ok(finish) => finish,
@@ -493,6 +512,10 @@ impl Cancel for PgCancel {
             .name("quary.pg.cancel".into())
             .spawn(move || token.cancel_query(connector));
     }
+}
+
+fn is_cancelled(err: &DbError) -> bool {
+    err.sqlstate.as_deref() == Some(SqlState::QUERY_CANCELED.code())
 }
 
 /// Whether `sql` ends the transaction with a commit, which the server turns into a rollback

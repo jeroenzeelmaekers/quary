@@ -6,6 +6,7 @@ use std::sync::Arc;
 use quary_core::connection::{
     ConnectPlan, ConnectionConfig, ConnectionDraft, DriverKind, Password, format_connection_url, parse_connection_url,
 };
+use quary_core::diagnostics::Redactor;
 use quary_core::driver::{ConnectionTarget, Driver, Session};
 use quary_core::error::DbError;
 use quary_core::ssh::{SharedTunnel, TunnelOptions};
@@ -174,6 +175,18 @@ impl Source {
                 })
                 .map_err(|err| DbError::new(err.to_string()))?,
             Route::Refused(why) => Err(DbError::new(why.clone())),
+        }
+    }
+
+    /// What takes this source's password, and any other credential, out of a message about it.
+    pub fn redactor(&self) -> Redactor {
+        match &self.route {
+            Route::Direct(target) => Redactor::for_target(target.as_str()),
+            Route::Tunnel(tunnelled) => match &tunnelled.password {
+                Some(password) => Redactor::default().password(password),
+                None => Redactor::default(),
+            },
+            Route::Refused(_) => Redactor::default(),
         }
     }
 

@@ -4,10 +4,11 @@ use std::path::PathBuf;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::connection::storage::test_support::TempDir;
 use crate::connection::{
-    DriverKind, Environment, FileStorage, SafeMode, SshSettings, TlsMode, format_connection_url, parse_connection_url,
+    DriverKind, Environment, SafeMode, SshSettings, TlsMode, format_connection_url, parse_connection_url,
 };
+use crate::storage::FileStorage;
+use crate::storage::test_support::TempDir;
 
 #[derive(Default)]
 struct MemoryStorage {
@@ -945,4 +946,34 @@ fn an_option_that_names_a_field_loads_but_is_not_saved_again() {
     assert_eq!(store.update(edited.clone()), Err(refused));
     edited.options.clear();
     assert_eq!(store.update(edited), Ok(()));
+}
+
+#[test]
+fn a_file_that_starts_with_a_byte_order_mark_is_read_and_not_set_aside() {
+    let mut store = ConnectionStore::new();
+    store.create_group("Team");
+    let bytes = [b"\xef\xbb\xbf".as_slice(), &store.to_bytes().unwrap()].concat();
+    let storage = MemoryStorage::holding(&bytes);
+    assert_eq!(ConnectionStore::load(&storage), Ok(store));
+    assert!(storage.aside.borrow().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn connections_linked_from_a_missing_disk_fail_to_load_and_are_there_once_it_is_back() {
+    let dir = TempDir::new("connections-unmounted");
+    let disk = dir.0.join("disk");
+    let path = dir.0.join("connections.json");
+    std::os::unix::fs::symlink("disk/connections.json", &path).unwrap();
+    let storage = FileStorage::new(&path);
+    let mut saved = ConnectionStore::new();
+    saved.create_group("Team");
+
+    assert!(matches!(ConnectionStore::load(&storage), Err(StoreError::Storage(_))));
+    assert!(ConnectionStore::new().save(&storage).is_err());
+    assert!(!disk.exists());
+
+    std::fs::create_dir(&disk).unwrap();
+    std::fs::write(disk.join("connections.json"), saved.to_bytes().unwrap()).unwrap();
+    assert_eq!(ConnectionStore::load(&storage), Ok(saved));
 }

@@ -1,6 +1,7 @@
 mod commands;
 mod connection_form;
 mod demo;
+mod diagnostics;
 mod help;
 mod keychain;
 mod launch;
@@ -19,14 +20,16 @@ mod welcome;
 mod windows;
 mod workspace;
 
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use quary_core::connection::Password;
 use quary_core::error::DbError;
 use quary_core::grid::Status;
 use quary_core::split::{Flavor, RunScope};
-use rune::{App, AppSpec, TextEdit};
+use rune::{App, AppHandle, AppSpec, QuitCleanup, TextEdit, Tx};
 
+use prefs::{Files, Prefs, Problem};
 use query_tab::Outcome;
 use session::RunUpdate;
 use source::Source;
@@ -249,12 +252,21 @@ fn running(s: &mut AppState) {
 /// The row cap stopped reading a result set.
 fn capped(s: &mut AppState) {
     let Some(w) = script(s) else { return };
+    w.prefs.update(|settings| settings.query_row_cap = 1_000);
     if let Some(q) = w.active_query_mut() {
-        q.row_cap = 1_000;
         q.sql.set_caret(SCRIPT.len());
     }
     w.run_active(RunScope::Current);
     freeze_run_time(w);
+}
+
+/// Saving the preferences failed, said above the tabs.
+fn save_failed(s: &mut AppState) {
+    demo(s);
+    s.prefs_problems.push(Problem::saving(
+        "settings.json",
+        "could not write ~/Library/Application Support/Quary/settings.json: No space left on device (os error 28)",
+    ));
 }
 
 fn freeze_run_time(w: &mut Workspace) {
@@ -329,10 +341,95 @@ fn opening() -> launch::Opening {
     }
 }
 
+/// How long quitting waits for what is not written yet.
+const QUIT_WAIT: Duration = Duration::from_secs(3);
+/// The same at a logout, restart or shutdown, which holds up the whole system.
+const SESSION_END_WAIT: Duration = Duration::from_millis(500);
+
+/// The files the preferences are kept in, none when this run renders a scene.
+fn saved_files() -> Option<Files> {
+    if ui::fonts::renders_scene(&std::env::args().collect::<Vec<_>>()) {
+        return None;
+    }
+    prefs::folder().map(|folder| Files::in_folder(&folder))
+}
+
+fn open_prefs(app: AppHandle<AppState>, files: Option<Files>) -> Prefs {
+    let redraw = app.clone();
+    Prefs::open(
+        files,
+        move || redraw.update(|_, _| {}),
+        move |news| app.update(move |s, tx| s.prefs_news(news, tx)),
+    )
+}
+
+/// Writes everything that is not written yet. Each kind of file holds a clone of `waiting` until
+/// it is done, so the last one dropped says all are.
+fn flush_all<T: Clone + Send + 'static>(s: &mut AppState, waiting: T) {
+    let prefs = waiting.clone();
+    s.prefs.flush_then(move || drop(prefs));
+    welcome::flush_then(s, move || drop(waiting));
+}
+
+/// The app quits, and waits for the files.
+fn on_quit(s: &mut AppState, cleanup: QuitCleanup, _: &mut Tx) {
+    flush_all(s, Arc::new(cleanup));
+}
+
+/// A logout, restart or shutdown, for which [`on_quit`] is not called and the app ends as soon as
+/// this returns: the same, waiting for the files here, and not for long.
+fn on_session_end(s: &mut AppState, _: &mut Tx) {
+    if rune::session_ending() {
+        let (waiting, done) = mpsc::channel::<()>();
+        flush_all(s, waiting);
+        let _ = done.recv_timeout(SESSION_END_WAIT);
+    }
+}
+
+/// The app with the hooks its windows and files need. Rune keeps only the last hook of each kind,
+/// so whatever else has to be written at quit is added to [`flush_all`].
+fn hooked(app: App<AppState>) -> App<AppState> {
+    app.on_focus(windows::on_focus)
+        .on_close(windows::on_close)
+        .on_reopen(windows::on_reopen)
+        .on_quit(on_session_end)
+        .on_quit_cleanup(QUIT_WAIT, on_quit)
+}
+
+/// The app as it starts, on what `opening` asks for, with its preferences in `files`.
+fn started(app: App<AppState>, host: Host, opening: launch::Opening, files: Option<Files>) -> App<AppState> {
+    let (ready, saved) = (app.handle(), app.handle());
+    hooked(app)
+        .init(move || {
+            let mut state = AppState::new(Some(host));
+            state.prefs = open_prefs(saved, files);
+            state.welcome.notice = opening.notice;
+            match opening.source {
+                Some(source) => open_in_main(&mut state, source),
+                None => state.windows.opened(MAIN, Role::Welcome),
+            }
+            state
+        })
+        .on_ready(move |_| {
+            ready.update(|s, tx| {
+                tx.instant();
+                diagnostics::look_for_crash(s);
+                welcome::load(s);
+                if let Some(Role::Workspace(id)) = s.windows.role(MAIN)
+                    && let Some(w) = s.workspace_mut(id)
+                {
+                    w.connect();
+                }
+            })
+        })
+}
+
 fn main() {
     let opening = opening();
     rune::prewarm_gpu();
-    let faces = ui::fonts::for_args(&std::env::args().collect::<Vec<_>>());
+    let args: Vec<String> = std::env::args().collect();
+    diagnostics::start(&args);
+    let faces = ui::fonts::for_args(&args);
     let spec = AppSpec::<AppState> {
         fonts: faces.files,
         families: faces.families,
@@ -361,6 +458,7 @@ fn main() {
             ("query", query),
             ("running", running),
             ("capped", capped),
+            ("save-failed", save_failed),
             ("results", |s| script_run(s, query_tab::scenes::results)),
             ("messages", |s| script_run(s, query_tab::scenes::messages)),
             ("error-position", |s| script_run(s, query_tab::scenes::error_position)),
@@ -369,6 +467,7 @@ fn main() {
             ("welcome", welcome::scenes::welcome),
             ("welcome-empty", welcome::scenes::empty),
             ("welcome-search", welcome::scenes::searching),
+            ("crash-report", diagnostics::scene),
             ("connection-new", connection_form::scenes::new),
             ("connection-edit", connection_form::scenes::edit),
             ("connection-invalid", connection_form::scenes::invalid),
@@ -395,33 +494,13 @@ fn main() {
         .chrome(windows::chrome())
         .standard_menus()
         .keep_running()
-        .on_focus(windows::on_focus)
         .on_close_request(windows::on_close_request)
-        .on_quit_request(windows::on_quit_request)
-        .on_close(windows::on_close)
-        .on_reopen(windows::on_reopen);
-    let (host, ready) = (Host::new(app.handle()), app.handle());
+        .on_quit_request(windows::on_quit_request);
+    let host = Host::new(app.handle());
     let menus = host.clone();
     let app = app.on_frame_drawn(move |rt| menus.sync_menu(&rt.state));
-    app.init(move || {
-        let mut state = AppState::new(Some(host));
-        state.welcome.notice = opening.notice;
-        match opening.source {
-            Some(source) => open_in_main(&mut state, source),
-            None => state.windows.opened(MAIN, Role::Welcome),
-        }
-        state
-    })
-    .on_ready(move |_| {
-        ready.update(|s, tx| {
-            tx.instant();
-            welcome::load(s);
-            if let Some(Role::Workspace(id)) = s.windows.role(MAIN)
-                && let Some(w) = s.workspace_mut(id)
-            {
-                w.connect();
-            }
-        })
-    })
-    .run();
+    started(app, host, opening, saved_files()).run();
 }
+
+#[cfg(test)]
+mod launch_tests;

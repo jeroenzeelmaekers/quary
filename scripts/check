@@ -30,6 +30,11 @@ for s in "${steps[@]}"; do
       fi
       ;;
     integration) step integration; scripts/integration ;;
-    *) echo "unknown step: $s (${all_steps[*]} integration)" >&2; exit 2 ;;
+    bundle)
+      step bundle
+      scripts/bundle
+      scripts/bundle-check --launch "${CARGO_TARGET_DIR:-target}/bundle/Quary.app"
+      ;;
+    *) echo "unknown step: $s (${all_steps[*]} integration bundle)" >&2; exit 2 ;;
   esac
 done

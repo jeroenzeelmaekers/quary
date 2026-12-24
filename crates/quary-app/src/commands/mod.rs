@@ -7,7 +7,9 @@ mod menu;
 use rune::{KeyEvent, Tx};
 
 use crate::state::AppState;
-use crate::{connection_form, help, query_tab, sidebar, table_tab, transfer, unsaved, welcome, windows, workspace};
+use crate::{
+    connection_form, diagnostics, help, query_tab, sidebar, table_tab, transfer, unsaved, welcome, windows, workspace,
+};
 
 pub use keymap::Keymap;
 pub use menu::MenuSync;
@@ -40,6 +42,7 @@ const REGISTRY: &[&[Command]] = &[
     query_tab::COMMANDS,
     table_tab::COMMANDS,
     help::COMMANDS,
+    diagnostics::COMMANDS,
 ];
 
 pub fn all() -> impl Iterator<Item = &'static Command> {
@@ -82,7 +85,8 @@ fn is_held_back(s: &AppState, id: &str) -> bool {
         Some(w) => w.has_overlay(),
         None => s.windows.welcome_active() && s.welcome.has_overlay(),
     };
-    overlay && HELD_BACK.iter().any(|commands| commands.iter().any(|c| c.id == id))
+    let asks_after_crash = s.diagnostics.crash.is_some() && s.windows.current() == Some(windows::MAIN);
+    (overlay || asks_after_crash) && HELD_BACK.iter().any(|commands| commands.iter().any(|c| c.id == id))
 }
 
 /// Whether the command `id` runs when it is asked to now: it is enabled and no dialog or menu

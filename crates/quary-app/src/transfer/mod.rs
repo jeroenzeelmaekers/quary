@@ -12,9 +12,8 @@ use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use quary_core::connection::{
-    ConnectionId, FileStorage, Import, ImportError, Merged, OnConflict, Review, Storage, export_connections,
-};
+use quary_core::connection::{ConnectionId, Import, ImportError, Merged, OnConflict, Review, export_connections};
+use quary_core::storage::{FileStorage, Storage};
 use rune::{FileDialogOptions, Tx};
 
 use crate::prefs;

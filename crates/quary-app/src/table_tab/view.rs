@@ -243,7 +243,10 @@ fn count(s: &AppState, tt: &TableTab, t: &Theme) -> Option<El> {
                         .font(t.ty.secondary)
                         .color(t.faint_text),
                 )
-                .child(command_button(s, STOP_COUNT, "Stop", t).help("Stop counting the rows")),
+                .child(
+                    command_button(s, STOP_COUNT, "Stop", t)
+                        .help(commands::missing(s, STOP_COUNT).unwrap_or_else(|| "Stop counting the rows".to_owned())),
+                ),
         );
     }
     if matches!(tt.paging.count, RowCount::Exact(_)) || !tt.has_page() {

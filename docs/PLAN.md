@@ -237,9 +237,14 @@ in the project.
     does when it has a user or a database's scheme.
   - Any other statement that names a secret anywhere, in a word, a name, a literal or a comment, keeps
     its words and names and loses every literal and number, and a password without quotes with all
-    that follows it. So `CREATE TABLE` with a `password` column loses its lengths and defaults: a
-    harmless value lost is better than a password kept. The first word alone says what a statement
-    is, and `;` parts the statements in a routine, each judged by itself.
+    that follows it. So `CREATE TABLE` with a `password` column loses its defaults: a harmless value
+    lost is better than a password kept. The first word alone says what a statement is, and `;` parts
+    the statements in a routine, each judged by itself.
+  - One kind of number stays: the size of a column's type, as in `varchar(255)` and `numeric(10, 2)`.
+    It has to stand right after a type from a fixed list, in parentheses with only digits, commas and
+    spaces, and the type right after the column's name in the column list of a `CREATE TABLE` or in
+    an `ALTER TABLE … ADD COLUMN` or `ALTER COLUMN … TYPE`. Inside a routine, a literal or a comment
+    no number stays.
   - A placeholder such as `:password` is no secret. A statement whose secrets are all placeholders
     is kept as it is, and the server's message about any statement with placeholders is left out, as
     it can repeat a value.

@@ -102,7 +102,8 @@ the result grid and a status line.
   in their place, in the server's error too, and Quary refuses to run a statement that still has it
   until you replace it. A statement that is not about rows and names a secret anywhere, such as
   `ALTER ROLE app PASSWORD '…'`, `SET app.api_key = '…'` or a `CREATE TABLE` with a `password`
-  column, keeps its words and names and loses all its literals and numbers. `SELECT`, `INSERT`,
+  column, keeps its words and names and loses its literals and numbers; only the size of a column's
+  type, as in `varchar(255)`, stays. `SELECT`, `INSERT`,
   `UPDATE` and `DELETE` keep their data, also in a column called `password`; only connection strings,
   a secret given to `set_config` and SQL in quotes that sets a password lose theirs. What you give a
   function such as `crypt`, and a password put together from pieces, are kept. The server's whole

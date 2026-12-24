@@ -513,7 +513,7 @@ fn a_statement_that_names_a_secret_and_is_not_about_rows_keeps_only_its_words() 
             ),
             (
                 "CREATE TABLE users (name varchar(20), password text DEFAULT 'data')",
-                "CREATE TABLE users (name varchar('~'), password text DEFAULT '~')",
+                "CREATE TABLE users (name varchar(20), password text DEFAULT '~')",
             ),
             (
                 "ALTER TABLE users ALTER password SET DEFAULT 'x'",
@@ -543,6 +543,56 @@ fn a_statement_that_names_a_secret_and_is_not_about_rows_keeps_only_its_words() 
             (
                 "ALTER ROLE app PASSWORD 'x' -- was 'hunter2', 5 times\nLOGIN",
                 "ALTER ROLE app PASSWORD '~' -- was '~', '~' times\nLOGIN",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn the_sizes_of_column_types_stay_and_nothing_else_in_parentheses_does() {
+    assert_unchanged(
+        &FLAVORS,
+        &[
+            "CREATE TABLE users (id int, password varchar(255) NOT NULL, balance numeric(10, 2))",
+            "CREATE TEMPORARY TABLE IF NOT EXISTS app.users (token character varying (64), at timestamp(3) with time zone)",
+            "ALTER TABLE users ADD password varchar(255)",
+            "ALTER TABLE ONLY app.users ADD COLUMN IF NOT EXISTS token char(64), ALTER COLUMN b SET DATA TYPE decimal(9,2)",
+            "ALTER TABLE users ALTER password TYPE varchar(255)",
+        ],
+    );
+    assert_kept(
+        &FLAVORS,
+        &[
+            ("CREATE USER app PASSWORD varchar(255)", "CREATE USER app PASSWORD '~'"),
+            ("CREATE ROLE app PASSWORD varchar(255)", "CREATE ROLE app PASSWORD '~'"),
+            ("SET PASSWORD = varchar(255)", "SET PASSWORD = varchar('~')"),
+            (
+                "SET PASSWORD FOR app = varchar(255)",
+                "SET PASSWORD FOR app = varchar('~')",
+            ),
+            (
+                "CREATE TABLE a (password varchar(255) DEFAULT char(5), b text DEFAULT 'varchar(255)')",
+                "CREATE TABLE a (password varchar(255) DEFAULT char('~'), b text DEFAULT '~')",
+            ),
+            (
+                "CREATE TABLE a (password text) -- varchar(255)",
+                "CREATE TABLE a (password text) -- varchar('~')",
+            ),
+            (
+                "CREATE TABLE a (password varchar /* char */ (255), b varchar(/* 5 */ 255))",
+                "CREATE TABLE a (password varchar /* char */ ('~'), b varchar(/* '~' */ '~'))",
+            ),
+            (
+                "CREATE TABLE a (password secret_type(255), b varchar(255 char), c varchar('5'))",
+                "CREATE TABLE a (password secret_type('~'), b varchar('~' char), c varchar('~'))",
+            ),
+            (
+                "CREATE TABLE a (password text, CHECK (b > 5)) PASSWORD = varchar(255)",
+                "CREATE TABLE a (password text, CHECK (b > '~')) PASSWORD = varchar('~')",
+            ),
+            (
+                "ALTER TABLE a ALTER password SET DEFAULT varchar(255), PASSWORD = varchar(255)",
+                "ALTER TABLE a ALTER password SET DEFAULT varchar('~'), PASSWORD = varchar('~')",
             ),
         ],
     );
@@ -632,7 +682,14 @@ fn no_password_that_once_was_kept_is_kept_again() {
 }
 
 /// Every kind of statement with `$secret` as its secret and `$value` where a value can stand.
-const KINDS: [&str; 34] = [
+const KINDS: [&str; 41] = [
+    "CREATE TABLE a (b char(255) DEFAULT $value, $secret varchar(255) DEFAULT $value)",
+    "CREATE TABLE a ($secret varchar($value), b numeric(5, $value))",
+    "ALTER TABLE a ADD COLUMN $secret varchar(255) DEFAULT $value, ALTER b TYPE char(255) USING $value",
+    "CREATE USER a $secret varchar($value)",
+    "CREATE ROLE a $secret varchar(255) $value",
+    "SET $secret = varchar($value)",
+    "SET PASSWORD FOR a = varchar($value) /* $secret */",
     "CREATE ROLE a $secret $value VALID UNTIL $value",
     "CREATE USER a IDENTIFIED BY $value COMMENT $value /* $secret */",
     "ALTER ROLE a $secret $value LOGIN CONNECTION LIMIT $value",
@@ -720,6 +777,10 @@ fn no_value_of_any_statement_that_names_a_secret_is_kept_wherever_it_stands() {
                 }
                 let left = clean(&sql, flavor).sql;
                 assert!(!left.contains("hunter2"), "{flavor:?}: {sql} left {left}");
+                if kind.contains("TABLE") {
+                    let sizes = |sql: &str| sql.matches("char(255)").count();
+                    assert_eq!(sizes(&left), sizes(&sql), "{flavor:?}: {sql} left {left}");
+                }
             }
         }
     }
@@ -794,6 +855,10 @@ fn the_steps_grow_with_the_length_of_the_sql_and_no_faster() {
         ("", "ALTER ROLE a PASSWORD 'x'; "),
         ("", "'a'b;"),
         ("", "("),
+        ("CREATE TABLE a (password text, ", "b varchar(5), "),
+        ("CREATE TABLE a (password varchar(", "5,"),
+        ("ALTER TABLE a ADD password char ", "varying "),
+        ("ALTER TABLE a ", "ALTER b TYPE char(5), "),
         ("SELECT ", "(1, "),
         ("SELECT ", "set_config('token', "),
         ("SELECT ", "dblink('password=x', "),

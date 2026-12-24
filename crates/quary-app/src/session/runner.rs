@@ -13,6 +13,7 @@ use quary_core::script::{OnError, run_script};
 use quary_core::session::{Stop, repeatable};
 use rune::machine::Seq;
 
+use crate::diagnostics;
 use crate::source::Source;
 use crate::workspace::TabId;
 
@@ -192,6 +193,7 @@ impl Runner {
     fn carry_out(&mut self, effect: Effect, job: &Job) -> Option<Event> {
         match effect {
             Effect::Report(health) => {
+                diagnostics::health(&health);
                 (self.deliver)(Report::Health {
                     generation: self.generation,
                     health,
@@ -205,7 +207,10 @@ impl Runner {
                         self.session = Some(session);
                         Event::Opened { attempt }
                     }
-                    Err(err) => Event::OpenFailed { attempt, err },
+                    Err(err) => {
+                        diagnostics::connect_failed(&self.source, &err);
+                        Event::OpenFailed { attempt, err }
+                    }
                 })
             }
             Effect::Wait { attempt, delay } => Some(match job {
@@ -319,6 +324,9 @@ impl Runner {
                     &stopped,
                     &mut |event| {
                         sent |= !matches!(event, DriverEvent::Statement(_));
+                        if let DriverEvent::Failed(err) = &event {
+                            diagnostics::statement_failed(err);
+                        }
                         send(RunUpdate::Event(event));
                     },
                 );

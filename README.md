@@ -224,7 +224,7 @@ Every action is also in the menu bar, with the keys it has now and disabled whil
 - **Edit**, after the system's own items: Copy Name, Copy Qualified Name and Copy SELECT Statement.
 - **View**: Show or Hide Sidebar, Find in Sidebar, Refresh and Refresh All.
 - **Query**: Run, Run Selection, Run All, Stop, Continue on Error (checked while it is on), Jump to
-  Error, and Pin or Unpin Result.
+  Error, Pin or Unpin Result, Format, Uppercase Keywords and Minify to One Line.
 - **Table**: Previous Page, Next Page, Refresh Rows, Count Rows, Stop Counting, Copy Page SQL and
   Open SQL in Query Tab.
 - **Connection**: Find, Connect, Edit, Duplicate, Copy URL and Delete, and the form's Save, Save and

@@ -130,9 +130,9 @@ pub trait Session: Send {                // one live connection
   inside dollar quotes, knows no nested comments and takes `'\'` for an open string. Quary compares
   the tokens before and after and drops a rewrite that would read differently. Lines break on the
   width of a list's text, never on where it was typed, so formatting twice gives the same text. It
-  is the exception to "Nothing blocks the UI thread": an ordinary script takes a few milliseconds, and
-  a worker needs a phase, a stop and a rule for text edited meanwhile. So a whole script of several
-  megabytes makes the window wait, until later work moves it to a worker.
+  is the exception to "Nothing blocks the UI thread": an ordinary script is far below a megabyte,
+  and a worker needs a phase, a stop and a rule for text edited meanwhile. So a whole script of
+  several megabytes makes the window wait, until later work moves it to a worker.
 
 ### Editing: the change set
 

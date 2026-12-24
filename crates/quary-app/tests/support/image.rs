@@ -70,6 +70,15 @@ impl Image {
         writer.write_image_data(&self.rgba).map_err(|e| fail(&e))?;
         writer.finish().map_err(|e| fail(&e))
     }
+
+    /// Writes the image over `reference` unless the reference there already passes the comparison,
+    /// and says whether it wrote. A missing or unreadable reference is written.
+    pub fn update(&self, reference: &Path) -> Result<bool, String> {
+        if Image::read(reference).is_ok_and(|expected| compare(&expected, self).passes()) {
+            return Ok(false);
+        }
+        self.write(reference).map(|()| true)
+    }
 }
 
 /// How far a render is from its reference.
@@ -191,6 +200,34 @@ mod tests {
         assert!(!diff.passes());
         assert!(diff.image.is_none());
         assert!(diff.to_string().contains("2360 × 1438"));
+    }
+
+    #[test]
+    fn an_update_writes_only_references_that_are_missing_broken_or_differ() {
+        let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("snapshot-update-{}.png", std::process::id()));
+        let bytes = || std::fs::read(&path).expect("the reference is readable");
+        let mut noisy = page();
+        noisy.pixel_mut(5, 5)[1] = 250 - CHANNEL_TOLERANCE;
+        let changed = Image::new(WIDTH, HEIGHT, [0, 0, 0, 255]);
+
+        assert_eq!(page().update(&path), Ok(true), "a new reference is written");
+        let first = bytes();
+        assert_eq!(page().update(&path), Ok(false));
+        assert_eq!(
+            noisy.update(&path),
+            Ok(false),
+            "noise within the tolerance is no change"
+        );
+        assert_eq!(bytes(), first, "a passing reference keeps its bytes");
+
+        assert_eq!(changed.update(&path), Ok(true));
+        assert_eq!(Image::read(&path).as_ref(), Ok(&changed));
+        assert_eq!(changed.update(&path), Ok(false), "a second update writes nothing");
+
+        std::fs::write(&path, b"not a png").expect("the temp directory is writable");
+        assert_eq!(changed.update(&path), Ok(true), "a broken reference is replaced");
+        std::fs::remove_file(&path).expect("the reference can be removed");
     }
 
     #[test]

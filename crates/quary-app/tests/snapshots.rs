@@ -1,5 +1,6 @@
 //! Renders every scene headless, in light and dark, and compares it with its reference PNG in
-//! `crates/quary-app/snapshots/`. `UPDATE_SNAPSHOTS=1` writes the references instead.
+//! `crates/quary-app/snapshots/`. `UPDATE_SNAPSHOTS=1` instead writes the references
+//! that are missing or differ.
 //! `docs/development.md` ("Snapshots") describes the loop.
 
 #![allow(clippy::expect_used)]
@@ -69,16 +70,16 @@ fn updating() -> bool {
 static CAPTURES: AtomicUsize = AtomicUsize::new(0);
 
 /// A path under `target/snapshots/<dir>/` that no other capture, in this run or another, writes.
-fn private_path(dir: &str, name: &str) -> PathBuf {
+fn private_path(dir: &str, name: &str, extension: &str) -> PathBuf {
     let dir = output().join(dir);
     std::fs::create_dir_all(&dir).expect("the snapshot directory is writable");
     let capture = CAPTURES.fetch_add(1, Ordering::Relaxed);
-    dir.join(format!("{name}-{}-{capture}.json", std::process::id()))
+    dir.join(format!("{name}-{}-{capture}.{extension}", std::process::id()))
 }
 
 /// Runs the quary binary with `args` and `--tree` to a private file, and returns the tree's JSON.
 fn capture_tree(dir: &str, name: &str, args: &[&OsStr]) -> String {
-    let path = private_path(dir, name);
+    let path = private_path(dir, name, "json");
     let status = std::process::Command::new(env!("CARGO_BIN_EXE_quary"))
         .args(args)
         .arg("--tree")
@@ -174,7 +175,7 @@ fn check(scene: &str, theme: &str) -> Result<(), String> {
     let reference = references().join(format!("{name}.png"));
     if updating() {
         std::fs::create_dir_all(references()).map_err(|e| e.to_string())?;
-        return actual.write(&reference);
+        return actual.update(&reference).map(|_| ());
     }
     if !reference.exists() {
         return Err(format!(
@@ -203,6 +204,30 @@ fn every_scene_matches_its_snapshot_in_light_and_dark() {
         .filter_map(Result::err)
         .collect();
     assert!(failures.is_empty(), "snapshots differ:\n{}", failures.join("\n"));
+}
+
+/// The pixels of `scene` in `theme`, rendered by this caller alone.
+fn pixels(scene: &str, theme: &str) -> Image {
+    let png = private_path("repeated", &format!("{scene}-{theme}"), "png");
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_quary"))
+        .args(["--scene", scene, "--theme", theme, "--settle", "--snap"])
+        .arg(&png)
+        .status()
+        .expect("the quary binary runs");
+    assert!(status.success(), "rendering {scene}-{theme} failed: {status}");
+    let image = Image::read(&png).expect("the render is a PNG");
+    std::fs::remove_file(&png).expect("the private render can be removed");
+    image
+}
+
+#[test]
+fn the_gallery_renders_the_same_pixels_every_time() {
+    for theme in THEMES {
+        assert!(
+            pixels("gallery", theme) == pixels("gallery", theme),
+            "two renders of the {theme} gallery differ"
+        );
+    }
 }
 
 #[test]

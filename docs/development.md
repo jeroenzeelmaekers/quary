@@ -91,6 +91,10 @@ UPDATE_SNAPSHOTS=1 scripts/check snapshots
 git status crates/quary-app/snapshots
 ```
 
+An update writes only the references that are missing, unreadable or fail the comparison, so a
+second run changes nothing. A change too small to fail, such as one redrawn icon, is not written:
+delete that scene's references first and the update renders them again.
+
 Renders must not depend on the Mac that draws them. Scenes draw with Inter and IBM Plex Mono from
 `crates/quary-app/assets/fonts/` (SIL Open Font License), not the system's SF Pro and SF Mono, so an
 OS update on a runner changes no glyph; release builds have no scenes and carry none of those fonts.

@@ -20,7 +20,7 @@ use crate::state::AppState;
 use crate::welcome;
 use crate::workspace::{Workspace, WorkspaceId};
 
-pub use commands::COMMANDS;
+pub use commands::{COMMANDS, RECORD, TOGGLE};
 pub use journal::{Histories, Journal};
 pub use view::{confirm, view};
 

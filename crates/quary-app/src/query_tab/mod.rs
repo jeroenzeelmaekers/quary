@@ -26,7 +26,7 @@ use rune::machine::Seq;
 use crate::session::{RunJob, RunUpdate};
 use crate::workspace::TabId;
 
-pub use commands::{COMMANDS, RUN, STOP};
+pub use commands::{COMMANDS, CONTINUE_ON_ERROR, PIN_RESULT, RUN, STOP};
 #[cfg(test)]
 pub use commands::{RUN_ALL, RUN_SELECTION};
 pub use output::{Outcome, Output, Shown};

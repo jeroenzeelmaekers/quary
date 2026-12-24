@@ -59,8 +59,8 @@ impl fmt::Display for ApplyError {
                 ..
             } => f.write_str("the server did not insert the row"),
             ApplyError::WrongRowCount { rows: 0, .. } => f.write_str(
-                "the row was changed or deleted since it was read, by someone else or by an earlier change of \
-                     this commit, or the server does not let it change",
+                "the row was changed or deleted since it was read, or the server does not let it change; if this \
+                     commit deletes rows it is related to, commit its edit first and the deletions after",
             ),
             ApplyError::WrongRowCount { rows, expected, .. } => {
                 write!(f, "the statement changed {rows} rows instead of {expected}")

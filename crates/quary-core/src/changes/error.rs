@@ -45,9 +45,10 @@ impl fmt::Display for ChangeError {
             ChangeError::NoSuchInsert => f.write_str("the new row is no longer there"),
             ChangeError::EmptyExpression(column) => write!(f, "the expression for \"{column}\" is empty"),
             ChangeError::Expression { column, error } => write!(f, "the expression for \"{column}\" {error}"),
-            ChangeError::KeysTraded { .. } => {
-                f.write_str("a row takes the key of one that can only change after it; commit them one at a time")
-            }
+            ChangeError::KeysTraded { .. } => f.write_str(
+                "a row takes the key of one that can only change after it; give one of them a free key and commit \
+                     that first",
+            ),
             ChangeError::Query(error) => write!(f, "{error}"),
         }
     }

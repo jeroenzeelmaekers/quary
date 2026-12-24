@@ -9,7 +9,7 @@ use super::staged::{Edited, NewValue, SelfReference, Table};
 pub(super) fn sequence(table: &Table, rows: &[&Edited]) -> Result<Vec<usize>, (usize, usize)> {
     let mut before = vec![Vec::new(); rows.len()];
     for reference in &table.self_references {
-        for (parent, child) in releases(rows, reference) {
+        for (parent, child) in releases(rows, reference, !table.deletes_spread) {
             before[parent].push(child);
         }
     }
@@ -38,8 +38,10 @@ pub(super) fn sequence(table: &Table, rows: &[&Edited]) -> Result<Vec<usize>, (u
     }
 }
 
-/// Each deleted row with a row that references it now and is deleted or moved elsewhere.
-fn releases(rows: &[&Edited], reference: &SelfReference) -> Vec<(usize, usize)> {
+/// Each deleted row with a row that references it now and is deleted or, with `moved`, updated to
+/// reference another. A moved row may only come first when the server refuses a delete that would
+/// still reach it: nothing would notice that the delete took it along.
+fn releases(rows: &[&Edited], reference: &SelfReference, moved: bool) -> Vec<(usize, usize)> {
     let parents: HashMap<Vec<&str>, usize> = rows
         .iter()
         .enumerate()
@@ -48,7 +50,7 @@ fn releases(rows: &[&Edited], reference: &SelfReference) -> Vec<(usize, usize)> 
         .collect();
     rows.iter()
         .enumerate()
-        .filter(|(_, row)| row.deleted || row.writes(&reference.columns))
+        .filter(|(_, row)| row.deleted || (moved && row.writes(&reference.columns)))
         .filter_map(|(child, row)| {
             let parent = *parents.get(&held(row, &reference.columns)?)?;
             (parent != child).then_some((parent, child))

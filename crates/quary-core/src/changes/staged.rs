@@ -167,6 +167,9 @@ pub(super) struct Table {
     /// The columns of each primary key, unique key and unique index, the identity's included.
     pub(super) unique: Vec<Vec<usize>>,
     pub(super) self_references: Vec<SelfReference>,
+    /// Whether deleting a row can delete or change others of the table, through a reference of its
+    /// own or through another table.
+    pub(super) deletes_spread: bool,
     pub(super) checks_whole_rows: bool,
 }
 
@@ -181,8 +184,8 @@ enum Refused {
 pub(super) struct SelfReference {
     pub(super) columns: Vec<usize>,
     pub(super) referenced: Vec<usize>,
-    /// Whether the server changes `columns` when a referenced row changes.
-    follows_updates: bool,
+    /// Whether the server changes `columns` when a referenced row is changed or deleted.
+    follows: bool,
 }
 
 /// A row of the table with staged edits.
@@ -192,7 +195,8 @@ pub(super) struct Edited {
     pub(super) staged_at: u64,
     /// The values it was last read with.
     pub(super) read: Arc<BTreeMap<usize, Value>>,
-    pub(super) edits: BTreeMap<usize, Edit>,
+    /// Shared with the history, so a step copies none of the texts.
+    pub(super) edits: BTreeMap<usize, Arc<Edit>>,
     pub(super) deleted: bool,
 }
 
@@ -244,18 +248,24 @@ impl Table {
                 unique.push(columns);
             }
         }
-        let self_references = structure
+        let to_itself = structure
             .foreign_keys
             .iter()
-            .filter(|foreign| foreign.referenced_table == object)
+            .filter(|foreign| foreign.referenced_table == object);
+        let deletes_spread = to_itself
+            .clone()
+            .chain(&structure.referenced_by)
+            .any(|foreign| acts(foreign.on_delete));
+        let self_references = to_itself
             .filter_map(|foreign| {
                 Some(SelfReference {
                     columns: positions(&foreign.columns)?,
                     referenced: positions(&foreign.referenced_columns)?,
-                    follows_updates: !matches!(
-                        foreign.on_update,
-                        ReferentialAction::NoAction | ReferentialAction::Restrict
-                    ),
+                    follows: acts(foreign.on_update)
+                        || matches!(
+                            foreign.on_delete,
+                            ReferentialAction::SetNull | ReferentialAction::SetDefault
+                        ),
                 })
             })
             .collect();
@@ -268,6 +278,7 @@ impl Table {
             key,
             unique,
             self_references,
+            deletes_spread,
             checks_whole_rows,
         }
     }
@@ -294,10 +305,15 @@ impl Table {
     /// server may have changed a column that references the same table, and what is generated from
     /// it, for an earlier statement of the commit.
     pub(super) fn tells_rows_apart(&self, at: usize) -> bool {
-        let follows = |reference: &SelfReference| reference.follows_updates && reference.columns.contains(&at);
+        let follows = |reference: &SelfReference| reference.follows && reference.columns.contains(&at);
         let generated = matches!(self.refused.get(at), Some(Some(Refused::Generated)));
         !generated && !self.key.contains(&at) && !self.self_references.iter().any(follows)
     }
+}
+
+/// Whether the server changes or deletes the referencing rows, rather than refuse the statement.
+fn acts(action: ReferentialAction) -> bool {
+    !matches!(action, ReferentialAction::NoAction | ReferentialAction::Restrict)
 }
 
 fn refused(column: &ColumnInfo) -> Option<Refused> {
@@ -414,7 +430,7 @@ impl Staged {
                 self.rows.remove(&*row.key);
             }
         } else {
-            staged.edits.insert(at, Edit { new, was });
+            staged.edits.insert(at, Arc::new(Edit { new, was }));
         }
         Ok(())
     }

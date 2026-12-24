@@ -192,3 +192,77 @@ fn a_row_cannot_take_the_key_of_the_deleted_row_it_references() {
         Err(ChangeError::KeysTraded { .. })
     ));
 }
+
+const SPREADING: [ReferentialAction; 3] = [
+    ReferentialAction::Cascade,
+    ReferentialAction::SetNull,
+    ReferentialAction::SetDefault,
+];
+
+/// A row moved from a deleted row that references another deleted one.
+fn moved_in(structure: &TableStructure) -> Vec<Change> {
+    let mut changes = ChangeSet::new(items(), structure, identity(&["id"]));
+    delete(&mut changes, &child("1", None));
+    delete(&mut changes, &child("3", Some("1")));
+    edit(&mut changes, &child("2", Some("3")), "parent", text("5"));
+    touched(&changes)
+}
+
+#[test]
+fn deletes_that_spread_come_before_every_update() {
+    let expected = [deletes(&["3", "1"]), updates(&["2"])].concat();
+    for action in SPREADING {
+        let mut itself = structure();
+        itself.foreign_keys[0].on_delete = action;
+        assert_eq!(moved_in(&itself), expected, "{action:?}");
+
+        let mut second = structure();
+        second.foreign_keys.push(ForeignKey {
+            columns: names(&["number"]),
+            on_delete: action,
+            ..second.foreign_keys[0].clone()
+        });
+        assert_eq!(moved_in(&second), expected, "{action:?} of a second reference");
+
+        let mut through = structure();
+        through.referenced_by = vec![ForeignKey {
+            table: ObjectRef::new(Some("shop"), "links"),
+            on_delete: action,
+            ..through.foreign_keys[0].clone()
+        }];
+        assert_eq!(moved_in(&through), expected, "{action:?} through another table");
+    }
+}
+
+#[test]
+fn deletes_that_the_server_refuses_let_a_row_move_away_first() {
+    let expected = [updates(&["2"]), deletes(&["3", "1"])].concat();
+    for action in [ReferentialAction::NoAction, ReferentialAction::Restrict] {
+        let mut structure = structure();
+        structure.foreign_keys[0].on_delete = action;
+        structure.referenced_by = structure.foreign_keys.clone();
+        assert_eq!(moved_in(&structure), expected, "{action:?}");
+    }
+}
+
+#[test]
+fn a_reference_the_server_may_have_changed_does_not_tell_rows_apart() {
+    use ReferentialAction::{Cascade, NoAction, Restrict, SetDefault, SetNull};
+    for (on_update, on_delete, checked) in [
+        (NoAction, NoAction, true),
+        (Restrict, Restrict, true),
+        (NoAction, Cascade, true),
+        (NoAction, SetNull, false),
+        (NoAction, SetDefault, false),
+        (Cascade, NoAction, false),
+    ] {
+        let mut structure = structure();
+        structure.foreign_keys[0].on_update = on_update;
+        structure.foreign_keys[0].on_delete = on_delete;
+        let mut changes = ChangeSet::new(items(), &structure, identity(&["id"]));
+        edit(&mut changes, &child("5", None), "id", text("50"));
+        edit(&mut changes, &child("2", Some("1")), "id", text("20"));
+        let last = written(&changes).pop().expect("two rows are renamed");
+        assert_eq!(last.contains("parent"), checked, "{on_update:?}, {on_delete:?}: {last}");
+    }
+}

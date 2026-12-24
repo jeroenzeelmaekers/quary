@@ -26,8 +26,12 @@ fn a_hundred_thousand_cells_are_staged_without_copying_their_rows() {
     changes
         .step("Paste", |staged| {
             for row in &rows {
+                let mut place = None;
                 for name in &names {
                     staged.update(row, name, text("new"))?;
+                    let now = staged.rows.get(row.key()).map(Arc::as_ptr);
+                    assert!(place.is_none() || place == now, "the row is changed in place");
+                    place = now;
                 }
             }
             Ok(())
@@ -42,4 +46,18 @@ fn a_hundred_thousand_cells_are_staged_without_copying_their_rows() {
         assert!(Arc::ptr_eq(&staged.read, row.values()), "the values are shared");
     }
     assert!(elapsed < Duration::from_secs(30), "staging took {elapsed:?}");
+}
+
+#[test]
+fn a_later_step_shares_the_other_edits_of_the_row() {
+    let mut changes = changes();
+    let row = row("1", &[("name", Some("a")), ("place", Some("1"))]);
+    edit(&mut changes, &row, "name", text("a long text"));
+    let first = |changes: &ChangeSet| {
+        let staged = changes.rows.get(row.key()).expect("the row is staged");
+        staged.edits.values().next().expect("the name is edited").clone()
+    };
+    let name = first(&changes);
+    edit(&mut changes, &row, "place", text("2"));
+    assert!(Arc::ptr_eq(&name, &first(&changes)));
 }

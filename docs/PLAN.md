@@ -124,7 +124,10 @@ An update also requires the columns it writes to hold the values they were read 
 every column that was read, so a commit never overwrites someone else's change: a row edit that does
 not touch exactly one row rolls everything back. Deletes run first, then updates, then inserts, except
 that a row gives up a key, a unique value or a reference before another statement needs it gone
-(`quary_core::changes`). Rows that trade their keys cannot be committed at once.
+(`quary_core::changes`). When deleting a row can delete or change others of the table through foreign
+keys, every delete runs before the updates, so a delete never silently takes an edited row along; moving
+a row away from a deleted one then takes two commits. Rows that trade their keys cannot be committed at
+once.
 `ChangeSet -> Vec<Statement>` is a pure function per dialect and the most heavily unit-tested code
 in the project.
 

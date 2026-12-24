@@ -20,10 +20,18 @@
 //! for the next. Each kind keeps the order it was staged in, updates that change their key come after
 //! those that do not, and then:
 //!
-//! - a row that stops referencing a deleted row of the same table, because it is deleted or moved,
-//!   comes before that row;
+//! - a deleted row comes before the deleted row of the same table it references;
+//! - a row moved from a deleted row of the same table to another comes before that deleted row, unless
+//!   a delete can spread: when a foreign key of the table to itself, or of another table to it,
+//!   deletes or changes the rows that reference a deleted one;
 //! - a row that gives up a unique value comes before the one that takes it, as when a list of
 //!   positions moves up by one.
+//!
+//! Where deletes spread, one that ran after an update could take the updated row along or clear its new
+//! reference, and every statement would still report one row. Deletes then all come first, so moving a
+//! row and deleting the one it referenced fails and is rolled back: the update misses its row, or the
+//! server refuses the delete. The move has to be committed first. What a trigger does to other rows
+//! is not known here.
 //!
 //! What has no such order is written as well as it can be, and the server decides:
 //!
@@ -32,7 +40,9 @@
 //!   other tables;
 //! - deleted rows that reference each other are refused, or under `ON DELETE SET NULL` the second one
 //!   counts as changed;
-//! - a row cannot start to reference one the same commit inserts, unless the constraint is deferred.
+//! - a row cannot start to reference one the same commit inserts, unless the constraint is deferred;
+//! - a row that starts to reference one whose key the same commit changes follows that change as the
+//!   foreign key says: `ON UPDATE SET NULL` clears the new reference.
 //!
 //! # Changed keys
 //!
@@ -40,8 +50,9 @@
 //! is gone by then. A row that takes the key of another staged row therefore comes after it, or is
 //! refused with [`ChangeError::KeysTraded`]. That compares text, and only the server knows that `02`
 //! is `2` or what an expression gives, so every update after the first one that changes a key
-//! requires all columns that were read to be unchanged. Columns that reference the same table and
-//! follow its updates are left out, since the renaming itself may change them, and so are generated
+//! requires all columns that were read to be unchanged. Columns that reference the same table are left
+//! out when the server changes them along with a renamed or deleted row (`CASCADE` on update, `SET NULL`
+//! and `SET DEFAULT` on either), since an earlier statement may have done that, and so are generated
 //! ones. What remains is a renamed row that equals the missing one in every column checked.
 
 mod apply;

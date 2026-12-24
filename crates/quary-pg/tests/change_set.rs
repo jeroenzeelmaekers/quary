@@ -2,9 +2,10 @@
 //! Ignored by default and skipped when the fixture server is absent:
 //! `docker compose up -d --wait && cargo test -p quary-pg -- --ignored`.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
-use quary_core::changes::{ApplyError, Change, ChangeError, ChangeSet, NewValue, ReadRow, RowRef, apply};
+use quary_core::changes::{ApplyError, Change, ChangeError, ChangeSet, NewValue, ReadRow, RowRef, RowState, apply};
 use quary_core::driver::{Driver, Event, RunOptions, Session, Transaction};
 use quary_core::grid::{Row, Value};
 use quary_core::object::{ObjectKind, ObjectRef};
@@ -698,11 +699,7 @@ fn a_parent_and_its_child_are_renamed_together() {
 #[test]
 #[ignore = "needs a Postgres server"]
 fn a_child_is_moved_before_its_old_parent_is_deleted() {
-    for (name, action) in [
-        ("moved child", ""),
-        ("moved child cascade", "ON DELETE CASCADE"),
-        ("moved child null", "ON DELETE SET NULL"),
-    ] {
+    for (name, action) in [("moved child", ""), ("moved child restrict", "ON DELETE RESTRICT")] {
         let Some(mut db) = Scratch::new(name, &TREE.replace("{action}", action)) else {
             return;
         };
@@ -711,6 +708,227 @@ fn a_child_is_moved_before_its_old_parent_is_deleted() {
         nodes.update(1, "parent", new("5"));
         assert_eq!(db.apply(&nodes.changes), Ok(()), "{name}");
         assert_eq!(db.scalar(NODES).as_deref(), Some("2:leaf:5,5:other"));
+    }
+}
+
+/// Stages the move of row 2 from row 1 to row 5 with the deletion of `deleted`, and requires the
+/// commit to fail and change nothing.
+fn assert_not_lost(name: &str, action: &str, more: &str, deleted: &[usize]) {
+    let setup = format!("{}; {more}", TREE.replace("{action}", action));
+    let Some(mut db) = Scratch::new(name, &setup) else {
+        return;
+    };
+    let before = db.scalar(NODES);
+    let mut nodes = db.open("nodes");
+    nodes.update(1, "parent", new("5"));
+    for row in deleted {
+        nodes.delete(*row);
+    }
+    let result = db.apply(&nodes.changes);
+    let refused = result.as_ref().err().and_then(sqlstate) == Some("23503");
+    assert!(missed(&result) || refused, "{name}: {result:?}");
+    assert_eq!(db.scalar(NODES), before, "{name}");
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_moved_row_is_never_lost_to_a_delete_of_the_same_commit() {
+    let under_the_deleted = "UPDATE {schema}.nodes SET parent = 1 WHERE id = 5";
+    assert_not_lost("lost under sibling", "ON DELETE CASCADE", under_the_deleted, &[0]);
+    assert_not_lost("lost with both", "ON DELETE CASCADE", "", &[0, 2]);
+    assert_not_lost("cleared with both", "ON DELETE SET NULL", "", &[0, 2]);
+    let managed = "ALTER TABLE {schema}.nodes ADD manager int REFERENCES {schema}.nodes ON DELETE CASCADE; \
+         UPDATE {schema}.nodes SET manager = 1 WHERE id = 2";
+    assert_not_lost("lost to a second reference", "", managed, &[0]);
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_moved_row_is_never_lost_to_a_delete_through_another_table() {
+    let linked = "CREATE TABLE {schema}.links (id int PRIMARY KEY, node int REFERENCES {schema}.nodes ON DELETE CASCADE); \
+         INSERT INTO {schema}.links VALUES (7, 1); \
+         ALTER TABLE {schema}.nodes ADD link int REFERENCES {schema}.links ON DELETE CASCADE; \
+         UPDATE {schema}.nodes SET link = 7 WHERE id = 2";
+    assert_not_lost("lost through a link", "", linked, &[0]);
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_row_whose_parent_was_deleted_can_be_renamed_with_another() {
+    let setup = TREE.replace("{action}", "ON DELETE SET NULL");
+    let Some(mut db) = Scratch::new("renamed orphan", &setup) else {
+        return;
+    };
+    let mut nodes = db.open("nodes");
+    nodes.delete(0);
+    nodes.update(2, "id", new("50"));
+    nodes.update(1, "id", new("20"));
+    assert_eq!(db.apply(&nodes.changes), Ok(()));
+    assert_eq!(db.scalar(NODES).as_deref(), Some("20:leaf,50:other"));
+}
+
+/// Numbers that are the same in every run.
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, limit: u64) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) % limit
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Node {
+    id: u64,
+    name: String,
+    parent: Option<u64>,
+}
+
+/// Each row's key and parent before a round of random edits; `tag` keeps the first key.
+const FOREST: [(u64, Option<u64>); 6] = [
+    (1, None),
+    (2, Some(1)),
+    (3, Some(1)),
+    (4, Some(2)),
+    (5, None),
+    (6, Some(5)),
+];
+
+fn forest(db: &mut Scratch) -> BTreeMap<u64, Node> {
+    let number = |value: &Value| value.as_deref().and_then(|text| text.parse::<u64>().ok());
+    db.sql("SELECT tag, id, name, parent FROM {schema}.nodes")
+        .iter()
+        .filter_map(|row| {
+            let node = Node {
+                id: number(&row[1])?,
+                name: row[2].as_deref()?.to_owned(),
+                parent: number(&row[3]),
+            };
+            Some((number(&row[0])?, node))
+        })
+        .collect()
+}
+
+/// Stages random edits and returns what each edited row has to become, `None` for a deleted one,
+/// and whether its parent was edited.
+fn edit_at_random(random: &mut Random, round: usize, nodes: &mut Opened) -> BTreeMap<u64, Option<(Node, bool)>> {
+    let mut wanted = BTreeMap::new();
+    for (row, (id, parent)) in FOREST.into_iter().enumerate() {
+        let mut node = Node {
+            id,
+            name: format!("n{id}"),
+            parent,
+        };
+        match random.below(6) {
+            0 | 1 => continue,
+            2 => {
+                nodes.delete(row);
+                wanted.insert(id, None);
+                continue;
+            }
+            _ => {}
+        }
+        if random.below(2) == 0 {
+            node.parent = Some(random.below(8)).filter(|to| *to > 0);
+            let to = node.parent.map_or(NewValue::Null, |to| new(&to.to_string()));
+            nodes.update(row, "parent", to);
+        }
+        if random.below(4) == 0 {
+            node.id = random.below(9) + 1;
+            let zero = if random.below(3) == 0 { "0" } else { "" };
+            nodes.update(row, "id", new(&format!("{zero}{}", node.id)));
+        }
+        if random.below(2) == 0 {
+            node.name = format!("x{round}");
+            nodes.update(row, "name", new(&node.name));
+        }
+        let staged = RowRef::Read(nodes.rows[row].key().clone());
+        if nodes.changes.row_state(&staged) == RowState::Modified {
+            let moved = node.parent != parent;
+            wanted.insert(id, Some((node, moved)));
+        }
+    }
+    wanted
+}
+
+/// Whether the table is what the edits ask for. A parent that was not edited may have been changed
+/// by the server, and a row that was not edited may have been deleted by it.
+fn is_as_staged(now: &BTreeMap<u64, Node>, wanted: &BTreeMap<u64, Option<(Node, bool)>>, renames_follow: bool) -> bool {
+    let renamed = |id: u64| match wanted.get(&id) {
+        Some(Some((node, _))) if renames_follow => Some(node.id),
+        _ => None,
+    };
+    let edited = wanted.iter().all(|(tag, wanted)| match (now.get(tag), wanted) {
+        (None, None) => true,
+        (Some(found), Some((node, moved))) => {
+            let placed = found.parent == node.parent
+                || node
+                    .parent
+                    .is_some_and(|parent| found.parent.is_some() && found.parent == renamed(parent));
+            found.id == node.id && found.name == node.name && (placed || !moved)
+        }
+        _ => false,
+    });
+    let others = now
+        .iter()
+        .filter(|(tag, _)| !wanted.contains_key(*tag))
+        .all(|(tag, found)| found.id == *tag && found.name == format!("n{tag}"));
+    edited && others
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn random_edits_of_a_tree_are_saved_as_staged_or_not_at_all() {
+    for on_delete in ["NO ACTION", "CASCADE", "SET NULL"] {
+        for on_update in ["NO ACTION", "CASCADE"] {
+            let name = format!("random {on_delete} {on_update}");
+            let setup = format!(
+                "CREATE TABLE {{schema}}.nodes (id int PRIMARY KEY, name text, parent int \
+                   REFERENCES {{schema}}.nodes ON DELETE {on_delete} ON UPDATE {on_update}, tag int)"
+            );
+            let Some(mut db) = Scratch::new(&name, &setup) else {
+                return;
+            };
+            let mut random = Random(41);
+            let mut saved = 0;
+            for round in 0..100 {
+                db.sql("TRUNCATE {schema}.nodes");
+                for (id, parent) in FOREST {
+                    let parent = parent.map_or("NULL".to_owned(), |parent| parent.to_string());
+                    db.sql(&format!(
+                        "INSERT INTO {{schema}}.nodes VALUES ({id}, 'n{id}', {parent}, {id})"
+                    ));
+                }
+                let mut nodes = db.open("nodes");
+                let wanted = edit_at_random(&mut random, round, &mut nodes);
+                if random.below(4) == 0 {
+                    let gone = random.below(6) + 1;
+                    db.sql(&format!(
+                        "DELETE FROM {{schema}}.nodes AS node WHERE id = {gone} \
+                         AND NOT EXISTS (SELECT FROM {{schema}}.nodes WHERE parent = node.id)"
+                    ));
+                }
+                let before = forest(&mut db);
+                let statements = match nodes.changes.to_statements(PgDriver.dialect()) {
+                    Ok(statements) => statements,
+                    Err(ChangeError::KeysTraded { .. }) => continue,
+                    Err(error) => panic!("{name}, round {round}: {error}"),
+                };
+                let result = apply(&mut *db.session, &statements, &|| false, &mut |_| {});
+                let now = forest(&mut db);
+                if result.is_ok() {
+                    saved += 1;
+                    let as_staged = is_as_staged(&now, &wanted, on_update == "CASCADE");
+                    assert!(as_staged, "{name}, round {round}: {statements:#?}\nmade {now:#?}");
+                } else {
+                    assert_eq!(now, before, "{name}, round {round}: {result:?}");
+                }
+            }
+            assert!(saved > 0, "{name}: no round was saved");
+        }
     }
 }
 

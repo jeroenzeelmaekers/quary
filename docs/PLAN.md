@@ -101,6 +101,10 @@ pub trait Session: Send {                // one live connection
   through the splitter's spans. A driver that can tell sends `Transaction(state)` after each
   statement (idle, open or failed), and finishes a `COMMIT` of a failed transaction as
   `RolledBack`, since the server rolls it back.
+- `quary_core::split` reads a script in memory or from a stream (`StatementReader`), keeps the rows
+  after a Postgres `COPY … FROM stdin` with their statement, marks a statement that may update
+  or delete every row (when unsure, it does), and gives a statement's tokens (`tokens`). The `Dialect` names the flavor, and a
+  `Syntax` adds the server settings that change what a quote or backslash means.
 - **Values stay text** as the server prints them (`Option<Box<str>>`), which is what keeps large
   grids cheap. Each column carries a `TypeClass` (number, text, bool, date-time, json, binary,
   uuid, enum, array, other) plus the server's type name, and that drives alignment, rendering,

@@ -34,6 +34,23 @@ struct Tunnelled {
     password: Option<Password>,
 }
 
+/// The driver for each kind of database Quary can connect to.
+fn drivers() -> [Arc<dyn Driver>; 1] {
+    [Arc::new(quary_pg::PgDriver)]
+}
+
+fn driver_for(kind: DriverKind) -> Option<Arc<dyn Driver>> {
+    drivers().into_iter().find(|driver| driver.kind() == kind)
+}
+
+/// Why connections of `kind` cannot open; `None` when Quary has a driver for them.
+pub fn no_driver(kind: DriverKind) -> Option<String> {
+    match driver_for(kind) {
+        Some(_) => None,
+        None => Some(format!("Quary cannot connect to {} databases yet.", kind.label())),
+    }
+}
+
 impl Source {
     pub fn demo() -> Source {
         Source::direct(Arc::new(DemoDriver), ConnectionTarget::default(), "Demo")
@@ -70,10 +87,7 @@ impl Source {
         password: Option<&Password>,
         options: TunnelOptions,
     ) -> Option<Source> {
-        if !Source::supports(config) {
-            return None;
-        }
-        let driver: Arc<dyn Driver> = Arc::new(quary_pg::PgDriver);
+        let driver = driver_for(config.driver)?;
         let plan = ConnectPlan::of(config);
         let route = match &plan {
             ConnectPlan::Direct(config) => {
@@ -99,7 +113,7 @@ impl Source {
 
     /// Whether Quary has a driver for a saved connection's database.
     pub fn supports(config: &ConnectionConfig) -> bool {
-        config.driver == DriverKind::Postgres
+        driver_for(config.driver).is_some()
     }
 
     /// Opens a session, through the tunnel when there is one, opening or restarting it first.

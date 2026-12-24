@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 
+use quary_core::capabilities::Capabilities;
 use quary_core::dialect::{AnsiDialect, Dialect};
 use quary_core::driver::{Cancel, ConnectionTarget, Driver, DriverKind, Event, RunOptions, ServerInfo, Session};
 use quary_core::object::DbObject;
@@ -38,6 +39,10 @@ impl Driver for Echo {
 
     fn dialect(&self) -> &'static dyn Dialect {
         &AnsiDialect
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        crate::demo::DemoDriver.capabilities()
     }
 
     fn connect(&self, target: &ConnectionTarget) -> Result<Box<dyn Session>, DbError> {

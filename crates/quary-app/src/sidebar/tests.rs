@@ -1,7 +1,11 @@
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use quary_core::capabilities::Capabilities;
+use quary_core::dialect::Dialect;
+use quary_core::driver::{Cancel, ConnectionTarget, Driver, DriverKind, Event, RunOptions, ServerInfo, Session};
 use quary_core::error::DbError;
-use quary_core::object::{ObjectKind, ObjectRef};
+use quary_core::object::{DbObject, ObjectKind, ObjectRef};
 use quary_core::schema::{SchemaCache, SchemaInfo, SchemaObject};
 use rune::{Env, Key, KeyEvent, Mods, Runtime, TextEdit, Tx};
 use rune_kit::TreeKey;
@@ -10,6 +14,7 @@ use super::commands::{COPY_NAME, COPY_QUALIFIED, COPY_SELECT, OPEN, REFRESH, REF
 use super::outline::{Entry, Group, compact, fuzzy, group_id, object_id, outline, schema_id};
 use super::*;
 use crate::commands::is_enabled;
+use crate::demo::DemoDriver;
 use crate::source::Source;
 use crate::windows;
 use crate::workspace::{Tab, Workspace};
@@ -243,12 +248,84 @@ fn only_the_schemas_shown_open_load_until_a_filter_asks_for_all() {
     let mut cache = cache(&["audit", "public"]);
     let mut sidebar = Sidebar::default();
     sidebar.seed(&cache);
-    assert_eq!(sidebar.wanted(&cache), ["public"]);
+    assert_eq!(sidebar.wanted(&cache), [Some("public".to_owned())]);
     let _in_flight = cache.load_objects(Some("public"));
     assert!(sidebar.wanted(&cache).is_empty());
     sidebar.filter = TextEdit::new("x");
-    assert_eq!(sidebar.wanted(&cache), ["audit"]);
-    assert_eq!(Sidebar::default().wanted(&self::cache(&["main"])), ["main"]);
+    assert_eq!(sidebar.wanted(&cache), [Some("audit".to_owned())]);
+    assert_eq!(
+        Sidebar::default().wanted(&self::cache(&["main"])),
+        [Some("main".to_owned())]
+    );
+}
+
+/// A database that is one flat list of tables, as a file can be. It does not list schemas, which
+/// is an error to ask it for.
+struct Flat;
+
+struct FlatSession(Box<dyn Session>);
+
+impl Driver for Flat {
+    fn kind(&self) -> DriverKind {
+        DriverKind::Demo
+    }
+
+    fn dialect(&self) -> &'static dyn Dialect {
+        DemoDriver.dialect()
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            schemas: false,
+            ..DemoDriver.capabilities()
+        }
+    }
+
+    fn connect(&self, target: &ConnectionTarget) -> Result<Box<dyn Session>, DbError> {
+        Ok(Box::new(FlatSession(DemoDriver.connect(target)?)))
+    }
+}
+
+impl Session for FlatSession {
+    fn server_info(&mut self) -> Result<ServerInfo, DbError> {
+        self.0.server_info()
+    }
+
+    fn databases(&mut self) -> Result<Vec<String>, DbError> {
+        self.0.databases()
+    }
+
+    fn objects(&mut self) -> Result<Vec<DbObject>, DbError> {
+        Ok(Vec::new())
+    }
+
+    fn schema_objects(&mut self, schema: Option<&str>) -> Result<Vec<SchemaObject>, DbError> {
+        assert_eq!(schema, None);
+        let mut notes = object("", "notes", ObjectKind::Table);
+        notes.object.schema = None;
+        Ok(vec![notes])
+    }
+
+    fn run(&mut self, sql: &str, options: &RunOptions, sink: &mut dyn FnMut(Event)) -> Result<(), DbError> {
+        self.0.run(sql, options, sink)
+    }
+
+    fn canceller(&self) -> Box<dyn Cancel> {
+        self.0.canceller()
+    }
+}
+
+#[test]
+fn a_database_without_schemas_lists_its_tables_at_the_top_and_reads_them_again() {
+    let source = Source::direct(Arc::new(Flat), ConnectionTarget::default(), "Flat");
+    let mut w = Workspace::new(crate::workspace::WorkspaceId(0), source, None);
+    w.connect();
+    assert_eq!(visible(&w), ["tables/", "table/.notes"]);
+    assert!(w.catalog.schemas().is_none(), "the schemas are never asked for");
+    w.refresh_catalog();
+    assert_eq!(visible(&w), ["tables/", "table/.notes"]);
+    w.open_node("table/.notes");
+    assert_eq!(w.active().map(|t| t.title.as_str()), Some("notes"));
 }
 
 #[test]
@@ -497,4 +574,23 @@ fn command_r_over_a_row_s_menu_refreshes_the_row_and_never_runs_the_query() {
     let w = s.current().expect("the workspace is open");
     assert!(w.sidebar.menu.is_some(), "an editor's key behind the menu does nothing");
     assert!(!w.active().is_some_and(|t| t.is_running()));
+}
+
+#[test]
+fn a_context_menu_goes_with_its_row_and_holds_no_command_back_after() {
+    let mut w = demo();
+    let menu_on = |row: &str| Some((row.to_owned(), rune::PointerPress { x: 0.0, y: 0.0 }));
+    w.catalog.refresh_schema(Some("public"));
+    store(
+        &mut w.catalog,
+        "public",
+        vec![object("public", "dropped", ObjectKind::Table)],
+    );
+    w.sidebar.rebuild(&w.catalog);
+    w.sidebar.menu = menu_on("table/public.dropped");
+    w.sidebar.rebuild(&w.catalog);
+    assert!(w.has_overlay(), "the row is still there");
+    w.refresh_schema("public");
+    assert!(visible(&w).contains(&"table/public.orders".to_owned()));
+    assert!(w.sidebar.menu.is_none() && !w.has_overlay());
 }

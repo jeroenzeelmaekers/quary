@@ -2,6 +2,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
+use quary_core::capabilities::Capabilities;
 use quary_core::dialect::{AnsiDialect, Dialect};
 use quary_core::driver::{Cancel, ConnectionTarget, Driver, DriverKind, Finish, RunOptions, Session};
 use quary_core::grid::Column;
@@ -31,6 +32,10 @@ impl Driver for Flaky {
 
     fn dialect(&self) -> &'static dyn Dialect {
         &AnsiDialect
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        crate::demo::DemoDriver.capabilities()
     }
 
     fn connect(&self, _target: &ConnectionTarget) -> Result<Box<dyn Session>, DbError> {

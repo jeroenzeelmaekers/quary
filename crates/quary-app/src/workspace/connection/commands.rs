@@ -1,0 +1,91 @@
+//! What the focused window's connection can be asked to do while it is not open.
+
+use rune::Tx;
+
+use crate::commands::Command;
+use crate::state::AppState;
+use crate::{connection_form, windows};
+
+use super::{Again, Conn, Workspace};
+
+pub const RETRY: &str = "connection.retry";
+pub const CANCEL: &str = "connection.cancel";
+pub const EDIT: &str = "connection.edit";
+
+const CATEGORY: &str = "Connection";
+
+pub const COMMANDS: &[Command] = &[
+    Command {
+        id: RETRY,
+        title: "Retry Connection",
+        category: CATEGORY,
+        default_keys: "",
+        enabled: |s| {
+            s.current()
+                .is_some_and(|w| w.conn.is_down() || matches!(w.conn, Conn::Reconnecting { .. }))
+        },
+        run: |s, _| {
+            if let Some(w) = s.current_mut() {
+                w.connect_again(Again::Retry);
+            }
+        },
+    },
+    Command {
+        id: CANCEL,
+        title: "Cancel Connecting",
+        category: CATEGORY,
+        default_keys: "",
+        enabled: |s| s.current().is_some_and(|w| is_waiting(w) && w.in_use().is_none()),
+        run: |s, _| {
+            if let Some(w) = s.current_mut() {
+                w.cancel_connecting();
+            }
+        },
+    },
+    Command {
+        id: EDIT,
+        title: "Edit This Window's Connection…",
+        category: CATEGORY,
+        default_keys: "",
+        enabled: |s| s.current().is_some_and(|w| !w.conn.is_ready()) && cannot_edit(s).is_none(),
+        run: edit,
+    },
+];
+
+/// Whether the window waits for a connection by itself, which Cancel ends.
+fn is_waiting(w: &Workspace) -> bool {
+    matches!(w.conn, Conn::Connecting(_) | Conn::Reconnecting { .. })
+}
+
+/// Opens the form on the window's connection, which connects the window again once it is saved.
+fn edit(s: &mut AppState, tx: &mut Tx) {
+    let Some(w) = s.current() else { return };
+    let (workspace, Some(saved)) = (w.id, w.source.saved_id().cloned()) else {
+        return;
+    };
+    windows::show_welcome(s, tx);
+    connection_form::open_for(s, &saved, workspace);
+}
+
+fn cannot_edit(s: &AppState) -> Option<String> {
+    let w = s.current()?;
+    let Some(saved) = w.source.saved_id() else {
+        return Some("This window was not opened from a saved connection.".to_owned());
+    };
+    if s.welcome.store().is_some_and(|store| store.connection(saved).is_none()) {
+        return Some("This connection is no longer saved.".to_owned());
+    }
+    if s.welcome.form.is_some() {
+        return Some("Finish the connection open in the welcome window first.".to_owned());
+    }
+    w.in_use().map(str::to_owned)
+}
+
+/// Why the window's connection cannot be edited or cancelled now.
+pub fn missing(s: &AppState, id: &str) -> Option<String> {
+    match id {
+        EDIT => cannot_edit(s),
+        CANCEL => s.current().and_then(Workspace::in_use).map(str::to_owned),
+        _ => None,
+    }
+}

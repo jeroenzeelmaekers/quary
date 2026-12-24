@@ -18,6 +18,7 @@ use rune_kit::SelectState;
 
 use crate::state::AppState;
 use crate::welcome::{self, Vault};
+use crate::workspace::WorkspaceId;
 
 pub use commands::{COMMANDS, missing};
 pub use probe::State as Test;
@@ -141,6 +142,8 @@ pub struct ConnectionForm {
     pub test: Test,
     seq: Seq,
     pub confirm_discard: bool,
+    /// The window that waits for this connection, which saving connects again.
+    workspace: Option<WorkspaceId>,
     /// Why the last save was refused.
     pub notice: Option<String>,
     probe: Probe,
@@ -168,6 +171,7 @@ impl ConnectionForm {
             test: Test::Idle,
             seq: Seq::default(),
             confirm_discard: false,
+            workspace: None,
             notice: None,
             probe: probe::run,
             generation,
@@ -451,6 +455,15 @@ pub fn open(s: &mut AppState, editing: Option<&ConnectionId>) {
     s.welcome.form = Some(form.kept_for_session(never_save));
 }
 
+/// Opens the form on the connection `editing` for the window of `workspace`, which connects again
+/// once it is saved.
+pub fn open_for(s: &mut AppState, editing: &ConnectionId, workspace: WorkspaceId) {
+    open(s, Some(editing));
+    if let Some(form) = form_mut(s) {
+        form.workspace = Some(workspace);
+    }
+}
+
 /// Closes the form and drops its edits.
 pub fn discard(s: &mut AppState) {
     s.welcome.form = None;
@@ -522,7 +535,8 @@ pub fn stop_test(s: &mut AppState) {
 }
 
 /// Saves the form to the store and its password to the Keychain, then closes it; with
-/// `connect`, opens a window on the connection once its password is stored. A password that
+/// `connect`, opens a window on the connection once its password is stored. A form opened from a
+/// window connects that window either way. A password that
 /// only moves between the Keychain and the session moves first, and a refused move keeps the
 /// form open with nothing changed.
 pub fn save(s: &mut AppState, connect: bool) {
@@ -571,6 +585,7 @@ fn store(s: &mut AppState, connect: bool) {
     let Some(form) = form_mut(s) else { return };
     let Ok(config) = form.draft.to_config() else { return };
     let (editing, change, persistence) = (form.editing, form.secret_change(), form.persistence());
+    let workspace = form.workspace;
     let password = Password::new(form.password.text.clone());
     let Some(store) = s.welcome.store_mut() else { return };
     let id = config.id.clone();
@@ -602,8 +617,10 @@ fn store(s: &mut AppState, connect: bool) {
             if let Err(err) = stored {
                 s.welcome.notice = Some(format!("The connection was saved, but not its password: {err}"));
             }
-            if connect {
-                welcome::connect(s, &id);
+            match workspace {
+                Some(workspace) => welcome::reconnect(s, &id, workspace, connect),
+                None if connect => welcome::connect(s, &id),
+                None => {}
             }
         },
     );

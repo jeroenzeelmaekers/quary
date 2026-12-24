@@ -67,11 +67,30 @@ the result grid and a status line.
 - **Row cap**: a result set stops at 100,000 rows. The rest stays unread on the server, and a
   notice above the grid says the grid shows only the first rows.
 - **Stop**: sends the server a cancel request, which stops the statement it is running (a query or
-  a script), and keeps the rows that have already loaded. The tab's next run opens a new connection,
-  so a late cancel can never reach it. Running a new query replaces the one in flight.
+  a script), and keeps the rows that have already loaded. The tab keeps its connection and settings
+  once the server has answered the request. When it cannot be sure of that, as with a
+  `statement_timeout` or inside a transaction, the tab gets a new connection, so a late cancel can
+  never reach its next run. Running a new query replaces the one in flight.
 - **Sessions**: each tab keeps its own connection open between runs, beside one for the sidebar.
-  When a connection drops, Quary opens a new one after 0.25 s, 1 s and 4 s, runs the query again,
-  read-only, if it was a single query, and shows the connection as lost once every try has failed.
+  When a connection drops, Quary opens a new one after 0.25 s, 1 s and 4 s, and shows the connection
+  as lost once every try has failed. Only a query that just reads waits for the new connection and
+  runs on it by itself, read-only and once at most; Stop ends the wait. A run that may change data
+  stops at once and says that the connection was replaced: Run sends it again. So does every run in
+  a tab that had settings, temporary tables or a transaction on the old connection, or ran something
+  that may have, since those are gone; a call to a function Quary does not know counts as that.
+  The same goes for the first run after a Stop that cost the tab its connection.
+- **Connection states**: a window opens at once and shows what it waits for: the SSH tunnel, the
+  server, then the schema, with Cancel, which also ends the tunnel. When it cannot connect it shows
+  the error and a hint on what to try, with Retry (Return) and Edit Connection; Escape is Cancel
+  while the window opens. A server that accepts a
+  connection and then says nothing is given up on after twice the connect timeout, 20 s in all
+  unless the connection sets `connect_timeout`. Edit Connection opens the
+  form of a saved connection, and saving it connects the same window again under the tabs it has. A
+  connection that drops later shows a banner over the tabs, which keep their SQL and rows, with
+  Cancel, Retry, which tries now instead of after the next wait, and Edit Connection. Cancel and Edit
+  Connection end every tab's connection, so they are unavailable while a tab holds a transaction or
+  runs a query on a connection that still works. A tab whose transaction went with its connection
+  says so in the status line.
 - **Result tabs**: each statement that returns rows gets a result tab of its own under the editor,
   with its own row cap notice and time in the status line. Pin a result tab with the pin button or
   Pin Result in the Query menu, and the next run keeps it.
@@ -325,6 +344,7 @@ the build profiles that every crate shares.
 | `crates/quary-core/src/connection/form.rs` | What the form asks for each kind of database: its fields, defaults and examples |
 | `crates/quary-core/src/capabilities.rs` | What a database supports, which decides what the interface offers |
 | `crates/quary-app/src/commands/` | The command registry, the keymap from shortcuts to commands, and the menu bar built from both |
+| `crates/quary-app/src/workspace/connection/` | How a window's connection stands: its state machine, page, banner and commands |
 | `crates/quary-app/src/workspace/` | One open connection: connecting, its tables, its tabs and their commands, the tab strip, and the toolbar around the active tab |
 | `crates/quary-app/src/sidebar/` | The object tree: its outline of the catalog, filter, context menu and commands |
 | `crates/quary-core/src/script.rs` | Running a script one statement at a time, and mapping a server's error position into it |

@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use crate::driver::Cancel;
 use crate::error::DbError;
-use crate::split::Flavor;
+use crate::split::{Flavor, TokenKind, tokens};
 use crate::sql::is_cursor_query;
 
 /// How a session's connection is doing, as the window shows it.
@@ -18,9 +18,11 @@ pub enum Health {
     Connected,
     /// The connection dropped and a new one is being opened.
     Reconnecting,
-    /// Every reconnect failed, or the run waiting for one was stopped, with the last failure.
-    /// The next job tries again.
+    /// Every reconnect failed, with the last failure. The next job tries again.
     Lost(DbError),
+    /// The run that waited for a new connection was stopped, so this session no longer opens
+    /// one. It says nothing new about the server.
+    Stopped(DbError),
 }
 
 /// The waits before each reconnect after a connection drops; once they are used up, it is lost.
@@ -36,10 +38,65 @@ pub fn reconnect_delay(tries: u32) -> Option<Duration> {
     RECONNECT_DELAYS.get(index).copied()
 }
 
-/// Whether `sql`, which failed because its connection dropped before it sent anything back, can
-/// run again on a new connection: only a single query, which changes nothing.
-pub fn repeatable(sql: &str, flavor: Flavor) -> bool {
-    is_cursor_query(sql, flavor)
+/// Names that may stand before a parenthesis in a query without calling a function that could
+/// change data or the session's settings: SQL's own words, types, and the common built-in
+/// functions.
+const HARMLESS_BEFORE_PARENTHESIS: &str = " abs all and any array as avg between bigint by case cast ceil char coalesce \
+     concat count cube current_date current_time current_timestamp date_part date_trunc decimal dense_rank distinct \
+     else end except exists extract fetch filter first_value floor from greatest group grouping having ilike in \
+     intersect interval is join lag last_value lateral lead least left length like limit lower ltrim max min mod not \
+     now nullif numeric offset on or order over partition position rank replace right round row row_number rtrim \
+     select sets similar some string_agg substring sum table then time timestamp trim union upper using values varchar \
+     when where with within ";
+
+/// Whether `sql` is one query that, as far as its text shows, changes neither data nor the
+/// session it runs in, so it means the same on a new connection. A query that calls a function
+/// not known here is none, since that function could do anything, and neither is one that locks
+/// the rows it reads.
+pub fn only_reads(sql: &str, flavor: Flavor) -> bool {
+    is_cursor_query(sql, flavor) && !calls_unknown_function(sql, flavor) && !locks_rows(sql, flavor)
+}
+
+/// `FOR UPDATE` and its weaker kinds, or MySQL's `LOCK IN SHARE MODE`.
+fn locks_rows(sql: &str, flavor: Flavor) -> bool {
+    let words = tokens(sql, flavor).filter(|token| token.kind != TokenKind::Comment);
+    let words: Vec<String> = words.map(|token| token.text(sql).to_ascii_lowercase()).collect();
+    words.windows(2).any(|pair| {
+        matches!(
+            (pair[0].as_str(), pair[1].as_str()),
+            ("for", "update" | "share" | "no" | "key") | ("lock", "in")
+        )
+    })
+}
+
+fn calls_unknown_function(sql: &str, flavor: Flavor) -> bool {
+    let mut before = None;
+    let mut last = None;
+    for token in tokens(sql, flavor) {
+        let text = token.text(sql);
+        match token.kind {
+            TokenKind::Comment => continue,
+            TokenKind::ExecutableComment => return true,
+            TokenKind::Symbol if text == "(" && may_call(before, last) => return true,
+            _ => {}
+        }
+        before = last;
+        last = Some((token.kind, text));
+    }
+    false
+}
+
+/// Whether a parenthesis after `last`, which follows `before`, may start the arguments of a
+/// function that is not known to be harmless.
+fn may_call(before: Option<(TokenKind, &str)>, last: Option<(TokenKind, &str)>) -> bool {
+    match last {
+        Some((TokenKind::QuotedIdentifier, _)) => true,
+        Some((TokenKind::Word, word)) => {
+            let is_qualified = before.is_some_and(|(_, text)| text == ".");
+            is_qualified || !HARMLESS_BEFORE_PARENTHESIS.contains(&format!(" {} ", word.to_ascii_lowercase()))
+        }
+        _ => false,
+    }
 }
 
 /// Stops one run, whether it comes before or after the run's session is reached: the session's
@@ -181,9 +238,33 @@ mod tests {
     }
 
     #[test]
-    fn only_a_single_query_is_repeated_on_a_new_connection() {
-        assert!(repeatable("SELECT pg_backend_pid()", Flavor::Postgres));
-        assert!(!repeatable("UPDATE t SET a = 1", Flavor::Postgres));
-        assert!(!repeatable("SELECT 1; DELETE FROM t", Flavor::Postgres));
+    fn a_query_only_reads_when_its_text_shows_that_it_can_change_nothing() {
+        let reads = |sql| only_reads(sql, Flavor::Postgres);
+        for sql in [
+            "SELECT 1",
+            "SELECT count(*), max(total) FROM orders WHERE id IN (1, 2) AND (a OR b)",
+            "WITH t AS (SELECT 1) SELECT * FROM t",
+            "VALUES (1), (2)",
+            "SELECT 'delete_all()' -- purge()",
+            "SELECT total::numeric(10, 2) FROM orders",
+            "SELECT substring(name FOR 3) FROM orders",
+        ] {
+            assert!(reads(sql), "{sql}");
+        }
+        for sql in [
+            "UPDATE t SET a = 1",
+            "SELECT 1; DELETE FROM t",
+            "SET search_path = staging",
+            "SELECT set_config('search_path', 'staging', false)",
+            "SELECT purge ()",
+            "SELECT staging.count(1)",
+            "SELECT \"count\"(1)",
+            "SELECT nextval('ids')",
+            "SELECT * FROM orders FOR UPDATE",
+            "SELECT * FROM orders for /* weak */ key share",
+            "SELECT * FROM orders FOR NO KEY UPDATE SKIP LOCKED",
+        ] {
+            assert!(!reads(sql), "{sql}");
+        }
     }
 }

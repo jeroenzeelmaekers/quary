@@ -91,6 +91,29 @@ pub trait Session: Send {                // one live connection
   across partitions).
 - A **workspace** owns a small set of sessions for one saved connection: one for metadata, one per
   tab that is running something. Sessions are reused, kept alive, and reconnected on failure.
+- A window's connection is one state machine (`workspace/connection/`): opening in stages (tunnel,
+  server, schema), ready, reconnecting, lost, failed or cancelled. Retry keeps the sessions that still
+  work. Cancel and a changed connection replace them all, so both are refused while a tab holds a
+  transaction open or runs a query on a connection that still works. A part of the catalog that failed
+  to load waits for a refresh or for the connection to come back.
+- After a drop, a run that can write is **never** sent by itself on the new connection, because that
+  one lost the tab's `search_path`, role, other settings, temporary tables and transaction, and the
+  same statement could reach another table. It stops, says that the connection was replaced, and Run
+  sends it again. Only a single query that just reads, in a tab whose session had no changed settings
+  as far as its SQL shows, waits for the new connection and runs on it, read-only and once at most;
+  when that cannot be known, as after a call to an unknown function, Quary asks too. This narrows
+  issue #23, where every run waited. A tab gives the number of the last loss it showed back with each
+  run, so a run asked for before the tab heard of it is refused, not run outside its transaction.
+  A read that replaces a waiting one takes over its wait.
+- A Stop keeps the connection only when its cancel request is known to have landed and no transaction
+  is left; otherwise a late request could stop the next run. A connection given up after a Stop counts
+  as a lost one.
+- An idle connection is looked at after another one dropped: with an empty query and a time limit, or,
+  when it may hold a transaction, by listening only, since a query would take the transaction's
+  snapshot. Where a transaction stands always comes from the driver's report. TCP keepalives notice a
+  silent connection within a minute, but not while data sent on it is unanswered: there the system's
+  own retransmission limit applies, which macOS offers no safe way to shorten. Stop frees the tab, and
+  its next run waits behind the old one.
 - **Cancel** is real: Postgres cancel request, `sqlite3_interrupt`, `KILL QUERY`.
 - `Event` stays a stream (`Begin(columns)`, `Rows`, `Notice`, `Finished(status)`), and a script can
   produce several result sets. A script runs one statement at a time on its tab's session

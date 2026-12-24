@@ -11,6 +11,8 @@ use quary_core::type_class::TypeClass;
 
 use super::*;
 
+mod drops;
+
 /// Counts its connections and drops one when told to, like a server that ends a backend.
 #[derive(Default)]
 struct Flaky {
@@ -116,6 +118,22 @@ fn job(tab: u64, n: u64, sql: &str) -> RunJob {
         on_error: OnError::Stop,
         stop: Arc::default(),
         row_cap: None,
+        heard: Some(0),
+    }
+}
+
+/// The run a tab asks for after it showed the losses in `reports`.
+fn told(run: RunJob, reports: &[Report]) -> RunJob {
+    let heard = reports.iter().rev().find_map(|report| match report {
+        Report::Run {
+            update: RunUpdate::Lost(number),
+            ..
+        } => Some(*number),
+        _ => None,
+    });
+    RunJob {
+        heard: heard.or(run.heard),
+        ..run
     }
 }
 
@@ -203,12 +221,17 @@ fn a_dropped_change_is_not_repeated_but_the_next_run_has_a_connection() {
     sessions.run(job(1, 0, "SELECT 1")).expect("runs in place");
     driver.drop_next.store(true, Ordering::Relaxed);
     sessions.run(job(1, 1, "UPDATE t SET a = 1")).expect("runs in place");
-    sessions.run(job(1, 2, "SELECT 1")).expect("runs in place");
     let reports = sessions.drain();
-    assert_eq!(
-        outcome(&reports, 1),
-        (Vec::new(), Some(Err(DbError::new("connection closed"))))
-    );
+    let failed = outcome(&reports, 1)
+        .1
+        .and_then(Result::err)
+        .expect("it is not repeated");
+    assert_eq!(failed.message, "connection closed");
+    assert!(failed.hint.is_some_and(|hint| hint.contains("look whether it did")));
+    sessions
+        .run(told(job(1, 2, "SELECT 1"), &reports))
+        .expect("runs in place");
+    let reports = sessions.drain();
     assert_eq!(outcome(&reports, 2), (vec!["2".to_owned()], Some(Ok(()))));
 }
 
@@ -308,12 +331,12 @@ fn a_stop_ends_the_wait_for_a_reconnect() {
         .iter()
         .find_map(|r| match r {
             Report::Health {
-                health: Health::Lost(err),
+                health: Health::Stopped(err),
                 ..
             } => Some(err),
             _ => None,
         })
-        .expect("the session reports itself lost");
+        .expect("the session reports that it stopped waiting");
     assert!(stopped.elapsed() < Duration::from_millis(500));
     assert_eq!(lost, DbError::new("connection refused"));
 }
@@ -441,23 +464,13 @@ mod postgres {
             return;
         };
         let (mut sessions, rx) = with_workers(source);
-        let first = value(&run(&mut sessions, &rx, 1, 0, BACKEND), 0);
-        let pid = first.split(' ').next().unwrap_or_default().to_owned();
-        let killed = value(
-            &run(
-                &mut sessions,
-                &rx,
-                2,
-                1,
-                &format!("SELECT pg_terminate_backend({pid})::text"),
-            ),
-            1,
-        );
-        assert_eq!(killed, "true");
+        run(&mut sessions, &rx, 1, 0, "SELECT 'open'");
+        let others = "SELECT count(pg_terminate_backend(pid))::text FROM pg_stat_activity \
+            WHERE application_name = 'quary_reconnect' AND pid <> pg_backend_pid()";
+        assert_eq!(value(&run(&mut sessions, &rx, 2, 1, others), 1), "1");
         std::thread::sleep(Duration::from_millis(200));
-        let reports = run(&mut sessions, &rx, 1, 2, BACKEND);
-        let second = value(&reports, 2);
-        assert_ne!(second, first);
+        let reports = run(&mut sessions, &rx, 1, 2, "SELECT 'back'");
+        assert_eq!(value(&reports, 2), "back");
         assert_eq!(healths(&reports), [Health::Reconnecting, Health::Connected]);
     }
 }

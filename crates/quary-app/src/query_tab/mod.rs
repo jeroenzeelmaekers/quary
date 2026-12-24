@@ -53,6 +53,10 @@ pub struct QueryTab {
     pub on_error: OnError,
     /// Where the transaction of the tab's session stood after its last statement.
     pub transaction: Transaction,
+    /// The connection that held its transaction was found gone since its last run.
+    lost_transaction: bool,
+    /// The number of the last loss its session told it of, which its next run gives back.
+    heard: u64,
 }
 
 /// The grid's sort direction for the one the table widget reports.
@@ -75,6 +79,8 @@ impl Default for QueryTab {
             row_cap: Settings::QUERY_ROW_CAP as usize,
             on_error: OnError::default(),
             transaction: Transaction::Idle,
+            lost_transaction: false,
+            heard: 0,
         }
     }
 }
@@ -160,10 +166,16 @@ impl QueryTab {
         };
     }
 
+    /// The connection that held the open transaction is gone.
+    pub fn lose_transaction(&mut self) {
+        self.transaction = Transaction::Idle;
+        self.lost_transaction = true;
+    }
+
     /// What the status line says of a transaction the runs left open, until it ends.
     pub fn transaction_label(&self) -> Option<&'static str> {
         match self.transaction {
-            Transaction::Idle => None,
+            Transaction::Idle => self.lost_transaction.then_some("Transaction lost with its connection"),
             Transaction::Open => Some("Transaction open"),
             Transaction::Failed => Some("Transaction failed: roll back to go on"),
         }
@@ -210,6 +222,7 @@ impl QueryTab {
                 Effect::Cancel => self.cancel_in_flight(),
                 Effect::Submit { attempt } => {
                     self.stop = Arc::default();
+                    self.lost_transaction = false;
                     let marked = statements.iter().map(|s| (s.range.clone(), s.modifies_data));
                     self.output.start(sql.clone(), base, marked.collect());
                     job = Some(RunJob {
@@ -220,6 +233,7 @@ impl QueryTab {
                         on_error: self.on_error,
                         stop: self.stop.clone(),
                         row_cap: Some(self.row_cap),
+                        heard: Some(self.heard),
                     });
                 }
             }
@@ -258,6 +272,7 @@ impl QueryTab {
             RunUpdate::Event(Event::Finished(finish)) => self.output.finished(finish),
             RunUpdate::Event(Event::Failed(err)) => self.output.failed(err),
             RunUpdate::Event(Event::Transaction(transaction)) => self.transaction = transaction,
+            RunUpdate::Lost(number) => self.heard = number,
             RunUpdate::Ended(ended) => {
                 if ended.is_err() {
                     self.transaction = Transaction::Idle;

@@ -3,6 +3,7 @@
 mod catalog;
 mod commands;
 mod confirm;
+mod connection;
 mod strip;
 mod tab;
 mod table;
@@ -13,11 +14,8 @@ mod view;
 mod rune_exit_tests;
 
 use quary_core::capabilities::Capabilities;
-use quary_core::driver::ServerInfo;
-use quary_core::error::DbError;
 use quary_core::object::DbObject;
 use quary_core::schema::SchemaCache;
-use quary_core::session::Health;
 use quary_core::split::RunScope;
 use rune::AppHandle;
 use rune_kit::shell::TabDragState;
@@ -31,6 +29,9 @@ use crate::state::AppState;
 
 pub use commands::COMMANDS;
 pub use confirm::{Question, Risk};
+pub use connection::{
+    Again, COMMANDS as CONNECTION_COMMANDS, Conn, announce_return, connection_key, missing, scenes as connection_scenes,
+};
 pub use tab::{Tab, TabAt, TabId, TabKind};
 pub use tabs::Closing;
 pub use view::view;
@@ -39,14 +40,6 @@ pub use view::view;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct WorkspaceId(pub u64);
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum Conn {
-    Connecting,
-    /// Connected, with the database's name.
-    Ready(String),
-    Failed(String),
-}
-
 pub struct Workspace {
     pub id: WorkspaceId,
     /// `None` in tests, where nothing runs off the UI thread.
@@ -54,8 +47,6 @@ pub struct Workspace {
     pub source: Source,
     sessions: Sessions,
     pub conn: Conn,
-    /// The database the metadata session reported, once it has.
-    database: Option<String>,
     pub tables: Vec<DbObject>,
     /// What the database's catalog holds, as far as the sidebar has read it.
     pub catalog: SchemaCache,
@@ -85,13 +76,13 @@ impl Workspace {
     /// A workspace with one empty query tab, not yet connected.
     pub fn new(id: WorkspaceId, source: Source, handle: Option<AppHandle<AppState>>) -> Workspace {
         let sessions = Sessions::new(source.clone(), handle.clone(), id);
+        let conn = Conn::starting(source.has_tunnel());
         let mut workspace = Workspace {
             id,
             handle,
             source,
             sessions,
-            conn: Conn::Connecting,
-            database: None,
+            conn,
             tables: Vec::new(),
             catalog: SchemaCache::default(),
             sidebar: Sidebar::default(),
@@ -139,31 +130,16 @@ impl Workspace {
         self.active_mut()?.as_query_mut()
     }
 
-    /// Opens new sessions for the source, closing any before them, and lists the tables. Runs
-    /// after the first frame.
-    pub fn connect(&mut self) {
-        self.conn = Conn::Connecting;
-        self.database = None;
-        self.sessions = Sessions::new(self.source.clone(), self.handle.clone(), self.id);
-        self.catalog.refresh();
-        self.sidebar.rebuild(&self.catalog);
-        if let Err(err) = self.sessions.open()
-            && let Some(query) = self.active_query_mut()
-        {
-            query.worker_failed(err);
-        }
-        self.drain();
-    }
-
     /// Takes what a session sent back.
     pub fn receive(&mut self, report: Report) {
         match report {
             Report::Health { generation, health } if generation == self.sessions.generation() => self.health(health),
-            Report::Opened { generation, result } if generation == self.sessions.generation() => self.connected(result),
+            Report::Opened { generation, result } if generation == self.sessions.generation() => self.opened(result),
+            Report::TunnelOpened { generation } if generation == self.sessions.generation() => self.tunnel_opened(),
             Report::Described { generation, answer } if generation == self.sessions.generation() => {
                 self.described(answer)
             }
-            Report::Health { .. } | Report::Opened { .. } | Report::Described { .. } => {}
+            Report::Health { .. } | Report::TunnelOpened { .. } | Report::Opened { .. } | Report::Described { .. } => {}
             Report::Run { tab, job, update } => match self.tab_mut(tab).map(|t| &mut t.kind) {
                 Some(TabKind::Query(query)) => query.apply(job, update),
                 Some(TabKind::Table(table)) => {
@@ -172,6 +148,11 @@ impl Workspace {
                 }
                 None => {}
             },
+            Report::TransactionLost { tab } => {
+                if let Some(query) = self.tab_mut(tab).and_then(Tab::as_query_mut) {
+                    query.lose_transaction();
+                }
+            }
             Report::Structure { tab, job, result } => {
                 if let Some(table) = self.tab_mut(tab).and_then(Tab::as_table_mut) {
                     let jobs = table.described(tab, job, result);
@@ -191,31 +172,6 @@ impl Workspace {
                 self.receive(report);
             }
         }
-    }
-
-    fn connected(&mut self, result: Result<(ServerInfo, Vec<DbObject>), DbError>) {
-        match result {
-            Ok((info, tables)) => {
-                self.database = Some(info.database.clone());
-                self.conn = Conn::Ready(info.database);
-                self.tables = tables;
-                self.catalog.set_has_schemas(self.capabilities().schemas);
-                self.sync_sidebar();
-            }
-            Err(err) => self.conn = Conn::Failed(err.message),
-        }
-    }
-
-    /// Shows how the sessions are doing: a reconnect as connecting, and every session's latest
-    /// word on it, since they all reach the same server.
-    fn health(&mut self, health: Health) {
-        self.conn = match (health, &self.database) {
-            (Health::Connecting, _) if matches!(self.conn, Conn::Failed(_)) => Conn::Connecting,
-            (Health::Reconnecting, _) => Conn::Connecting,
-            (Health::Connected, Some(database)) => Conn::Ready(database.clone()),
-            (Health::Lost(err), _) => Conn::Failed(err.message),
-            _ => return,
-        };
     }
 
     /// Opens the table at `index` of the object list, as the sidebar opens an object.
@@ -275,9 +231,12 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
+    use super::connection::Stage;
     use super::*;
+    use quary_core::error::DbError;
     use quary_core::grid::Status;
     use quary_core::object::ObjectRef;
+    use quary_core::session::Health;
     use rune::TextEdit;
 
     fn grid(q: &QueryTab) -> &quary_core::grid::Grid {
@@ -306,7 +265,7 @@ mod tests {
     #[test]
     fn a_workspace_opens_connecting_with_one_query_tab() {
         let w = Workspace::new(WorkspaceId(3), Source::demo(), None);
-        assert_eq!(w.conn, Conn::Connecting);
+        assert_eq!(w.conn, Conn::Connecting(Stage::Server));
         assert_eq!(w.tabs.len(), 1);
         assert_eq!(w.active().map(|t| t.title.as_str()), Some("Query"));
         assert_eq!(w.sidebar.selected_object(), None);
@@ -371,14 +330,19 @@ mod tests {
     #[test]
     fn the_sessions_health_shows_as_the_connection() {
         let mut w = demo();
+        let database = "demo".to_owned();
         w.receive(health(&w, Health::Reconnecting));
-        assert_eq!(w.conn, Conn::Connecting);
+        assert_eq!(
+            w.conn,
+            Conn::Reconnecting {
+                database: database.clone()
+            }
+        );
         w.receive(health(&w, Health::Connected));
-        assert_eq!(w.conn, Conn::Ready("demo".into()));
-        w.receive(health(&w, Health::Lost(DbError::new("connection refused"))));
-        assert_eq!(w.conn, Conn::Failed("connection refused".into()));
-        w.receive(health(&w, Health::Connecting));
-        assert_eq!(w.conn, Conn::Connecting);
+        assert_eq!(w.conn, Conn::Ready(database.clone()));
+        let error = DbError::new("connection refused");
+        w.receive(health(&w, Health::Lost(error.clone())));
+        assert_eq!(w.conn, Conn::Lost { database, error });
     }
 
     #[test]

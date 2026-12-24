@@ -6,6 +6,7 @@
 //! helper returns `None` and the test skips itself with a message; a server named in the
 //! environment that refuses is a failure, so CI cannot pass by skipping.
 
+pub mod restart;
 pub mod ssh;
 pub mod tls;
 

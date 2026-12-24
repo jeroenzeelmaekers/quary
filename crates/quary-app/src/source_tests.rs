@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use quary_core::connection::SshSettings;
 
 use super::*;
-use crate::workspace::{Conn, Workspace, WorkspaceId};
+use crate::workspace::{Again, Conn, Workspace, WorkspaceId};
 
 #[test]
 fn a_url_names_its_window_after_the_database_else_the_host() {
@@ -188,7 +188,7 @@ fn a_workspace_whose_tunnel_fails_shows_why_without_connecting_directly() {
     let mut w = Workspace::new(WorkspaceId(0), source, None);
     w.connect();
     match &w.conn {
-        Conn::Failed(message) => assert!(message.contains("SSH server refused the login"), "{message}"),
+        Conn::Failed(err) => assert!(err.message.contains("SSH server refused the login"), "{err}"),
         other => panic!("the workspace shows the tunnel's failure, not {other:?}"),
     }
     never_reached(&listener);
@@ -225,6 +225,26 @@ fn every_session_shares_one_tunnel_that_restarts_and_stops_with_its_workspace() 
     assert!(!opened[0].exists(), "the socket directory outlived its workspace");
     let closed = source.connect().err().expect("a closed tunnel does not open again");
     assert_eq!(closed.message, "The SSH tunnel was closed.");
+    never_reached(&listener);
+}
+
+#[test]
+fn cancelling_the_connect_ends_its_tunnel_and_a_retry_opens_another() {
+    let dir = scratch();
+    let (listener, config) = watched_host();
+    let source = Source::saved_with(&config, None, listening(&dir.0)).expect("postgres has a driver");
+    let mut w = Workspace::new(WorkspaceId(0), source, None);
+    w.connect();
+    let first = w.source.tunnel_pid().expect("connecting opened the tunnel");
+    w.conn = Conn::starting(true);
+    w.cancel_connecting();
+    assert_eq!(w.conn, Conn::Cancelled);
+    assert!(gone(first), "ssh outlived the cancelled connect");
+    assert_eq!(w.source.tunnel_pid(), None);
+    w.connect_again(Again::Retry);
+    assert!(matches!(w.conn, Conn::Failed(_)), "nc is not a database: {:?}", w.conn);
+    let second = w.source.tunnel_pid().expect("the retry opened a tunnel");
+    assert!(second != first && alive(second));
     never_reached(&listener);
 }
 

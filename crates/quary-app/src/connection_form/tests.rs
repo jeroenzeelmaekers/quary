@@ -555,3 +555,59 @@ fn the_empty_ca_field_says_what_its_mode_does_without_one() {
         );
     }
 }
+
+/// The fixture with a window on its saved connection, which nothing listens for.
+fn failed_window(f: &mut Fixture) -> WorkspaceId {
+    let store = f.s.welcome.store_mut().unwrap();
+    let mut config = store.connection(&f.saved).unwrap().clone();
+    config.host = "127.0.0.1".into();
+    config.port = Some(1);
+    store.update(config).unwrap();
+    welcome::connect(&mut f.s, &f.saved);
+    let w = f.s.workspaces.last_mut().expect("a window opened");
+    w.active_query_mut().expect("it opens with a query tab").sql = TextEdit::new("SELECT 1");
+    w.id
+}
+
+#[test]
+fn a_window_edits_its_connection_and_saving_connects_it_again_under_its_tabs() {
+    for save in [SAVE, SAVE_AND_CONNECT] {
+        let mut f = fixture();
+        let window = failed_window(&mut f);
+        assert!(registry::invoke(&mut f.s, "connection.edit", &mut tx()));
+        assert!(f.s.windows.welcome_active());
+        assert_eq!(form(&f.s).draft.id(), &f.saved);
+        with_form(&mut f.s, |form| form.set_field(TextField::Name, "Orders 2".into()));
+        assert!(registry::invoke(&mut f.s, save, &mut tx()));
+        assert_eq!(f.s.workspaces.len(), 1, "no second window opened");
+        let w = f.s.current().expect("its window came forward");
+        assert_eq!((w.id, w.source.name.as_str()), (window, "Orders 2"));
+        assert_eq!(w.active_query().map(|q| q.sql.text.as_str()), Some("SELECT 1"));
+    }
+}
+
+#[test]
+fn a_window_closed_while_its_connection_was_edited_opens_anew_only_when_asked() {
+    for (save, windows) in [(SAVE, 0), (SAVE_AND_CONNECT, 1)] {
+        let mut f = fixture();
+        let window = failed_window(&mut f);
+        assert!(registry::invoke(&mut f.s, "connection.edit", &mut tx()));
+        f.s.close_workspace(window);
+        assert!(registry::invoke(&mut f.s, save, &mut tx()));
+        assert_eq!(f.s.workspaces.len(), windows);
+    }
+}
+
+#[test]
+fn a_window_in_use_again_keeps_its_connection_and_the_welcome_window_says_so() {
+    for (save, windows) in [(SAVE, 1), (SAVE_AND_CONNECT, 2)] {
+        let mut f = fixture();
+        let window = failed_window(&mut f);
+        assert!(registry::invoke(&mut f.s, "connection.edit", &mut tx()));
+        f.s.workspace_mut(window).expect("the window is open").conn = crate::workspace::Conn::Ready("orders".into());
+        assert!(registry::invoke(&mut f.s, save, &mut tx()));
+        assert_eq!(f.s.workspaces.len(), windows);
+        let notice = f.s.welcome.notice.clone().expect("it says what happened");
+        assert!(notice.contains("kept its connection"), "{notice}");
+    }
+}

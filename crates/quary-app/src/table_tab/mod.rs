@@ -299,7 +299,7 @@ impl TableTab {
         match update {
             RunUpdate::Event(Event::Begin(columns)) => self.incoming.begin(columns),
             RunUpdate::Event(Event::Rows(rows)) => self.incoming.push(rows),
-            RunUpdate::Event(Event::Notice(_) | Event::Statement(_) | Event::Transaction(_)) => {}
+            RunUpdate::Event(Event::Notice(_) | Event::Statement(_) | Event::Transaction(_)) | RunUpdate::Lost(_) => {}
             RunUpdate::Event(Event::Finished(finish)) => self.finished = Some(finish.into()),
             RunUpdate::Event(Event::Failed(err)) | RunUpdate::Ended(Err(err)) => {
                 self.incoming = Grid::default();
@@ -369,7 +369,7 @@ impl TableTab {
                 self.counting = None;
                 self.count_error = Some(err.message);
             }
-            RunUpdate::Event(_) => {}
+            RunUpdate::Event(_) | RunUpdate::Lost(_) => {}
             RunUpdate::Ended(Ok(())) => {
                 self.counting = None;
                 match self.counted {
@@ -382,9 +382,18 @@ impl TableTab {
 
     /// Shows that the thread a job needed could not be started.
     pub fn worker_failed(&mut self, err: impl std::fmt::Display) {
+        self.end(format!("could not start a worker thread: {err}"));
+    }
+
+    /// The sessions its jobs were on ended: what was loading waits for Retry.
+    pub fn disconnected(&mut self) {
+        self.end("the connection was closed before the rows arrived".to_owned());
+    }
+
+    fn end(&mut self, error: String) {
         self.stop.request();
         self.stop_count();
-        let error = Some(format!("could not start a worker thread: {err}"));
+        let error = Some(error);
         if let Some(attempt) = self.phase.describing() {
             load::step(
                 &mut self.seq,
@@ -459,6 +468,7 @@ fn one_statement(tab: TabId, job: u64, sql: String, stop: Arc<Stop>, row_cap: Op
         on_error: OnError::Stop,
         stop,
         row_cap,
+        heard: None,
     }
 }
 

@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use quary_core::connection::{
-    ConnectPlan, ConnectionConfig, DriverKind, Password, format_connection_url, parse_connection_url,
+    ConnectPlan, ConnectionConfig, ConnectionId, DriverKind, Password, format_connection_url, parse_connection_url,
 };
 use quary_core::diagnostics::Redactor;
 use quary_core::driver::{ConnectionTarget, Driver, Session};
@@ -17,6 +17,8 @@ use crate::demo::DemoDriver;
 pub struct Source {
     pub driver: Arc<dyn Driver>,
     route: Route,
+    /// The saved connection as it was opened; `None` for the demo and a bare URL.
+    saved: Option<ConnectionConfig>,
     /// What the window showing it is called.
     pub name: String,
 }
@@ -60,6 +62,7 @@ impl Source {
         Source {
             driver,
             route: Route::Direct(target),
+            saved: None,
             name: name.to_owned(),
         }
     }
@@ -107,6 +110,7 @@ impl Source {
         Some(Source {
             driver,
             route,
+            saved: Some(config.clone()),
             name: config.name.clone(),
         })
     }
@@ -116,14 +120,20 @@ impl Source {
         driver_for(config.driver).is_some()
     }
 
-    /// Opens a session, through the tunnel when there is one, opening or restarting it first.
-    /// Blocks: call it off the UI thread.
+    /// [`Source::connect_noting`] with nothing to call.
     pub fn connect(&self) -> Result<Box<dyn Session>, DbError> {
+        self.connect_noting(&|| {})
+    }
+
+    /// Opens a session, through the tunnel when there is one, opening or restarting it first and
+    /// calling `tunnel_open` once it is. Blocks: call it off the UI thread.
+    pub fn connect_noting(&self, tunnel_open: &dyn Fn()) -> Result<Box<dyn Session>, DbError> {
         match &self.route {
             Route::Direct(target) => self.driver.connect(target),
             Route::Tunnel(tunnelled) => tunnelled
                 .tunnel
                 .connect(|endpoint| {
+                    tunnel_open();
                     let config = tunnelled
                         .plan
                         .through(Some(endpoint))
@@ -133,6 +143,28 @@ impl Source {
                 })
                 .map_err(|err| DbError::new(err.to_string()))?,
         }
+    }
+
+    pub fn has_tunnel(&self) -> bool {
+        matches!(self.route, Route::Tunnel(_))
+    }
+
+    /// The saved connection it was opened from.
+    pub fn saved_id(&self) -> Option<&ConnectionId> {
+        self.saved.as_ref().map(|config| &config.id)
+    }
+
+    /// The same source with a tunnel not opened yet, for after [`Source::close`].
+    pub fn renewed(&self) -> Source {
+        let route = match &self.route {
+            Route::Direct(target) => Route::Direct(target.clone()),
+            Route::Tunnel(tunnelled) => Route::Tunnel(Arc::new(Tunnelled {
+                tunnel: tunnelled.tunnel.renewed(),
+                plan: tunnelled.plan.clone(),
+                password: tunnelled.password.clone(),
+            })),
+        };
+        Source { route, ..self.clone() }
     }
 
     /// What takes this source's password, and any other credential, out of a message about it.

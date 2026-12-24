@@ -9,7 +9,7 @@ use crate::commands;
 use crate::state::AppState;
 use crate::ui::Theme;
 use crate::ui::icons::Icon;
-use crate::workspace::{Conn, Workspace, WorkspaceId};
+use crate::workspace::{Workspace, WorkspaceId};
 
 use super::commands::{REFRESH, REFRESH_KEYS, menu_for, refresh_keys};
 use super::outline::compact;
@@ -40,9 +40,9 @@ pub fn view(s: &AppState, w: &Workspace, t: &Theme, layer: &mut Vec<El>) -> El {
         })
         .build(k)
         .key(FILTER);
-    let body = match &w.conn {
-        Conn::Ready(_) => body(s, w, t),
-        Conn::Connecting | Conn::Failed(_) => col().key("sidebar-idle"),
+    let body = match w.conn.database() {
+        Some(_) => body(s, w, t),
+        None => col().key("sidebar-idle"),
     };
     let sidebar = shell::Sidebar::new()
         .label("Objects")

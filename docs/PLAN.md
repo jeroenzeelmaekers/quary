@@ -250,7 +250,9 @@ App
 - Unit tests in `quary-core` for everything pure.
 - Driver integration tests against servers from `docker-compose.yml` (Postgres, MySQL, MariaDB)
   with one shared fixture schema; SQLite uses a temp file. They run in CI and are skipped locally
-  when the server is absent.
+  when the server is absent. One conformance suite in `quary-testkit` runs against every driver; what a
+  database cannot do comes from its `Capabilities`, and a new driver is done when it passes
+  ([Adding a driver](drivers.md)).
 - Headless scenes with PNG snapshots and element-tree assertions for UI.
 - A `perf` example that loads a million rows and fails on a frame-time regression.
 

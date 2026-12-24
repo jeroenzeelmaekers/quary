@@ -209,6 +209,10 @@ starts the servers and runs the ignored tests once against each Postgres major; 
 macOS Keychain), so its server tests run only locally on a Mac. Stop servers you started by hand with
 `docker compose --profile tls down`; without the profile, `postgres-tls` keeps running.
 
+`crates/quary-pg/tests/conformance.rs` runs the conformance suite every driver has to pass and prints which
+cases it skipped, also when it passes. [Adding a driver](drivers.md) describes the suite. A check that
+any database should pass belongs there; the other files in `crates/quary-pg/tests/` are for Postgres alone.
+
 The TLS tests in `crates/quary-pg/tests/tls.rs` use `postgres-tls`. It starts only with
 `--profile tls`, after `scripts/tls-fixture` has written a throwaway CA's `ca.pem`, a `server.pem`
 for `localhost` and `127.0.0.1` and a `client.pem` and `client.key` for the role `quary_cert` into

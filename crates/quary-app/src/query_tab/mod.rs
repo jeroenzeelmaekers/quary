@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use quary_core::driver::{Event, Transaction};
 use quary_core::error::DbError;
+use quary_core::format::{self, Rewrite};
 use quary_core::grid::{self, Grid, SortDir, Status};
 use quary_core::history::LEFT_OUT;
 use quary_core::prefs::Settings;
@@ -29,7 +30,7 @@ use crate::workspace::TabId;
 
 pub use commands::{COMMANDS, CONTINUE_ON_ERROR, PIN_RESULT, RUN, STOP, missing};
 #[cfg(test)]
-pub use commands::{RUN_ALL, RUN_SELECTION};
+pub use commands::{FORMAT, MINIFY, RUN_ALL, RUN_SELECTION};
 pub use output::{Outcome, Output, Shown};
 pub use view::view;
 
@@ -174,6 +175,26 @@ impl QueryTab {
     pub fn has_selection(&self) -> bool {
         let (from, to) = self.sql.range();
         from < to
+    }
+
+    /// Lays out the selection, or all of the SQL when nothing is selected, as one undo step.
+    pub fn rewrite(&mut self, flavor: Flavor, how: Rewrite) {
+        let (from, to) = self.sql.range();
+        let part = if from < to { from..to } else { 0..self.sql.text.len() };
+        let Some(new) = format::rewrite(&self.sql.text, flavor, part.clone(), how) else {
+            return;
+        };
+        let (start, end) = if from < to {
+            (from, from + new.len())
+        } else {
+            let caret = format::caret_after(&self.sql.text, &new, flavor, from);
+            (caret, caret)
+        };
+        self.sql.undo_group(|sql| {
+            sql.set_selection(part.start, part.end);
+            sql.insert(&new);
+            sql.set_selection(start, end);
+        });
     }
 
     /// Starts a run of what `scope` takes from the editor, read as `flavor`, one statement at a

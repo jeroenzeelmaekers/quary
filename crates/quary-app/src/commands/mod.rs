@@ -7,7 +7,7 @@ mod menu;
 use rune::{KeyEvent, Tx};
 
 use crate::state::AppState;
-use crate::{connection_form, help, history, query_tab, sidebar, table_tab, welcome, windows, workspace};
+use crate::{connection_form, diagnostics, help, history, query_tab, sidebar, table_tab, welcome, windows, workspace};
 
 pub use keymap::Keymap;
 pub use menu::MenuSync;
@@ -39,6 +39,7 @@ const REGISTRY: &[&[Command]] = &[
     table_tab::COMMANDS,
     history::COMMANDS,
     help::COMMANDS,
+    diagnostics::COMMANDS,
 ];
 
 pub fn all() -> impl Iterator<Item = &'static Command> {
@@ -80,7 +81,8 @@ fn is_held_back(s: &AppState, id: &str) -> bool {
         Some(w) => w.has_overlay(),
         None => s.windows.welcome_active() && s.welcome.has_overlay(),
     };
-    overlay && HELD_BACK.iter().any(|commands| commands.iter().any(|c| c.id == id))
+    let asks_after_crash = s.diagnostics.crash.is_some() && s.windows.current() == Some(windows::MAIN);
+    (overlay || asks_after_crash) && HELD_BACK.iter().any(|commands| commands.iter().any(|c| c.id == id))
 }
 
 /// Whether the command `id` runs when it is asked to now: it is enabled and no dialog or menu
@@ -142,6 +144,7 @@ mod tests {
     use quary_core::dialect::Dialect;
     use quary_core::driver::{ConnectionTarget, Driver, DriverKind, Session};
     use quary_core::error::DbError;
+    use quary_core::format::KeywordCase;
 
     use super::*;
     use crate::demo::DemoDriver;
@@ -238,6 +241,27 @@ mod tests {
             lens.collect::<Vec<_>>()
         });
         assert_eq!(sets, Some(vec![100_000, 480, 100_000]));
+    }
+
+    #[test]
+    fn formatting_needs_sql_and_changes_the_editor() {
+        let mut s = demo();
+        let sql = |s: &AppState| s.current()?.active_query().map(|q| q.sql.text.clone());
+        let edit = |s: &mut AppState, text: &str| {
+            if let Some(q) = s.current_mut().and_then(|w| w.active_query_mut()) {
+                q.sql = rune::TextEdit::new(text);
+            }
+        };
+        edit(&mut s, "");
+        assert!(!is_enabled(&s, query_tab::FORMAT));
+        edit(&mut s, "select 1 from t");
+        assert!(invoke(&mut s, query_tab::FORMAT, &mut Tx::default()));
+        assert_eq!(sql(&s).as_deref(), Some("SELECT 1\nFROM t"));
+        assert!(invoke(&mut s, query_tab::MINIFY, &mut Tx::default()));
+        assert_eq!(sql(&s).as_deref(), Some("SELECT 1 FROM t"));
+        s.prefs.update(|settings| settings.keyword_case = KeywordCase::Lower);
+        assert!(invoke(&mut s, query_tab::FORMAT, &mut Tx::default()));
+        assert_eq!(sql(&s).as_deref(), Some("select 1\nfrom t"));
     }
 
     #[test]

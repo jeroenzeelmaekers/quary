@@ -1,6 +1,7 @@
 use super::*;
 use quary_core::driver::Finish;
 use quary_core::error::DbError;
+use quary_core::format::KeywordCase;
 use quary_core::grid::{Column, Row};
 use quary_core::type_class::TypeClass;
 
@@ -503,4 +504,30 @@ fn edits_make_the_tab_dirty_until_they_are_saved_or_undone() {
 fn durations_read_in_milliseconds_below_a_second() {
     assert_eq!(duration(Duration::from_millis(44)), "44 ms");
     assert_eq!(duration(Duration::from_millis(1250)), "1.25 s");
+}
+
+#[test]
+fn formatting_the_editor_is_one_undo_step_and_keeps_the_caret() {
+    let sql = "select a,b from t";
+    let mut t = holding(sql);
+    t.sql.set_caret(11);
+    let steps = t.sql.history_len().0;
+    t.rewrite(Flavor::Postgres, Rewrite::Format(KeywordCase::Upper));
+    assert_eq!(t.sql.text, "SELECT\n  a,\n  b\nFROM t");
+    let (caret, end) = t.sql.range();
+    assert_eq!((&t.sql.text[caret..], caret), ("FROM t", end));
+    assert_eq!(t.sql.history_len().0, steps + 1);
+    t.rewrite(Flavor::Postgres, Rewrite::Format(KeywordCase::Upper));
+    assert_eq!(t.sql.history_len().0, steps + 1);
+    t.sql.undo();
+    assert_eq!((t.sql.text.as_str(), t.sql.range()), (sql, (11, 11)));
+}
+
+#[test]
+fn formatting_a_selection_leaves_the_rest_and_selects_the_result() {
+    let mut t = holding("select a,b from t; select c,d from u");
+    t.sql.set_selection(36, 19);
+    t.rewrite(Flavor::Postgres, Rewrite::Format(KeywordCase::Lower));
+    assert_eq!(t.sql.text, "select a,b from t; select\n  c,\n  d\nfrom u");
+    assert_eq!(t.sql.selected(), "select\n  c,\n  d\nfrom u");
 }

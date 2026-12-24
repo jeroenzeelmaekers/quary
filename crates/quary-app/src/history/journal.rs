@@ -7,10 +7,10 @@ use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
-use std::time::Duration;
 
-use quary_core::connection::{ConnectionId, StorageError};
+use quary_core::connection::ConnectionId;
 use quary_core::history::{Entry, HistoryFile, Ledger, Limits, Write};
+use quary_core::storage::StorageError;
 use rune::AppHandle;
 
 use crate::state::AppState;
@@ -365,14 +365,5 @@ impl Histories {
             Some(keeper) => keeper.give(Task::Flushed(Box::new(done))),
             None => done(),
         }
-    }
-
-    /// [`Histories::flush`], holding the caller up until it is done, for `wait` at most.
-    pub fn flush_within(&self, wait: Duration) {
-        let (done, flushed) = mpsc::channel();
-        self.flush(move || {
-            let _ = done.send(());
-        });
-        let _ = flushed.recv_timeout(wait);
     }
 }

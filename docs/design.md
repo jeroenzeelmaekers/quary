@@ -118,6 +118,9 @@ Rune draws SF Symbols only in native menus (`MenuItem::symbol`); an element in a
 `ui/icons.rs` as Quary's own work, under the repository's licence, and nothing third-party is bundled. Each
 icon also names the SF Symbol that means the same (`icon.sf_symbol()`), for native menus to use.
 
+The app's own icon is `packaging/macos/AppIcon.svg`: a Q that is also a magnifier over result rows, in the
+dark theme's neutrals with the default accent, on the macOS icon grid (an 824 pt tile in 1024).
+
 ## Gallery
 
 The `gallery` scene (`crates/quary-app/src/ui/gallery.rs`) draws every token above and every component in

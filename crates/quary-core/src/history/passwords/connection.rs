@@ -6,7 +6,7 @@ use std::ops::Range;
 use crate::connection::percent;
 use crate::split::pieces::is_blank;
 
-use super::{Hit, LEFT_OUT, is_secret};
+use super::{Hit, LEFT_OUT, is_secret, steps};
 
 /// How sure the SQL around a text makes it that the text is a connection string.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -45,11 +45,14 @@ const SCHEMES: [&str; 16] = [
     "sqlite",
 ];
 
+/// The parameters that encrypt the file a `file:` URL names.
+const FILE_KEYS: [&str; 3] = ["key", "hexkey", "textkey"];
+
 const QUOTES: [char; 3] = ['\'', '"', '`'];
 
 pub(super) fn find(text: &str, trust: Trust) -> Vec<Hit> {
     let urls = urls(text, trust);
-    let pairs = pairs(text, trust, &urls.connections);
+    let pairs = pairs(text, trust, &urls.found);
     let hit = |range: Range<usize>| Hit {
         range,
         mark: LEFT_OUT.to_owned(),
@@ -69,19 +72,19 @@ pub(super) fn variants(value: &str) -> Vec<String> {
         .collect()
 }
 
-fn is_one_of(name: &str, names: &[&str]) -> bool {
+pub(super) fn is_one_of(name: &str, names: &[&str]) -> bool {
     names.iter().any(|known| known.eq_ignore_ascii_case(name))
 }
 
 /// The passwords of `key=value` pairs. Every value is read once, so the work stays in proportion
 /// to the text.
-fn pairs(text: &str, trust: Trust, connections: &[Range<usize>]) -> Vec<Range<usize>> {
+fn pairs(text: &str, trust: Trust, urls: &[Url]) -> Vec<Range<usize>> {
     let is_name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
     let is_file = text
         .trim_start()
         .get(..5)
         .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:"));
-    let mut connections = connections.iter().peekable();
+    let mut urls = urls.iter().peekable();
     let mut values = Values::default();
     let mut found = Vec::new();
     let mut waiting = Vec::new();
@@ -101,25 +104,28 @@ fn pairs(text: &str, trust: Trust, connections: &[Range<usize>]) -> Vec<Range<us
         let lead = text[..start].chars().next_back();
         let in_url = matches!(lead, Some('?' | '&'));
         let gap = text.get(last_end..start).unwrap_or_default();
-        let is_beside = gap.chars().all(|c| is_blank(c) || matches!(c, ';' | '&'));
+        let is_beside = gap.chars().all(|c| is_blank(c) || matches!(c, ';' | '&' | ','));
         if is_first || !is_beside {
             is_connection = trust == Trust::Certain || (trust != Trust::Nothing && is_beside);
             waiting.clear();
         }
         is_first = false;
-        while connections.next_if(|url| url.end <= start).is_some() {}
-        let in_connection = in_url && (is_file || connections.peek().is_some_and(|url| url.start <= start));
+        while urls.next_if(|url| url.range.end <= start).is_some() {}
+        let url = urls.peek().filter(|url| in_url && url.range.start <= start);
+        let in_connection = in_url && (is_file || url.is_some_and(|url| url.connects));
+        let in_web_address = url.is_some_and(|url| !url.connects);
 
         let value = text.len() - text[at + 1..].trim_start_matches(is_blank).len();
-        let is_password = is_secret(name) || (is_file && in_url && name.eq_ignore_ascii_case("key"));
+        let is_password = is_secret(name) || (is_file && in_url && is_one_of(name, &FILE_KEYS));
         let end = match is_password {
             true => values.password_end(text, value, in_url, lead == Some(';')),
             false => values.other_end(text, value),
         };
         last_end = end.max(at + 1);
+        steps::add(last_end - start);
         let is_quoted = text[value..].starts_with(['\'', '"', '{']);
         read = if is_password || is_quoted { last_end } else { at + 1 };
-        if is_one_of(name, &CONNECTION_KEYS) {
+        if is_one_of(name, &CONNECTION_KEYS) && !in_web_address {
             is_connection = true;
             found.append(&mut waiting);
         }
@@ -200,8 +206,13 @@ impl Values {
 #[derive(Default)]
 struct Urls {
     passwords: Vec<Range<usize>>,
-    /// The URLs of a database or with a user, whose parameters can be passwords too.
-    connections: Vec<Range<usize>>,
+    found: Vec<Url>,
+}
+
+struct Url {
+    range: Range<usize>,
+    /// It is of a database or has a user, so its parameters can be passwords too.
+    connects: bool,
 }
 
 /// The passwords before the `@` of a URL's authority. The password of a database's URL that was not
@@ -210,6 +221,7 @@ fn urls(text: &str, trust: Trust) -> Urls {
     let mut found = Urls::default();
     for (at, separator) in text.match_indices("://") {
         let start = at + separator.len();
+        steps::add(separator.len());
         let rest = &text[start..];
         let rest = &rest[..rest.find(separator).unwrap_or(rest.len())];
         let url = rest.split(is_blank).next().unwrap_or_default();
@@ -231,9 +243,10 @@ fn urls(text: &str, trust: Trust) -> Urls {
         {
             found.passwords.push(start + colon + 1..start + end);
         }
-        if is_database || authority.contains('@') {
-            found.connections.push(start..start + url.len());
-        }
+        found.found.push(Url {
+            range: start..start + url.len(),
+            connects: is_database || authority.contains('@'),
+        });
     }
     found
 }

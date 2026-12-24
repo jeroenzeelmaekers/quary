@@ -3,8 +3,6 @@
 
 use quary_core::object::{ObjectKind, ObjectRef};
 
-use quary_core::prefs::Settings;
-
 use crate::query_tab::{self, QueryTab};
 use crate::table_tab::TableTab;
 
@@ -205,7 +203,7 @@ impl Workspace {
                     kind,
                     object,
                     self.source.driver.dialect(),
-                    u64::from(Settings::TABLE_PAGE_SIZE),
+                    u64::from(self.prefs.get().table_page_size),
                 );
                 (TabKind::Table(Box::new(table)), true)
             }

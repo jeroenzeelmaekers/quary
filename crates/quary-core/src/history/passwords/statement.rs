@@ -1,380 +1,200 @@
-//! The passwords a statement sets, by the keywords before them.
+//! What one statement is about, and which of its values can be a password. A statement that works
+//! with rows keeps its data. Any other one that names a secret keeps its words and names and loses
+//! every value, so nothing depends on where in it the password stands.
 
-use crate::split::Flavor;
-use crate::split::pieces::{Piece, PieceKind, Quoting, is_blank};
+use std::ops::Range;
 
-use super::connection::Trust;
+use crate::split::pieces::{Piece, PieceKind, Quoting};
+
+use super::connection::{self, Trust, is_one_of};
 use super::text::Text;
-use super::{Hit, is_secret, without_dashes};
+use super::{Hit, is_secret, steps, without_dashes};
 
-/// How sure it is that a text is SQL.
-#[derive(Clone, Copy)]
-pub(super) struct Reading {
-    /// A password that lost its quotes is looked for too.
-    bare: bool,
-    /// In a statement that sets a password, every literal not known to be something else is one.
-    strict: bool,
-    /// It starts in the middle of a statement that sets a password.
-    sets_password: bool,
-    /// It is SQL that runs, so quoting that is off is a mistake and not an apostrophe.
-    code: bool,
-}
-
-impl Reading {
-    pub const SQL: Reading = Reading {
-        bare: true,
-        strict: true,
-        sets_password: false,
-        code: true,
-    };
-
-    /// What a literal holds is often prose, except in dollar quotes.
-    pub fn within(quoting: Quoting, code: bool) -> Reading {
-        Reading {
-            bare: quoting == Quoting::Dollar,
-            code,
-            ..Reading::SQL
-        }
-    }
-
-    pub fn comment(sets_password: bool) -> Reading {
-        Reading {
-            bare: false,
-            strict: false,
-            sets_password,
-            code: false,
-        }
-    }
-
-    pub fn is_code(self) -> bool {
-        self.code
-    }
-}
-
+/// What a text is, which says how much of it is taken for SQL.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Context {
-    Plain,
-    /// `CREATE USER` and the like, `SET PASSWORD`, or after `IDENTIFIED`.
-    Account,
-    /// The options of a server or a subscription, or MySQL's replication settings.
-    Options,
-    /// The options of a user mapping, of which any can be a secret.
-    Mapping,
-    /// SQLite's `PRAGMA` and `ATTACH`, whose `key` encrypts the file.
-    Key,
-    /// `SET name = value`.
-    Settings,
+pub(super) enum Reading {
+    /// What was run.
+    Script,
+    /// The body of a routine or a `DO` block, in whatever language.
+    Body,
+    /// What a literal, name or comment holds, which is often no SQL at all.
+    Prose,
 }
 
-/// The options of a user mapping that are kept.
-const MAPPING_OPTIONS: [&str; 7] = [
-    "user",
-    "username",
-    "login",
-    "passwordrequired",
-    "sslcert",
-    "sslkey",
-    "usescrampassthrough",
+const DATA: [&str; 9] = [
+    "SELECT", "INSERT", "UPDATE", "DELETE", "MERGE", "REPLACE", "VALUES", "TABLE", "WITH",
 ];
 
-/// The words a statement starts with. One that starts with another is misspelled or cut off.
-const VERBS: [&str; 77] = [
-    "SELECT",
-    "INSERT",
-    "UPDATE",
-    "DELETE",
-    "MERGE",
-    "REPLACE",
-    "WITH",
-    "VALUES",
-    "TABLE",
-    "CREATE",
-    "ALTER",
-    "DROP",
-    "TRUNCATE",
-    "RENAME",
-    "COMMENT",
-    "GRANT",
-    "REVOKE",
-    "SET",
-    "RESET",
-    "SHOW",
-    "EXPLAIN",
-    "DESCRIBE",
-    "DESC",
-    "ANALYZE",
-    "VACUUM",
-    "BEGIN",
-    "START",
-    "COMMIT",
-    "ROLLBACK",
-    "ABORT",
-    "END",
-    "SAVEPOINT",
-    "RELEASE",
-    "DO",
-    "CALL",
-    "EXECUTE",
-    "EXEC",
-    "PREPARE",
-    "DEALLOCATE",
-    "DECLARE",
-    "FETCH",
-    "MOVE",
-    "CLOSE",
-    "COPY",
-    "LOCK",
-    "UNLOCK",
-    "USE",
-    "PRAGMA",
-    "ATTACH",
-    "DETACH",
-    "REINDEX",
-    "CLUSTER",
-    "REFRESH",
-    "LISTEN",
-    "NOTIFY",
-    "UNLISTEN",
-    "DISCARD",
-    "CHECKPOINT",
-    "LOAD",
-    "IMPORT",
-    "SECURITY",
-    "REASSIGN",
-    "CHANGE",
-    "STOP",
-    "FLUSH",
-    "KILL",
-    "OPTIMIZE",
-    "CHECK",
-    "REPAIR",
-    "CHECKSUM",
-    "CACHE",
-    "HANDLER",
-    "INSTALL",
-    "PURGE",
-    "IF",
-    "FROM",
-    "HELP",
+/// The words that open a block, before its first statement.
+const OPENINGS: [&str; 5] = ["BEGIN", "ATOMIC", "THEN", "ELSE", "LOOP"];
+
+/// The words a statement that sets a password or a key starts with.
+const SETTERS: [&str; 8] = ["CREATE", "ALTER", "SET", "GRANT", "CHANGE", "START", "PRAGMA", "ATTACH"];
+
+/// The other words that make a text SQL that can hold a password.
+const CALLERS: [&str; 6] = ["COPY", "DO", "CALL", "EXECUTE", "EXEC", "IF"];
+
+/// The words a statement starts with in which a word after a secret's name is never its value.
+const WITHOUT_VALUES: [&str; 26] = [
+    "ANALYZE", "CALL", "CLOSE", "CLUSTER", "COMMENT", "COPY", "DECLARE", "DESC", "DESCRIBE", "DO", "DROP", "EXECUTE",
+    "EXPLAIN", "FETCH", "IMPORT", "LISTEN", "LOCK", "NOTIFY", "PREPARE", "REFRESH", "REINDEX", "RENAME", "REVOKE",
+    "SHOW", "TRUNCATE", "VACUUM",
 ];
 
-/// The words after `CREATE` or `ALTER` that say what it is about.
-const OBJECTS: [&str; 58] = [
+/// What `CREATE` and `ALTER` define whose columns and code can be called after a secret.
+const DEFINITIONS: [&str; 12] = [
     "TABLE",
     "VIEW",
-    "MATERIALIZED",
     "INDEX",
-    "SEQUENCE",
-    "DATABASE",
-    "SCHEMA",
     "FUNCTION",
     "PROCEDURE",
-    "ROUTINE",
     "TRIGGER",
     "TYPE",
     "DOMAIN",
-    "EXTENSION",
-    "SERVER",
-    "FOREIGN",
-    "SUBSCRIPTION",
-    "PUBLICATION",
-    "POLICY",
+    "SEQUENCE",
     "RULE",
-    "SYSTEM",
-    "DEFAULT",
+    "POLICY",
     "EVENT",
-    "TEMP",
-    "TEMPORARY",
-    "UNLOGGED",
-    "UNIQUE",
-    "OR",
-    "VIRTUAL",
-    "GLOBAL",
-    "LOCAL",
-    "AGGREGATE",
-    "CAST",
-    "COLLATION",
-    "CONVERSION",
-    "LANGUAGE",
-    "LARGE",
-    "OPERATOR",
-    "TABLESPACE",
-    "TEXT",
-    "STATISTICS",
-    "ACCESS",
-    "TRANSFORM",
-    "INSTANCE",
-    "LOGFILE",
-    "UNDO",
-    "RESOURCE",
-    "SPATIAL",
-    "FULLTEXT",
-    "DEFINER",
-    "ALGORITHM",
-    "SQL",
-    "TRUSTED",
-    "ROLE",
-    "USER",
-    "GROUP",
-    "RECURSIVE",
-    "CONSTRAINT",
 ];
 
-/// The words before a literal in a statement about users that make it something else.
-const DESCRIBED: [&str; 13] = [
+/// What else they define, which ends the search for one of [`DEFINITIONS`].
+const OTHER_OBJECTS: [&str; 9] = [
     "ROLE",
     "USER",
     "GROUP",
-    "EXISTS",
+    "SERVER",
+    "SUBSCRIPTION",
+    "DATABASE",
+    "SYSTEM",
+    "DATA",
+    "LOGIN",
+];
+
+/// How many pieces after `CREATE` can stand before what it defines.
+const BEFORE_OBJECT: usize = 12;
+
+/// The words that follow the name of a secret, or its value, without being a password.
+const CLAUSES: [&str; 58] = [
+    "NULL",
+    "DEFAULT",
+    "EXPIRE",
+    "HISTORY",
+    "REUSE",
+    "REQUIRE",
+    "RANDOM",
     "FOR",
-    "TO",
-    "UNTIL",
+    "FROM",
+    "CURRENT",
+    "LOGIN",
+    "NOLOGIN",
+    "SUPERUSER",
+    "NOSUPERUSER",
+    "CREATEDB",
+    "NOCREATEDB",
+    "CREATEROLE",
+    "NOCREATEROLE",
+    "INHERIT",
+    "NOINHERIT",
+    "REPLICATION",
+    "NOREPLICATION",
+    "BYPASSRLS",
+    "NOBYPASSRLS",
+    "CONNECTION",
+    "VALID",
+    "IN",
+    "ROLE",
+    "ADMIN",
+    "USER",
+    "SYSID",
+    "ENCRYPTED",
+    "UNENCRYPTED",
+    "WITH",
+    "ACCOUNT",
     "COMMENT",
     "ATTRIBUTE",
-    "SUBJECT",
-    "ISSUER",
-    "CIPHER",
+    "REPLACE",
+    "RETAIN",
+    "DISCARD",
+    "AND",
+    "OR",
+    "UESCAPE",
+    "SERVER",
+    "TO",
+    "RENAME",
+    "SET",
+    "OPTIONS",
+    "OWNER",
+    "BY",
     "VIA",
+    "AS",
+    "USING",
+    "SELECT",
+    "FOREIGN",
+    "PUBLICATION",
+    "TEMPLATE",
+    "AUTHORIZATION",
 ];
 
-/// How many pieces before a literal can hold the `dblink` it is an argument of.
-const ARGUMENTS: usize = 8;
+/// The words between the name of a secret and its value.
+const GIVES: [&str; 4] = ["TO", "BY", "AS", "USING"];
 
-pub(super) struct Found {
-    pub hits: Vec<Hit>,
-    /// The text sets the password of a user.
-    pub sets_password: bool,
-    /// The text sets a password or names options that can be one.
-    pub sensitive: bool,
-}
+/// How many pieces the user in `SET PASSWORD FOR user = …` can take.
+const USER: usize = 5;
 
-pub(super) fn find(text: &str, pieces: &[Piece], flavor: Flavor, reading: Reading) -> Found {
-    let mut finder = Finder {
-        text,
-        pieces,
-        flavor,
-        reading,
-        found: Found {
-            hits: Vec::new(),
-            sets_password: false,
-            sensitive: false,
-        },
-    };
-    finder.run();
-    let mut found = finder.found;
-    if pieces.iter().any(|piece| !piece.closed)
-        && let Some(first) = found.hits.first_mut()
-    {
-        first.range.end = text.len();
-    }
-    found
-}
+/// What a secret's name holds in a statement that has no columns: also `secret_value`.
+const SECRET_PARTS: [&str; 6] = ["password", "passwd", "passphrase", "pwd", "secret", "credential"];
 
-fn is_word(text: &str, pieces: &[Piece], index: Option<usize>, word: &str) -> bool {
-    let piece = index.and_then(|index| pieces.get(index));
-    piece.is_some_and(|piece| piece.kind == PieceKind::Word && text[piece.range.clone()].eq_ignore_ascii_case(word))
-}
-
-/// Whether the literal at `index` is the body of a function or a `DO` block.
-pub(super) fn is_code(text: &str, pieces: &[Piece], index: usize) -> bool {
-    let follows = |back: usize, word: &str| is_word(text, pieces, index.checked_sub(back), word);
-    follows(1, "DO") || follows(1, "AS") || follows(2, "LANGUAGE")
-}
-
-/// How sure the words before the literal or name at `index` make it a connection string.
-pub(super) fn trust(text: &str, pieces: &[Piece], index: usize) -> Trust {
-    let follows = |back: usize, word: &str| is_word(text, pieces, index.checked_sub(back), word);
-    let is_argument =
-        follows(1, "CONNECTION") || follows(1, "ATTACH") || (follows(1, "DATABASE") && follows(2, "ATTACH"));
-    let is_open = pieces.get(index).is_some_and(|piece| !piece.closed);
-    if is_argument || is_open {
-        return Trust::Certain;
-    }
-    let before = pieces.get(..index).unwrap_or_default().iter().rev().take(ARGUMENTS);
-    let is_of_dblink = before
-        .map(|piece| &text[piece.range.clone()])
-        .take_while(|word| *word != ";")
-        .filter_map(|word| word.get(..6))
-        .any(|start| start.eq_ignore_ascii_case("dblink"));
-    match is_of_dblink {
-        true => Trust::IfItStartsAsOne,
-        false => Trust::Nothing,
-    }
-}
-
-struct Finder<'a> {
+pub(super) struct Statement<'a> {
     text: &'a str,
     /// Without the comments, which can stand between any two of them.
     pieces: &'a [Piece],
-    flavor: Flavor,
     reading: Reading,
-    found: Found,
+    /// The first word that says what it does.
+    first: usize,
+    /// It names columns or holds code, so only a name that ends as a secret's does is one.
+    defines: bool,
 }
 
-impl Finder<'_> {
-    fn run(&mut self) {
-        let mut context = match self.reading.sets_password || self.is_garbled() {
-            true => Context::Account,
-            false => Context::Plain,
+impl<'a> Statement<'a> {
+    pub fn new(text: &'a str, pieces: &'a [Piece], reading: Reading) -> Statement<'a> {
+        let mut statement = Statement {
+            text,
+            pieces,
+            reading,
+            first: 0,
+            defines: false,
         };
-        self.found.sets_password = context == Context::Account;
-        self.found.sensitive = self.found.sets_password;
-        let mut stores_rows = false;
-        let mut listed = false;
-        let mut at = 0;
-        while at < self.pieces.len() {
-            if self.symbol(at, ";") {
-                context = Context::Plain;
-                stores_rows = false;
-                at += 1;
-                continue;
-            }
-            stores_rows |= self.word(at, &["UPDATE", "MERGE", "INSERT"])
-                || (self.word(at, &["REPLACE"]) && self.word(at + 1, &["INTO"]));
-            if let Some((entered, next)) = self.enters(at, context, stores_rows) {
-                context = entered;
-                listed = false;
-                self.found.sets_password |= context == Context::Account;
-                self.found.sensitive |= context != Context::Settings;
-                at = next;
-                continue;
-            }
-            if self.symbol(at, "(") && self.word_before(at, 1, &["OPTIONS"]) {
-                listed = true;
-            } else if self.symbol(at, ")") {
-                listed = false;
-            }
-            let password = match context {
-                Context::Plain => None,
-                Context::Account => self.account(at),
-                Context::Options => self.option(at, listed),
-                Context::Mapping => self.option(at, listed).or_else(|| self.mapping(at, listed)),
-                Context::Key => self.key(at),
-                Context::Settings => self.setting(at),
-            };
-            at = match password.or_else(|| self.after_password(at)) {
-                Some(password) => self.hide(password),
-                None => at + 1,
-            };
+        let first = (0..pieces.len())
+            .find(|at| !statement.symbol(*at, "(") && !statement.word(*at, &OPENINGS))
+            .unwrap_or(pieces.len());
+        statement.first = first;
+        if statement.word(first, &["CREATE", "ALTER"]) {
+            statement.defines = (first + 1..first + BEFORE_OBJECT)
+                .find(|at| statement.word(*at, &DEFINITIONS) || statement.word(*at, &OTHER_OBJECTS))
+                .is_some_and(|at| statement.word(at, &DEFINITIONS));
         }
+        statement
     }
 
-    fn slice(&self, at: usize) -> &str {
-        self.pieces.get(at).map_or("", |piece| &self.text[piece.range.clone()])
-    }
-
-    fn content(&self, at: usize) -> &str {
-        self.pieces
-            .get(at)
-            .map_or("", |piece| &self.text[piece.content.clone()])
+    fn piece(&self, at: usize) -> Option<&Piece> {
+        steps::add(1);
+        self.pieces.get(at)
     }
 
     fn is(&self, at: usize, kind: PieceKind) -> bool {
-        self.pieces.get(at).is_some_and(|piece| piece.kind == kind)
+        self.piece(at).is_some_and(|piece| piece.kind == kind)
+    }
+
+    fn slice(&self, at: usize) -> &'a str {
+        self.piece(at).map_or("", |piece| &self.text[piece.range.clone()])
+    }
+
+    fn content(&self, at: usize) -> &'a str {
+        self.piece(at).map_or("", |piece| &self.text[piece.content.clone()])
     }
 
     fn word(&self, at: usize, words: &[&str]) -> bool {
-        self.is(at, PieceKind::Word) && words.iter().any(|word| self.slice(at).eq_ignore_ascii_case(word))
+        self.is(at, PieceKind::Word) && is_one_of(self.slice(at), words)
     }
 
     fn word_before(&self, at: usize, back: usize, words: &[&str]) -> bool {
@@ -385,266 +205,411 @@ impl Finder<'_> {
         self.is(at, PieceKind::Other) && self.slice(at) == symbol
     }
 
-    fn symbol_before(&self, at: usize, symbol: &str) -> bool {
-        at.checked_sub(1).is_some_and(|before| self.symbol(before, symbol))
+    /// Whether nothing stands between the piece at `at` and the next one.
+    fn touches(&self, at: usize) -> bool {
+        match (self.piece(at), self.piece(at + 1)) {
+            (Some(piece), Some(next)) => piece.range.end == next.range.start,
+            _ => false,
+        }
     }
 
     fn is_literal(&self, at: usize) -> bool {
-        self.pieces
-            .get(at)
+        self.piece(at)
             .is_some_and(|piece| matches!(piece.kind, PieceKind::Literal(_)))
     }
 
-    fn is_quoted(&self, at: usize) -> bool {
-        self.is_literal(at) || self.is(at, PieceKind::Name)
+    fn is_number(&self, at: usize) -> bool {
+        self.is(at, PieceKind::Other) && self.slice(at).starts_with(|c: char| c.is_ascii_digit())
     }
 
-    /// Whether the word at `at` is `IDENTIFIED`, also when its end is misspelled.
-    fn is_identified(&self, at: usize) -> bool {
-        let start = self.slice(at).get(..7);
-        self.is(at, PieceKind::Word) && start.is_some_and(|start| start.eq_ignore_ascii_case("IDENTIF"))
-    }
-
-    /// Whether the SQL mentions a password and does not start as any statement does: a word is
-    /// misspelled, or it is a part of a statement run on its own.
-    fn is_garbled(&self) -> bool {
-        let mentions = |at: usize| {
-            let is_password = self.is(at, PieceKind::Word) && without_dashes(self.slice(at)).ends_with("password");
-            is_password || self.is_identified(at)
-        };
-        if !self.reading.code || !(0..self.pieces.len()).any(mentions) {
-            return false;
-        }
-        let Some(first) = (0..self.pieces.len()).find(|at| !self.symbol(*at, "(")) else {
-            return false;
-        };
-        if self.word(first, &["CREATE", "ALTER"]) {
-            return self.is(first + 1, PieceKind::Word) && !self.word(first + 1, &OBJECTS);
-        }
-        self.is(first, PieceKind::Word) && !self.word(first, &VERBS)
-    }
-
-    /// The context the words at `at` start and where to go on in it.
-    fn enters(&self, at: usize, context: Context, stores_rows: bool) -> Option<(Context, usize)> {
-        if self.is_identified(at) {
-            let sets_password = self.word(at + 1, &["BY", "VIA"])
-                || (self.word(at + 1, &["WITH"]) && !self.word(at + 2, &["ROLLUP", "TIES"]))
-                || (self.word(at + 1, &["AS"]) && context == Context::Account);
-            return sets_password.then_some((Context::Account, at + 1));
-        }
-        if self.word(at, &["CREATE", "ALTER"]) {
-            return self.enters_definition(at);
-        }
-        let replicates = (self.word(at, &["START"])
-            && self.word(at + 1, &["SLAVE", "REPLICA", "GROUP_REPLICATION", "ALL"]))
-            || (self.word(at, &["CHANGE"]) && self.word(at + 1, &["MASTER", "REPLICATION"]));
-        if replicates {
-            return Some((Context::Options, at + 1));
-        }
-        if at == 0 || self.symbol_before(at, ";") {
-            if self.word(at, &["CHANGE"]) {
-                return Some((Context::Options, at + 1));
+    /// Whether it reads or changes rows, or explains a statement that does.
+    pub fn is_data(&self) -> bool {
+        let mut first = self.first;
+        if self.word(first, &["EXPLAIN", "DESCRIBE", "DESC"]) {
+            first += 1;
+            if self.symbol(first, "(") {
+                first = (first..self.pieces.len())
+                    .find(|at| self.symbol(*at, ")"))
+                    .map_or(self.pieces.len(), |at| at + 1);
             }
-            if self.word(at, &["PRAGMA", "ATTACH"]) {
-                return Some((Context::Key, at + 1));
+            while self.word(
+                first,
+                &["ANALYZE", "VERBOSE", "QUERY", "PLAN", "EXTENDED", "PARTITIONS"],
+            ) {
+                first += 1;
+            }
+            if self.word(first, &["FORMAT"]) && self.symbol(first + 1, "=") {
+                first += 3;
             }
         }
-        self.enters_set(at, context, stores_rows)
+        self.word(first, &DATA)
     }
 
-    fn enters_definition(&self, at: usize) -> Option<(Context, usize)> {
-        let replaces = self.word(at + 1, &["OR"]) && self.word(at + 2, &["REPLACE"]);
-        let object = at + if replaces { 3 } else { 1 };
-        if self.word(object, &["USER"]) && self.word(object + 1, &["MAPPING"]) {
-            return Some((Context::Mapping, object + 2));
-        }
-        if self.word(object, &["ROLE", "USER", "GROUP"]) {
-            return Some((Context::Account, object + 1));
-        }
-        let has_options = self.word(object, &["SERVER", "SUBSCRIPTION", "FOREIGN"]);
-        has_options.then_some((Context::Options, object + 1))
+    /// Whether a text that need not be SQL starts as a statement that can set a password.
+    pub fn starts_as_sql(&self) -> bool {
+        self.word(self.first, &SETTERS) || self.word(self.first, &CALLERS)
     }
 
-    /// `SET` starts a statement, or a part of one, unless it stores rows: `UPDATE users SET
-    /// password` is not `SET PASSWORD`.
-    fn enters_set(&self, at: usize, context: Context, stores_rows: bool) -> Option<(Context, usize)> {
-        let in_options = matches!(context, Context::Options | Context::Mapping);
-        let starts_statement = self.word_before(at, 1, &["BEGIN", "THEN", "ELSE", "DO", "LOOP"]);
-        if in_options || !self.word(at, &["SET"]) || (stores_rows && !starts_statement) {
-            return None;
-        }
-        let sets_password = self.word(at + 1, &["PASSWORD", "ENCRYPTED", "UNENCRYPTED"]) || self.word(at + 2, &["FOR"]);
-        Some(match sets_password {
-            true => (Context::Account, at + 1),
-            false => (Context::Settings, at + 1),
+    /// Whether the literal at `at` is the body of a routine or a `DO` block.
+    pub fn is_body(&self, at: usize) -> bool {
+        let is_code = self.word_before(at, 1, &["DO", "AS"]) || self.word_before(at, 2, &["LANGUAGE"]);
+        self.is(at, PieceKind::Literal(Quoting::Dollar))
+            && is_code
+            && (self.word(self.first, &["DO"]) || (self.word(self.first, &["CREATE"]) && self.defines))
+    }
+
+    /// Whether it names a secret anywhere, except one that is given a placeholder for its value.
+    pub fn mentions_secret(&self) -> bool {
+        let first = self.first;
+        let maps_user = (first..first + USER)
+            .any(|at| self.word(at, &["USER"]) && self.word(at + 1, &["MAPPING"]) && self.is_setter());
+        (0..self.pieces.len()).any(|at| match self.piece(at) {
+            Some(piece) if piece.kind == PieceKind::Name && !is_name(self.content(at)) => {
+                self.holds_secret(self.content(at))
+            }
+            Some(piece) if matches!(piece.kind, PieceKind::Word | PieceKind::Name) => {
+                self.is_secret_name(at) && !self.takes_placeholder(at)
+            }
+            Some(piece) if self.is_literal(at) && !self.is_body(at) => {
+                let content = decoded(self.text, piece);
+                let is_of_user = at.checked_sub(1).is_some_and(|name| {
+                    ["user", "username"].contains(&self.content(name).to_ascii_lowercase().as_str())
+                });
+                (maps_user && !is_of_user) || self.holds_secret(&content)
+            }
+            _ => false,
         })
     }
 
-    /// The literal right after the word `PASSWORD`, where hardly any other SQL has one.
-    fn after_password(&self, at: usize) -> Option<usize> {
-        let value = at + if self.word(at + 1, &["TO"]) { 2 } else { 1 };
-        (self.word(at, &["PASSWORD"]) && self.is_literal(value)).then_some(value)
+    /// Whether what a literal or comment says names a secret or is a connection string with one.
+    pub fn holds_secret(&self, content: &str) -> bool {
+        first_secret(content, |name| self.is_secret(name)).is_some()
+            || !connection::find(content, Trust::Certain).is_empty()
     }
 
-    /// The password at or after `at` in a statement about users.
-    fn account(&self, at: usize) -> Option<usize> {
-        let names_password =
-            self.word(at, &["PASSWORD", "OLD_PASSWORD"]) && !self.word_before(at, 1, &["CURRENT", "OLD", "RANDOM"]);
-        let replaces = self.word(at, &["REPLACE"]) && !self.word_before(at, 1, &["OR"]);
-        if names_password || replaces || self.word(at, &["BY", "AS", "USING"]) || self.symbol(at, "=") {
-            return self.value(at);
+    fn is_setter(&self) -> bool {
+        self.word(self.first, &SETTERS)
+    }
+
+    /// Whether a name with a secret in it, or one misspelled, counts too. In columns and in code
+    /// those are too often something else.
+    fn is_wide(&self) -> bool {
+        !self.defines && (self.reading == Reading::Script || self.is_setter())
+    }
+
+    fn is_secret(&self, name: &str) -> bool {
+        is_secret(name) || (self.is_wide() && is_nearly_secret(name))
+    }
+
+    fn is_secret_name(&self, at: usize) -> bool {
+        if at > 0 && self.placeholder(at - 1).is_some() {
+            return false;
         }
-        (self.reading.strict && self.is_literal(at) && !self.is_known(at)).then_some(at)
+        let identifies = self.is_identified(at) && self.word(at + 1, &["BY", "WITH", "VIA", "AS"]);
+        let content = self.content(at);
+        steps::add(content.len());
+        identifies || (is_name(content) && self.is_secret(content))
     }
 
-    /// Whether the literal at `at` is a name, a date or a description by what is around it.
-    fn is_known(&self, at: usize) -> bool {
-        let is_plugin = self.word_before(at, 1, &["WITH"]) && at >= 2 && self.is_identified(at - 2);
-        is_plugin
-            || self.symbol(at + 1, "@")
-            || self.symbol_before(at, "@")
-            || self.symbol_before(at, ",")
-            || self.word_before(at, 1, &DESCRIBED)
+    /// Whether the word at `at` is `IDENTIFIED`, also misspelled.
+    fn is_identified(&self, at: usize) -> bool {
+        self.is(at, PieceKind::Word) && is_one_edit(&self.slice(at).to_ascii_lowercase(), "identified")
     }
 
-    fn is_name(&self, at: usize) -> bool {
-        self.is(at, PieceKind::Word) || self.is_quoted(at)
+    /// Where the placeholder at `at` ends: `:name`, `$1` or `?`, with nothing glued to it, as a
+    /// password without quotes can start with the same character.
+    fn placeholder(&self, at: usize) -> Option<usize> {
+        let end = match self.slice(at) {
+            "?" => at + 1,
+            ":" if self.touches(at) && self.is(at + 1, PieceKind::Word) && !self.is_after_colon(at) => at + 2,
+            "$" if self.touches(at) && self.is_number(at + 1) => at + 2,
+            _ => return None,
+        };
+        let is_alone = !self.touches(end - 1)
+            || [",", ")"].contains(&self.slice(end))
+            || (self.symbol(end, ":") && self.symbol(end + 1, ":"));
+        is_alone.then_some(end)
     }
 
-    /// The secret the option at `at` is given. `listed` says that `at` is in the parentheses after
-    /// `OPTIONS`, and not among the columns of a foreign table.
-    fn option(&self, at: usize, listed: bool) -> Option<usize> {
-        if !self.reading.strict || !self.is_name(at) {
-            return None;
+    fn is_after_colon(&self, at: usize) -> bool {
+        at > 0 && self.symbol(at - 1, ":") && self.touches(at - 1)
+    }
+
+    /// Whether the statement is run with values of its own, which the server can repeat.
+    pub fn takes_values(&self) -> bool {
+        (0..self.pieces.len()).any(|at| {
+            let is_glued = at > 0
+                && self.touches(at - 1)
+                && (self.is(at - 1, PieceKind::Word) || self.is_number(at - 1) || self.symbol(at - 1, "]"));
+            !is_glued && !self.symbol(at, "?") && self.placeholder(at).is_some()
+        })
+    }
+
+    /// Whether the secret named at `at` is given a placeholder, or a name that is judged itself.
+    fn takes_placeholder(&self, at: usize) -> bool {
+        let value = self.value(at);
+        let is_empty = |at: usize| !self.is_literal(at) && !self.is_number(at);
+        if self.word_before(at, 1, &["CURRENT", "OLD", "RANDOM"]) && value == at + 1 {
+            return is_empty(value);
         }
-        let name = without_dashes(self.content(at));
-        let is_password = name.contains("pass") && name != "passwordrequired";
-        let is_given = listed || self.symbol(at + 1, "=") || self.is_quoted(at + 1);
-        match is_given && (is_password || is_secret(&name)) {
-            true => self.value(at),
-            false => None,
+        match self.placeholder(value) {
+            Some(end) => is_empty(end),
+            None => value > at && self.is(value, PieceKind::Word) && self.is_secret_name(value),
         }
     }
 
-    /// The literal at `at` when it is the value of an option not known to be harmless.
-    fn mapping(&self, at: usize, listed: bool) -> Option<usize> {
-        if !self.reading.strict || !listed || !self.is_literal(at) {
-            return None;
-        }
-        let name = at.checked_sub(if self.symbol_before(at, "=") { 2 } else { 1 })?;
-        let is_kept = MAPPING_OPTIONS.contains(&without_dashes(self.content(name)).as_str());
-        (!is_kept).then_some(at)
-    }
-
-    /// The key `PRAGMA key = …`, or `ATTACH … KEY …`, encrypts a file with.
-    fn key(&self, at: usize) -> Option<usize> {
-        let names_key = self.word(at, &["KEY", "REKEY", "HEXKEY", "HEXREKEY", "TEXTKEY", "TEXTREKEY"]);
-        let is_given = self.symbol(at + 1, "=") || self.symbol(at + 1, "(") || self.is_quoted(at + 1);
-        match self.reading.strict && names_key && is_given {
-            true => self.value(at),
-            false => None,
-        }
-    }
-
-    /// The value of a setting with a secret's name, such as `app.jwt_secret`. An expression, or a
-    /// column a trigger sets, is not one.
-    fn setting(&self, at: usize) -> Option<usize> {
-        let of_row = self.symbol_before(at, ".") && self.word_before(at, 2, &["NEW", "OLD"]);
-        let is_given = self.symbol(at + 1, "=")
-            || self.word(at + 1, &["TO"])
-            || (self.symbol(at + 1, ":") && self.symbol(at + 2, "="));
-        let names_secret = self.is_name(at) && is_secret(self.content(at));
-        if !self.reading.strict || of_row || !is_given || !names_secret {
-            return None;
-        }
-        let value = self.value(at)?;
-        let is_word = self.flavor != Flavor::MySql
-            && self.is(value, PieceKind::Word)
-            && !self.word(value, &["DEFAULT"])
-            && !self.symbol(value + 1, ".")
-            && !self.symbol(value + 1, "(");
-        (self.is_quoted(value) || is_word).then_some(value)
-    }
-
-    /// Where the value after the keyword at `at` starts, past a `=`, a `TO` or a function's
-    /// parenthesis; `None` when none follows, as in `PASSWORD NULL`.
-    fn value(&self, at: usize) -> Option<usize> {
+    /// Where the value of the secret named at `at` starts, past what gives it.
+    fn value(&self, at: usize) -> usize {
         let mut value = at + 1;
+        if self.is_identified(at) && self.word(value, &["WITH", "VIA"]) {
+            value += 2;
+        }
+        if self.word(value, &["FOR"]) {
+            value = (value + 1..=value + USER)
+                .find(|at| self.symbol(*at, "=") || self.word(*at, &["TO"]))
+                .unwrap_or(value);
+        }
         while self.symbol(value, "=")
             || self.symbol(value, "(")
-            || self.word(value, &["TO"])
             || (self.symbol(value, ":") && self.symbol(value + 1, "="))
+            || (self.symbol(value, ">") && self.symbol(value - 1, "="))
+            || self.word(value, &GIVES)
         {
             value += 1;
         }
-        let first = self.pieces.get(value)?;
-        if self.is_quoted(value) {
-            return Some(value);
+        value
+    }
+
+    /// Every value of the statement: its literals and numbers, the names that are connection
+    /// strings, and what may be a password without quotes with all that follows it.
+    pub fn values(&self) -> Vec<Hit> {
+        let mut hits = Vec::new();
+        let mut at = 0;
+        while let Some(piece) = self.piece(at) {
+            let mut next = at + 1;
+            if self.is_literal(at) && !self.is_body(at) {
+                let mut passwords = vec![decoded(self.text, piece)];
+                while let Some(more) = self.piece(next).filter(|_| self.is_literal(next)) {
+                    passwords.push(decoded(self.text, more));
+                    next += 1;
+                }
+                passwords.push(passwords.concat());
+                hits.push(Hit::value(piece.range.start..self.end(next), passwords));
+            } else if self.is_number(at) && !(at > 0 && self.symbol(at - 1, "$") && self.touches(at - 1)) {
+                while self.touches(next - 1) && self.symbol(next, ".") && self.is_number(next + 1) {
+                    next += 2;
+                }
+                hits.push(Hit::value(piece.range.start..self.end(next), Vec::new()));
+            } else if self.is(at, PieceKind::Name) && !connection::find(self.content(at), Trust::Certain).is_empty() {
+                hits.push(Hit::value(piece.range.clone(), vec![self.content(at).to_owned()]));
+            }
+            at = next;
         }
-        let options = ["EXPIRE", "HISTORY", "REUSE", "REQUIRE", "RANDOM", "FOR"];
-        let not_a_value = match first.kind {
+        if let Some(start) = self.unquoted() {
+            let end = self.end(self.pieces.len());
+            hits.push(Hit::value(start..end, Vec::new()));
+        }
+        hits
+    }
+
+    fn end(&self, next: usize) -> usize {
+        let last = next.checked_sub(1).and_then(|last| self.piece(last));
+        last.map_or(self.text.len(), |piece| piece.range.end)
+    }
+
+    /// Where the first thing starts that may be a password without its quotes, or the rest of one
+    /// that holds a quote.
+    fn unquoted(&self) -> Option<usize> {
+        let first = self.first;
+        let can_hold_one = !self.defines
+            && match self.reading {
+                Reading::Script => !self.word(first, &WITHOUT_VALUES),
+                Reading::Body => self.is_setter(),
+                Reading::Prose => false,
+            };
+        if !can_hold_one {
+            return None;
+        }
+        let grants = self.word(first, &["GRANT"]);
+        let found = (0..self.pieces.len())
+            .filter(|at| self.is(*at, PieceKind::Word) || self.is(*at, PieceKind::Name))
+            .filter(|at| {
+                if grants {
+                    self.is_identified(*at)
+                } else {
+                    self.is_secret_name(*at)
+                }
+            })
+            .find_map(|at| self.unquoted_after(at, self.word(first, &["SET"])))?;
+        self.piece(found).map(|piece| piece.range.start)
+    }
+
+    /// The piece after the secret named at `at`, or after its literal, when it is no SQL.
+    fn unquoted_after(&self, at: usize, is_set: bool) -> Option<usize> {
+        let mut value = self.value(at);
+        let start = value;
+        while self.is_literal(value) {
+            value += 1;
+        }
+        let is_quoted = value > start;
+        let piece = self.piece(value)?;
+        let is_sql = match piece.kind {
+            PieceKind::Literal(_) | PieceKind::Comment => true,
+            PieceKind::Name => is_quoted,
             PieceKind::Word => {
-                self.word(value, &["NULL", "PASSWORD", "OLD_PASSWORD"])
-                    || (self.flavor != Flavor::Postgres && self.word(value, &options))
+                let is_expression = is_set && (self.symbol(value + 1, "(") || self.symbol(value + 1, "."));
+                self.word(value, &CLAUSES) || is_expression || self.is_secret_name(value)
             }
-            _ => [",", ")", ";"].contains(&self.slice(value)) || self.text[first.range.start..].starts_with("*/"),
+            PieceKind::Other => {
+                let next = self.slice(value + 1);
+                match self.slice(value) {
+                    "," | ")" | "." => true,
+                    symbol @ (":" | "|") if symbol == next => true,
+                    "*" => next == "/",
+                    "@" => is_set,
+                    _ => self.placeholder(value).is_some(),
+                }
+            }
         };
-        (self.reading.bare && !not_a_value).then_some(value)
+        (!is_sql).then_some(value)
     }
 
-    /// Hides the value at `at` and returns where to go on.
-    fn hide(&mut self, at: usize) -> usize {
-        let Some(first) = self.pieces.get(at) else {
-            return at + 1;
-        };
-        let start = first.range.start;
-        let is_quoted = self.is_quoted(at);
-        let end = match is_quoted {
-            true => self.quoted_end(at),
-            false => self.bare_end(at),
-        };
-        let mut next = at;
-        let mut passwords = Vec::new();
-        while let Some(piece) = self.pieces.get(next).filter(|piece| piece.range.start < end) {
-            if is_quoted {
-                passwords.push(match piece.kind {
-                    PieceKind::Literal(quoting) => Text::decode(self.text, piece.content.clone(), quoting).text,
-                    _ => self.text[piece.content.clone()].to_owned(),
-                });
+    /// The values a statement about rows gives as a secret: those right after `PASSWORD` or
+    /// `IDENTIFIED BY`, which is never data, and those of a setting with a secret's name.
+    pub fn secrets_of_data(&self) -> Vec<Hit> {
+        let mut found: Vec<usize> = Vec::new();
+        let mut calls: Vec<bool> = Vec::new();
+        let mut settings: Vec<Setting> = Vec::new();
+        for at in 0..self.pieces.len() {
+            if self.symbol(at, "(") {
+                let sets = at > 0 && is_one_of(self.content(at - 1), &["set_config", "sp_set_session_context"]);
+                calls.push(sets);
+                if sets {
+                    settings.push(Setting::default());
+                }
+            } else if self.symbol(at, ")") && calls.pop() == Some(true) {
+                found.extend(settings.pop().and_then(Setting::secrets).unwrap_or_default());
             }
-            next += 1;
+            if !self.is_literal(at) && !self.is_number(at) {
+                continue;
+            }
+            if self.is_literal(at) && self.follows_password(at) {
+                found.push(at);
+            }
+            if let Some(setting) = settings.last_mut() {
+                match self.is_literal(at) && is_secret(self.content(at)) {
+                    true => setting.is_secret = true,
+                    false => setting.values.push(at),
+                }
+            }
         }
-        self.found.hits.push(Hit::value(start..end, passwords));
-        next.max(at + 1)
+        found.extend(settings.into_iter().filter_map(Setting::secrets).flatten());
+        let hit = |at: usize| {
+            let piece = self.piece(at)?;
+            Some(Hit::value(piece.range.clone(), vec![decoded(self.text, piece)]))
+        };
+        found.into_iter().filter_map(hit).collect()
     }
 
-    /// The end of a password in quotes, with the literals that continue it. Something right after
-    /// its quote means the password holds one, so where it ends is unknown.
-    fn quoted_end(&self, at: usize) -> usize {
-        let mut last = at;
-        loop {
-            if self.is_literal(last + 1) {
-                last += 1;
-            } else if self.word(last + 1, &["UESCAPE"]) && self.is_literal(last + 2) {
-                last += 2;
-            } else {
-                break;
-            }
+    fn follows_password(&self, at: usize) -> bool {
+        let identified = |back: usize| at.checked_sub(back).is_some_and(|before| self.is_identified(before));
+        self.word_before(at, 1, &["PASSWORD"])
+            || (self.word_before(at, 1, &["TO"]) && self.word_before(at, 2, &["PASSWORD"]))
+            || (self.word_before(at, 1, &["BY"]) && identified(2))
+            || (self.word_before(at, 1, &["BY", "AS", "USING"]) && identified(4))
+    }
+
+    /// For every piece, whether it is an argument of a function that connects to a database,
+    /// however deep.
+    pub fn arguments(&self) -> Vec<Trust> {
+        let mut calls: Vec<Trust> = Vec::new();
+        let trust_of = |calls: &[Trust]| calls.last().copied().unwrap_or(Trust::Nothing);
+        (0..self.pieces.len())
+            .map(|at| {
+                if self.symbol(at, "(") {
+                    let connects = at > 0 && connects(self.content(at - 1));
+                    calls.push(if connects {
+                        Trust::IfItStartsAsOne
+                    } else {
+                        trust_of(&calls)
+                    });
+                } else if self.symbol(at, ")") {
+                    calls.pop();
+                }
+                trust_of(&calls)
+            })
+            .collect()
+    }
+}
+
+/// The arguments of a function that changes a setting.
+#[derive(Default)]
+struct Setting {
+    values: Vec<usize>,
+    is_secret: bool,
+}
+
+impl Setting {
+    fn secrets(self) -> Option<Vec<usize>> {
+        self.is_secret.then_some(self.values)
+    }
+}
+
+fn connects(function: &str) -> bool {
+    let name = function.to_ascii_lowercase();
+    ["dblink", "odbc_", "postgres_", "mysql_", "openrowset", "opendatasource"]
+        .iter()
+        .any(|start| name.starts_with(start))
+}
+
+/// Whether a quoted name is one, rather than a string or an address in the wrong quotes.
+fn is_name(content: &str) -> bool {
+    content
+        .chars()
+        .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ' ' | '$' | '#'))
+}
+
+/// What the literal `piece` of `text` says.
+pub(super) fn decoded(text: &str, piece: &Piece) -> String {
+    match piece.kind {
+        PieceKind::Literal(quoting) => Text::decode(text, piece.content.clone(), quoting).text,
+        _ => text[piece.content.clone()].to_owned(),
+    }
+}
+
+/// Where the first name in `text` is that `is_secret` says is one.
+pub(super) fn first_secret(text: &str, is_secret: impl Fn(&str) -> bool) -> Option<Range<usize>> {
+    steps::add(text.len());
+    let in_name = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-');
+    let mut start = 0;
+    for part in text.split(|c: char| !in_name(c)) {
+        if !part.is_empty() && is_secret(part) {
+            return Some(start..start + part.len());
         }
-        let end = self.pieces.get(last).map_or(self.text.len(), |piece| piece.range.end);
-        let rest = &self.text[end..];
-        let ends = rest.is_empty()
-            || rest.starts_with(|c: char| is_blank(c) || matches!(c, ',' | ';' | ')'))
-            || ["*/", "::", "||"].iter().any(|after| rest.starts_with(after));
-        if ends { end } else { self.text.len() }
+        start += part.len();
+        start += text[start..].chars().next().map_or(0, char::len_utf8);
     }
+    None
+}
 
-    /// The end of a password without quotes: that of the statement, as it can hold spaces.
-    fn bare_end(&self, at: usize) -> usize {
-        let terminator = (at..self.pieces.len()).find(|at| self.symbol(*at, ";"));
-        let end = terminator
-            .and_then(|at| self.pieces.get(at))
-            .map_or(self.text.len(), |piece| piece.range.start);
-        self.text[..end].trim_end_matches(is_blank).len()
+/// Whether `name` has a secret in it, is a key, or is `password` or `identified` misspelled.
+pub(super) fn is_nearly_secret(name: &str) -> bool {
+    let plain = without_dashes(name);
+    let last = name.rsplit(['_', '-']).next().unwrap_or_default().to_ascii_lowercase();
+    plain.ends_with("key")
+        || SECRET_PARTS.iter().any(|part| plain.contains(part))
+        || is_one_edit(&last, "password")
+        || is_one_edit(&last, "identified")
+}
+
+/// Whether `word` is `known`, or is with one character changed, added or left out.
+fn is_one_edit(word: &str, known: &str) -> bool {
+    let (word, known) = (word.as_bytes(), known.as_bytes());
+    if word.len().abs_diff(known.len()) > 1 {
+        return false;
     }
+    let start = word.iter().zip(known).take_while(|(a, b)| a == b).count();
+    let rest = (word[start..].iter().rev()).zip(known[start..].iter().rev());
+    let end = rest.take_while(|(a, b)| a == b).count();
+    word.len().max(known.len()) - start - end <= 1
 }

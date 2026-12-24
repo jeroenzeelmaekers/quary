@@ -11,9 +11,8 @@ mod view;
 mod tests;
 
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
 
-use rune::{QuitCleanup, TextEdit, Tx};
+use rune::{TextEdit, Tx};
 use rune_kit::shell::PaneState;
 
 use crate::prefs;
@@ -33,9 +32,6 @@ use listing::{Clock, Listing};
 pub const SEARCH: &str = "history-search";
 /// The key of the list's viewport.
 const LIST: &str = "history-list";
-
-/// How long a logout or shutdown is held up for the files. The system ends an app that takes long.
-const SESSION_END_WAIT: Duration = Duration::from_millis(500);
 
 const WIDTH: f32 = 320.0;
 const MIN_WIDTH: f32 = 240.0;
@@ -272,23 +268,9 @@ pub fn start(s: &mut AppState) {
     }
 }
 
-fn stop_runs(s: &mut AppState) {
+/// Stops what still runs, so that it is recorded as stopped before the app quits.
+pub fn stop_runs(s: &mut AppState) {
     for workspace in &mut s.workspaces {
         workspace.stop_queries();
-    }
-}
-
-/// The app quits: what still runs is recorded as stopped, and quitting waits for the files.
-pub fn on_quit(s: &mut AppState, cleanup: QuitCleanup, _: &mut Tx) {
-    stop_runs(s);
-    s.histories.flush(move || cleanup.finish());
-}
-
-/// A logout, restart or shutdown, for which [`on_quit`] is not called and the app ends as soon as
-/// this returns: the same, waiting for the files here, and not for long.
-pub fn on_session_end(s: &mut AppState, _: &mut Tx) {
-    if rune::session_ending() {
-        stop_runs(s);
-        s.histories.flush_within(SESSION_END_WAIT);
     }
 }

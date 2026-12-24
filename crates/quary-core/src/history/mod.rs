@@ -18,7 +18,7 @@ use crate::split::Flavor;
 
 pub use file::{HistoryFile, Stored};
 pub use ledger::{Ledger, Write};
-pub use passwords::{Cleaned, LEFT_OUT, MESSAGE_LEFT_OUT, hide_passwords};
+pub use passwords::{Cleaned, LEFT_OUT, MESSAGE_LEFT_OUT, hide_passwords, is_secret};
 
 /// How much of a server's message an entry keeps, in characters.
 const MESSAGE: usize = 2_000;
@@ -73,10 +73,7 @@ impl Entry {
     /// The entry as a history may keep it: without the passwords in its SQL and its error, and
     /// with the start of a long error. `None` for SQL too long for any history.
     pub fn without_passwords(self, flavor: Flavor) -> Option<Entry> {
-        if self.sql.len() > Limits::default().line {
-            return None;
-        }
-        let clean = hide_passwords(&self.sql, flavor);
+        let clean = hide_passwords(&self.sql, flavor)?;
         let error = self.error.map(|error| clean.message(&error));
         Some(Entry {
             error: error.map(|error| error.chars().take(MESSAGE).collect()),
@@ -109,7 +106,7 @@ impl Default for Limits {
         Limits {
             entries: 5_000,
             bytes: 4 * 1024 * 1024,
-            line: 256 * 1024,
+            line: passwords::LONGEST,
         }
     }
 }

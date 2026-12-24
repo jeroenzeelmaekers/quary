@@ -9,7 +9,7 @@ use crate::commands;
 use crate::query_tab::QueryTab;
 use crate::state::AppState;
 use crate::ui::{self, Theme};
-use crate::{history, query_tab, sidebar, table_tab};
+use crate::{diagnostics, history, query_tab, sidebar, table_tab};
 
 use super::{Tab, TabAt, TabKind, Workspace, confirm, strip};
 
@@ -54,15 +54,23 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
         Some(tab) => tab_pane(s, w, tab, cx, &t, &mut layer).key(Tab::key(tab.id)),
         None => col().key("empty").w_full().grow(1.0).min_h(0.0),
     };
-    let main = col()
+    let mut main = col()
         .key("main")
         .w_full()
         .h_full()
         .min_h(0.0)
-        .child_exit_motion(rune::Anim::INSTANT)
-        .child(strip::view(s, w, cx, &t))
-        .child(ui::rule(&t))
-        .child(pane);
+        .child_exit_motion(rune::Anim::INSTANT);
+    if let Some(problem) = s.prefs_notice() {
+        let notice = ui::notice(
+            "workspace/prefs",
+            &problem,
+            "Dismiss the preferences message",
+            |s| s.prefs_problems.clear(),
+            &t,
+        );
+        main = main.child(notice.px(t.space.lg).py(t.space.sm)).child(ui::rule(&t));
+    }
+    let main = main.child(strip::view(s, w, cx, &t)).child(ui::rule(&t)).child(pane);
     let title = tab.map_or("", |t| t.title.as_str());
     let loading = w.active_query().is_some_and(QueryTab::is_running);
     let (command, key) = if w.active_table().is_some() {
@@ -73,6 +81,7 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
         (query_tab::RUN, "run")
     };
     let action = command_button(s, command, k).key(key);
+    diagnostics::prompt(s, cx.window_key(), &t, &mut layer);
     confirm::view(s, w, &t, &mut layer);
     history::confirm(w, &t, &mut layer);
     let sidebar = sidebar::view(s, w, &t, &mut layer);

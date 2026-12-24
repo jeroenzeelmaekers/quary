@@ -125,6 +125,14 @@ pub trait Session: Send {                // one live connection
   tab that the next open replaces until it is kept.
 - A **query tab** streams results as today, each statement to its own result set, with a row cap
   setting and Stop.
+- **Formatting** (`format` in core) is built on the splitter's tokens, not on the `sqlformat` crate:
+  (0.5) reads `#` as a comment in every dialect, which breaks Postgres's `#>`, lays out the text
+  inside dollar quotes, knows no nested comments and takes `'\'` for an open string. Quary compares
+  the tokens before and after and drops a rewrite that would read differently. Lines break on the
+  width of a list's text, never on where it was typed, so formatting twice gives the same text. It
+  is the exception to "Nothing blocks the UI thread": an ordinary script is far below a megabyte,
+  and a worker needs a phase, a stop and a rule for text edited meanwhile. So a whole script of
+  several megabytes makes the window wait, until later work moves it to a worker.
 
 ### Editing: the change set
 
@@ -156,16 +164,39 @@ in the project.
 ### Preferences and interface state
 
 - Settings live in `~/Library/Application Support/Quary/settings.json`: table page size (1,000),
-  query row cap (100,000), grid density, editor font size, appearance (system, light, dark) and
-  keymap overrides (command id to shortcut).
+  query row cap (100,000), grid density, editor font size, keyword case for formatting (upper,
+  lower, keep), appearance (system, light, dark) and keymap overrides (command id to shortcut).
 - What the interface remembers per connection lives next to it in `ui-state.json`, keyed by
-  connection id: column widths, hidden columns and column order per table, pinned and recent
-  objects, and sidebar expansion.
+  connection id: column widths, hidden columns and column order per database and table, pinned and
+  recent objects per database, and sidebar expansion.
 - Both are versioned JSON read leniently by `quary_core::prefs`: a missing or mistyped value takes
-  its default on its own, numbers are clamped, unknown keys are written back, and a file that is
-  not JSON is renamed to `<name>.corrupt-<time>` rather than overwritten.
+  its default on its own, numbers are clamped, unknown keys and values this build cannot read are
+  written back until they are changed, and a file that is not JSON is renamed to
+  `<name>.corrupt-<time>` rather than overwritten.
 - The app reads both off the UI thread at start-up and writes them off the UI thread, atomically,
-  half a second after the last change and when it quits.
+  half a second after the last change and when it quits. Quitting waits up to 3 seconds for these
+  files and `connections.json`, and a logout or shutdown half a second. A save that fails is
+  reported once, until a save works, and tried again after a second, then ever less often, up to
+  five minutes apart. Scenes keep
+  preferences in memory, and a headless run leaves the real folder alone.
+- A save first reads the file again and changes only what changed in this run, so edits made by hand
+  or by a second running copy are normally kept, and take effect at the next start. When both
+  changed the same value the last save wins; a list, such as the pinned objects of a database, is
+  one value. Nothing locks the file, so when two copies save at the same moment one change can be
+  lost. `connections.json` is saved whole: the last save wins.
+- These files and `connections.json` share `quary_core::storage`: it writes through a symlink and
+  removes partial files older than an hour that a crash left behind. A symlink into a missing folder
+  is an error, not an empty file, as its disk may not be mounted.
+
+### Diagnostics
+
+- A log in `~/Library/Logs/Quary/` rotates at 1 MB, and a panic writes a crash report beside it.
+  Both stay on the Mac: nothing is sent.
+- Only `Redacted` text can be logged: text fixed in the source, or cleaned by a `Redactor` that
+  knows the connection's password. SQL, server messages about a statement and panic messages with
+  values in them are never written, since they can quote a row.
+- Release builds keep their symbol table (`strip = "debuginfo"`), so a crash report's backtrace
+  names functions.
 
 ### Query history
 
@@ -194,27 +225,33 @@ in the project.
   a newer version later reads them as the oldest, and they count toward neither cap. This is a
   known limit; clearing the history deletes them.
 - Passwords are taken out before an entry is recorded. `quary_core::history::hide_passwords` replaces
-  each with a mark of one length, `[password-left-out-by-quary]`, and takes it out of the error. It
-  reads the statement with the splitter's scanners, in work that grows with the statement's length.
-  - Next to the words that set a password, or in SQL that mentions one and is misspelled or has its
-    quoting off, it hides too much when in doubt: a password without quotes goes up to the next `;`,
-    and one after an open quote up to the end, with the whole error.
-  - Inside literals, quoted names and comments, `key=value` counts as a connection string only when a
-    key such as `host`, `user`, `dbname` or `port` stands beside the secret, and a URL only when it
-    has a user before the `@` of its authority or a database's scheme. An argument of `dblink` or
-    `CONNECTION` needs no second key.
-  - Covered: `CREATE`/`ALTER` `ROLE`, `USER` and `GROUP`; `IDENTIFIED …`, `REPLACE` and
-    `SET PASSWORD`; MySQL replication passwords; secret options of servers, foreign data wrappers and
-    user mappings; settings whose name ends like a secret (`jwt_secret`, `api_key`) in `SET` and
-    `ALTER ROLE`, `DATABASE` or `SYSTEM … SET`; SQLCipher keys in `PRAGMA`, `ATTACH` and `file:` URLs;
-    connection strings; and the same in SQL inside a literal, such as a `DO` block.
-  - Not covered: values of ordinary columns, whatever their name; arguments of functions such as
-    `crypt` and `set_config`; a password a script puts together from pieces, or that a stray `;`
-    splits over two statements; a lone `password=…` in a comment or dynamic SQL; options other than
-    `password` in a comment; the parameters of an ordinary web address, such as `?token=…`; and a
-    secret whose own name is misspelled in a connection string or in options.
-  - An error that still shares four characters in a row with a password is left out whole. A password
-    of one or two characters, or one that shares four letters with a common word, does that to
+  each with a mark of one length, `[password-left-out-by-quary]`, and `Cleaned::message` takes them
+  out of the server's message. Whatever else keeps SQL that ran uses the same two. The work grows with
+  the statement's length; SQL over 256 KB is left out whole.
+  - A statement about rows (`SELECT`, `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `REPLACE`, `VALUES`,
+    `TABLE`, `WITH`, and `EXPLAIN` of them) keeps its data, whatever its columns are called. Hidden in
+    it are the passwords in connection strings, a value `set_config` gives a setting named like a
+    secret, a literal right after `PASSWORD` or `IDENTIFIED BY`, and the same in SQL inside a literal
+    or a comment. `key=value` counts as a connection string when a key such as `host`, `user` or
+    `dbname` stands beside the secret, and in an argument of `dblink` and its like without one; a URL
+    does when it has a user or a database's scheme.
+  - Any other statement that names a secret anywhere, in a word, a name, a literal or a comment, keeps
+    its words and names and loses every literal and number, and a password without quotes with all
+    that follows it. So `CREATE TABLE` with a `password` column loses its lengths and defaults: a
+    harmless value lost is better than a password kept. The first word alone says what a statement
+    is, and `;` parts the statements in a routine, each judged by itself.
+  - A placeholder such as `:password` is no secret. A statement whose secrets are all placeholders
+    is kept as it is, and the server's message about any statement with placeholders is left out, as
+    it can repeat a value.
+  - A quote or comment left open next to a secret hides the rest of the SQL and the whole message.
+  - Not covered, by kind: a misspelled keyword the server refuses, beyond one wrong letter in
+    `PASSWORD` or `IDENTIFIED`; the arguments of `crypt`, `PASSWORD()` and other functions in a
+    statement about rows; the parameters of an ordinary web address, such as `?token=…`; a password
+    that a stray `;` splits over two statements, or a script puts together from pieces; one without
+    quotes in a table's or routine's definition; and one in a literal that nothing there or around
+    it calls a secret, such as `mysql -p…` in `COPY … PROGRAM`.
+  - An error that still shares four characters in a row with a value left out is left out whole. A
+    value of one or two characters, or one that shares four letters with a common word, does that to
     nearly every error. Messages in the tab still shows the full error.
   - A query tab refuses to run SQL that holds the mark, so opening an entry again cannot set the
     mark as the password. It says so on the statement that has it, before a run in flight is stopped

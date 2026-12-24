@@ -4,7 +4,8 @@ use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
-use crate::connection::{ConnectionId, FileStorage, Storage, StorageError};
+use crate::connection::ConnectionId;
+use crate::storage::{FileStorage, Storage, StorageError};
 
 use super::{Entry, Write};
 

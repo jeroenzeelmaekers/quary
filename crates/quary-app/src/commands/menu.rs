@@ -45,6 +45,7 @@ const MENUS: &[(&str, &[&[&str]])] = &[
             &["query.run", "query.run_selection", "query.run_all", "query.stop"],
             &["query.continue_on_error", "query.jump_to_error"],
             &["query.pin_result"],
+            &["query.format", "query.uppercase_keywords", "query.minify"],
             &["history.insert", "history.open", "history.delete"],
             &["history.record", "history.clear"],
         ],
@@ -90,7 +91,13 @@ const MENUS: &[(&str, &[&[&str]])] = &[
             ],
         ],
     ),
-    ("Help", &[&["help.guide", "help.report_issue"]]),
+    (
+        "Help",
+        &[
+            &["help.guide", "help.report_issue"],
+            &["help.copy_diagnostics", "help.reveal_logs"],
+        ],
+    ),
 ];
 
 /// The menus the system's own items come first in.
@@ -305,7 +312,10 @@ mod tests {
         };
         assert_eq!(
             ids(grouped("Help", &[&["help.report_issue"], &["help.nothing"]])),
-            [["help.report_issue"], ["help.guide"]]
+            [
+                vec!["help.report_issue"],
+                vec!["help.guide", "help.copy_diagnostics", "help.reveal_logs"]
+            ]
         );
     }
 

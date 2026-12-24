@@ -50,6 +50,16 @@ the result grid and a status line.
   semicolons in strings, comments and dollar quotes don't end it. ⇧⌘↩ runs the whole script, and
   Run Selection in the Query menu runs only the selection. A script runs one statement at a time,
   and the statement that is running is marked in the editor.
+- **Formatting**: Format (⌃⌥F) lays the selection, or the whole editor when nothing is selected,
+  out with one clause per line, indented lists and subqueries, and keywords in capitals, or as the
+  `keyword_case` setting says. Uppercase
+  Keywords changes only the keywords, and Minify to One Line puts each statement on one line, all
+  in the Query menu and each one undo step. A `CASE`, a list in parentheses or an
+  `ALTER TABLE` of more than 100 characters gets several lines. Names, strings and comments stay as they are, except that minifying
+  turns `--` comments into `/* … */`. MySQL and SQLite name a result column without an alias after
+  its text, so that name follows the new spacing and case. A statement whose meaning a new layout
+  could change is left alone, a routine body with a `;` in it keeps its lines, and a selection that
+  starts inside a word, a string or a comment changes nothing.
 - **Streaming results**: a single `SELECT`, `WITH`, `VALUES` or `TABLE` query that changes no data
   is read through a server-side cursor in a transaction that commits when the run ends, so
   `FOR UPDATE` and functions such as `nextval()` behave as they would on their own. The first 500
@@ -90,15 +100,14 @@ the result grid and a status line.
   4 MB, in a file only you can read, until you delete them or the connection; statements over 256 KB
   are left out. Passwords are left out: `[password-left-out-by-quary]` stands
   in their place, in the server's error too, and Quary refuses to run a statement that still has it
-  until you replace it. That covers the statements that set a password (`CREATE USER`, `ALTER ROLE`,
-  `IDENTIFIED BY`, `SET PASSWORD`, …), secret options of servers and user mappings, settings named
-  like a secret (`SET app.api_key = '…'`), SQLCipher keys, and connection strings in quotes and
-  comments. When a statement about a password has a typo or an open quote, more than the password
-  can be left out. The server's whole error is left out when it may hold a part of the password; a
-  very short password does that to nearly every error. A value for a column of your own, such as
-  `WHERE password = '…'` or `INSERT INTO users (password) …`, is data and is kept, and so are a
-  password you give a function such as `crypt` or `set_config`, one put together from pieces, and a
-  lone `password=…` in a comment or a string.
+  until you replace it. A statement that is not about rows and names a secret anywhere, such as
+  `ALTER ROLE app PASSWORD '…'`, `SET app.api_key = '…'` or a `CREATE TABLE` with a `password`
+  column, keeps its words and names and loses all its literals and numbers. `SELECT`, `INSERT`,
+  `UPDATE` and `DELETE` keep their data, also in a column called `password`; only connection strings,
+  a secret given to `set_config` and SQL in quotes that sets a password lose theirs. What you give a
+  function such as `crypt`, and a password put together from pieces, are kept. The server's whole
+  error is left out when it may hold a part of what was left out; a very short password does that to
+  nearly every error.
   The demo and connections opened from a URL keep their history in memory until the window closes.
 - **Grid**: sort by clicking a column header (numbers sort as numbers), select cells,
   and see `NULL` shown apart from empty text. Values are shown as the text the server sends.
@@ -134,6 +143,14 @@ the result grid and a status line.
   connection's window stops its queries and closes its sessions, after asking when that would lose
   something; closing the last one brings the welcome window back. The menu bar and shortcuts act
   on the window in front, and wait while a dialog or a menu is open over it.
+- **Diagnostics**: Quary keeps a log in `~/Library/Logs/Quary/quary.log` of when it starts, its
+  connections and what fails, moving on to a new file at 1 MB and keeping three older ones. If it
+  panics it writes a crash report with a backtrace beside the log, and offers to reveal it on the
+  next launch. Neither holds passwords, connection URLs with credentials, SQL or rows: a failed
+  statement is logged by its SQLSTATE alone. In the log and in a crash report, a failed connection's
+  message can name the server and the user. Copy Diagnostics in the Help menu copies the version,
+  the kinds of database that are open and the last 200 log lines without those names; Reveal Logs
+  shows the log in the Finder. Nothing is sent anywhere.
 
 Not built yet: creating groups, testing or opening other databases than Postgres, and editing
 cells.
@@ -148,6 +165,9 @@ takes a few minutes.
 cargo run --release -- --url postgres://user:password@localhost:5432/mydb
 cargo run --release -- --demo     # generated data, no database needed
 ```
+
+`scripts/bundle` builds the same binary into `target/bundle/Quary.app`, an app to double-click or
+move to `/Applications`. It needs macOS 13 or later.
 
 ## Connecting
 
@@ -164,6 +184,12 @@ With none of them, it opens the welcome window. That lists the saved connections
 connection connects with the password stored for it in the Keychain, if any. New Connection adds
 one there. The query history of each saved connection is in the `history` folder beside it, one
 `<connection id>.jsonl` each.
+
+Quary reads its settings from `settings.json` in the same folder when it starts. `table_page_size`
+(1,000) is the rows a new table tab loads per page, `query_row_cap` (100,000) the most rows a
+query keeps per result set, and `keyword_case` (`upper`, `lower` or `keep`) how Format writes
+keywords. An edit made while Quary runs is kept and takes effect at the next start.
+If the settings cannot be read or saved, every window says why.
 
 The URL is a standard
 [libpq connection URI](https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING-URIS).
@@ -200,6 +226,7 @@ Example: `postgres://app@db.example.com/app?sslmode=verify-full&sslrootcert=/etc
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>↩</kbd> | Run every statement in the editor |
 | <kbd>⌘</kbd> <kbd>.</kbd> | Stop the query that is running |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>E</kbd> | Put the caret where the last run failed |
+| <kbd>⌃</kbd> <kbd>⌥</kbd> <kbd>F</kbd> | Format the selection, or the whole editor |
 | <kbd>⌘</kbd> <kbd>[</kbd> · <kbd>⌘</kbd> <kbd>]</kbd> | In a table tab: show the previous or the next page |
 | <kbd>⌘</kbd> <kbd>R</kbd> (table tab in front) | Load the table tab's page again |
 | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>S</kbd> · <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>B</kbd> | Show or hide the sidebar |
@@ -232,8 +259,9 @@ Every action is also in the menu bar, with the keys it has now and disabled whil
 - **View**: Show or Hide Sidebar, Find in Sidebar, Show or Hide Query History, Refresh and Refresh
   All.
 - **Query**: Run, Run Selection, Run All, Stop, Continue on Error (checked while it is on), Jump to
-  Error, Pin or Unpin Result, Insert from History, Open from History in New Tab, Delete from History,
-  Record History (checked while it is on) and Clear History.
+  Error, Pin or Unpin Result, Format, Uppercase Keywords, Minify to One Line, Insert from History,
+  Open from History in New Tab, Delete from History, Record History (checked while it is on) and
+  Clear History.
 - **Table**: Previous Page, Next Page, Refresh Rows, Count Rows, Stop Counting, Copy Page SQL and
   Open SQL in Query Tab.
 - **Connection**: Find, Connect, Edit, Duplicate, Copy URL and Delete, and the form's Save, Save and
@@ -241,7 +269,8 @@ Every action is also in the menu bar, with the keys it has now and disabled whil
 - **Window**, between the system's own items and the list of open windows, except that the system's
   Bring All to Front comes after them: Cycle Through Windows, Show Next Tab, Show Previous Tab and
   Show Tab 1 to Show Last Tab.
-- **Help**: Quary Help opens this page, and Report an Issue opens a new issue on GitHub.
+- **Help**: Quary Help opens this page, Report an Issue opens a new issue on GitHub, and Copy
+  Diagnostics and Reveal Logs help to describe a problem.
 
 Each acts on the window in front; the sidebar's act on the row its cursor is on. In the form
 <kbd>↩</kbd> saves and <kbd>⎋</kbd> closes it.
@@ -294,6 +323,7 @@ the build profiles that every crate shares.
 | `crates/quary-core/src/grid.rs` | The result set: columns, rows, sorting and column widths |
 | `crates/quary-core/src/query/` | The `TableQuery` behind a table tab, and in `page.rs` the order that keeps its pages stable and what it knows of the row count, and in `identity.rs` how a row is addressed |
 | `crates/quary-core/src/sql.rs` | SQL text helpers: quoting identifiers, telling queries from other statements |
+| `crates/quary-core/src/format/` | Formatting SQL: which words are keywords, where lines break, and the check that a new layout reads the same |
 | `crates/quary-core/src/session.rs` | What keeps sessions open: their health, reconnect waits, the stop handle of a run |
 | `crates/quary-pg/src/lib.rs` | Postgres access on worker threads: listing tables, streaming results |
 | `crates/quary-pg/src/tls.rs` | TLS through rustls: the certificate checks each `sslmode` asks for, and handshake errors |
@@ -317,6 +347,8 @@ the build profiles that every crate shares.
 | `crates/quary-app/src/ui/` | What every view draws with: the design tokens, icons, shared view helpers, the component gallery and the fonts scenes render with |
 | `crates/quary-app/snapshots/` | The reference PNG of every headless scene, in light and dark |
 | `crates/quary-app/tests/snapshots.rs` | Renders every scene and compares it with its reference, and replays the input scripts in `tests/scripts/` |
+| `crates/quary-core/src/diagnostics/` | Taking credentials out of text, the rotating log file, and crash reports |
+| `crates/quary-app/src/diagnostics/` | What is logged, the panic hook, the Help commands and the question after a crash |
 | `crates/quary-app/src/source.rs` | Where a workspace's data comes from: a driver and its target |
 | `crates/quary-app/src/session/` | A workspace's open sessions: a worker and a state machine each, cancel and reconnect |
 | `crates/quary-app/src/demo.rs` | The generated data behind `--demo` |

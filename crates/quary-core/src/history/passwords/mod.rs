@@ -7,6 +7,27 @@ mod text;
 #[cfg(test)]
 mod tests;
 
+/// Counts the work in tests, which is to grow with the length of the SQL and no faster.
+mod steps {
+    #[cfg(test)]
+    thread_local! {
+        static TAKEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[cfg(test)]
+    pub fn add(count: usize) {
+        TAKEN.with(|taken| taken.set(taken.get() + count));
+    }
+
+    #[cfg(not(test))]
+    pub fn add(_: usize) {}
+
+    #[cfg(test)]
+    pub fn take() -> usize {
+        TAKEN.with(|taken| taken.replace(0))
+    }
+}
+
 use std::collections::HashSet;
 use std::ops::Range;
 
@@ -14,15 +35,18 @@ use crate::split::Flavor;
 use crate::split::pieces::{Piece, PieceKind, Quoting, is_blank, pieces};
 
 use connection::Trust;
-use statement::Reading;
+use statement::{Reading, Statement, first_secret, is_nearly_secret};
 use text::Text;
 
 /// What stands where a password stood. It is the same for every password, so it says nothing
 /// about the one it replaced.
 pub const LEFT_OUT: &str = "[password-left-out-by-quary]";
 
-/// What stands for a server's message that repeats a part of a password.
-pub const MESSAGE_LEFT_OUT: &str = "The server's message was left out, as it may hold the password.";
+/// What stands for a server's message that may repeat a password or a value.
+pub const MESSAGE_LEFT_OUT: &str = "The server's message was left out, as it may hold a password or a value.";
+
+/// The longest SQL that is searched, in bytes; anything longer is left out whole.
+pub(super) const LONGEST: usize = 256 * 1024;
 
 /// How many characters in a row a message and a password may not share.
 const SHARED: usize = 4;
@@ -58,13 +82,15 @@ pub struct Cleaned {
     pub sql: String,
     /// Every password as it was typed and as the server reads it.
     passwords: Vec<String>,
-    /// Where a password ends could not be told, so a message can hold any part of it.
+    /// A message can hold any part of a password whose end could not be told, or a value the
+    /// statement ran with.
     unsure: bool,
 }
 
 impl Cleaned {
-    /// `message` without the passwords; all of it is left out when a part of one remains, or
-    /// when the statement's quoting left it unsure what the password is.
+    /// `message`, the server's about this statement, without the passwords. All of it is left out
+    /// when a part of one remains, when the statement's quoting left it unsure what the password
+    /// is, and when the statement has placeholders, whose values a server repeats.
     pub fn message(&self, message: &str) -> String {
         if self.unsure || self.passwords.len() > MANY {
             return MESSAGE_LEFT_OUT.to_owned();
@@ -92,14 +118,21 @@ impl Cleaned {
 }
 
 /// `sql` with [`LEFT_OUT`] in the place of every password it can tell is one, and the rest as it
-/// is. It reads the statements that set a password, options and settings with a secret's name, and
-/// the connection strings and SQL inside literals, quoted names and comments. Where a statement
-/// sets a password, or mentions one and its quoting is off, it hides too much when in doubt.
+/// is. A statement that works with rows keeps its data: only connection strings, secret settings
+/// and the SQL it holds are searched. Any other one that names a secret loses every literal and
+/// number it has, and what may be a password without quotes.
 ///
-/// A value compared with or stored in a column is data, whatever the column is called.
-pub fn hide_passwords(sql: &str, flavor: Flavor) -> Cleaned {
-    let mut search = Search { flavor, unsure: false };
-    let mut hits = search.find(sql, Reading::SQL, 0);
+/// `None` for SQL over 256 KB, which is left out whole.
+pub fn hide_passwords(sql: &str, flavor: Flavor) -> Option<Cleaned> {
+    if sql.len() > LONGEST {
+        return None;
+    }
+    let mut search = Search {
+        flavor,
+        unsure: false,
+        takes_values: false,
+    };
+    let mut hits = search.find(sql, Reading::Script, 0);
     let mut passwords: Vec<String> = Vec::new();
     let mut clean = String::with_capacity(sql.len());
     let mut done = 0;
@@ -113,11 +146,11 @@ pub fn hide_passwords(sql: &str, flavor: Flavor) -> Cleaned {
     passwords.retain(|password| !password.is_empty());
     passwords.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
     passwords.dedup();
-    Cleaned {
+    Some(Cleaned {
         sql: clean,
         passwords,
-        unsure: search.unsure,
-    }
+        unsure: search.unsure || search.takes_values,
+    })
 }
 
 /// A password in a text.
@@ -142,38 +175,44 @@ impl Hit {
 struct Search {
     flavor: Flavor,
     unsure: bool,
+    /// The statement ran with values of its own.
+    takes_values: bool,
 }
 
 impl Search {
     /// The passwords in `text`, in order and apart.
     fn find(&mut self, text: &str, reading: Reading, depth: u8) -> Vec<Hit> {
-        let (comments, pieces): (Vec<Piece>, Vec<Piece>) = pieces(text, self.flavor)
-            .into_iter()
-            .partition(|piece| piece.kind == PieceKind::Comment);
-        let found = statement::find(text, &pieces, self.flavor, reading);
-        let mut hits = found.hits;
-        if reading.is_code() {
-            let mention = quoting_is_off(text, &pieces, &comments).then(|| after_first_mention(text));
-            let open = found.sensitive.then(|| first_open(&pieces));
-            for start in [mention.flatten(), open.flatten()].into_iter().flatten() {
-                hits.push(Hit::value(start..text.len(), Vec::new()));
-                self.unsure = true;
+        let all = pieces(text, self.flavor);
+        let ends = |piece: &Piece| piece.kind == PieceKind::Other && &text[piece.range.clone()] == ";";
+        let mut hits = Vec::new();
+        let mut is_broken = false;
+        for part in all.split(ends) {
+            let (comments, pieces): (Vec<Piece>, Vec<Piece>) =
+                part.iter().cloned().partition(|piece| piece.kind == PieceKind::Comment);
+            let statement = Statement::new(text, &pieces, reading);
+            let is_data = statement.is_data();
+            self.takes_values |= reading == Reading::Script && statement.takes_values();
+            if reading != Reading::Prose && !is_broken && quoting_is_off(part, is_data) {
+                is_broken = true;
+                hits.extend(self.after_mistake(text, part, is_data));
             }
-        }
-        if depth < DEEPEST {
-            for (index, piece) in pieces.iter().enumerate() {
-                let quoting = match piece.kind {
-                    PieceKind::Literal(quoting) => quoting,
-                    PieceKind::Name => Quoting::Doubled,
-                    _ => continue,
-                };
-                let is_code = quoting == Quoting::Dollar && statement::is_code(text, &pieces, index);
-                let trust = statement::trust(text, &pieces, index);
-                hits.extend(self.inside(text, piece, quoting, Reading::within(quoting, is_code), trust, depth));
+            let is_sensitive = !is_data
+                && (reading != Reading::Prose || statement.starts_as_sql())
+                && (statement.mentions_secret()
+                    || comments
+                        .iter()
+                        .any(|comment| statement.holds_secret(&text[comment.content.clone()])));
+            match is_sensitive {
+                true => {
+                    hits.extend(statement.values());
+                    hits.extend(comments.iter().flat_map(|comment| self.in_comment(text, comment)));
+                }
+                false => hits.extend(self.in_data(text, &statement, &pieces, &comments, depth)),
             }
-            for comment in &comments {
-                let reading = Reading::comment(found.sets_password);
-                hits.extend(self.inside(text, comment, Quoting::Dollar, reading, Trust::Nothing, depth));
+            if depth < DEEPEST {
+                for (_, body) in pieces.iter().enumerate().filter(|(at, _)| statement.is_body(*at)) {
+                    hits.extend(self.inside(text, body, Quoting::Dollar, Reading::Body, Trust::Nothing, depth));
+                }
             }
         }
         let mut hits = apart(hits);
@@ -181,6 +220,76 @@ impl Search {
             hit.passwords.push(text[hit.range.clone()].to_owned());
         }
         hits
+    }
+
+    /// The passwords in a statement about rows, or in one that names no secret: those in its
+    /// connection strings and in the SQL it holds.
+    fn in_data(
+        &mut self,
+        text: &str,
+        statement: &Statement,
+        pieces: &[Piece],
+        comments: &[Piece],
+        depth: u8,
+    ) -> Vec<Hit> {
+        let mut hits = statement.secrets_of_data();
+        if depth >= DEEPEST {
+            return hits;
+        }
+        for (at, (piece, trust)) in pieces.iter().zip(statement.arguments()).enumerate() {
+            let quoting = match piece.kind {
+                PieceKind::Literal(quoting) => quoting,
+                PieceKind::Name => Quoting::Doubled,
+                _ => continue,
+            };
+            if !statement.is_body(at) {
+                hits.extend(self.inside(text, piece, quoting, Reading::Prose, trust, depth));
+            }
+        }
+        for comment in comments {
+            hits.extend(self.inside(text, comment, Quoting::Dollar, Reading::Prose, Trust::Nothing, depth));
+        }
+        hits
+    }
+
+    /// The values in a comment of a statement that names a secret, and all from its first quote on
+    /// when its quotes do not pair up, or from a comment inside it.
+    fn in_comment(&self, text: &str, comment: &Piece) -> Vec<Hit> {
+        let content = &text[comment.content.clone()];
+        let pieces = pieces(content, self.flavor);
+        let mut hits = Statement::new(content, &pieces, Reading::Prose).values();
+        hits.extend(connection::find(content, Trust::Certain));
+        let inner = pieces.iter().find(|piece| piece.kind == PieceKind::Comment);
+        let unread = match quoting_is_off(&pieces, false) {
+            true => first_quoted(&pieces),
+            false => None,
+        };
+        if let Some(start) = unread.into_iter().chain(inner.map(|piece| piece.range.start)).min() {
+            hits.push(Hit::value(start..content.len(), Vec::new()));
+        }
+        for hit in &mut hits {
+            hit.range = comment.content.start + hit.range.start..comment.content.start + hit.range.end;
+        }
+        hits
+    }
+
+    /// All that can be a password in `text` from the statement `part` on, whose quoting is off: what
+    /// is in quotes and what is not may be the wrong way round there.
+    fn after_mistake(&mut self, text: &str, part: &[Piece], is_data: bool) -> Option<Hit> {
+        let from = part.first()?.range.start;
+        let rest = &text[from..];
+        let named = first_secret(rest, |name| is_secret(name) || (!is_data && is_nearly_secret(name)));
+        let named = named.map(|name| text.len() - rest[name.end..].trim_start_matches(is_blank).len());
+        let connects = connection::find(rest, Trust::Certain);
+        let connects = connects.iter().map(|hit| from + hit.range.start).min();
+        let mention = named.into_iter().chain(connects).min()?;
+        let quoted = first_quoted(part).filter(|_| !is_data);
+        let start = quoted.map_or(mention, |quoted| quoted.min(mention));
+        if start == text.len() {
+            return None;
+        }
+        self.unsure = true;
+        Some(Hit::value(start..text.len(), Vec::new()))
     }
 
     /// The passwords in what a literal, quoted name or comment of `text` holds.
@@ -219,36 +328,24 @@ impl Search {
     }
 }
 
-/// Whether a quote or comment is left open, or a quote closes right before a word, as the second
-/// quote in `'it's'` does: then what is in quotes and what is not may be the wrong way round.
-fn quoting_is_off(text: &str, pieces: &[Piece], comments: &[Piece]) -> bool {
+/// Whether a quote or comment is left open. Outside of statements about rows, also whether a quote
+/// closes right before a word, as the second one in `'it's'` does.
+fn quoting_is_off(pieces: &[Piece], is_data: bool) -> bool {
     let is_quoted = |piece: &Piece| matches!(piece.kind, PieceKind::Literal(_) | PieceKind::Name);
-    let starts_value = |piece: &Piece| {
-        is_quoted(piece)
-            || piece.kind == PieceKind::Word
-            || text[piece.range.clone()].starts_with(|c: char| c.is_ascii_digit())
+    let is_glued = |pair: &[Piece]| match pair {
+        [first, second] => {
+            let is_value = second.kind == PieceKind::Word || is_quoted(second);
+            is_quoted(first) && is_value && first.range.end == second.range.start
+        }
+        _ => false,
     };
-    pieces.iter().chain(comments).any(|piece| !piece.closed)
-        || pieces.windows(2).any(|pair| match pair {
-            [first, second] => is_quoted(first) && first.range.end == second.range.start && starts_value(second),
-            _ => false,
-        })
+    pieces.iter().any(|piece| !piece.closed) || (!is_data && pieces.windows(2).any(is_glued))
 }
 
-/// Where the text after the first word about a password starts, whatever that word is part of.
-fn after_first_mention(text: &str) -> Option<usize> {
-    let lower = text.to_ascii_lowercase();
-    let mention = ["password", "identif"]
-        .iter()
-        .filter_map(|word| lower.find(word).map(|at| at + word.len()))
-        .min()?;
-    let rest = text[mention..].trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
-    let rest = rest.trim_start_matches(is_blank);
-    (!rest.is_empty()).then(|| text.len() - rest.len())
-}
-
-fn first_open(pieces: &[Piece]) -> Option<usize> {
-    pieces.iter().find(|piece| !piece.closed).map(|piece| piece.range.start)
+/// Where the first piece starts that a quote or a comment's opening may have made too long.
+fn first_quoted(pieces: &[Piece]) -> Option<usize> {
+    let is_quoted = |piece: &&Piece| matches!(piece.kind, PieceKind::Literal(_) | PieceKind::Name) || !piece.closed;
+    pieces.iter().find(is_quoted).map(|piece| piece.range.start)
 }
 
 /// `hits` in order, those that overlap as one.
@@ -269,7 +366,7 @@ fn apart(mut hits: Vec<Hit>) -> Vec<Hit> {
 
 /// Whether an option, setting or parameter called `name` holds a secret, by how the name ends:
 /// `jwt_secret` does and `token_id` does not.
-fn is_secret(name: &str) -> bool {
+pub fn is_secret(name: &str) -> bool {
     let plain = without_dashes(name);
     let plain = plain.trim_end_matches(|c: char| c.is_ascii_digit());
     plain == "pass" || SECRET_ENDINGS.iter().any(|ending| plain.ends_with(ending))

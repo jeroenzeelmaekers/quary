@@ -177,6 +177,33 @@ fn the_welcome_window_is_active_when_it_has_focus_or_is_all_there_is() {
     assert!(!s.windows.welcome_active());
 }
 
+#[test]
+fn a_preferences_problem_is_announced_and_shown_until_it_is_over() {
+    use crate::prefs::{News, Problem};
+
+    let mut s = welcome();
+    let mut tx = tx();
+    let settings = Problem::saving("settings.json", "disk full");
+    let ui_state = Problem::saving("ui-state.json", "disk full");
+    let unread = Problem {
+        file: "settings.json",
+        text: "settings.json could not be read".to_owned(),
+        until_saved: false,
+    };
+    for problem in [&settings, &unread, &ui_state, &settings] {
+        s.prefs_news(News::Problem(problem.clone()), &mut tx);
+    }
+    assert_eq!(tx.requested().announcements().count(), 4);
+    s.welcome.notice = Some("The connection was kept".to_owned());
+    assert_eq!(s.prefs_problems, [unread.clone(), ui_state.clone(), settings]);
+    assert_eq!(s.prefs_notice().map(|text| text.lines().count()), Some(3));
+
+    s.prefs_news(News::Saved("settings.json"), &mut tx);
+    assert_eq!(s.prefs_problems, [unread, ui_state]);
+    s.prefs_problems.clear();
+    assert_eq!(s.prefs_notice(), None);
+}
+
 fn edit(s: &mut AppState, id: WorkspaceId) {
     if let Some(q) = s.workspace_mut(id).and_then(Workspace::active_query_mut) {
         q.sql = TextEdit::new("SELECT 1");

@@ -24,6 +24,7 @@ use rune::AppHandle;
 use rune_kit::shell::TabDragState;
 
 use crate::history::{Journal, Panel};
+use crate::prefs::Prefs;
 use crate::query_tab::QueryTab;
 use crate::session::{Report, Sessions};
 use crate::sidebar::Sidebar;
@@ -71,6 +72,8 @@ pub struct Workspace {
     /// The tabs closed most recently, the last closed last, for reopening.
     closed: Vec<tabs::Closed>,
     pub tab_drag: TabDragState,
+    /// The app's settings; the defaults until the app hands them over.
+    pub prefs: Prefs,
 }
 
 /// Closing the window stops the connection's SSH tunnel at once, rather than when the last
@@ -103,6 +106,7 @@ impl Workspace {
             confirm: None,
             closed: Vec::new(),
             tab_drag: TabDragState::new(),
+            prefs: Prefs::memory(),
         };
         workspace.open_query_tab();
         workspace
@@ -235,11 +239,12 @@ impl Workspace {
     /// whatever its grid shows.
     pub fn run(&mut self, id: TabId, scope: RunScope) {
         let flavor = self.source.driver.dialect().flavor();
-        let Some(job) = self
-            .tab_mut(id)
-            .and_then(Tab::as_query_mut)
-            .and_then(|q| q.start(id, scope, flavor))
-        else {
+        let row_cap = self.prefs.get().query_row_cap as usize;
+        let Some(query) = self.tab_mut(id).and_then(Tab::as_query_mut) else {
+            return;
+        };
+        query.row_cap = row_cap;
+        let Some(job) = query.start(id, scope, flavor) else {
             return;
         };
         if let Err(err) = self.sessions.run(job)
@@ -450,6 +455,23 @@ mod tests {
         assert_eq!(grid.len(), 480);
         assert!(grid.columns[0].is_numeric());
         assert!(!grid.columns[2].is_numeric());
+    }
+
+    #[test]
+    fn a_run_and_a_new_table_tab_take_their_limits_from_the_settings() {
+        let mut w = demo();
+        w.prefs.update(|settings| {
+            settings.query_row_cap = 200;
+            settings.table_page_size = 50;
+        });
+        if let Some(q) = w.active_query_mut() {
+            q.sql = TextEdit::new("SELECT * FROM products");
+        }
+        w.run_active(RunScope::All);
+        assert_eq!(grid(query(&w)).len(), 200);
+        assert!(matches!(grid(query(&w)).status, Status::Capped(_)));
+        open(&mut w, "products");
+        assert_eq!(w.active_table().map(|t| t.grid.len()), Some(50));
     }
 
     #[test]

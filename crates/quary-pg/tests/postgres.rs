@@ -1,6 +1,6 @@
 //! The driver against a real server, through the core traits only. Ignored by default and
-//! skipped when no server is named:
-//! `QUARY_TEST_POSTGRES_URL=postgres://… cargo test -p quary-pg -- --ignored`.
+//! skipped when the fixture server is absent:
+//! `docker compose up -d --wait && cargo test -p quary-pg -- --ignored`.
 
 use std::time::{Duration, Instant};
 
@@ -347,12 +347,7 @@ fn a_failure_carries_the_servers_message_code_and_position() {
 }
 
 #[test]
-#[ignore = "needs a Postgres server"]
 fn an_unreachable_server_is_an_error_not_a_panic() {
-    if std::env::var("QUARY_TEST_POSTGRES_URL").is_err() {
-        eprintln!("QUARY_TEST_POSTGRES_URL is not set: skipped");
-        return;
-    }
     let refused = PgDriver.connect(&ConnectionTarget::new("postgres://nobody@127.0.0.1:1/none"));
     assert!(refused.is_err_and(|err| !err.message.is_empty()));
 }

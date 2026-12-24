@@ -1,6 +1,6 @@
 use std::sync::Mutex;
 
-use quary_core::connection::{DriverKind, Environment, Password, StorageError};
+use quary_core::connection::{DriverKind, Environment, StorageError};
 use quary_core::secrets::{MemorySecrets, SecretOp, SecretsError};
 use rune::Tx;
 
@@ -328,4 +328,46 @@ fn a_connection_with_no_stored_secrets_deletes_cleanly() {
     assert!(f.s.welcome.store().unwrap().connection(&id).is_none());
     assert!(f.storage.stored().connection(&id).is_none());
     assert!(f.s.welcome.notice.is_none());
+}
+
+/// The source Orders opens with when `edit` is saved while its password is read.
+fn opened_after(edit: impl FnOnce(&mut ConnectionConfig)) -> (Source, Source) {
+    let mut store = store();
+    let config = store.connections()[1].clone();
+    let mut edited = config.clone();
+    edit(&mut edited);
+    store.update(edited).unwrap();
+    let opened = source_after_wait(&config, None, Some(&store)).unwrap();
+    (opened, Source::saved(&config, None).unwrap())
+}
+
+#[test]
+fn an_edit_saved_while_the_keychain_is_read_marks_the_window_but_does_not_move_it() {
+    let (renamed, asked) = opened_after(|c| {
+        c.name = "Orders primary".into();
+        c.environment = Environment::Local;
+    });
+    assert_eq!(renamed.name, "Orders primary");
+    assert_eq!(
+        renamed.environment,
+        Some(Environment::Production),
+        "a wait never lowers it"
+    );
+    assert_eq!(renamed.target(), asked.target());
+
+    let (moved, asked) = opened_after(|c| c.host = "db.example.com".into());
+    assert_eq!(moved.name, "Orders");
+    assert_eq!(moved.target(), asked.target());
+
+    let mut store = store();
+    let mut config = store.connections()[0].clone();
+    let local = config.clone();
+    config.user = Some("readonly".into());
+    config.environment = Environment::Production;
+    store.update(config).unwrap();
+    let raised = source_after_wait(&local, None, Some(&store)).unwrap();
+    assert_eq!(raised.environment, Some(Environment::Production));
+    store.delete(&local.id).unwrap();
+    let deleted = source_after_wait(&local, None, Some(&store)).unwrap();
+    assert_eq!(deleted.environment, Some(Environment::Local));
 }

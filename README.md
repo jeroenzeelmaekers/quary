@@ -102,11 +102,14 @@ the result grid and a status line.
   server's version. A production connection also has a red line under the toolbar. In a narrow
   window the pill shortens the names, which its tooltip gives in full, and Run, Stop or Refresh
   Rows becomes an icon, so the tag stays in view. A connection opened from a URL has no tag, since
-  the URL doesn't say what it points at. Saving an edit to a connection's name, colour or
-  environment changes its open windows too. When the edit changes where it connects (host, port,
-  user, database or SSH server), an open window stays on the server it was opened on, also when it
-  reconnects, and keeps the marking it had; connect again to use the new one. Deleting a connection
-  leaves its open windows as they are.
+  the URL doesn't say what it points at.
+  The pill's popover also names the server the window is on. Saving an edit to a connection's name,
+  colour or environment changes its open windows too, but never where they connect, also when they
+  reconnect. An open window can end up marked stricter than its server deserves, not less strict:
+  it takes over a stricter environment while the connection still names its server, and a less
+  strict one only when the edit changes the environment and not the server, SSH route, user or
+  database. The order is no environment, Local, Development, Staging, Production. Connect again to
+  use a connection that moved. Deleting a connection leaves its open windows as they are.
 - **The connection form**: New Connection and Edit Connection open a sheet with the name and kind,
   a URL that fills the fields as it is pasted (and follows them as they change), host, port, user,
   password and database; colour, environment, group and safe mode; the TLS mode with CA,

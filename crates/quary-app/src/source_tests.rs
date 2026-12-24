@@ -62,6 +62,9 @@ fn a_source_says_what_marks_its_connection_and_a_bare_url_claims_no_environment(
     let url = Source::postgres("postgres://db.example/orders".into());
     assert_eq!((url.environment, url.colour), (None, None));
     assert_eq!(url.database.as_deref(), Some("orders"));
+    assert_eq!(source.server.as_deref(), Some("localhost:5432"));
+    assert_eq!(url.server.as_deref(), Some("db.example:5432"));
+    assert_eq!(Source::demo().server, None);
 }
 
 struct Scratch(PathBuf);

@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use quary_core::connection::{
-    ConnectionConfig, ConnectionFilter, ConnectionId, ConnectionStore, FileStorage, GroupId, Step, Storage, StoreError,
-    Timestamp, after_removing, format_connection_url, keep, reachable, sections, step,
+    ConnectionConfig, ConnectionFilter, ConnectionId, ConnectionStore, FileStorage, GroupId, Password, Step, Storage,
+    StoreError, Timestamp, after_removing, format_connection_url, keep, reachable, sections, step,
 };
 use quary_core::secrets::{SecretKind, SecretVault, Secrets};
 use rune::TextEdit;
@@ -266,6 +266,22 @@ pub(crate) fn persist(s: &mut AppState) {
     );
 }
 
+/// The source for `config` once its password was read, which can take as long as the Keychain
+/// asks the user. It connects where the connection pointed when it was opened; of what was saved
+/// meanwhile it takes a stricter environment but not a less strict one, since only the last of
+/// several edits is known.
+fn source_after_wait(
+    config: &ConnectionConfig,
+    password: Option<&Password>,
+    store: Option<&ConnectionStore>,
+) -> Option<Source> {
+    let mut source = Source::saved(config, password)?;
+    if let Some(now) = store.and_then(|store| store.connection(&config.id)) {
+        source.follow(now, now);
+    }
+    Some(source)
+}
+
 /// Opens a window on a saved connection, with its password read from the Keychain on the way.
 pub fn connect(s: &mut AppState, id: &ConnectionId) {
     let Some(config) = s.welcome.store().and_then(|store| store.connection(id)).cloned() else {
@@ -294,10 +310,7 @@ pub fn connect(s: &mut AppState, id: &ConnectionId) {
                     None
                 }
             };
-            if let Some(mut source) = Source::saved(&config, password.as_ref()) {
-                if let Some(now) = s.welcome.store().and_then(|store| store.connection(&config.id)) {
-                    source.follow(now);
-                }
+            if let Some(source) = source_after_wait(&config, password.as_ref(), s.welcome.store()) {
                 windows::open_workspace(s, source);
             }
         },

@@ -622,6 +622,7 @@ fn the_connection_info_scene_shows_the_driver_and_the_server_version() {
     let info = tree.text_within(tree.by_role("dialog").expect("the popover is open"));
     for text in [
         "Shop production",
+        "db.example.com:5432",
         "shop",
         "Production",
         "Driver",

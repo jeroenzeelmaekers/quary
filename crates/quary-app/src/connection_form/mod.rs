@@ -574,6 +574,8 @@ fn store(s: &mut AppState, connect: bool) {
     let password = Password::new(form.password.text.clone());
     let Some(store) = s.welcome.store_mut() else { return };
     let id = config.id.clone();
+    let before = store.connection(&id).cloned();
+    let after = config.clone();
     let stored = match editing {
         true => store.update(config),
         false => store.create(config),
@@ -585,8 +587,8 @@ fn store(s: &mut AppState, connect: bool) {
         return;
     }
     discard(s);
-    if let Some(saved) = s.welcome.store().and_then(|store| store.connection(&id)).cloned() {
-        s.connection_saved(&saved);
+    if let Some(before) = before {
+        s.connection_edited(&before, &after);
     }
     s.welcome.select(&id);
     s.welcome.reselect();

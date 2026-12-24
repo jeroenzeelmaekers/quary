@@ -1,7 +1,5 @@
-use super::config::{ConnectionConfig, SshSettings};
+use super::config::{ConnectionConfig, Environment, SshSettings};
 use crate::ssh::TunnelEndpoint;
-
-const SSH_PORT: u16 = 22;
 
 /// How a saved connection reaches its database. A tunnelled connection only ever connects through
 /// the tunnel's endpoint, so a tunnel that fails never turns into a direct connection.
@@ -21,27 +19,83 @@ pub enum ConnectPlan {
 }
 
 impl ConnectionConfig {
-    /// Whether `other` reaches the same database as the same user, by the same way: the driver,
-    /// host, port, user, database and SSH servers are what they were. How it is called, marked
-    /// or secured does not matter.
-    pub fn same_destination(&self, other: &ConnectionConfig) -> bool {
-        self.destination() == other.destination()
+    /// Whether `other` reaches the same server the same way: the driver, host, `hostaddr`, port
+    /// and SSH servers are written as they were. An SSH port left empty is not 22: ssh then
+    /// reads it from `~/.ssh/config`.
+    pub fn same_server(&self, other: &ConnectionConfig) -> bool {
+        self.server_parts() == other.server_parts()
     }
 
-    fn destination(&self) -> impl PartialEq + '_ {
-        let tunnel = self
-            .ssh
-            .as_ref()
-            .map(|ssh| (&ssh.host, ssh.port.unwrap_or(SSH_PORT), &ssh.user, &ssh.jump_host));
+    /// Whether `other` also reaches the same database as the same user. How it is called, marked
+    /// or secured does not matter.
+    pub fn same_destination(&self, other: &ConnectionConfig) -> bool {
+        let account = |config: &ConnectionConfig| {
+            let ssh_user = config.ssh.as_ref().and_then(|ssh| ssh.user.clone());
+            (config.user.clone(), config.database.clone(), ssh_user)
+        };
+        self.same_server(other) && account(self) == account(other)
+    }
+
+    fn server_parts(&self) -> impl PartialEq + '_ {
+        let route = self.ssh.as_ref().map(|ssh| (&ssh.host, ssh.port, &ssh.jump_host));
         (
             self.driver,
             &self.host,
-            self.effective_port(),
-            &self.user,
-            &self.database,
             self.options.get("hostaddr"),
-            tunnel,
+            self.effective_port(),
+            route,
         )
+    }
+
+    /// The server as a person reads it: `host:port`, with the SSH server it is reached through.
+    /// `None` for a file and when no host is named.
+    pub fn server(&self) -> Option<String> {
+        let port = self.effective_port().filter(|_| !self.host.is_empty())?;
+        let host = match self.host.contains(':') {
+            true => format!("[{}]", self.host),
+            false => self.host.clone(),
+        };
+        let mut server = format!("{host}:{port}");
+        if let Some(address) = self.options.get("hostaddr") {
+            server.push_str(&format!(" at {address}"));
+        }
+        if let Some(ssh) = &self.ssh {
+            server.push_str(&format!(" through {}", ssh.host));
+            if let Some(port) = ssh.port {
+                server.push_str(&format!(":{port}"));
+            }
+        }
+        Some(server)
+    }
+}
+
+/// The environment an open window shows once its saved connection was edited from `before` to
+/// `after`, when it shows `shown` and was opened on `opened`.
+///
+/// A window may be marked stricter than its server deserves, never less strict. From least to
+/// strictest: no environment, which claims nothing, then Local, Development, Staging and
+/// Production.
+///
+/// - A stricter environment is taken over whenever the connection still names the window's
+///   server, whatever else the edit changed.
+/// - A less strict one only when the edit itself changed the environment and left the
+///   destination alone, and that destination is the window's.
+/// - Anything else changes nothing.
+pub fn environment_after_edit(
+    shown: Option<Environment>,
+    opened: &ConnectionConfig,
+    before: &ConnectionConfig,
+    after: &ConnectionConfig,
+) -> Option<Environment> {
+    let edited = Some(after.environment);
+    let raises = edited > shown && opened.same_server(after);
+    let lowers = edited < shown
+        && before.environment != after.environment
+        && before.same_destination(after)
+        && opened.same_destination(after);
+    match raises || lowers {
+        true => edited,
+        false => shown,
     }
 }
 
@@ -81,10 +135,10 @@ impl ConnectPlan {
 
 #[cfg(test)]
 mod tests {
+    use std::cmp::Ordering;
     use std::path::PathBuf;
 
     use super::*;
-    use crate::connection::Environment;
     use crate::driver::DriverKind;
 
     fn shop() -> ConnectionConfig {
@@ -121,40 +175,124 @@ mod tests {
         assert!(shop.same_destination(&edited));
         let mut tunnelled = shop.clone();
         tunnelled.ssh = Some(bastion());
-        let mut default_port = tunnelled.clone();
-        default_port.ssh = Some(SshSettings {
-            port: Some(22),
+        let mut identity = tunnelled.clone();
+        identity.ssh = Some(SshSettings {
             identity_file: Some(PathBuf::from("id_ed25519")),
             ..bastion()
         });
-        assert!(tunnelled.same_destination(&default_port));
+        assert!(tunnelled.same_destination(&identity));
     }
 
     #[test]
     fn each_part_of_where_it_connects_changes_the_destination() {
-        let edits: [fn(&mut ConnectionConfig); 8] = [
-            |c| c.driver = DriverKind::MySql,
-            |c| c.host = "localhost".into(),
-            |c| c.port = Some(6432),
-            |c| c.user = Some("app".into()),
-            |c| c.database = Some("orders".into()),
-            |c| {
+        type Edit = fn(&mut ConnectionConfig);
+        let elsewhere: [(&str, Edit); 8] = [
+            ("driver", |c| c.driver = DriverKind::MySql),
+            ("host", |c| c.host = "localhost".into()),
+            ("port", |c| c.port = Some(6432)),
+            ("hostaddr", |c| {
                 c.options.insert("hostaddr".into(), "127.0.0.1".into());
-            },
-            |c| c.ssh = None,
-            |c| {
-                c.ssh = Some(SshSettings {
-                    jump_host: Some("gateway".into()),
-                    ..bastion()
-                })
-            },
+            }),
+            ("no ssh", |c| c.ssh = None),
+            ("ssh host", |c| edit_ssh(c, |ssh| ssh.host = "gateway".into())),
+            ("ssh port 22", |c| edit_ssh(c, |ssh| ssh.port = Some(22))),
+            ("jump host", |c| {
+                edit_ssh(c, |ssh| ssh.jump_host = Some("gateway".into()))
+            }),
+        ];
+        let same_server: [(&str, Edit); 3] = [
+            ("user", |c| c.user = Some("app".into())),
+            ("database", |c| c.database = Some("orders".into())),
+            ("ssh user", |c| edit_ssh(c, |ssh| ssh.user = Some("deploy".into()))),
         ];
         let mut tunnelled = shop();
         tunnelled.ssh = Some(bastion());
-        for (at, edit) in edits.into_iter().enumerate() {
-            let mut edited = tunnelled.clone();
-            edit(&mut edited);
-            assert!(!tunnelled.same_destination(&edited), "edit {at}");
+        for (edits, server) in [(&elsewhere[..], false), (&same_server[..], true)] {
+            for (what, edit) in edits {
+                let mut edited = tunnelled.clone();
+                edit(&mut edited);
+                assert!(!tunnelled.same_destination(&edited), "{what}");
+                assert_eq!(tunnelled.same_server(&edited), server, "{what}");
+            }
+        }
+    }
+
+    fn edit_ssh(config: &mut ConnectionConfig, edit: impl FnOnce(&mut SshSettings)) {
+        if let Some(ssh) = &mut config.ssh {
+            edit(ssh);
+        }
+    }
+
+    #[test]
+    fn a_server_reads_as_host_port_and_the_way_there() {
+        let mut config = shop();
+        assert_eq!(config.server().as_deref(), Some("db.internal:5432"));
+        config.ssh = Some(SshSettings {
+            port: Some(2222),
+            ..bastion()
+        });
+        assert_eq!(
+            config.server().as_deref(),
+            Some("db.internal:5432 through bastion:2222")
+        );
+        config.ssh = None;
+        config.host = "::1".into();
+        assert_eq!(config.server().as_deref(), Some("[::1]:5432"));
+        config.options.insert("hostaddr".into(), "127.0.0.1".into());
+        assert_eq!(config.server().as_deref(), Some("[::1]:5432 at 127.0.0.1"));
+        assert_eq!(ConnectionConfig::new("Notes", DriverKind::Sqlite).server(), None);
+        config.host.clear();
+        assert_eq!(config.server(), None);
+    }
+
+    #[test]
+    fn an_open_window_is_never_marked_less_strictly_than_was_said_of_its_server() {
+        const STRICTNESS: [Option<Environment>; 5] = [
+            None,
+            Some(Environment::Local),
+            Some(Environment::Development),
+            Some(Environment::Staging),
+            Some(Environment::Production),
+        ];
+        let after = shop();
+        let mut database = shop();
+        database.database = Some("orders".into());
+        let mut server = shop();
+        server.host = "localhost".into();
+        let table = [
+            (&after, &after, true, true),
+            (&after, &database, true, false),
+            (&after, &server, true, false),
+            (&database, &after, true, false),
+            (&database, &database, true, false),
+            (&database, &server, true, false),
+            (&server, &after, false, false),
+            (&server, &database, false, false),
+            (&server, &server, false, false),
+        ];
+        for (row, (opened, before, may_raise, may_lower)) in table.into_iter().enumerate() {
+            for (shown_at, shown) in STRICTNESS.into_iter().enumerate() {
+                for said_before in STRICTNESS.into_iter().flatten() {
+                    for (edited_at, edited) in STRICTNESS.into_iter().enumerate() {
+                        let Some(environment) = edited else { continue };
+                        let mut before = before.clone();
+                        before.environment = said_before;
+                        let mut after = after.clone();
+                        after.environment = environment;
+                        let changed = said_before != environment;
+                        let takes = match edited_at.cmp(&shown_at) {
+                            Ordering::Greater => may_raise,
+                            Ordering::Less => may_lower && changed,
+                            Ordering::Equal => false,
+                        };
+                        assert_eq!(
+                            environment_after_edit(shown, opened, &before, &after),
+                            if takes { edited } else { shown },
+                            "row {row}: shows {shown:?}, {said_before:?} edited to {environment:?}"
+                        );
+                    }
+                }
+            }
         }
     }
 

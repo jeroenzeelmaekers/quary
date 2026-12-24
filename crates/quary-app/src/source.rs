@@ -4,7 +4,8 @@
 use std::sync::Arc;
 
 use quary_core::connection::{
-    ConnectPlan, ConnectionConfig, DriverKind, Environment, Password, format_connection_url, parse_connection_url,
+    ConnectPlan, ConnectionConfig, DriverKind, Environment, Password, environment_after_edit, format_connection_url,
+    parse_connection_url,
 };
 use quary_core::driver::{ConnectionTarget, Driver, Session};
 use quary_core::error::DbError;
@@ -26,6 +27,8 @@ pub struct Source {
     pub colour: Option<String>,
     /// What the connection points at; `None` when nobody said, as for a bare URL.
     pub environment: Option<Environment>,
+    /// The server the sessions connect to, as the user reads it; `None` for the demo.
+    pub server: Option<String>,
     /// The database asked for, until the server says which one it is.
     pub database: Option<String>,
 }
@@ -56,6 +59,7 @@ impl Source {
             name: name.to_owned(),
             colour: None,
             environment: None,
+            server: None,
             database: None,
         }
     }
@@ -63,12 +67,14 @@ impl Source {
     /// The server at `url`, named after its database, else its host.
     pub fn postgres(url: String) -> Source {
         let config = parse_connection_url(&url).ok().map(|parsed| parsed.config);
+        let server = config.as_ref().and_then(ConnectionConfig::server);
         let database = config.as_ref().and_then(|config| config.database.clone());
         let name = config
             .and_then(|config| config.database.or(Some(config.host)))
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| "Postgres".to_owned());
         Source {
+            server,
             database,
             ..Source::direct(Arc::new(quary_pg::PgDriver), ConnectionTarget::new(url), &name)
         }
@@ -114,24 +120,24 @@ impl Source {
             name: config.name.clone(),
             colour: config.colour.clone(),
             environment: Some(config.environment),
+            server: config.server(),
             database: config.database.clone(),
         })
     }
 
-    /// Takes over the name, colour and environment of the saved connection this was opened from,
-    /// as `config` now has them. Another connection changes nothing, and neither does one edited
-    /// to connect elsewhere: the sessions, and any reconnect, stay on what was opened, so its
-    /// marking does too.
-    pub fn follow(&mut self, config: &ConnectionConfig) {
-        let opened_from_it = self
-            .saved
-            .as_ref()
-            .is_some_and(|saved| saved.id == config.id && saved.same_destination(config));
-        if opened_from_it {
-            self.name = config.name.clone();
-            self.colour = config.colour.clone();
-            self.environment = Some(config.environment);
+    /// Marks this as the saved connection it was opened from says after an edit from `before` to
+    /// `after`; another connection changes nothing. The name and colour are taken over while the
+    /// connection still reaches what was opened, and [`environment_after_edit`] decides on the
+    /// environment. Where the sessions connect never changes, a reconnect included.
+    pub fn follow(&mut self, before: &ConnectionConfig, after: &ConnectionConfig) {
+        let Some(opened) = self.saved.as_ref().filter(|opened| opened.id == after.id) else {
+            return;
+        };
+        if opened.same_destination(after) {
+            self.name = after.name.clone();
+            self.colour = after.colour.clone();
         }
+        self.environment = environment_after_edit(self.environment, opened, before, after);
     }
 
     /// Whether Quary has a driver for a saved connection's database.

@@ -9,6 +9,7 @@ fn connected(w: &mut Workspace, name: &str, colour: &str, environment: Environme
     w.source.name = name.to_owned();
     w.source.colour = Some(colour.to_owned());
     w.source.environment = Some(environment);
+    w.source.server = Some("db.example.com:5432".to_owned());
     w.server = Some(ServerInfo {
         database: "shop".to_owned(),
         version: "17.2".to_owned(),

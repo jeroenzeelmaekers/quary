@@ -72,10 +72,10 @@ impl AppState {
         self.workspaces.retain(|w| w.id != id);
     }
 
-    /// Marks every open workspace of a saved connection as `config` now says.
-    pub fn connection_saved(&mut self, config: &ConnectionConfig) {
+    /// Marks the open workspaces of a saved connection after an edit from `before` to `after`.
+    pub fn connection_edited(&mut self, before: &ConnectionConfig, after: &ConnectionConfig) {
         for workspace in &mut self.workspaces {
-            workspace.source.follow(config);
+            workspace.source.follow(before, after);
         }
     }
 

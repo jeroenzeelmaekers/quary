@@ -78,6 +78,9 @@ fn server_version(w: &Workspace) -> String {
 pub fn info(w: &Workspace, t: &Theme, layer: &mut Vec<El>) {
     let id = w.id;
     let mut list = DescriptionList::new().key("connection/info").label("Connection");
+    if let Some(server) = &w.source.server {
+        list = list.item("Server", server.clone());
+    }
     if let Some(database) = w.database() {
         list = list.item("Database", database);
     }

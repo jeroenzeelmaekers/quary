@@ -124,8 +124,9 @@ icon also names the SF Symbol that means the same (`icon.sf_symbol()`), for nati
 `ui::connection` marks a connection the same way wherever it is named: `environment_tag` draws its environment on
 that environment's tint, and `mark` the database icon in the connection's own colour, muted when it has none. The
 welcome window's rows and the toolbar's connection pill (`workspace/pill.rs`) use both. What marks an open window
-is read from `Workspace::source` and nowhere else: `Source::follow` updates it when the saved connection is edited,
-unless the edit makes it connect elsewhere.
+is read from `Workspace::source` and nowhere else. `Source::follow` updates it when the saved connection is edited, and
+`quary_core::connection::environment_after_edit` holds the rule: a window may be marked stricter than its server
+deserves, never less strict.
 
 ## Gallery
 

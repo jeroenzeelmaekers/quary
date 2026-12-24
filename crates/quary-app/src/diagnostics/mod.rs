@@ -17,6 +17,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 
 use quary_core::connection::Timestamp;
 use quary_core::diagnostics::{CrashFolder, Level, Redacted, Redactor, RotatingLog, line};
+use quary_core::driver::Disconnected;
 use quary_core::error::DbError;
 use quary_core::session::Health;
 
@@ -189,6 +190,16 @@ pub fn connect_failed(source: &Source, err: &DbError) {
 /// Logs that a statement failed, by its SQLSTATE: neither its text nor the server's message.
 pub fn statement_failed(err: &DbError) {
     note(Level::Warn, &failed("A statement failed", err));
+}
+
+/// Logs that nobody knows whether the server ended a connection no tab waits for any more.
+pub fn disconnected(what: Disconnected) {
+    if what == Disconnected::Unconfirmed {
+        note(
+            Level::Warn,
+            &Redacted::fixed("A connection may not have ended; its transaction stays open until its statement ends"),
+        );
+    }
 }
 
 /// Logs a change in how a session's connection is doing.

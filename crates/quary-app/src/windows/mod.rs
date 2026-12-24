@@ -8,7 +8,7 @@ use rune::{CloseResponse, QuitResponse, Tx};
 use crate::commands::Command;
 use crate::source::Source;
 use crate::state::AppState;
-use crate::workspace::{Closing, Question, Workspace, WorkspaceId};
+use crate::workspace::{Closing, Question, Workspace, WorkspaceId, ask_to_quit};
 use crate::{grid, welcome};
 
 pub use host::{Host, MIN_SIZE, SIZE, chrome};
@@ -208,10 +208,21 @@ fn cycle(s: &mut AppState, tx: &mut Tx) {
     }
 }
 
+/// Closes the window that shows the workspace `id`, whichever window `tx` belongs to.
+pub fn close_showing(s: &AppState, id: WorkspaceId, tx: &mut Tx) {
+    if let Some(key) = s.windows.showing(id) {
+        close(s, Some(key), tx);
+    }
+}
+
 /// Closes the window commands act on. The menu bar runs a command in whichever window takes its
 /// turn first, so closing the window of `tx` could close another one, unasked.
 pub fn close_current(s: &AppState, tx: &mut Tx) {
-    match s.windows.current() {
+    close(s, s.windows.current(), tx);
+}
+
+fn close(s: &AppState, key: Option<&str>, tx: &mut Tx) {
+    match key {
         Some(key) if key != key_of(tx) => {
             if let Some(host) = &s.host {
                 host.close(key);
@@ -246,8 +257,8 @@ pub fn on_quit_request(s: &mut AppState, tx: &mut Tx) -> QuitResponse {
     let Some(id) = asks_to_quit(s) else {
         return QuitResponse::Quit;
     };
+    ask_to_quit(s, id);
     if let Some(w) = s.workspace_mut(id) {
-        w.ask_to_quit();
         put_menu_away(w, tx);
     }
     if let Some(key) = s.windows.showing(id).map(str::to_owned) {
@@ -260,7 +271,7 @@ pub fn on_quit_request(s: &mut AppState, tx: &mut Tx) -> QuitResponse {
 /// one, else the first, of those with something to lose. `None` when nothing would be lost.
 fn asks_to_quit(s: &AppState) -> Option<WorkspaceId> {
     let first = s.workspaces.iter().find(|w| w.is_at_risk())?;
-    let asking = s.workspaces.iter().find(|w| w.confirm == Some(Question::Quit));
+    let asking = s.workspaces.iter().find(|w| w.question() == Some(Question::Quit));
     let focused = s.current().filter(|w| w.is_at_risk());
     Some(asking.or(focused).unwrap_or(first).id)
 }

@@ -1,0 +1,7 @@
+[
+  {"t": 0.1, "type": "key", "name": "t", "cmd": true},
+  {"t": 0.4, "focus_key": "sql"},
+  {"t": 0.5, "type": "type", "text": "BEGIN", "every": 0.005},
+  {"t": 0.8, "type": "key", "name": "Enter", "cmd": true},
+  {"t": 1.2, "quit_request": true}
+]

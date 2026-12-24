@@ -221,3 +221,11 @@ fn only_a_panic_message_from_the_source_is_repeated() {
     assert_eq!(of("quary-fixed"), Some(Some("fixed words")));
     assert_eq!(of("quary-value"), Some(None));
 }
+
+#[test]
+fn a_connection_that_may_not_have_ended_is_logged() {
+    disconnected(Disconnected::Ended);
+    assert_eq!(noted(), "");
+    disconnected(Disconnected::Unconfirmed);
+    assert!(noted().contains("A connection may not have ended"), "{}", noted());
+}

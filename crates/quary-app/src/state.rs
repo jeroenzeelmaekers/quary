@@ -10,6 +10,7 @@ use crate::diagnostics::Diagnostics;
 use crate::grid::Copying;
 use crate::prefs::{News, Prefs, Problem};
 use crate::query_tab::QueryTab;
+use crate::session::Farewells;
 use crate::sidebar::Node;
 use crate::source::Source;
 use crate::welcome::Welcome;
@@ -20,6 +21,8 @@ pub struct AppState {
     /// `None` in tests, where no window opens and nothing runs off the UI thread.
     pub host: Option<Host>,
     pub workspaces: Vec<Workspace>,
+    /// The requests to end connections of every workspace, also of those that closed.
+    pub farewells: Farewells,
     /// Counts workspaces ever opened, so an id is never used twice.
     next_workspace: u64,
     pub windows: Windows,
@@ -52,6 +55,7 @@ impl AppState {
         AppState {
             host,
             workspaces: Vec::new(),
+            farewells: Farewells::default(),
             next_workspace: 0,
             windows: Windows::default(),
             welcome: Welcome::default(),
@@ -104,6 +108,7 @@ impl AppState {
         let handle = self.host.as_ref().map(|host| host.app.clone());
         let mut workspace = Workspace::new(id, source, handle);
         workspace.prefs = self.prefs.clone();
+        workspace.farewells = self.farewells.clone();
         self.workspaces.push(workspace);
         id
     }

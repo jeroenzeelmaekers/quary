@@ -220,7 +220,10 @@ fn every_session_shares_one_tunnel_that_restarts_and_stops_with_its_workspace() 
     assert_ne!(second, first);
     assert!(alive(second));
 
+    let request = w.farewell();
     drop(w);
+    assert!(alive(second), "a request to end a connection still goes through it");
+    drop(request);
     assert!(gone(second), "ssh outlived its workspace");
     assert!(!opened[0].exists(), "the socket directory outlived its workspace");
     let closed = source.connect().err().expect("a closed tunnel does not open again");

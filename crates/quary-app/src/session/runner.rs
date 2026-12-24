@@ -5,7 +5,8 @@ use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::Arc;
 
-use quary_core::driver::{Event as DriverEvent, RunOptions, Session};
+use quary_core::changes::{ApplyError, commit_open};
+use quary_core::driver::{Cancel, Event as DriverEvent, OnDisconnected, RunOptions, Session, Transaction};
 use quary_core::error::DbError;
 use quary_core::object::ObjectRef;
 use quary_core::schema::Ticket;
@@ -24,6 +25,8 @@ pub enum Job {
     /// Read what the sidebar and the status bar show.
     Open,
     Run(RunJob),
+    /// Commit the transaction the tab's runs left open.
+    Commit(CommitJob),
     Describe(Describe),
     /// Read one table's structure for a table tab.
     Structure(StructureJob),
@@ -68,6 +71,15 @@ pub struct RunJob {
     pub row_cap: Option<usize>,
 }
 
+pub struct CommitJob {
+    pub tab: TabId,
+    /// The tab's count of jobs, so it can drop what a replaced one still sends.
+    pub job: u64,
+    /// Ends the wait for a new connection after the commit's was lost. It never cancels the
+    /// commit, which would leave its outcome open; only disconnecting reaches it.
+    pub stop: Arc<Stop>,
+}
+
 pub struct StructureJob {
     pub tab: TabId,
     /// The tab's count of jobs, so it can drop what a replaced one still sends.
@@ -82,6 +94,7 @@ pub enum TabJob {
     Run(RunJob),
     Structure(StructureJob),
     Count(RunJob),
+    Commit(CommitJob),
 }
 
 impl TabJob {
@@ -89,6 +102,7 @@ impl TabJob {
         match self {
             TabJob::Run(run) | TabJob::Count(run) => run.tab,
             TabJob::Structure(structure) => structure.tab,
+            TabJob::Commit(commit) => commit.tab,
         }
     }
 
@@ -96,6 +110,7 @@ impl TabJob {
         match self {
             TabJob::Run(run) | TabJob::Count(run) => &run.stop,
             TabJob::Structure(structure) => &structure.stop,
+            TabJob::Commit(commit) => &commit.stop,
         }
     }
 
@@ -103,7 +118,19 @@ impl TabJob {
         match self {
             TabJob::Run(run) | TabJob::Count(run) => Job::Run(run),
             TabJob::Structure(structure) => Job::Structure(structure),
+            TabJob::Commit(commit) => Job::Commit(commit),
         }
+    }
+}
+
+/// The canceller of a commit in flight, which a stop leaves alone.
+struct OnlyDisconnects(Box<dyn Cancel>);
+
+impl Cancel for OnlyDisconnects {
+    fn cancel(&self) {}
+
+    fn disconnect(&self, heard: OnDisconnected) {
+        self.0.disconnect(heard);
     }
 }
 
@@ -116,6 +143,10 @@ pub struct Runner {
     session: Option<Box<dyn Session>>,
     /// The job in hand already ran once, on a connection that dropped under it.
     repeating: bool,
+    /// The job in hand has said how it ended, although its connection dropped.
+    answered: bool,
+    /// Where the transaction stood after the last job, on the open connection.
+    transaction: Transaction,
 }
 
 impl Runner {
@@ -128,12 +159,15 @@ impl Runner {
             state: State::Idle,
             session: None,
             repeating: false,
+            answered: false,
+            transaction: Transaction::Idle,
         }
     }
 
     /// Takes `job` from start to end: connecting, reconnecting and reporting on the way.
     pub fn handle(&mut self, job: &Job) {
         self.repeating = false;
+        self.answered = false;
         let mut events = VecDeque::from([Event::Job]);
         while let Some(event) = events.pop_front() {
             for effect in step(&mut self.seq, &mut self.state, event) {
@@ -154,6 +188,7 @@ impl Runner {
             }
             Effect::Connect { attempt } => {
                 self.session = None;
+                self.transaction = Transaction::Idle;
                 Some(match self.source.connect() {
                     Ok(session) => {
                         self.session = Some(session);
@@ -166,10 +201,14 @@ impl Runner {
                 })
             }
             Effect::Wait { attempt, delay } => Some(match job {
-                Job::Run(RunJob { stop, .. }) | Job::Structure(StructureJob { stop, .. }) if stop.wait(delay) => {
+                Job::Run(RunJob { stop, .. })
+                | Job::Structure(StructureJob { stop, .. })
+                | Job::Commit(CommitJob { stop, .. })
+                    if stop.wait(delay) =>
+                {
                     Event::Stopped { attempt }
                 }
-                Job::Run(_) | Job::Structure(_) => Event::Due { attempt },
+                Job::Run(_) | Job::Structure(_) | Job::Commit(_) => Event::Due { attempt },
                 Job::Open | Job::Describe(_) => {
                     std::thread::sleep(delay);
                     Event::Due { attempt }
@@ -236,7 +275,47 @@ impl Runner {
                 });
                 Event::Returned
             }
-            Job::Run(run) if run.stop.is_requested() => Event::Returned,
+            Job::Commit(commit) => {
+                commit.stop.arm(Box::new(OnlyDisconnects(session.canceller())));
+                let result = commit_open(session);
+                commit.stop.disarm();
+                if commit.stop.is_disconnected() {
+                    return Event::Returned;
+                }
+                let lost = session.is_closed();
+                self.transaction = if lost {
+                    Transaction::Idle
+                } else {
+                    session.transaction_state()
+                };
+                deliver(Report::Run {
+                    tab: commit.tab,
+                    job: commit.job,
+                    update: RunUpdate::Event(DriverEvent::Transaction(self.transaction)),
+                });
+                deliver(Report::Committed {
+                    tab: commit.tab,
+                    job: commit.job,
+                    result,
+                });
+                self.answered = true;
+                if lost {
+                    Event::Dropped {
+                        err: DbError::new("the connection closed"),
+                        repeatable: false,
+                    }
+                } else {
+                    Event::Returned
+                }
+            }
+            Job::Run(run) if run.stop.is_requested() => {
+                deliver(Report::Run {
+                    tab: run.tab,
+                    job: run.job,
+                    update: RunUpdate::Ended(Ok(())),
+                });
+                Event::Returned
+            }
             Job::Run(run) => {
                 let send = |update| {
                     deliver(Report::Run {
@@ -246,6 +325,7 @@ impl Runner {
                     })
                 };
                 let mut sent = false;
+                let mut held = self.transaction;
                 run.stop.arm(session.canceller());
                 let options = RunOptions {
                     row_cap: run.row_cap,
@@ -262,19 +342,34 @@ impl Runner {
                     &stopped,
                     &mut |event| {
                         sent |= !matches!(event, DriverEvent::Statement(_));
-                        if let DriverEvent::Failed(err) = &event {
-                            diagnostics::statement_failed(err);
+                        match &event {
+                            DriverEvent::Failed(err) => diagnostics::statement_failed(err),
+                            DriverEvent::Transaction(transaction) => held = *transaction,
+                            _ => {}
                         }
                         send(RunUpdate::Event(event));
                     },
                 );
                 run.stop.disarm();
+                if run.stop.is_disconnected() {
+                    return Event::Returned;
+                }
+                let closed = session.is_closed();
                 match result {
-                    Err(err) if session.is_closed() => Event::Dropped {
+                    result if closed && held != Transaction::Idle => {
+                        let answered = || DbError::new("the connection closed after the statement was answered");
+                        let err = result.err().unwrap_or_else(answered);
+                        send(RunUpdate::Ended(Err(err.clone())));
+                        self.answered = true;
+                        self.transaction = Transaction::Idle;
+                        Event::Dropped { err, repeatable: false }
+                    }
+                    Err(err) if closed && !run.stop.is_requested() => Event::Dropped {
                         err,
                         repeatable: !sent && repeatable(&run.sql, self.source.driver.dialect().flavor()),
                     },
                     result => {
+                        self.transaction = session.transaction_state();
                         send(RunUpdate::Ended(result));
                         Event::Returned
                     }
@@ -283,7 +378,12 @@ impl Runner {
         }
     }
 
+    /// Reports that `job` never ran or lost its connection, unless it has said so already: a commit
+    /// and a run inside a transaction do at once, before the wait for a new connection.
     fn fail(&self, job: &Job, err: DbError) {
+        if self.answered {
+            return;
+        }
         (self.deliver)(match job {
             Job::Open => Report::Opened {
                 generation: self.generation,
@@ -293,6 +393,11 @@ impl Runner {
                 tab: run.tab,
                 job: run.job,
                 update: RunUpdate::Ended(Err(err)),
+            },
+            Job::Commit(commit) => Report::Committed {
+                tab: commit.tab,
+                job: commit.job,
+                result: Err(ApplyError::NotCommitted(Box::new(err))),
             },
             Job::Describe(describe) => Report::Described {
                 generation: self.generation,

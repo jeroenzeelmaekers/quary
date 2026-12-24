@@ -13,7 +13,8 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
-use quary_core::driver::{Event, Transaction};
+use quary_core::changes::ApplyError;
+use quary_core::driver::{Disconnected, Event, Transaction};
 use quary_core::error::DbError;
 use quary_core::format::{self, Rewrite};
 use quary_core::grid::{self, Grid, SortDir, Status};
@@ -21,10 +22,11 @@ use quary_core::prefs::Settings;
 use quary_core::script::OnError;
 use quary_core::session::Stop;
 use quary_core::split::{Flavor, RunScope, run_range, split};
+use quary_core::sql::{TransactionEnd, transaction_end};
 use rune::TextEdit;
 use rune::machine::Seq;
 
-use crate::session::{RunJob, RunUpdate};
+use crate::session::{CommitJob, RunJob, RunUpdate};
 use crate::workspace::TabId;
 
 pub use commands::{COMMANDS, CONTINUE_ON_ERROR, PIN_RESULT, RUN, STOP, missing};
@@ -53,6 +55,38 @@ pub struct QueryTab {
     pub on_error: OnError,
     /// Where the transaction of the tab's session stood after its last statement.
     pub transaction: Transaction,
+    /// What became of the last commit the app sent for the tab, until the next run.
+    commit: Option<Result<(), ApplyError>>,
+    /// The statements of the last run that commit its transaction.
+    saving: Vec<usize>,
+    /// The last job of a session that was let go, whose late reports say nothing of the
+    /// session after it.
+    gone: u64,
+    parting: Parting,
+}
+
+/// What is known of the last connection the tab dropped with a transaction open on it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Parting {
+    /// There was none, or the server ended it.
+    #[default]
+    Over,
+    /// The server was asked to end it, as `asked`, and has not answered.
+    Asked { asked: u64 },
+    /// Nobody knows whether it ended.
+    Unconfirmed,
+}
+
+const UNCONFIRMED: &str =
+    "The server did not confirm the disconnect: the transaction may stay open until its query ends";
+
+/// What became of a commit, as the status line and the question it was sent for say it.
+pub fn commit_line(result: &Result<(), ApplyError>) -> String {
+    match result {
+        Ok(()) => "Committed".to_owned(),
+        Err(err @ ApplyError::Unconfirmed(_)) => format!("Commit not confirmed: {err}"),
+        Err(err) => format!("Not committed: {err}"),
+    }
 }
 
 /// The grid's sort direction for the one the table widget reports.
@@ -75,6 +109,10 @@ impl Default for QueryTab {
             row_cap: Settings::QUERY_ROW_CAP as usize,
             on_error: OnError::default(),
             transaction: Transaction::Idle,
+            commit: None,
+            saving: Vec::new(),
+            gone: 0,
+            parting: Parting::Over,
         }
     }
 }
@@ -113,9 +151,76 @@ impl QueryTab {
         self.output.shown_set_mut().map(|set| &mut set.grid)
     }
 
-    /// Has a run in flight.
+    /// Has a run or a commit in flight.
     pub fn is_running(&self) -> bool {
         self.phase.running().is_some()
+    }
+
+    /// Was asked to stop, and waits for the session that holds its transaction to return.
+    pub fn is_stopping(&self) -> bool {
+        matches!(self.phase, Phase::Stopping { .. })
+    }
+
+    /// Waits for the server to answer a commit.
+    pub fn is_committing(&self) -> bool {
+        matches!(self.phase, Phase::Committing { .. })
+    }
+
+    /// Whether a run may start. One in flight is replaced, but not when that would fail the
+    /// transaction it runs in.
+    pub fn can_start(&self) -> bool {
+        match self.phase {
+            Phase::Idle | Phase::Ended { .. } => true,
+            Phase::Running { .. } => self.transaction == Transaction::Idle,
+            Phase::Stopping { .. } | Phase::Committing { .. } => false,
+        }
+    }
+
+    /// Why a run may not start now, for the transaction one in flight belongs to.
+    pub fn why_not_run(&self) -> Option<&'static str> {
+        match self.phase {
+            _ if self.can_start() => None,
+            Phase::Committing { .. } => Some("The transaction is being committed."),
+            Phase::Stopping { .. } => Some("The stopped query has not ended yet."),
+            _ => Some("The transaction has a query running: stop it to run another."),
+        }
+    }
+
+    /// Whether the statement in flight commits the open transaction, so nobody knows whether it is
+    /// saved until the server answers.
+    pub fn is_saving(&self) -> bool {
+        self.transaction == Transaction::Open
+            && self
+                .phase
+                .running_statement()
+                .is_some_and(|at| self.saving.contains(&at))
+    }
+
+    /// Whether the run in flight commits the open transaction with the statement it is running or
+    /// one after it, so stopping it now may come too late to roll back. Once it was stopped, no
+    /// statement after this one runs.
+    pub fn may_save(&self) -> bool {
+        if self.is_stopping() {
+            return self.is_saving();
+        }
+        let at = self.phase.running_statement().unwrap_or(0);
+        let runs = self.phase.running_range().is_some();
+        runs && self.transaction == Transaction::Open && self.saving.iter().any(|saving| *saving >= at)
+    }
+
+    /// Whether the run in flight ends with its connection when the tab goes, with the transaction it
+    /// holds: not while a statement that commits it is in flight. One further on is never sent.
+    pub fn ends_with_the_tab(&self) -> bool {
+        self.phase.running_range().is_some() && !self.is_saving()
+    }
+
+    /// What became of the last commit sent for the tab, once the server answered or never will.
+    pub fn commit_outcome(&self) -> Option<&Result<(), ApplyError>> {
+        self.commit.as_ref()
+    }
+
+    pub fn commit_failed(&self) -> bool {
+        matches!(self.commit, Some(Err(_)))
     }
 
     /// The bytes of the editor's SQL the run in flight is running: its statement once one
@@ -163,7 +268,14 @@ impl QueryTab {
     /// What the status line says of a transaction the runs left open, until it ends.
     pub fn transaction_label(&self) -> Option<&'static str> {
         match self.transaction {
-            Transaction::Idle => None,
+            Transaction::Idle => match self.parting {
+                Parting::Over => None,
+                Parting::Asked { .. } => Some("Ending the connection…"),
+                Parting::Unconfirmed => Some("Transaction may still be open"),
+            },
+            Transaction::Open if matches!(self.phase, Phase::Running { .. }) => {
+                Some("Transaction open: stop the query to run another")
+            }
             Transaction::Open => Some("Transaction open"),
             Transaction::Failed => Some("Transaction failed: roll back to go on"),
         }
@@ -197,8 +309,11 @@ impl QueryTab {
 
     /// Starts a run of what `scope` takes from the editor, read as `flavor`, one statement at a
     /// time, replacing the result sets that are not pinned, and returns the job for the tab
-    /// `tab`'s session; `None` when there is nothing to run.
+    /// `tab`'s session; `None` when there is nothing to run or it [may not start](Self::can_start).
     pub fn start(&mut self, tab: TabId, scope: RunScope, flavor: Flavor) -> Option<RunJob> {
+        if !self.can_start() {
+            return None;
+        }
         let (from, to) = self.sql.range();
         let ran = run_range(&self.sql.text, flavor, scope, from..to)?;
         let sql = self.sql.text.get(ran.clone())?.to_owned();
@@ -207,9 +322,17 @@ impl QueryTab {
         let mut job = None;
         for effect in run::step(&mut self.seq, &mut self.phase, run::Event::Start { ran }) {
             match effect {
-                Effect::Cancel => self.cancel_in_flight(),
                 Effect::Submit { attempt } => {
                     self.stop = Arc::default();
+                    self.commit = None;
+                    if self.parting == Parting::Unconfirmed {
+                        self.parting = Parting::Over;
+                    }
+                    let ends = statements.iter().map(|s| transaction_end(s.text(&sql), flavor));
+                    self.saving = ends
+                        .enumerate()
+                        .filter_map(|(at, end)| (end == Some(TransactionEnd::Saves)).then_some(at))
+                        .collect();
                     let marked = statements.iter().map(|s| (s.range.clone(), s.modifies_data));
                     self.output.start(sql.clone(), base, marked.collect());
                     job = Some(RunJob {
@@ -222,28 +345,134 @@ impl QueryTab {
                         row_cap: Some(self.row_cap),
                     });
                 }
+                other => self.interrupt(&other),
             }
         }
         job
     }
 
-    /// Stops the run in flight, if any, and ignores what it still sends.
-    pub fn cancel(&mut self) {
-        for effect in run::step(&mut self.seq, &mut self.phase, run::Event::Stop) {
-            if effect == Effect::Cancel {
-                self.cancel_in_flight();
+    /// Asks the tab's session to commit the transaction its runs left open, and returns the job
+    /// for it; `None` when there is none or a run is in flight.
+    pub fn start_commit(&mut self, tab: TabId) -> Option<CommitJob> {
+        if self.transaction != Transaction::Open {
+            return None;
+        }
+        let mut job = None;
+        for effect in run::step(&mut self.seq, &mut self.phase, run::Event::Commit) {
+            if let Effect::Commit { attempt } = effect {
+                self.stop = Arc::default();
+                self.commit = None;
+                job = Some(CommitJob {
+                    tab,
+                    job: u64::from(attempt.0),
+                    stop: self.stop.clone(),
+                });
             }
+        }
+        job
+    }
+
+    /// Stops the run in flight, if any, and asks again when it was asked before. What it still
+    /// sends is ignored, except inside a transaction: the session keeps it, so the tab waits to see
+    /// how the server left it.
+    pub fn cancel(&mut self) {
+        let in_transaction = self.transaction != Transaction::Idle;
+        self.step(run::Event::Stop { in_transaction });
+    }
+
+    /// The tab's session is let go of, and any transaction it held with it. Ends whatever the tab
+    /// waits for.
+    pub fn let_go(&mut self) {
+        if self.is_committing() || self.may_save() {
+            let error = DbError::new("Quary disconnected before the server answered");
+            self.commit = Some(Err(ApplyError::Unconfirmed(Box::new(error))));
+        }
+        self.gone = u64::from(self.seq.current().0);
+        self.transaction = Transaction::Idle;
+        self.step(run::Event::LetGo);
+    }
+
+    /// The server is being asked to end the connection of the tab's session, which is
+    /// [let go of](Self::let_go). Returns what the answer is [heard](Self::disconnected) under.
+    pub fn disconnect(&mut self) -> u64 {
+        self.let_go();
+        self.parting = Parting::Asked { asked: self.gone };
+        self.gone
+    }
+
+    /// Hears what became of the connection it was asked to end as `asked`, and returns whether that
+    /// is the last one, which the tab shows.
+    pub fn disconnected(&mut self, asked: u64, what: Disconnected) -> bool {
+        if self.parting != (Parting::Asked { asked }) {
+            return false;
+        }
+        self.parting = match what {
+            Disconnected::Ended => Parting::Over,
+            Disconnected::Unconfirmed => Parting::Unconfirmed,
+        };
+        true
+    }
+
+    /// Whether nobody knows if the server still holds a transaction the tab let go of, and nothing
+    /// ran since: the status line tells of the last run.
+    pub fn is_parting_unconfirmed(&self) -> bool {
+        self.parting == Parting::Unconfirmed && self.gone == u64::from(self.seq.current().0)
+    }
+
+    fn step(&mut self, event: run::Event) {
+        for effect in run::step(&mut self.seq, &mut self.phase, event) {
+            self.interrupt(&effect);
         }
     }
 
-    /// A stopped run's connection is dropped, and its transaction with it.
-    fn cancel_in_flight(&mut self) {
-        self.stop.request();
-        self.transaction = Transaction::Idle;
-        self.output.cancel();
+    fn interrupt(&mut self, effect: &Effect) {
+        match effect {
+            Effect::Cancel => {
+                self.stop.request();
+                self.output.cancel();
+            }
+            Effect::Interrupt => self.stop.request(),
+            Effect::Submit { .. } | Effect::Commit { .. } => {}
+        }
     }
 
-    pub fn apply(&mut self, job: u64, update: RunUpdate) {
+    /// The server answered the commit `job`, or never will.
+    pub fn committed(&mut self, job: u64, result: Result<(), ApplyError>) {
+        if self.phase.running().is_some_and(|a| u64::from(a.0) == job) && self.is_committing() {
+            self.end_commit(result);
+        }
+    }
+
+    fn end_commit(&mut self, result: Result<(), ApplyError>) {
+        if let Some(attempt) = self.phase.running() {
+            self.step(run::Event::Returned { attempt });
+        }
+        self.commit = Some(result);
+    }
+
+    /// Takes where `update` leaves the transaction, also from a run whose other reports are
+    /// ignored: a session runs its jobs in order, so the last word is always the latest.
+    fn follow_transaction(&mut self, job: u64, update: &mut RunUpdate) {
+        if job <= self.gone {
+            return;
+        }
+        match update {
+            RunUpdate::Event(Event::Transaction(transaction)) => self.transaction = *transaction,
+            RunUpdate::Ended(Err(err)) if self.transaction != Transaction::Idle => {
+                let lost = if self.is_saving() {
+                    "The server did not answer the commit, so it is unknown whether the transaction was saved"
+                } else {
+                    "The open transaction is gone: the server rolled back whatever was not committed"
+                };
+                self.transaction = Transaction::Idle;
+                err.message = format!("{}. {lost}", err.message);
+            }
+            _ => {}
+        }
+    }
+
+    pub fn apply(&mut self, job: u64, mut update: RunUpdate) {
+        self.follow_transaction(job, &mut update);
         let Some(attempt) = self.phase.running().filter(|a| u64::from(a.0) == job) else {
             return;
         };
@@ -257,11 +486,8 @@ impl QueryTab {
             RunUpdate::Event(Event::Notice(notice)) => self.output.notice(notice),
             RunUpdate::Event(Event::Finished(finish)) => self.output.finished(finish),
             RunUpdate::Event(Event::Failed(err)) => self.output.failed(err),
-            RunUpdate::Event(Event::Transaction(transaction)) => self.transaction = transaction,
+            RunUpdate::Event(Event::Transaction(_)) => {}
             RunUpdate::Ended(ended) => {
-                if ended.is_err() {
-                    self.transaction = Transaction::Idle;
-                }
                 run::step(&mut self.seq, &mut self.phase, run::Event::Returned { attempt });
                 self.output.ended(ended);
             }
@@ -275,14 +501,18 @@ impl QueryTab {
         }
     }
 
-    /// Shows that the thread a job needed could not be started.
+    /// Shows that the thread a job needed could not be started, which leaves the tab without a
+    /// session.
     pub fn worker_failed(&mut self, err: impl Display) {
-        let attempt = self.phase.running();
-        self.cancel();
-        if attempt.is_some() {
-            let error = DbError::new(format!("could not start a worker thread: {err}"));
+        let error = DbError::new(format!("could not start a worker thread: {err}"));
+        if self.is_committing() {
+            self.end_commit(Err(ApplyError::NotCommitted(Box::new(error))));
+        } else if self.is_running() {
+            self.let_go();
+            self.commit = None;
             self.output.ended(Err(error));
         }
+        self.let_go();
     }
 
     /// Whether the row cap stopped the result set on screen short.
@@ -291,9 +521,13 @@ impl QueryTab {
     }
 
     pub fn status_line(&self) -> String {
-        match self.grid() {
-            Some(grid) => grid_line(grid),
-            None => self.messages_line(),
+        match (&self.commit, self.grid()) {
+            _ if self.is_committing() => "Committing…".into(),
+            _ if self.is_stopping() => "Stopping…".into(),
+            (Some(result), _) => commit_line(result),
+            _ if self.is_parting_unconfirmed() => UNCONFIRMED.into(),
+            (None, Some(grid)) => grid_line(grid),
+            (None, None) => self.messages_line(),
         }
     }
 

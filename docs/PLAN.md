@@ -91,7 +91,32 @@ pub trait Session: Send {                // one live connection
   across partitions).
 - A **workspace** owns a small set of sessions for one saved connection: one for metadata, one per
   tab that is running something. Sessions are reused, kept alive, and reconnected on failure.
-- **Cancel** is real: Postgres cancel request, `sqlite3_interrupt`, `KILL QUERY`.
+- **Cancel** is real: Postgres cancel request, `sqlite3_interrupt`, `KILL QUERY`. A driver retires
+  the connection a cancelled run used, unless a transaction is open on it: Postgres then waits until
+  the cancel request has landed, in a savepoint when the statement had already ended. Stopping again
+  sends the request again. `Cancel::disconnect` is the way out when the server does not answer:
+  Postgres runs a statement on after its client is gone, so a second connection ends the backend
+  (`pg_terminate_backend`), only while it still holds that same transaction. A cancel request goes
+  out beside it, since that needs no free connection. The session sends nothing after that and
+  closes its connection once the statement returns. Within 2.5 seconds the driver says whether the
+  connection ended or nobody knows, which the tab shows, or the log when the tab is gone. It ended
+  when the server answered the statement or no longer lists the backend with that transaction: the
+  signal alone says nothing of a backend that hangs.
+- Closing a query tab or a window, and quitting, disconnect the editor's queries in flight, except
+  a `COMMIT` in flight. The tunnel closes only after these requests were answered
+  (`session/farewell.rs` counts them), and the quit hooks wait for them as they do for the files.
+- **An open transaction** ends only when the user says so. Whatever would drop its session asks
+  first (`workspace/confirm.rs`), and a commit from there (`changes::commit_open`) has three
+  answers: committed, not committed, and unconfirmed when the connection dropped under it. Nothing
+  closes unless every commit is confirmed, there is no timeout, and the user can stop waiting. An
+  answer counts only for what the question showed (`workspace/asking.rs`): when something is at risk
+  that it had not shown, it is asked again and read aloud, and presses are ignored for a moment.
+  Whatever else changes only updates the text. A button keeps its place from left to right, but a
+  longer list moves the dialog's edge.
+  While the user's own `COMMIT` may be
+  running, nothing promises a rollback. A
+  command that reconnects or edits the connection of an open window has to ask the same way.
+  Force Quit, a crash and a forced shutdown cannot ask.
 - `Event` stays a stream (`Begin(columns)`, `Rows`, `Notice`, `Finished(status)`), and a script can
   produce several result sets. A script runs one statement at a time on its tab's session
   (`quary_core::script`), which adds `Statement(index)` before each statement's events and
@@ -186,7 +211,8 @@ in the project.
   `<name>.corrupt-<time>` rather than overwritten.
 - The app reads both off the UI thread at start-up and writes them off the UI thread, atomically,
   half a second after the last change and when it quits. Quitting waits up to 3 seconds for these
-  files and `connections.json`, and a logout or shutdown half a second. A save that fails is
+  files, `connections.json` and the servers asked to end a connection, and a logout or shutdown half
+  a second. A save that fails is
   reported once, until a save works, and tried again after a second, then ever less often, up to
   five minutes apart. Scenes keep
   preferences in memory, and a headless run leaves the real folder alone.

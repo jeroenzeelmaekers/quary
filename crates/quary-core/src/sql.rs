@@ -1,6 +1,6 @@
 //! SQL text helpers shared by the drivers and the app.
 
-use crate::split::{Flavor, split};
+use crate::split::{Flavor, TokenKind, split, tokens};
 
 /// Whether `sql` is one query a cursor can be declared for: a `SELECT`, `WITH`, `VALUES` or
 /// `TABLE` that returns rows and changes no data, not even through a `WITH` query.
@@ -16,9 +16,67 @@ pub fn is_cursor_query(sql: &str, flavor: Flavor) -> bool {
         && matches!(keyword.as_deref(), Some("select" | "with" | "values" | "table"))
 }
 
+/// How a statement ends the transaction it runs in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransactionEnd {
+    /// `COMMIT`, `END` or `PREPARE TRANSACTION`: until the server answers, nobody knows whether
+    /// its changes are saved.
+    Saves,
+    /// `ROLLBACK` or `ABORT`, but not `ROLLBACK TO` a savepoint, which goes on.
+    RollsBack,
+}
+
+/// How the statement `sql` ends the transaction around it, when it does.
+pub fn transaction_end(sql: &str, flavor: Flavor) -> Option<TransactionEnd> {
+    let mut words = tokens(sql, flavor)
+        .filter(|token| token.kind != TokenKind::Comment)
+        .map(|token| token.text(sql).to_ascii_uppercase());
+    let first = words.next()?;
+    let second = words.next();
+    let after_noise = match second.as_deref() {
+        Some("WORK" | "TRANSACTION") => words.next(),
+        _ => second.clone(),
+    };
+    match (first.as_str(), second.as_deref(), after_noise.as_deref()) {
+        ("COMMIT" | "ROLLBACK", Some("PREPARED"), _) | ("ROLLBACK", _, Some("TO")) => None,
+        ("COMMIT" | "END", ..) | ("PREPARE", Some("TRANSACTION"), _) => Some(TransactionEnd::Saves),
+        ("ROLLBACK" | "ABORT", ..) => Some(TransactionEnd::RollsBack),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_statement_that_ends_its_transaction_is_told_by_its_words() {
+        let end = |sql| transaction_end(sql, Flavor::Postgres);
+        for sql in [
+            "COMMIT",
+            "commit work;",
+            "-- done\nEnd transaction",
+            "COMMIT AND CHAIN",
+            "PREPARE TRANSACTION 'orders'",
+        ] {
+            assert_eq!(end(sql), Some(TransactionEnd::Saves), "{sql}");
+        }
+        for sql in ["ROLLBACK", "abort", "ROLLBACK TRANSACTION", "rollback /* all */ work"] {
+            assert_eq!(end(sql), Some(TransactionEnd::RollsBack), "{sql}");
+        }
+        for sql in [
+            "ROLLBACK TO SAVEPOINT a",
+            "ROLLBACK WORK TO a",
+            "COMMIT PREPARED 'orders'",
+            "ROLLBACK PREPARED 'orders'",
+            "PREPARE q AS SELECT 1",
+            "SELECT 'COMMIT'",
+            "BEGIN",
+            "",
+        ] {
+            assert_eq!(end(sql), None, "{sql}");
+        }
+    }
 
     #[test]
     fn only_single_queries_that_change_nothing_go_through_a_cursor() {

@@ -136,9 +136,14 @@ impl PgSession {
         Ok(finish)
     }
 
-    /// Where the transaction stands now: a failed one refuses even this query. `None` when the
-    /// server could not be asked.
+    /// Where the transaction stands now, `None` when the server could not be asked. A question that
+    /// fails, as when it times out, fails the transaction too, which only a second one shows.
     fn transaction(&mut self) -> Option<Transaction> {
+        self.ask_transaction().or_else(|| self.ask_transaction())
+    }
+
+    /// A failed transaction refuses even this query.
+    fn ask_transaction(&mut self) -> Option<Transaction> {
         match self.in_transaction() {
             Ok(true) => Some(Transaction::Open),
             Ok(false) => Some(Transaction::Idle),
@@ -330,6 +335,14 @@ impl Session for PgSession {
 
     fn canceller(&self) -> Box<dyn Cancel> {
         Box::new(PgCancel(self.runs.clone()))
+    }
+
+    fn transaction_state(&self) -> Transaction {
+        if self.is_closed() {
+            Transaction::Idle
+        } else {
+            self.transaction
+        }
     }
 
     /// Also when a new connection was needed and could not be opened.

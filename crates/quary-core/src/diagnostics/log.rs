@@ -126,7 +126,7 @@ impl RotatingLog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::connection::test_support::TempDir;
+    use crate::storage::test_support::TempDir;
 
     #[test]
     fn a_line_has_its_time_level_and_message() {

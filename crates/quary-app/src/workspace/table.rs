@@ -2,7 +2,6 @@
 //! for to that tab's own session.
 
 use quary_core::object::{ObjectKind, ObjectRef};
-use quary_core::prefs::Settings;
 
 use crate::session::TabJob;
 use crate::table_tab::TableTab;
@@ -58,7 +57,7 @@ impl Workspace {
             kind,
             object.clone(),
             self.source.driver.dialect(),
-            u64::from(Settings::TABLE_PAGE_SIZE),
+            u64::from(self.prefs.get().table_page_size),
         );
         table.preview = preview;
         let tab = Tab {

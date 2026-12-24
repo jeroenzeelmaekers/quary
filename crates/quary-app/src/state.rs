@@ -1,11 +1,13 @@
 //! The root of the state tree: the open workspaces, the windows that show them, and the way from
 //! a handler back to one of them.
 
+use rune::{LiveRegion, Tx};
 use rune_kit::shell::{PaneState, TabDragState};
 use rune_kit::{SelectState, TableState, TreeModel};
 
 use crate::commands::Keymap;
 use crate::diagnostics::Diagnostics;
+use crate::prefs::{News, Prefs, Problem};
 use crate::query_tab::QueryTab;
 use crate::sidebar::Node;
 use crate::source::Source;
@@ -24,6 +26,11 @@ pub struct AppState {
     pub diagnostics: Diagnostics,
     pub detached: Detached,
     pub keymap: Keymap,
+    /// Kept in memory unless the app opens the saved ones.
+    pub prefs: Prefs,
+    /// What went wrong reading or saving the preferences, shown in every window until dismissed
+    /// or over.
+    pub prefs_problems: Vec<Problem>,
     /// Shows the component gallery in place of the workspace: only the `gallery` scene sets it.
     pub gallery: bool,
 }
@@ -55,8 +62,36 @@ impl AppState {
                 tree: TreeModel::new(),
             },
             keymap: Keymap::default(),
+            prefs: Prefs::memory(),
+            prefs_problems: Vec::new(),
             gallery: false,
         }
+    }
+
+    /// Shows and announces a problem with the preferences, in place of an earlier one of its
+    /// kind, or takes the ones that are over off screen.
+    pub fn prefs_news(&mut self, news: News, tx: &mut Tx) {
+        match news {
+            News::Problem(problem) => {
+                self.prefs_problems
+                    .retain(|shown| shown.file != problem.file || shown.until_saved != problem.until_saved);
+                tx.announce(problem.text.clone(), LiveRegion::Polite);
+                self.prefs_problems.push(problem);
+            }
+            News::Saved(file) => self
+                .prefs_problems
+                .retain(|shown| shown.file != file || !shown.until_saved),
+        }
+    }
+
+    /// What is wrong with the preferences, a line for each problem.
+    pub fn prefs_notice(&self) -> Option<String> {
+        let texts: Vec<&str> = self
+            .prefs_problems
+            .iter()
+            .map(|problem| problem.text.as_str())
+            .collect();
+        (!texts.is_empty()).then(|| texts.join("\n"))
     }
 
     /// Adds a workspace for `source`, not yet connected and in no window.
@@ -64,7 +99,9 @@ impl AppState {
         let id = WorkspaceId(self.next_workspace);
         self.next_workspace += 1;
         let handle = self.host.as_ref().map(|host| host.app.clone());
-        self.workspaces.push(Workspace::new(id, source, handle));
+        let mut workspace = Workspace::new(id, source, handle);
+        workspace.prefs = self.prefs.clone();
+        self.workspaces.push(workspace);
         id
     }
 

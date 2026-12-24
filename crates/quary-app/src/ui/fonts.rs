@@ -34,13 +34,14 @@ pub struct Faces {
     pub families: (&'static str, &'static str),
 }
 
+/// Whether a run with command line `args` renders a scene instead of opening a window.
+pub fn renders_scene<A: AsRef<str>>(args: &[A]) -> bool {
+    args.iter().any(|a| SCENE_FLAGS.contains(&a.as_ref()))
+}
+
 /// The faces for a run with command line `args`: pinned when it renders a scene.
 pub fn for_args<A: AsRef<str>>(args: &[A]) -> Faces {
-    if args.iter().any(|a| SCENE_FLAGS.contains(&a.as_ref())) {
-        PINNED
-    } else {
-        SYSTEM
-    }
+    if renders_scene(args) { PINNED } else { SYSTEM }
 }
 
 #[cfg(test)]

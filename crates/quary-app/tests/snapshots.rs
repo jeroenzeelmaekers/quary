@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use support::image::{Image, compare};
 use support::tree::Tree;
 
-const SCENES: [&str; 37] = [
+const SCENES: [&str; 38] = [
     "demo",
     "table",
     "table-loading",
@@ -28,6 +28,7 @@ const SCENES: [&str; 37] = [
     "query",
     "running",
     "capped",
+    "save-failed",
     "results",
     "messages",
     "error-position",
@@ -683,4 +684,26 @@ fn a_filled_form_saves_into_the_list() {
         listed.contains("Local shop") && listed.contains("localhost:5432/shop"),
         "{listed}"
     );
+}
+
+#[test]
+fn a_scene_run_neither_reads_nor_writes_the_saved_preferences() {
+    let root = private_path("folders", "scene", "root");
+    let tree = private_path("trees", "folder", "json");
+    let folder = root.join("config").join("Quary");
+    let settings = folder.join("settings.json");
+    std::fs::create_dir_all(&folder).expect("the isolated folder can be created");
+    std::fs::write(&settings, "moved aside when it is read").expect("the settings can be written");
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_quary"))
+        .args(["--scene", "capped", "--settle", "--tree"])
+        .arg(&tree)
+        .env("RUNE_DIRS_ROOT", &root)
+        .status()
+        .expect("the quary binary runs");
+    let files = std::fs::read_dir(&folder).expect("the folder is still there").count();
+    let kept = std::fs::read_to_string(&settings).unwrap_or_default();
+    std::fs::remove_dir_all(&root).expect("the isolated root can be removed");
+    let _ = std::fs::remove_file(&tree);
+    assert!(status.success(), "capturing the scene failed: {status}");
+    assert_eq!((files, kept.as_str()), (1, "moved aside when it is read"));
 }

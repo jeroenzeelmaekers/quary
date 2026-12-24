@@ -8,7 +8,7 @@ use quary_core::split::RunScope;
 use crate::commands::Command;
 use crate::state::AppState;
 
-use super::QueryTab;
+use super::{QueryTab, view};
 
 pub const RUN: &str = "query.run";
 pub const RUN_ALL: &str = "query.run_all";

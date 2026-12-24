@@ -77,11 +77,38 @@ fn a_write_is_found_wherever_the_statement_runs_it() {
             "create table kept as with d as (delete from t returning *) select * from d",
         ),
         (Postgres, "delete from t returning id as where"),
+        (
+            Postgres,
+            "create table kept as with d as (delete from t returning id as where) select * from d",
+        ),
         (Postgres, "with merge as (select 1) delete from t"),
         (Postgres, "with recursive select as (select 1) update t set a = 1"),
         (Postgres, "with a as (select 1), values as (select 2) delete from t"),
         (Postgres, "explain (\"analyze\") delete from t"),
         (Postgres, "prepare p as delete from t"),
+        (
+            Postgres,
+            "with recursive r as (select 1) search breadth first by id set key update t set a = 1",
+        ),
+        (Postgres, "update t set a = :where"),
+        (Sqlite, "update t set a = $where, b = @where, c = :where"),
+        (
+            Generic,
+            "create table u as with d as (insert into v values (1) on conflict do nothing) select 1 delete from t",
+        ),
+        (MySql, "begin not atomic if merge then delete from t"),
+        (
+            MySql,
+            "begin not atomic insert into log values (1) while @a do update t set b = 1",
+        ),
+        (
+            MySql,
+            "delimiter //\nbegin not atomic insert into log values (1); while @a do update t set b = 1; set @a = 0; end while; end//",
+        ),
+        (
+            MySql,
+            "delimiter //\nbegin not atomic delete from t; while (select 1 from u) do set @a = 1; end while; end//",
+        ),
         (MySql, "analyze delete from t"),
         (MySql, "ANALYZE FORMAT=JSON UPDATE t SET a = 1"),
         (MySql, "set statement max_statement_time = 1 for delete from t"),
@@ -105,7 +132,7 @@ fn a_write_is_found_wherever_the_statement_runs_it() {
 
 #[test]
 fn a_write_with_a_where_and_statements_that_only_name_one_are_not_marked() {
-    use Flavor::{MySql, Postgres};
+    use Flavor::{MySql, Postgres, Sqlite};
     let cases = [
         (
             Postgres,
@@ -122,6 +149,15 @@ fn a_write_with_a_where_and_statements_that_only_name_one_are_not_marked() {
         (Postgres, "delete from t using u where t.id = u.id"),
         (Postgres, "delete from t where current of c"),
         (Postgres, "select * from t for no key update"),
+        (Postgres, "update t set a = :where where b = :b"),
+        (
+            Postgres,
+            "insert into t values (1) on conflict on constraint c do update set a = 1 where t.b",
+        ),
+        (
+            Sqlite,
+            "insert into t values (1) on conflict (a) do update set a = 1 on conflict (b) do update set b = 1",
+        ),
         (Postgres, "select a as delete from t"),
         (
             Postgres,
@@ -170,6 +206,32 @@ fn a_write_another_statement_runs_changes_data() {
     assert!(changes("explain analyze update t set a = 1", Flavor::Postgres));
     assert!(changes(
         "create table kept as with d as (delete from t returning *) select * from d",
+        Flavor::Postgres
+    ));
+    for sql in [
+        "explain analyze insert into t values (1)",
+        "explain (analyze) merge into t using s on true when matched then do nothing",
+        "copy (insert into t values (1) returning *) to stdout",
+        "create table x as with d as (insert into t values (1) returning *) select * from d",
+        "prepare p as insert into t values ($1)",
+    ] {
+        assert!(changes(sql, Flavor::Postgres), "{sql:?}");
+        assert!(!only(sql, Flavor::Postgres).writes_every_row, "{sql:?}");
+    }
+    for sql in [
+        "analyze insert into t values (1)",
+        "analyze replace t values (1)",
+        "analyze format=json replace into t values (1)",
+        "set statement max_statement_time = 1 for insert into t values (1)",
+        "/*!80000 insert into t values (1) */",
+    ] {
+        assert!(changes(sql, Flavor::MySql), "{sql:?}");
+    }
+    assert!(!changes("analyze table t", Flavor::MySql));
+    assert!(!changes("explain insert into t values (1)", Flavor::Postgres));
+    assert!(!changes("grant insert on t to u", Flavor::Postgres));
+    assert!(!changes(
+        "create trigger c after insert on t for each row execute function f()",
         Flavor::Postgres
     ));
     assert!(!changes("explain delete from t", Flavor::Postgres));

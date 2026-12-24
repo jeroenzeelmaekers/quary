@@ -1,7 +1,7 @@
 //! Real `pg_dump` output of the fixture schema, split as it is read and run statement by statement
 //! into an empty database. `scripts/check integration` writes the dumps with
 //! `scripts/fixture-dumps` and names their directory in `QUARY_TEST_POSTGRES_DUMPS`; without it
-//! the test skips itself.
+//! the test skips itself, except in CI, where it fails.
 
 use std::error::Error;
 use std::fs::File;
@@ -98,6 +98,9 @@ fn contents(client: &mut Client) -> Outcome<Vec<(String, String)>> {
 #[ignore = "needs a Postgres server and its dumps"]
 fn every_statement_of_a_real_dump_runs_and_restores_the_same_rows() -> Outcome<()> {
     let Ok(directory) = std::env::var(DUMPS) else {
+        if std::env::var("CI").is_ok_and(|ci| ci == "true") {
+            return Err(format!("{DUMPS} is not set, so CI would pass without splitting a real dump").into());
+        }
         eprintln!("skipped: no dumps; write them with `scripts/fixture-dumps` and name their directory in {DUMPS}");
         return Ok(());
     };

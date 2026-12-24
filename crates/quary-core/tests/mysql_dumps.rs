@@ -2,7 +2,7 @@
 //! is no MySQL driver yet, so the test writes each statement back behind a delimiter of its own
 //! and `scripts/fixture-dumps restore` has the server's own client run them.
 //! `scripts/check integration` names the dumps' directory in `QUARY_TEST_MYSQL_DUMPS`; without it
-//! the test skips itself.
+//! the test skips itself, except in CI, where it fails.
 
 use std::error::Error;
 use std::fs::File;
@@ -21,6 +21,9 @@ fn holds(bytes: &[u8], wanted: &[u8]) -> bool {
 #[ignore = "needs dumps of the MySQL and MariaDB fixtures"]
 fn a_real_mysqldump_splits_into_statements_the_server_can_be_given() -> Result<(), Box<dyn Error>> {
     let Ok(directory) = std::env::var(DUMPS) else {
+        if std::env::var("CI").is_ok_and(|ci| ci == "true") {
+            return Err(format!("{DUMPS} is not set, so CI would pass without splitting a real dump").into());
+        }
         eprintln!("skipped: no dumps; write them with `scripts/fixture-dumps` and name their directory in {DUMPS}");
         return Ok(());
     };

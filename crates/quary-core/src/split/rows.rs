@@ -11,8 +11,6 @@ pub(super) struct Shape {
     pub reads: bool,
     pub recovers: bool,
     pub analyzes: bool,
-    pub merges: bool,
-    pub inserts: bool,
     pub creates: Word,
 }
 

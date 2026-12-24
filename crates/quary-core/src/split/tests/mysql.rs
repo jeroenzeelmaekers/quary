@@ -259,6 +259,8 @@ fn mysql_flags_what_the_script_leaves_open() {
         assert!(crate::split::split(sql, Flavor::MySql)[0].unterminated, "{sql:?}");
     }
     assert!(!only("select 'a\\'' # fine", Flavor::MySql).unterminated);
+    let closed = "delimiter //\ncreate procedure p() begin select 1; if a then select 2; end if; end";
+    assert!(!only(closed, Flavor::MySql).unterminated);
 }
 
 #[test]

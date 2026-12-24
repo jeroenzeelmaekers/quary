@@ -74,6 +74,9 @@ pub(super) struct Draft {
     at_body_statement_start: bool,
     body_statement: Word,
     previous: Word,
+    in_merge: bool,
+    in_conflict_action: bool,
+    key_names_update: bool,
     copies_from_stdin: bool,
     unterminated: bool,
     shape: Shape,
@@ -96,6 +99,9 @@ impl Draft {
             at_body_statement_start: false,
             body_statement: Word::Other,
             previous: Word::Other,
+            in_merge: false,
+            in_conflict_action: false,
+            key_names_update: false,
             copies_from_stdin: false,
             unterminated: false,
             shape: Shape {
@@ -108,8 +114,6 @@ impl Draft {
                 reads: false,
                 recovers: false,
                 analyzes: false,
-                merges: false,
-                inserts: false,
                 creates: Word::Other,
             },
             filter: RowFilter::default(),
@@ -154,9 +158,13 @@ impl Draft {
         self.operand(start, end, closed, rules);
         self.at_body_statement_start = at_body_statement_start;
         self.shape.analyzes |= self.shape.explains();
-        let mut words = text.split(|&byte| !(byte.is_ascii_alphanumeric() || byte == b'_' || byte >= 0x80));
-        if words.any(|word| matches!(classify(word), Word::Update | Word::Delete)) {
-            self.filter.hidden_write();
+        let words = text.split(|&byte| !(byte.is_ascii_alphanumeric() || byte == b'_' || byte >= 0x80));
+        for word in words {
+            match classify(word) {
+                Word::Update | Word::Delete => self.filter.hidden_write(),
+                Word::Insert | Word::Merge | Word::Replace => self.filter.mentions_write = true,
+                _ => {}
+            }
         }
     }
 
@@ -175,6 +183,13 @@ impl Draft {
                 self.filter.end_at(self.parens);
                 self.parens = self.parens.saturating_sub(1);
             }
+            b";" => {
+                self.token(start, end, rules);
+                self.filter.finish();
+                self.at_body_statement_start = true;
+                self.in_merge = false;
+                self.in_conflict_action = false;
+            }
             _ => {
                 let ends_number = symbol == b"." && self.after == Previous::Digits;
                 self.token(start, end, rules);
@@ -183,7 +198,7 @@ impl Draft {
                     b"." if ends_number => Previous::Operand,
                     b"." | b"@" => Previous::Qualifier,
                     b":" => Previous::Colon,
-                    b"]" | b"}" | b"?" | b";" => Previous::Operand,
+                    b"]" | b"}" | b"?" => Previous::Operand,
                     _ => Previous::Operator,
                 };
             }
@@ -213,6 +228,7 @@ impl Draft {
         let opens_body = self.has_body && self.body_word(word, closes_case, rules);
         self.at_body_statement_start = opens_body;
         self.after = Previous::Operand;
+        self.key_names_update = word == Word::Key && matches!(self.previous, Word::Duplicate | Word::No);
         self.previous = word;
     }
 
@@ -221,8 +237,7 @@ impl Draft {
         if self.blocks.is_empty() && !self.is_inside_rule(rules) {
             return true;
         }
-        self.token(start, end, rules);
-        self.at_body_statement_start = true;
+        self.symbol(start, end, b";", rules);
         false
     }
 
@@ -269,28 +284,40 @@ impl Draft {
     }
 
     fn filter_word(&mut self, word: Word) {
+        let is_name = self.is_name();
         match word {
-            Word::Update | Word::Delete if !self.only_names_a_write(word) => self.filter.write(self.parens),
-            Word::Where if !self.after_operator() && self.previous != Word::As => self.filter.condition(self.parens),
+            Word::Update | Word::Delete if !is_name && !self.belongs_to_another_verb(word) => {
+                self.filter.write(self.parens);
+            }
+            Word::Update if self.previous == Word::Do => self.in_conflict_action = false,
+            Word::Where if self.previous != Word::As && !self.after_operator() && self.after != Previous::Colon => {
+                self.filter.condition(self.parens);
+            }
             Word::Select => self.filter.end_at(self.parens),
-            Word::Merge => self.shape.merges = true,
-            Word::Insert => self.shape.inserts = true,
+            Word::Insert | Word::Merge if !is_name => self.filter.mentions_write = true,
+            Word::Replace if self.previous == Word::Analyze => self.filter.mentions_write = true,
+            Word::Into if self.previous == Word::Replace => self.filter.mentions_write = true,
+            Word::Into if self.previous == Word::Merge => self.in_merge = true,
+            Word::Conflict if self.previous == Word::On => self.in_conflict_action = true,
             _ => {}
         }
     }
 
-    fn only_names_a_write(&self, word: Word) -> bool {
+    fn is_name(&self) -> bool {
+        let as_starts_a_query = matches!(self.shape.first, Word::Prepare | Word::Create);
+        self.after == Previous::Qualifier || (self.previous == Word::As && !as_starts_a_query)
+    }
+
+    fn belongs_to_another_verb(&self, word: Word) -> bool {
         let updates = word == Word::Update;
-        self.after == Previous::Qualifier
-            || match self.previous {
-                Word::As => !matches!(self.shape.first, Word::Prepare | Word::Create),
-                Word::On => true,
-                Word::Then => self.shape.merges,
-                Word::Do => updates && self.shape.inserts,
-                Word::Key => updates,
-                Word::For => updates && self.shape.first != Word::Set,
-                _ => false,
-            }
+        match self.previous {
+            Word::On => true,
+            Word::Then => self.in_merge,
+            Word::Do => updates && self.in_conflict_action,
+            Word::Key => updates && self.key_names_update,
+            Word::For => updates && self.shape.first != Word::Set,
+            _ => false,
+        }
     }
 
     fn may_open_block(&self, rules: &Rules) -> bool {

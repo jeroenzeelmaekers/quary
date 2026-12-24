@@ -83,15 +83,20 @@ pub struct Statement {
     /// returns.
     pub returns_rows: bool,
     /// Whether the statement inserts, updates, deletes or merges rows, judged from its text
-    /// alone: by its verb, by a data-modifying query in its `WITH` clause, or by an `UPDATE` or
-    /// `DELETE` that another statement runs, such as `EXPLAIN ANALYZE`.
+    /// alone: by its verb, by a data-modifying query in its `WITH` clause, or by a verb that
+    /// another statement runs, as in `EXPLAIN ANALYZE INSERT` or `COPY (INSERT … RETURNING …) TO`.
     pub modifies_data: bool,
     /// Whether the statement may update or delete every row of a table: `false` only when each
     /// `UPDATE` and `DELETE` it runs, wherever it stands, has a `WHERE` of its own. When unsure it
     /// is `true`, so an unquoted column named `update`, or either word in a MySQL `/*! … */`,
-    /// also marks a statement. `MERGE`, `INSERT … DO UPDATE`, a plain `EXPLAIN` and the
-    /// definition of a routine, trigger, rule or policy do not. What a string, a called routine
-    /// or a prepared statement does is not seen.
+    /// also marks a statement. A plain `EXPLAIN` and the definition of a routine, trigger, rule or
+    /// policy do not.
+    ///
+    /// Two things that can still touch every row are not marked, so a caller that guards against
+    /// them has to look for them itself: the `UPDATE` and `DELETE` branches of a `MERGE` and an
+    /// `INSERT … ON CONFLICT DO UPDATE` or `ON DUPLICATE KEY UPDATE`; and whatever the text does
+    /// not show, such as the body of a `DO` block, SQL in a string, a called routine or a
+    /// prepared statement.
     pub writes_every_row: bool,
     /// The rows after a Postgres `COPY … FROM stdin;`: the bytes from the next line up to the
     /// line that holds only `\.`, or the end of the script. Empty when no line follows, and

@@ -157,7 +157,7 @@ Connections use TLS through rustls, set with libpq's options in the URL:
 | `sslrootcert=<file>` | The PEM file of the CA to trust instead of the macOS trust store; `system` means the trust store and `verify-full` |
 | `sslcert=<file>`, `sslkey=<file>` | A client certificate and its unencrypted PEM key, for servers that ask for one |
 
-Quary is stricter than libpq in three cases:
+Where Quary is stricter than libpq:
 
 - `prefer` never retries unencrypted after a failed TLS handshake.
 - A `sslrootcert` file that is missing is an error in every mode but `disable`.

@@ -8,8 +8,8 @@ use rune::{CloseResponse, QuitResponse, Tx};
 use crate::commands::Command;
 use crate::source::Source;
 use crate::state::AppState;
-use crate::welcome;
 use crate::workspace::{Closing, Question, Workspace, WorkspaceId};
+use crate::{grid, welcome};
 
 pub use host::{Host, MIN_SIZE, SIZE, chrome};
 
@@ -276,11 +276,12 @@ fn asks_to_quit(s: &AppState) -> Option<WorkspaceId> {
     Some(asking.or(focused).unwrap_or(first).id)
 }
 
-/// Closes the sidebar's context menu, which would draw over the question.
+/// Closes the sidebar's or the grid's context menu, which would draw over the question.
 fn put_menu_away(w: &mut Workspace, tx: &mut Tx) {
     if w.sidebar.menu.is_some() {
         w.sidebar.close_menu(tx);
     }
+    grid::put_menu_away(w, tx);
 }
 
 /// The window `key` closed: its workspace closes too, stopping its runs and letting its

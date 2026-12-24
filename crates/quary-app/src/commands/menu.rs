@@ -146,11 +146,11 @@ fn title(s: &AppState, command: &Command) -> &'static str {
 
 /// Whether the command `id` shows a checkmark, for a command that switches a setting.
 fn checked(s: &AppState, id: &str) -> Option<bool> {
-    (id == query_tab::CONTINUE_ON_ERROR).then(|| {
-        s.current()
-            .and_then(|w| w.active_query())
-            .is_some_and(|q| q.on_error == OnError::Continue)
-    })
+    if id != query_tab::CONTINUE_ON_ERROR {
+        return super::checked(s, id);
+    }
+    let query = s.current().and_then(|w| w.active_query());
+    Some(query.is_some_and(|q| q.on_error == OnError::Continue))
 }
 
 /// The key equivalent a menu shows for `id`: its first keys, when the menu bar can show them.

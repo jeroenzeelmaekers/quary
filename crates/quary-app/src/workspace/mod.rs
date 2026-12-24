@@ -103,6 +103,7 @@ impl Workspace {
         self.confirm.is_some()
             || self.sidebar.menu.is_some()
             || self.active_table().is_some_and(|table| table.page_sizes.is_open())
+            || crate::grid::has_menu(self)
     }
 
     pub fn tab(&self, id: TabId) -> Option<&Tab> {

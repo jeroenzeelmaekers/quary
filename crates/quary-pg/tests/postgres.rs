@@ -551,7 +551,7 @@ fn stopped(session: &mut dyn Session, sql: &str) -> bool {
         canceller.cancel();
     });
     let outcome = run_with(session, sql, &RunOptions::default());
-    stopper.join().expect("the stopping thread does not panic");
+    assert!(stopper.join().is_ok(), "the stopping thread panicked");
     assert!(outcome.is_ok_and(|o| o.finishes == [Finish::Cancelled]), "{sql}");
     session.is_closed()
 }

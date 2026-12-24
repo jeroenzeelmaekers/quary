@@ -37,9 +37,9 @@ pub enum Again {
 
 /// Makes `change`, and says so when it brought a dropped connection back: the banner that told
 /// of the drop only goes away.
-pub fn announce_return(w: &mut Workspace, tx: &mut Tx, change: impl FnOnce(&mut Workspace)) {
+pub fn announce_return(w: &mut Workspace, tx: &mut Tx, change: impl FnOnce(&mut Workspace, &mut Tx)) {
     let was_gone = matches!(w.conn, Conn::Reconnecting { .. } | Conn::Lost { .. });
-    change(w);
+    change(w, tx);
     if was_gone && w.conn.is_ready() {
         tx.announce(format!("Connected to {} again.", w.source.name), LiveRegion::Polite);
     }

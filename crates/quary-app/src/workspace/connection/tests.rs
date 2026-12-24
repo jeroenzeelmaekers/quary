@@ -340,7 +340,7 @@ fn a_connection_that_comes_back_is_announced_once() {
     let mut w = open(&Server::default());
     let mut tx = Tx::default();
     for health in [Health::Reconnecting, Health::Connected, Health::Connected] {
-        announce_return(&mut w, &mut tx, |w| w.health(health));
+        announce_return(&mut w, &mut tx, |w, _| w.health(health));
     }
     assert_eq!(tx.requested().announcements().count(), 1);
 }

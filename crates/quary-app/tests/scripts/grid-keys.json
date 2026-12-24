@@ -1,0 +1,9 @@
+[
+  {"t": 0.10, "focus_key": "page-rows"},
+  {"t": 0.30, "type": "key", "name": "Down"},
+  {"t": 0.50, "type": "key", "name": "Down"},
+  {"t": 0.70, "type": "key", "name": "Down"},
+  {"t": 0.90, "type": "key", "name": "Right"},
+  {"t": 1.10, "type": "key", "name": "Down", "shift": true},
+  {"t": 1.30, "type": "key", "name": "Down", "shift": true}
+]

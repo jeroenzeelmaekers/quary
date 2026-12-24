@@ -111,8 +111,9 @@ pub trait Session: Send {                // one live connection
 
 ### Editing: the change set
 
-Edits never run on keystroke. `ChangeSet` in core records cell updates, inserted rows, deleted rows
-and structure changes for one table tab. The grid paints them (modified, inserted, deleted), ⌘S
+Edits never run on keystroke. `ChangeSet` in core records cell updates, inserted rows and deleted
+rows for one table tab; structure changes are kept apart from it and commit through the same
+`apply`, where each statement says how many rows it has to report. The grid paints them (modified, inserted, deleted), ⌘S
 commits them in one transaction, ⇧⌘⌫ discards them, and ⇧⌘P previews the SQL. Rows are addressed
 by primary key, else a unique not-null key, else a driver row id: `rowid`, and in Postgres `ctid`
 with `tableoid`, `xmin` and the table's file node, because `VACUUM` gives a freed `ctid` to a newer
@@ -120,10 +121,10 @@ row and `VACUUM FULL` or `CLUSTER` moves rows to a new file. A Postgres table th
 from uses the row id even when it has a key, which does not cover their rows. A table with none of
 these is read-only, as is a materialized view, and says why (`query::identity`).
 An update also requires the columns it writes to hold the values they were read with, and a delete
-every column that was read, so a commit never overwrites someone else's change: a statement that does
-not touch exactly one row rolls everything back. Deletes run first, then updates, then inserts, and a
-row gives up a unique value before another takes it (`quary_core::changes`). Rows that trade their
-keys cannot be committed at once.
+every column that was read, so a commit never overwrites someone else's change: a row edit that does
+not touch exactly one row rolls everything back. Deletes run first, then updates, then inserts, except
+that a row gives up a key, a unique value or a reference before another statement needs it gone
+(`quary_core::changes`). Rows that trade their keys cannot be committed at once.
 `ChangeSet -> Vec<Statement>` is a pure function per dialect and the most heavily unit-tested code
 in the project.
 

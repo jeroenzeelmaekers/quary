@@ -7,7 +7,7 @@ use crate::error::DbError;
 use crate::object::DbObject;
 
 /// Answers each statement by its text: `fail…` fails, `none…` touches no row, `two…` touches two,
-/// `query…` counts none, `stop…` is cancelled, `lose…` succeeds on a connection that is then gone,
+/// `query…` counts none, `stop…` is cancelled and closes, `lose…` succeeds and closes,
 /// and `drop…` fails and closes. Anything else touches one row.
 #[derive(Default)]
 struct Scripted {
@@ -15,6 +15,7 @@ struct Scripted {
     transaction: Transaction,
     closed: bool,
     commit: Commit,
+    hides_transaction: bool,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -45,6 +46,7 @@ impl Scripted {
 
     fn answer(&mut self, sql: &str) -> Result<Finish, DbError> {
         match sql {
+            "BEGIN" if self.hides_transaction => {}
             "BEGIN" => self.transaction = Transaction::Open,
             "ROLLBACK" => self.transaction = Transaction::Idle,
             "COMMIT" => return self.commit(),
@@ -62,9 +64,13 @@ impl Scripted {
             _ if sql.starts_with("query") => return Ok(Finish::Done(Duration::ZERO)),
             _ if sql.starts_with("stop") => {
                 self.transaction = Transaction::Idle;
+                self.closed = true;
                 return Ok(Finish::Cancelled);
             }
-            _ if sql.starts_with("lose") => self.transaction = Transaction::Idle,
+            _ if sql.starts_with("lose") => {
+                self.transaction = Transaction::Idle;
+                self.closed = true;
+            }
             _ => {}
         }
         Ok(Finish::Changed(1, Duration::ZERO))
@@ -113,6 +119,7 @@ fn updating(sql: &[&str]) -> Vec<Statement> {
         .map(|sql| Statement {
             sql: (*sql).to_owned(),
             change: Change::Update(key("1")),
+            rows: Some(1),
         })
         .collect()
 }
@@ -172,7 +179,8 @@ fn a_statement_that_does_not_touch_one_row_rolls_everything_back() {
             Err(ApplyError::WrongRowCount {
                 index: 1,
                 change: Change::Update(key("1")),
-                rows
+                rows,
+                expected: 1
             })
         );
         assert_eq!(session.ran, ["BEGIN", "a", sql, "ROLLBACK"]);
@@ -241,6 +249,7 @@ fn a_missing_row_is_explained_by_what_the_statement_did() {
             index: 0,
             change,
             rows: 0,
+            expected: 1,
         }
         .to_string()
     };
@@ -248,4 +257,40 @@ fn a_missing_row_is_explained_by_what_the_statement_did() {
     let id = insert(&mut changes, &[]);
     assert!(missing(Change::Update(key("1"))).contains("changed or deleted since it was read"));
     assert_eq!(missing(Change::Insert(id)), "the server did not insert the row");
+}
+
+#[test]
+fn a_statement_that_expects_no_count_accepts_any() {
+    let mut session = Scripted::default();
+    let mut statements = updating(&["none", "two", "query"]);
+    for statement in &mut statements {
+        statement.rows = None;
+    }
+    assert_eq!(apply(&mut session, &statements, &|| false, &mut |_| {}), Ok(()));
+    statements[0].rows = Some(0);
+    assert_eq!(apply(&mut session, &statements, &|| false, &mut |_| {}), Ok(()));
+}
+
+#[test]
+fn a_transaction_that_did_not_open_is_rolled_back_all_the_same() {
+    let mut session = Scripted {
+        hides_transaction: true,
+        ..Scripted::default()
+    };
+    let result = applied(&mut session, &["a"]);
+    assert!(matches!(result, Err(ApplyError::NotStarted(_))), "{result:?}");
+    assert_eq!(session.ran, ["BEGIN", "ROLLBACK"]);
+}
+
+#[test]
+fn a_stop_that_arrives_as_a_statement_ends_is_a_cancel() {
+    let asked = Cell::new(0);
+    let stopped = || {
+        asked.set(asked.get() + 1);
+        asked.get() > 1
+    };
+    let mut session = Scripted::default();
+    let result = apply(&mut session, &updating(&["lose", "b"]), &stopped, &mut |_| {});
+    assert_eq!(result, Err(ApplyError::Cancelled));
+    assert_eq!(session.ran, ["BEGIN", "lose"]);
 }

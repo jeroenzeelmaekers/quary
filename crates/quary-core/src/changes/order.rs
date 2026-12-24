@@ -2,87 +2,92 @@
 
 use std::collections::HashMap;
 
-use super::ChangeError;
-use super::staged::{Edited, NewValue, Table};
+use super::staged::{Edited, NewValue, SelfReference, Table};
 
-/// The indexes of `rows` with each row before the one it references.
-pub(super) fn deletes(table: &Table, rows: &[&Edited]) -> Vec<usize> {
+/// The indexes of `rows` in the order their statements run. When a row would take the key of one that
+/// runs after it, those two instead.
+pub(super) fn sequence(table: &Table, rows: &[&Edited]) -> Result<Vec<usize>, (usize, usize)> {
     let mut before = vec![Vec::new(); rows.len()];
-    for (referencing, referenced) in &table.self_references {
-        let parents: HashMap<Vec<&str>, usize> = rows
-            .iter()
-            .enumerate()
-            .filter_map(|(at, row)| Some((read(row, referenced)?, at)))
-            .collect();
-        for (at, row) in rows.iter().enumerate() {
-            if let Some(parent) = read(row, referencing).and_then(|key| parents.get(&key))
-                && *parent != at
-            {
-                before[*parent].push(at);
-            }
+    for reference in &table.self_references {
+        for (parent, child) in releases(rows, reference) {
+            before[parent].push(child);
         }
     }
-    let start: Vec<usize> = (0..rows.len()).collect();
-    sequenced(&start, &before)
-}
-
-/// The indexes of `rows` with each row that gives up a unique value before the one that takes it,
-/// and otherwise the rows that change their key last.
-pub(super) fn updates(table: &Table, rows: &[&Edited]) -> Result<Vec<usize>, ChangeError> {
-    let mut before = vec![Vec::new(); rows.len()];
     for columns in &table.unique {
-        for (taker, giver) in handovers(rows, columns) {
-            before[taker].push(giver);
+        for (taker, holder) in handovers(rows, columns, *columns == table.key) {
+            before[taker].push(holder);
         }
     }
     let mut start: Vec<usize> = (0..rows.len()).collect();
-    start.sort_by_key(|at| writes_any(rows[*at], &table.key));
+    start.sort_by_key(|at| match rows[*at] {
+        row if row.deleted => 0,
+        row if !row.writes(&table.key) => 1,
+        _ => 2,
+    });
     let order = sequenced(&start, &before);
     let mut turn = vec![0; rows.len()];
     for (nth, row) in order.iter().enumerate() {
         turn[*row] = nth;
     }
-    let traded = handovers(rows, &table.key)
+    let traded = handovers(rows, &table.key, true)
         .into_iter()
-        .any(|(taker, giver)| turn[taker] < turn[giver]);
-    if traded {
-        Err(ChangeError::KeysTraded)
-    } else {
-        Ok(order)
+        .find(|(taker, holder)| turn[*taker] < turn[*holder]);
+    match traded {
+        Some(pair) => Err(pair),
+        None => Ok(order),
     }
 }
 
-/// The rows that take the values another row gives up in `columns`, each with that other row.
-fn handovers(rows: &[&Edited], columns: &[usize]) -> Vec<(usize, usize)> {
-    let writing = || rows.iter().enumerate().filter(move |(_, row)| writes_any(row, columns));
-    let givers: HashMap<Vec<&str>, usize> = writing()
-        .filter_map(|(at, row)| Some((read(row, columns)?, at)))
+/// Each deleted row with a row that references it now and is deleted or moved elsewhere.
+fn releases(rows: &[&Edited], reference: &SelfReference) -> Vec<(usize, usize)> {
+    let parents: HashMap<Vec<&str>, usize> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| row.deleted)
+        .filter_map(|(at, row)| Some((held(row, &reference.referenced)?, at)))
         .collect();
-    writing()
-        .filter_map(|(taker, row)| {
-            let giver = *givers.get(&written(row, columns)?)?;
-            (giver != taker).then_some((taker, giver))
+    rows.iter()
+        .enumerate()
+        .filter(|(_, row)| row.deleted || row.writes(&reference.columns))
+        .filter_map(|(child, row)| {
+            let parent = *parents.get(&held(row, &reference.columns)?)?;
+            (parent != child).then_some((parent, child))
         })
         .collect()
 }
 
-fn writes_any(row: &Edited, columns: &[usize]) -> bool {
-    columns.iter().any(|at| row.edits.contains_key(at))
+/// The rows that take the values another row holds in `columns`, each with that other row, which
+/// gives them up unless `any_holder` asks for the ones that keep them too.
+fn handovers(rows: &[&Edited], columns: &[usize], any_holder: bool) -> Vec<(usize, usize)> {
+    let holders: HashMap<Vec<&str>, usize> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| any_holder || row.deleted || row.writes(columns))
+        .filter_map(|(at, row)| Some((held(row, columns)?, at)))
+        .collect();
+    rows.iter()
+        .enumerate()
+        .filter(|(_, row)| row.writes(columns))
+        .filter_map(|(taker, row)| {
+            let holder = *holders.get(&written(row, columns)?)?;
+            (holder != taker).then_some((taker, holder))
+        })
+        .collect()
 }
 
 /// The values the row was read with, `None` when one is `NULL` or was not read.
-fn read<'a>(row: &'a Edited, columns: &[usize]) -> Option<Vec<&'a str>> {
-    columns.iter().map(|at| row.read.get(at)?.as_deref()).collect()
+fn held<'a>(row: &'a Edited, columns: &[usize]) -> Option<Vec<&'a str>> {
+    columns.iter().map(|at| row.held(*at)?.as_deref()).collect()
 }
 
 /// The values the row will have, `None` when one is `NULL` or only the server knows it.
 fn written<'a>(row: &'a Edited, columns: &[usize]) -> Option<Vec<&'a str>> {
     columns
         .iter()
-        .map(|at| match row.edits.get(at) {
+        .map(|at| match row.edits.get(at).map(|edit| &edit.new) {
             Some(NewValue::Value(text)) => Some(&**text),
             Some(_) => None,
-            None => row.read.get(at)?.as_deref(),
+            None => row.held(*at)?.as_deref(),
         })
         .collect()
 }

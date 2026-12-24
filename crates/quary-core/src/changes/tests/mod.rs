@@ -1,6 +1,7 @@
 mod applying;
 mod history;
 mod ordering;
+mod speed;
 mod sql;
 mod staging;
 
@@ -107,15 +108,8 @@ fn key(id: &str) -> RowKey {
 }
 
 fn row(id: &str, values: &[(&str, Option<&str>)]) -> ReadRow {
-    let id_value: (&str, Option<&str>) = ("id", Some(id));
-    ReadRow {
-        key: key(id),
-        values: [id_value]
-            .iter()
-            .chain(values)
-            .map(|(name, value)| ((*name).to_owned(), value.map(Into::into)))
-            .collect(),
-    }
+    let values = values.iter().map(|(name, value)| (*name, value.map(Into::into)));
+    changes().read_row(key(id), values).expect("the key fits the table")
 }
 
 fn text(value: &str) -> NewValue {
@@ -130,7 +124,10 @@ fn edit(changes: &mut ChangeSet, row: &ReadRow, column: &str, new: NewValue) {
 
 fn delete(changes: &mut ChangeSet, row: &ReadRow) {
     changes
-        .step("Delete Row", |staged| staged.delete(row))
+        .step("Delete Row", |staged| {
+            staged.delete(row);
+            Ok(())
+        })
         .expect("the row can be deleted");
 }
 

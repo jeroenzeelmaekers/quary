@@ -80,15 +80,31 @@ fn a_boolean_is_compared_whatever_its_spelling() {
 }
 
 #[test]
-fn the_value_first_read_stays_the_one_to_check() {
+fn an_edited_cell_is_checked_against_the_value_it_was_first_edited_from() {
     let mut changes = changes();
     edit(&mut changes, &ada(), "name", text("Bob"));
-    let reread = row("1", &[("name", Some("Eve")), ("parent", Some("3"))]);
+    let reread = row("1", &[("name", Some("Eve")), ("place", Some("3"))]);
     edit(&mut changes, &reread, "name", text("Zoe"));
     assert_eq!(changes.original(&key("1"), "name"), Some(&Some("Ada".into())));
-    assert_eq!(changes.original(&key("1"), "parent"), Some(&Some("3".into())));
+    assert_eq!(changes.original(&key("1"), "place"), Some(&Some("3".into())));
     edit(&mut changes, &reread, "name", text("Ada"));
+    assert_eq!(changes.cell(&RowRef::Read(key("1")), "name"), Some(&text("Ada")));
+    edit(&mut changes, &reread, "name", text("Eve"));
     assert!(changes.is_empty());
+}
+
+#[test]
+fn a_cell_without_an_edit_takes_the_value_it_was_last_read_with() {
+    let mut changes = changes();
+    let reread = row("1", &[("name", Some("Eve")), ("active", Some("t")), ("place", None)]);
+    let at = RowRef::Read(key("1"));
+    edit(&mut changes, &ada(), "place", text("4"));
+    edit(&mut changes, &reread, "name", text("Ada"));
+    assert_eq!(changes.cell(&at, "name"), Some(&text("Ada")));
+    assert_eq!(changes.original(&key("1"), "name"), Some(&Some("Eve".into())));
+    changes.undo();
+    delete(&mut changes, &reread);
+    assert!(written(&changes)[0].contains("\"name\" = 'Eve'"));
 }
 
 #[test]
@@ -256,10 +272,36 @@ fn a_cell_and_a_row_can_be_reverted() {
 
 #[test]
 fn a_key_of_another_identity_is_refused() {
-    let other = ReadRow {
-        key: key_of(&identity(&["id", "place"]), &["1", "2"]),
-        values: ada().values,
+    let other = key_of(&identity(&["id", "place"]), &["1", "2"]);
+    let refused = changes().read_row(other, []).expect_err("the key does not fit");
+    assert_eq!(refused, ChangeError::Query(QueryError::WrongRowKey));
+}
+
+#[test]
+fn the_counts_follow_every_kind_of_change() {
+    let mut changes = changes();
+    let counted = |changes: &ChangeSet| {
+        let counts = changes.counts();
+        (counts.updated, counts.inserted, counts.deleted)
     };
-    let result = changes().step("Delete Row", |staged| staged.delete(&other));
-    assert_eq!(result, Err(ChangeError::Query(QueryError::WrongRowKey)));
+    edit(&mut changes, &ada(), "name", text("Bob"));
+    delete(&mut changes, &row("2", &[]));
+    delete(&mut changes, &row("2", &[]));
+    let id = insert(&mut changes, &[]);
+    assert_eq!(counted(&changes), (1, 1, 1));
+    delete(&mut changes, &ada());
+    assert_eq!(counted(&changes), (0, 1, 2));
+    changes.undo();
+    assert_eq!(counted(&changes), (1, 1, 1));
+    changes
+        .step("Revert Rows", |staged| {
+            staged.revert_row(&RowRef::Read(key("2")))?;
+            staged.revert_row(&RowRef::Inserted(id))
+        })
+        .expect("reverted");
+    assert_eq!(counted(&changes), (1, 0, 0));
+    changes.undo();
+    assert_eq!(counted(&changes), (1, 1, 1));
+    changes.clear();
+    assert_eq!(counted(&changes), (0, 0, 0));
 }

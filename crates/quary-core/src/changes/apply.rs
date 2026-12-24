@@ -17,8 +17,13 @@ pub enum ApplyError {
     NotStarted(Box<DbError>),
     /// The server refused the statement at `index`.
     Refused { index: usize, error: Box<DbError> },
-    /// The statement at `index` touched `rows` rows instead of one.
-    WrongRowCount { index: usize, change: Change, rows: u64 },
+    /// The statement at `index` touched `rows` rows instead of `expected`.
+    WrongRowCount {
+        index: usize,
+        change: Change,
+        rows: u64,
+        expected: u64,
+    },
     /// The statements were stopped.
     Cancelled,
     /// The transaction was gone after the statement at `index`, as when its connection was closed.
@@ -53,11 +58,12 @@ impl fmt::Display for ApplyError {
                 rows: 0,
                 ..
             } => f.write_str("the server did not insert the row"),
-            ApplyError::WrongRowCount { rows: 0, .. } => {
-                f.write_str("the row was changed or deleted since it was read, or the server does not let it change")
-            }
-            ApplyError::WrongRowCount { rows, .. } => {
-                write!(f, "the statement changed {rows} rows instead of one")
+            ApplyError::WrongRowCount { rows: 0, .. } => f.write_str(
+                "the row was changed or deleted since it was read, by someone else or by an earlier change of \
+                     this commit, or the server does not let it change",
+            ),
+            ApplyError::WrongRowCount { rows, expected, .. } => {
+                write!(f, "the statement changed {rows} rows instead of {expected}")
             }
             ApplyError::Cancelled => f.write_str("the commit was cancelled"),
             ApplyError::TransactionLost { .. } => f.write_str("the transaction ended before it was committed"),
@@ -72,7 +78,8 @@ impl fmt::Display for ApplyError {
 impl std::error::Error for ApplyError {}
 
 /// Runs `statements` on `session` in a transaction of their own and commits it, or rolls it back
-/// at the first one that fails or does not touch exactly one row.
+/// at the first one that fails or does not report the [rows](Statement::rows) it has to.
+/// A commit must never be repeated on a new connection: it may have gone through.
 ///
 /// Each statement's events go to `sink` after an [`Event::Statement`] with its index. `stopped` is
 /// asked before each statement and before the `COMMIT`, since a cancel only reaches a statement
@@ -98,14 +105,16 @@ pub fn apply(
 }
 
 fn begin(session: &mut dyn Session) -> Result<(), ApplyError> {
-    match run(session, "BEGIN", &mut |_| {}) {
-        Err(error) => Err(ApplyError::NotStarted(Box::new(error))),
-        Ok(_) if session.transaction_state() == Transaction::Open => Ok(()),
-        Ok(Some(Finish::Cancelled)) => Err(ApplyError::Cancelled),
-        Ok(_) => Err(ApplyError::NotStarted(Box::new(DbError::new(
-            "the transaction did not start",
-        )))),
+    let started = run(session, "BEGIN", &mut |_| {});
+    if started.is_ok() && session.transaction_state() == Transaction::Open {
+        return Ok(());
     }
+    roll_back(session);
+    Err(match started {
+        Err(error) => ApplyError::NotStarted(Box::new(error)),
+        Ok(Some(Finish::Cancelled)) => ApplyError::Cancelled,
+        Ok(_) => ApplyError::NotStarted(Box::new(DbError::new("the transaction did not start"))),
+    })
 }
 
 fn write(
@@ -119,24 +128,30 @@ fn write(
             return Err(ApplyError::Cancelled);
         }
         sink(Event::Statement(index));
-        match run(session, &statement.sql, sink) {
-            Err(error) => return Err(refused(index, error)),
-            Ok(Some(Finish::Cancelled)) => return Err(ApplyError::Cancelled),
-            Ok(Some(Finish::Changed(1, _))) => {}
-            Ok(Some(Finish::Changed(rows, _))) => {
+        let finish = run(session, &statement.sql, sink).map_err(|error| refused(index, error))?;
+        match (finish, statement.rows) {
+            (Some(Finish::Cancelled), _) => return Err(ApplyError::Cancelled),
+            (_, None) => {}
+            (Some(Finish::Changed(rows, _)), Some(expected)) if rows == expected => {}
+            (Some(Finish::Changed(rows, _)), Some(expected)) => {
                 return Err(ApplyError::WrongRowCount {
                     index,
                     change: statement.change.clone(),
                     rows,
+                    expected,
                 });
             }
-            Ok(_) => {
+            (_, Some(_)) => {
                 let error = DbError::new("the server did not say how many rows the statement changed");
                 return Err(refused(index, error));
             }
         }
         if session.transaction_state() != Transaction::Open {
-            return Err(ApplyError::TransactionLost { index });
+            return Err(if stopped() {
+                ApplyError::Cancelled
+            } else {
+                ApplyError::TransactionLost { index }
+            });
         }
     }
     if stopped() {
@@ -150,7 +165,7 @@ fn commit(session: &mut dyn Session) -> Result<(), ApplyError> {
         Ok(Some(Finish::Cancelled)) => Err(ApplyError::Cancelled),
         Ok(Some(Finish::RolledBack(_))) => Err(not_committed(DbError::new("the server rolled the transaction back"))),
         Ok(_) => Ok(()),
-        Err(error) if session.is_closed() && !is_answer(&error) => Err(ApplyError::Unconfirmed(Box::new(error))),
+        Err(error) if is_unconfirmed(session, &error) => Err(ApplyError::Unconfirmed(Box::new(error))),
         Err(error) => {
             roll_back(session);
             Err(not_committed(error))
@@ -169,19 +184,19 @@ fn not_committed(error: DbError) -> ApplyError {
     ApplyError::NotCommitted(Box::new(error))
 }
 
-/// Whether the server answered with `error`, rather than the connection failing or the server
-/// shutting down.
-fn is_answer(error: &DbError) -> bool {
-    error
-        .sqlstate
-        .as_deref()
-        .is_some_and(|code| !code.starts_with("08") && !code.starts_with("57P"))
+/// Whether `error` leaves open what became of the `COMMIT`: the connection failed or the server shut
+/// it down, instead of an answer.
+fn is_unconfirmed(session: &dyn Session, error: &DbError) -> bool {
+    match error.sqlstate.as_deref() {
+        Some(code) => code.starts_with("08") || code.starts_with("57P"),
+        None => session.is_closed(),
+    }
 }
 
-/// Ends a transaction that is still there. When that fails the connection is gone, and the server
-/// rolls back on its own.
+/// Ends the transaction, also when the session does not know of one, which only gives a warning. On
+/// a closed connection the server rolls back on its own.
 fn roll_back(session: &mut dyn Session) {
-    if session.transaction_state() != Transaction::Idle {
+    if !session.is_closed() {
         let _ = run(session, "ROLLBACK", &mut |_| {});
     }
 }

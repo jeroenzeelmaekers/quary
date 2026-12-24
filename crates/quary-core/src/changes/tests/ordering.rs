@@ -111,7 +111,10 @@ fn rows_that_trade_keys_are_refused() {
     edit(&mut changes, &placed("1", "1"), "id", text("2"));
     edit(&mut changes, &placed("2", "2"), "id", text("3"));
     edit(&mut changes, &placed("3", "3"), "id", text("1"));
-    assert_eq!(changes.to_statements(&AnsiDialect), Err(ChangeError::KeysTraded));
+    assert!(matches!(
+        changes.to_statements(&AnsiDialect),
+        Err(ChangeError::KeysTraded { .. })
+    ));
     edit(&mut changes, &placed("3", "3"), "id", text("4"));
     assert_eq!(touched(&changes), updates(&["3", "2", "1"]));
 }
@@ -137,4 +140,55 @@ fn a_deleted_row_frees_its_values_for_updates_and_an_updated_one_for_inserts() {
         touched(&changes),
         [Change::Delete(key("b")), Change::Update(key("a")), Change::Insert(id)]
     );
+}
+
+#[test]
+fn a_key_is_not_taken_from_a_row_that_has_to_change_later() {
+    let mut changes = changes();
+    edit(&mut changes, &placed("2", "2"), "place", text("1"));
+    edit(&mut changes, &placed("1", "1"), "id", text("2"));
+    edit(&mut changes, &placed("1", "1"), "place", text("2"));
+    assert_eq!(
+        changes.to_statements(&AnsiDialect),
+        Err(ChangeError::KeysTraded {
+            taker: key("1"),
+            holder: key("2")
+        })
+    );
+}
+
+#[test]
+fn a_row_that_keeps_its_key_still_comes_before_the_one_that_takes_it() {
+    let mut changes = changes();
+    edit(&mut changes, &placed("3", "3"), "place", text("1"));
+    edit(&mut changes, &placed("1", "1"), "id", text("2"));
+    edit(&mut changes, &placed("1", "1"), "place", text("9"));
+    edit(&mut changes, &placed("2", "2"), "name", text("b"));
+    assert_eq!(touched(&changes), updates(&["2", "1", "3"]));
+}
+
+#[test]
+fn a_row_moves_away_before_the_one_it_referenced_is_deleted() {
+    let mut changes = changes();
+    delete(&mut changes, &child("9", None));
+    delete(&mut changes, &child("1", None));
+    edit(&mut changes, &child("2", Some("1")), "parent", text("3"));
+    edit(&mut changes, &child("4", Some("5")), "parent", text("3"));
+    assert_eq!(
+        touched(&changes),
+        [deletes(&["9"]), updates(&["2"]), deletes(&["1"]), updates(&["4"])].concat()
+    );
+}
+
+#[test]
+fn a_row_cannot_take_the_key_of_the_deleted_row_it_references() {
+    let mut changes = changes();
+    delete(&mut changes, &child("1", None));
+    let moved = child("2", Some("1"));
+    edit(&mut changes, &moved, "parent", NewValue::Null);
+    edit(&mut changes, &moved, "id", text("1"));
+    assert!(matches!(
+        changes.to_statements(&AnsiDialect),
+        Err(ChangeError::KeysTraded { .. })
+    ));
 }

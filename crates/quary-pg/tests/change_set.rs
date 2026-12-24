@@ -10,7 +10,7 @@ use quary_core::grid::{Row, Value};
 use quary_core::object::{ObjectKind, ObjectRef};
 use quary_core::query::page::{query_columns, stable_order};
 use quary_core::query::{QueryColumn, RowIdentity, TableQuery};
-use quary_core::schema::TableStructure;
+use quary_core::schema::{ColumnInfo, TableStructure};
 use quary_core::type_class::TypeClass;
 use quary_pg::PgDriver;
 use quary_testkit::{rows, scalar};
@@ -69,6 +69,7 @@ impl Drop for Scratch {
 /// A table as a tab reads it, and the edits staged on it.
 struct Opened {
     names: Vec<String>,
+    values: Vec<Vec<Value>>,
     rows: Vec<ReadRow>,
     changes: ChangeSet,
 }
@@ -84,17 +85,15 @@ impl Opened {
 
     fn delete(&mut self, row: usize) {
         let read = &self.rows[row];
-        staged(self.changes.step("Delete Row", |staged| staged.delete(read)));
+        staged(self.changes.step("Delete Row", |staged| {
+            staged.delete(read);
+            Ok(())
+        }));
     }
 
     fn insert(&mut self, values: &[(&str, NewValue)]) {
         let values = values.iter().map(|(name, value)| (*name, value.clone()));
         staged(self.changes.step("Add Row", |staged| staged.insert(values)));
-    }
-
-    fn values(&self) -> Vec<Vec<Value>> {
-        let values = |row: &ReadRow| row.values.iter().map(|(_, value)| value.clone()).collect();
-        self.rows.iter().map(values).collect()
     }
 }
 
@@ -106,6 +105,15 @@ fn staged<T>(result: Result<T, ChangeError>) -> T {
 }
 
 fn open(session: &mut dyn Session, object: ObjectRef) -> Opened {
+    open_as(session, object, ChangeSet::new)
+}
+
+/// [`open`] with the constructor of the change set.
+fn open_as(
+    session: &mut dyn Session,
+    object: ObjectRef,
+    changes: fn(ObjectRef, &TableStructure, RowIdentity) -> ChangeSet,
+) -> Opened {
     let dialect = PgDriver.dialect();
     let structure = match session.table_structure(&object) {
         Ok(structure) => structure,
@@ -141,20 +149,23 @@ fn open(session: &mut dyn Session, object: ObjectRef) -> Opened {
         Err(reason) => panic!("{sql}: {reason}"),
     };
     names.truncate(structure.columns.len());
+    let changes = changes(object, &structure, identity);
     let rows = read
         .iter()
-        .map(|row| ReadRow {
-            key: match reader.key(row) {
+        .map(|row| {
+            let key = match reader.key(row) {
                 Ok(key) => key,
                 Err(err) => panic!("a row has no key: {err}"),
-            },
-            values: names.iter().cloned().zip(row.iter().cloned()).collect(),
+            };
+            staged(changes.read_row(key, names.iter().map(String::as_str).zip(row.iter().cloned())))
         })
         .collect();
+    let values = read.iter().map(|row| row[..names.len()].to_vec()).collect();
     Opened {
         names,
+        values,
         rows,
-        changes: ChangeSet::new(object, &structure, identity),
+        changes,
     }
 }
 
@@ -185,28 +196,85 @@ const PEOPLE: &str = "CREATE TABLE {schema}.people (id int PRIMARY KEY, name tex
 
 const NAMES: &str = "SELECT string_agg(coalesce(name, '-'), ',' ORDER BY id) FROM {schema}.people";
 
+fn described(name: &str, type_name: &str, class: TypeClass) -> ColumnInfo {
+    ColumnInfo {
+        name: name.to_owned(),
+        type_name: type_name.to_owned(),
+        type_class: class,
+        orderable: true,
+        nullable: true,
+        default: None,
+        identity: None,
+        generated: None,
+        comment: None,
+        enum_values: Vec::new(),
+    }
+}
+
 #[test]
 fn the_statements_are_spelled_for_postgres() {
-    let structure = TableStructure::default();
+    let structure = TableStructure {
+        columns: vec![
+            described("id", "integer", TypeClass::Number),
+            described("price", "numeric", TypeClass::Number),
+            described("note", "text", TypeClass::Text),
+            described("done", "boolean", TypeClass::Bool),
+            described("at", "timestamp", TypeClass::DateTime),
+        ],
+        ..TableStructure::default()
+    };
     let identity = RowIdentity::Key(vec![QueryColumn::new("id", "integer", TypeClass::Number)]);
     let reader = match identity.locate(|_| Some(0)) {
         Ok(reader) => reader,
         Err(reason) => panic!("{reason}"),
     };
-    let key = match reader.key(&[text("1")]) {
+    let key = |id: &str| match reader.key(&[text(id)]) {
         Ok(key) => key,
         Err(err) => panic!("{err}"),
     };
-    let row = ReadRow {
-        key,
-        values: Vec::new(),
-    };
     let mut changes = ChangeSet::new(ObjectRef::new(Some("public"), "t"), &structure, identity);
-    staged(changes.step("Delete Row", |staged| staged.delete(&row)));
+    let row = |id: &str| {
+        let values = [
+            ("price", text("1.50")),
+            ("note", text("")),
+            ("done", None),
+            ("at", None),
+        ];
+        staged(changes.read_row(key(id), values))
+    };
+    let (first, second) = (row("1"), row("2"));
+    staged(changes.step("Edit", |staged| {
+        staged.delete(&first);
+        staged.update(&second, "price", new("-2.5"))?;
+        staged.update(&second, "note", new("a\\'b"))?;
+        staged.update(&second, "done", new("t"))?;
+        staged.update(&second, "at", NewValue::expr("now()"))?;
+        staged.insert([("price", new("7")), ("note", NewValue::Null), ("done", new("false"))])?;
+        staged.insert([])
+    }));
     let statements = staged(changes.to_statements(PgDriver.dialect()));
+    let sql: Vec<&str> = statements.iter().map(|statement| statement.sql.as_str()).collect();
     assert_eq!(
-        statements[0].sql,
-        "DELETE FROM \"public\".\"t\"\nWHERE \"id\" OPERATOR(pg_catalog.=) '1'"
+        sql,
+        [
+            "DELETE FROM \"public\".\"t\"\n\
+             WHERE \"id\" OPERATOR(pg_catalog.=) '1'\n  \
+             AND pg_catalog.format('%s', \"price\") COLLATE pg_catalog.\"C\" OPERATOR(pg_catalog.=) '1.50'\n  \
+             AND (\"note\" IS DISTINCT FROM NULL \
+             AND pg_catalog.format('%s', \"note\") COLLATE pg_catalog.\"C\" OPERATOR(pg_catalog.=) '')\n  \
+             AND \"done\" IS NOT DISTINCT FROM NULL\n  \
+             AND \"at\" IS NOT DISTINCT FROM NULL",
+            "UPDATE \"public\".\"t\"\n\
+             SET \"price\" = '-2.5', \"note\" = E'a\\\\''b', \"done\" = true, \"at\" = (\nnow()\n)\n\
+             WHERE \"id\" OPERATOR(pg_catalog.=) '2'\n  \
+             AND pg_catalog.format('%s', \"price\") COLLATE pg_catalog.\"C\" OPERATOR(pg_catalog.=) '1.50'\n  \
+             AND (\"note\" IS DISTINCT FROM NULL \
+             AND pg_catalog.format('%s', \"note\") COLLATE pg_catalog.\"C\" OPERATOR(pg_catalog.=) '')\n  \
+             AND \"done\" IS NOT DISTINCT FROM NULL\n  \
+             AND \"at\" IS NOT DISTINCT FROM NULL",
+            "INSERT INTO \"public\".\"t\" (\"price\", \"note\", \"done\")\nVALUES ('7', NULL, false)",
+            "INSERT INTO \"public\".\"t\" DEFAULT VALUES",
+        ]
     );
 }
 
@@ -225,7 +293,7 @@ fn updates_inserts_and_deletes_are_committed_together() {
     people.insert(&[("id", new("5")), ("name", NewValue::Null), ("age", new("7"))]);
     people.insert(&[("id", new("6"))]);
     assert_eq!(db.apply(&people.changes), Ok(()));
-    let after = db.open("people").values();
+    let after = db.open("people").values;
     let expected = [
         ["1", "O'Brien \\ \"x\"\n", "37", "74", "1"].map(text),
         ["3", "nobody", "85", "170", "3"].map(text),
@@ -253,7 +321,7 @@ fn a_constraint_failure_rolls_everything_back_and_names_its_statement() {
     assert_eq!((error.statement(), sqlstate(&error)), (Some(1), Some("23514")));
     assert_eq!(db.session.transaction_state(), Transaction::Idle);
     assert_eq!(db.scalar(NAMES).as_deref(), Some("Ada,Alan,Grace"));
-    let at = RowRef::Read(people.rows[1].key.clone());
+    let at = RowRef::Read(people.rows[1].key().clone());
     assert_eq!(people.changes.cell(&at, "age"), Some(&new("-1")));
     people.update(1, "age", new("42"));
     assert_eq!(db.apply(&people.changes), Ok(()));
@@ -272,13 +340,14 @@ fn a_cell_another_session_changed_is_not_overwritten() {
     people.update(1, "name", new("mine"));
     let theirs = db.written("UPDATE {schema}.people SET name = 'theirs' WHERE id = 2");
     rows(&mut *other, &theirs);
-    let change = Change::Update(people.rows[1].key.clone());
+    let change = Change::Update(people.rows[1].key().clone());
     assert_eq!(
         db.apply(&people.changes),
         Err(ApplyError::WrongRowCount {
             index: 1,
             change,
-            rows: 0
+            rows: 0,
+            expected: 1
         })
     );
     assert_eq!(db.scalar(NAMES).as_deref(), Some("Ada,theirs,Grace"));
@@ -354,7 +423,7 @@ fn a_value_of_every_type_is_written_back_as_it_was_read() {
         return;
     };
     let fixture = open(&mut *db.session, ObjectRef::new(Some("public"), "every_type"));
-    let expected = fixture.values();
+    let expected = fixture.values.clone();
     assert_eq!(expected.len(), 3);
     let cells = |row: &[Value]| -> Vec<(String, NewValue)> {
         let set = |value: &Value| value.clone().map_or(NewValue::Null, NewValue::Value);
@@ -368,7 +437,7 @@ fn a_value_of_every_type_is_written_back_as_it_was_read() {
     }
     assert_eq!(db.apply(&copy.changes), Ok(()));
     let mut copy = db.open("every_type");
-    assert_eq!(copy.values(), expected);
+    assert_eq!(copy.values, expected);
     for row in 0..3 {
         for (name, new) in cells(&expected[(row + 1) % 3]).into_iter().skip(1) {
             copy.update(row, &name, new);
@@ -376,7 +445,7 @@ fn a_value_of_every_type_is_written_back_as_it_was_read() {
     }
     assert_eq!(db.apply(&copy.changes), Ok(()));
     let mut copy = db.open("every_type");
-    for (row, values) in copy.values().iter().enumerate() {
+    for (row, values) in copy.values.clone().iter().enumerate() {
         assert_eq!(values[0], expected[row][0]);
         assert_eq!(values[1..], expected[(row + 1) % 3][1..]);
         copy.delete(row);
@@ -399,7 +468,7 @@ fn a_number_is_stored_as_typed_or_refused() {
     numbers.update(0, "exact", new("1.10"));
     assert_eq!(db.apply(&numbers.changes), Ok(()));
     let mut numbers = db.open("numbers");
-    assert_eq!(numbers.values()[0][2..], ["-0", "0.1", "1.10"].map(text));
+    assert_eq!(numbers.values[0][2..], ["-0", "0.1", "1.10"].map(text));
     numbers.update(0, "whole", new("1.5"));
     let error = match db.apply(&numbers.changes) {
         Ok(()) => panic!("1.5 is not an integer"),
@@ -546,5 +615,212 @@ fn a_cancelled_commit_changes_nothing() {
         db.apply(&people.changes)
     });
     assert_eq!(result, Err(ApplyError::Cancelled));
+    assert_eq!(db.scalar(NAMES).as_deref(), Some("Ada,Alan,Grace"));
+}
+
+const TREE: &str = "CREATE TABLE {schema}.nodes (id int PRIMARY KEY, name text, \
+       parent int REFERENCES {schema}.nodes {action}); \
+     INSERT INTO {schema}.nodes VALUES (1, 'root', NULL), (2, 'leaf', 1), (5, 'other', NULL)";
+
+const NODES: &str = "SELECT string_agg(concat_ws(':', id, name, parent), ',' ORDER BY id) FROM {schema}.nodes";
+
+fn missed(result: &Result<(), ApplyError>) -> bool {
+    matches!(result, Err(ApplyError::WrongRowCount { rows: 0, .. }))
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn an_edit_never_lands_on_a_row_renamed_to_the_key_of_a_deleted_one() {
+    let Some(mut db) = Scratch::new("renamed", PEOPLE) else {
+        return;
+    };
+    let Some(mut other) = quary_testkit::pg() else { return };
+    let mut people = db.open("people");
+    people.update(0, "id", new("02"));
+    people.update(1, "id", new("9"));
+    rows(&mut *other, &db.written("DELETE FROM {schema}.people WHERE id = 2"));
+    let result = db.apply(&people.changes);
+    assert!(missed(&result), "{result:?}");
+    assert_eq!(db.scalar(NAMES).as_deref(), Some("Ada,Grace"));
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn an_edit_never_lands_on_a_row_renamed_after_a_cascading_delete() {
+    let setup = TREE.replace("{action}", "ON DELETE CASCADE");
+    let Some(mut db) = Scratch::new("renamed by cascade", &setup) else {
+        return;
+    };
+    let mut nodes = db.open("nodes");
+    nodes.delete(0);
+    nodes.update(2, "id", new("02"));
+    nodes.update(1, "id", new("3"));
+    let result = db.apply(&nodes.changes);
+    assert!(missed(&result), "{result:?}");
+    assert_eq!(db.scalar(NODES).as_deref(), Some("1:root,2:leaf:1,5:other"));
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn rows_that_wait_for_each_other_s_values_never_trade_a_key() {
+    let Some(mut db) = Scratch::new("waiting keys", &PLACES.replace("{deferral}", "")) else {
+        return;
+    };
+    let mut places = db.open("places");
+    places.update(1, "place", new("1"));
+    places.update(0, "id", new("2"));
+    places.update(0, "place", new("2"));
+    let refused = places.changes.to_statements(PgDriver.dialect());
+    assert_eq!(
+        refused,
+        Err(ChangeError::KeysTraded {
+            taker: places.rows[0].key().clone(),
+            holder: places.rows[1].key().clone()
+        })
+    );
+    assert_eq!(db.scalar(ORDER).as_deref(), Some("1:1,2:2,3:3"));
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_parent_and_its_child_are_renamed_together() {
+    let setup = TREE.replace("{action}", "ON UPDATE CASCADE");
+    let Some(mut db) = Scratch::new("renamed tree", &setup) else {
+        return;
+    };
+    let mut nodes = db.open("nodes");
+    nodes.update(0, "id", new("10"));
+    nodes.update(1, "id", new("20"));
+    assert_eq!(db.apply(&nodes.changes), Ok(()));
+    assert_eq!(db.scalar(NODES).as_deref(), Some("5:other,10:root,20:leaf:10"));
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_child_is_moved_before_its_old_parent_is_deleted() {
+    for (name, action) in [
+        ("moved child", ""),
+        ("moved child cascade", "ON DELETE CASCADE"),
+        ("moved child null", "ON DELETE SET NULL"),
+    ] {
+        let Some(mut db) = Scratch::new(name, &TREE.replace("{action}", action)) else {
+            return;
+        };
+        let mut nodes = db.open("nodes");
+        nodes.delete(0);
+        nodes.update(1, "parent", new("5"));
+        assert_eq!(db.apply(&nodes.changes), Ok(()), "{name}");
+        assert_eq!(db.scalar(NODES).as_deref(), Some("2:leaf:5,5:other"));
+    }
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_row_checked_whole_conflicts_with_a_change_of_any_column() {
+    let setup = "CREATE TABLE {schema}.log (at int, message text); \
+         INSERT INTO {schema}.log VALUES (1, 'a'), (2, NULL)";
+    let Some(mut db) = Scratch::new("whole rows", setup) else {
+        return;
+    };
+    let object = ObjectRef::new(Some(&db.schema), "log");
+    let mut log = open_as(&mut *db.session, object, ChangeSet::checking_whole_rows);
+    log.update(0, "message", new("b"));
+    log.update(1, "message", new("c"));
+    assert_eq!(db.apply(&log.changes), Ok(()));
+
+    let Some(mut db) = Scratch::new("whole keyed rows", PEOPLE) else {
+        return;
+    };
+    let Some(mut other) = quary_testkit::pg() else { return };
+    let object = ObjectRef::new(Some(&db.schema), "people");
+    let mut people = open_as(&mut *db.session, object, ChangeSet::checking_whole_rows);
+    people.update(1, "name", new("mine"));
+    rows(
+        &mut *other,
+        &db.written("UPDATE {schema}.people SET age = 50 WHERE id = 2"),
+    );
+    let result = db.apply(&people.changes);
+    assert!(missed(&result), "{result:?}");
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_transaction_that_fails_after_its_last_statement_is_not_reported_as_saved() {
+    let Some(mut db) = Scratch::new("failed question", PEOPLE) else {
+        return;
+    };
+    let mut people = db.open("people");
+    people.update(0, "name", new("break"));
+    db.sql(
+        "CREATE FUNCTION {schema}.transaction_timestamp() RETURNS timestamptz LANGUAGE plpgsql AS $$ BEGIN \
+           IF EXISTS (SELECT FROM {schema}.people WHERE name = 'break') THEN RAISE 'asked too late'; END IF; \
+           RETURN pg_catalog.transaction_timestamp(); END $$",
+    );
+    db.sql("SET search_path = {schema}, pg_catalog");
+    assert_eq!(db.apply(&people.changes), Err(ApplyError::TransactionLost { index: 0 }));
+    assert_eq!(db.session.transaction_state(), Transaction::Idle);
+    assert_eq!(db.scalar(NAMES).as_deref(), Some("Ada,Alan,Grace"));
+}
+
+/// Commits `changes` while another session waits for the committing one to sleep and closes its
+/// connection.
+fn commit_and_drop(db: &mut Scratch, changes: &ChangeSet) -> Option<Result<(), ApplyError>> {
+    let mut other = quary_testkit::pg()?;
+    let pid = db.scalar("SELECT pg_backend_pid()")?;
+    let session = &mut *db.session;
+    let result = std::thread::scope(|scope| {
+        let committing = scope.spawn(move || commit(session, changes));
+        let asleep = format!("SELECT count(*) FROM pg_stat_activity WHERE pid = {pid} AND wait_event = 'PgSleep'");
+        while scalar(&mut *other, &asleep).as_deref() == Some("0") && !committing.is_finished() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        rows(&mut *other, &format!("SELECT pg_terminate_backend({pid})"));
+        committing.join()
+    });
+    db.session = other;
+    match result {
+        Ok(result) => Some(result),
+        Err(_) => panic!("the commit panicked"),
+    }
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_connection_dropped_in_a_statement_changes_nothing() {
+    let Some(mut db) = Scratch::new("dropped", PEOPLE) else {
+        return;
+    };
+    let mut people = db.open("people");
+    people.update(0, "name", new("mine"));
+    people.update(1, "name", NewValue::expr("SELECT 'slow' FROM pg_sleep(30)"));
+    people.update(2, "name", new("mine"));
+    let Some(result) = commit_and_drop(&mut db, &people.changes) else {
+        return;
+    };
+    assert!(
+        matches!(result, Err(ApplyError::Refused { index: 1, .. })),
+        "{result:?}"
+    );
+    assert_eq!(db.scalar(NAMES).as_deref(), Some("Ada,Alan,Grace"));
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_connection_dropped_in_the_commit_leaves_the_outcome_open() {
+    let setup = format!(
+        "{PEOPLE}; CREATE FUNCTION {{schema}}.linger() RETURNS trigger LANGUAGE plpgsql \
+           AS $$ BEGIN PERFORM pg_sleep(30); RETURN NULL; END $$; \
+         CREATE CONSTRAINT TRIGGER lingers AFTER UPDATE ON {{schema}}.people \
+           DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION {{schema}}.linger()"
+    );
+    let Some(mut db) = Scratch::new("dropped commit", &setup) else {
+        return;
+    };
+    let mut people = db.open("people");
+    people.update(0, "name", new("mine"));
+    let Some(result) = commit_and_drop(&mut db, &people.changes) else {
+        return;
+    };
+    assert!(matches!(result, Err(ApplyError::Unconfirmed(_))), "{result:?}");
     assert_eq!(db.scalar(NAMES).as_deref(), Some("Ada,Alan,Grace"));
 }

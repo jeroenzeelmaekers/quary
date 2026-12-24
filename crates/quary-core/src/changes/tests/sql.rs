@@ -96,10 +96,9 @@ fn a_changed_key_is_looked_for_by_its_old_value() {
 fn a_hidden_key_column_can_be_part_of_the_key() {
     let identity = identity(&["id", "place"]);
     let mut changes = ChangeSet::new(items(), &structure(), identity.clone());
-    let hidden = ReadRow {
-        key: key_of(&identity, &["1", "2"]),
-        values: vec![("name".to_owned(), Some("a".into()))],
-    };
+    let hidden = changes
+        .read_row(key_of(&identity, &["1", "2"]), [("name", Some("a".into()))])
+        .expect("the key fits the table");
     edit(&mut changes, &hidden, "name", text("b"));
     assert_eq!(
         written(&changes),
@@ -114,15 +113,12 @@ fn a_row_without_a_key_is_found_by_its_place_and_checked_whole_when_asked() {
         columns: &[LocatorColumn::system("rowid")],
     };
     let identity = RowIdentity::Locator(PLACE);
-    let read = ReadRow {
-        key: key_of(&identity, &["17"]),
-        values: vec![
-            ("id".to_owned(), Some("1".into())),
-            ("name".to_owned(), Some("a".into())),
-        ],
-    };
+    let key = key_of(&identity, &["17"]);
     let mut plain = ChangeSet::new(items(), &structure(), identity.clone());
     let mut whole = ChangeSet::checking_whole_rows(items(), &structure(), identity);
+    let read = plain
+        .read_row(key, [("id", Some("1".into())), ("name", Some("a".into()))])
+        .expect("the key fits the table");
     edit(&mut plain, &read, "name", text("b"));
     edit(&mut whole, &read, "name", text("b"));
     let update = "UPDATE \"shop\".\"items\"\nSET \"name\" = 'b'\nWHERE rowid = '17'";
@@ -202,5 +198,38 @@ fn a_statement_says_which_row_it_changes() {
     assert_eq!(
         touched,
         [Change::Delete(key("2")), Change::Update(key("1")), Change::Insert(id)]
+    );
+}
+
+#[test]
+fn a_row_edit_has_to_touch_one_row() {
+    let mut changes = changes();
+    insert(&mut changes, &[]);
+    edit(&mut changes, &row("1", &[("name", None)]), "name", text("a"));
+    delete(&mut changes, &row("2", &[]));
+    let statements = changes.to_statements(&AnsiDialect).expect("the edits can be written");
+    assert!(statements.iter().all(|statement| statement.rows == Some(1)));
+}
+
+#[test]
+fn an_update_after_a_changed_key_checks_the_columns_that_tell_rows_apart() {
+    let mut changes = changes();
+    let read = |id: &str, name: &str| {
+        row(
+            id,
+            &[("name", Some(name)), ("place", None), ("parent", None), ("twice", None)],
+        )
+    };
+    edit(&mut changes, &read("1", "Ada"), "id", text("02"));
+    edit(&mut changes, &read("2", "Alan"), "id", text("3"));
+    edit(&mut changes, &read("4", "Eve"), "name", text("Zoe"));
+    assert_eq!(
+        written(&changes),
+        [
+            "UPDATE \"shop\".\"items\"\nSET \"name\" = 'Zoe'\nWHERE \"id\" = 4\n  AND \"name\" = 'Eve'",
+            "UPDATE \"shop\".\"items\"\nSET \"id\" = 02\nWHERE \"id\" = 1\n  AND \"id\" = 1",
+            "UPDATE \"shop\".\"items\"\nSET \"id\" = 3\nWHERE \"id\" = 2\n  AND \"id\" = 2\n  \
+             AND \"name\" = 'Alan'\n  AND \"place\" IS NULL",
+        ]
     );
 }

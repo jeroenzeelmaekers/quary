@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::query::{QueryError, RawWhereError};
+use crate::query::{QueryError, RawWhereError, RowKey};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChangeError {
@@ -22,8 +22,11 @@ pub enum ChangeError {
         column: String,
         error: RawWhereError,
     },
-    /// Two or more rows take each other's keys.
-    KeysTraded,
+    /// The row `taker` takes the key of `holder`, which can only change after it.
+    KeysTraded {
+        taker: RowKey,
+        holder: RowKey,
+    },
     /// A column that does not exist, a value or name SQL cannot carry, or a key of another identity.
     Query(QueryError),
 }
@@ -42,8 +45,8 @@ impl fmt::Display for ChangeError {
             ChangeError::NoSuchInsert => f.write_str("the new row is no longer there"),
             ChangeError::EmptyExpression(column) => write!(f, "the expression for \"{column}\" is empty"),
             ChangeError::Expression { column, error } => write!(f, "the expression for \"{column}\" {error}"),
-            ChangeError::KeysTraded => {
-                f.write_str("rows cannot trade their keys in one commit; give one of them a free key first")
+            ChangeError::KeysTraded { .. } => {
+                f.write_str("a row takes the key of one that can only change after it; commit them one at a time")
             }
             ChangeError::Query(error) => write!(f, "{error}"),
         }

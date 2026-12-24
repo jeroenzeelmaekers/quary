@@ -2,9 +2,13 @@ use std::fs::Permissions;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixListener;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use super::super::socket_dir::SocketDir;
 use super::*;
+
+const RELEASE_LIMIT: Duration = Duration::from_secs(10);
 
 struct Base(PathBuf);
 
@@ -50,6 +54,27 @@ fn leave_socket(dir: &Path) {
     drop(UnixListener::bind(dir.join(".s.PGSQL.5432")).unwrap());
 }
 
+/// Waits until nobody holds the lock on `path`, and leaves it free.
+///
+/// A process that another test is starting shares every open file until it runs its program, so a
+/// lock can outlive its dropped handle by that long. The probe unlocks before it closes because that
+/// frees the lock even while such a process shares it.
+fn wait_until_free(path: &Path) {
+    let probe = File::open(path).unwrap();
+    let limit = Instant::now() + RELEASE_LIMIT;
+    loop {
+        match probe.try_lock() {
+            Ok(()) => break,
+            Err(fs::TryLockError::WouldBlock) => {
+                assert!(Instant::now() < limit, "{} is still locked", path.display());
+                thread::yield_now();
+            }
+            Err(fs::TryLockError::Error(err)) => panic!("{}: {err}", path.display()),
+        }
+    }
+    probe.unlock().unwrap();
+}
+
 #[test]
 fn directories_of_a_dead_process_go_with_or_without_a_socket_or_lock() {
     let base = Base::new();
@@ -88,6 +113,7 @@ fn a_held_lock_keeps_the_directory_whatever_its_process_id_says() {
     base.sweep();
     assert!(dir.join(".s.PGSQL.5432").exists());
     drop(owner);
+    wait_until_free(&dir.join(OWNER_LOCK));
     base.sweep();
     assert!(!dir.exists());
 }

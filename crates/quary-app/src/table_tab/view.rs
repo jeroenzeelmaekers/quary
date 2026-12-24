@@ -5,22 +5,22 @@ use std::borrow::Cow;
 
 use quary_core::grid::thousands;
 use quary_core::query::page::{PAGE_SIZES, RowCount};
-use rune::{Align, ColorMatrix, El, Tx, col, el, row, text};
+use rune::{ColorMatrix, El, Tx, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, Cell, ControlSize, IconButton, IconButtonVariant, Select, SelectState, Spinner, Table,
-    TableColumn, TableState, glyphs,
+    TableState, glyphs,
 };
 
 use crate::commands;
+use crate::grid::{self, Layout, ROW_NUMBER};
 use crate::state::AppState;
 use crate::ui::icons::Icon;
 use crate::ui::{Theme, cells, rule};
 use crate::workspace::{Conn, Tab, TabAt, Workspace};
 
-use super::TableTab;
 use super::commands::{COUNT, NEXT, PREVIOUS, REFRESH, STOP_COUNT};
+use super::{GRID, TableTab};
 
-const ROW_NUMBER: &str = "#";
 /// How strongly the rows of the page shown fade while the next one loads.
 const LOADING_OPACITY: f32 = 0.45;
 
@@ -135,11 +135,12 @@ fn icon_button(s: &AppState, id: &'static str, icon: &'static rune::Icon, label:
         .key(id)
 }
 
-fn grid(s: &AppState, tt: &TableTab, at: TabAt, t: &Theme) -> El {
+fn rows(s: &AppState, tt: &TableTab, at: TabAt, t: &Theme) -> El {
     let colors = t.types;
     let offset = tt.paging.offset();
     let last = offset + tt.grid.len() as u64;
-    let digits = last.max(1).ilog10() as f32 + 1.0;
+    let columns = grid::columns(&tt.grid, last, t);
+    let layout = Layout::new(GRID, &columns, &tt.table, t);
     let mut table = Table::new(
         move |s: &AppState| grid_state(s, at),
         move |s: &mut AppState| grid_state_mut(s, at),
@@ -150,48 +151,34 @@ fn grid(s: &AppState, tt: &TableTab, at: TabAt, t: &Theme) -> El {
     .scroll_wide(true)
     .virtual_columns(true)
     .frozen_columns(1)
-    .selectable_cells(true)
     .scroll_bar(true)
-    .zebra(true)
-    .column(
-        TableColumn::new(ROW_NUMBER, ROW_NUMBER)
-            .label("Row")
-            .width(digits * t.size.mono_digit + t.space.xxl)
-            .align(Align::End)
-            .resizable(false),
-    );
-    for c in &tt.grid.columns {
-        let column = TableColumn::new(c.id.clone(), c.name.clone())
-            .width(c.width)
-            .min(t.size.column_min);
-        table = table.column(if c.is_numeric() {
-            column.align(Align::End)
-        } else {
-            column
-        });
+    .zebra(true);
+    for column in columns {
+        table = table.column(column);
     }
-    let grid = table
+    let table = table
         .cell(move |s: &AppState, i, id| {
             let Some(tt) = table_tab(s, at) else {
                 return Cell::text("");
             };
             if id == ROW_NUMBER {
-                return Cell::text((tt.paging.offset() + i as u64 + 1).to_string())
-                    .mono()
-                    .muted();
+                return grid::number_cell(s, at, i, tt.paging.offset() + i as u64 + 1);
             }
             let Some(c) = tt.grid.column_index(id) else {
                 return Cell::text("");
             };
             cells::value(&colors, tt.grid.columns[c].class, tt.grid.value(i, c))
         })
+        .row(grid::decorate(at, &layout, t))
+        .on_header_secondary_press(grid::header_menu(at))
         .build(s, &t.kit)
         .grow(1.0)
         .min_h(0.0);
+    let table = grid::finish(table, s, at, &layout);
     if tt.is_loading() {
-        grid.color_matrix(ColorMatrix::opacity(LOADING_OPACITY))
+        table.color_matrix(ColorMatrix::opacity(LOADING_OPACITY))
     } else {
-        grid
+        table
     }
 }
 
@@ -228,7 +215,7 @@ fn body(s: &AppState, w: &Workspace, tt: &TableTab, at: TabAt, t: &Theme) -> El 
         };
         return message("table-empty", title, detail, None, t);
     }
-    grid(s, tt, at, t)
+    rows(s, tt, at, t)
 }
 
 fn count(s: &AppState, tt: &TableTab, t: &Theme) -> Option<El> {
@@ -359,4 +346,5 @@ pub fn view(s: &AppState, w: &Workspace, tt: &TableTab, at: TabAt, t: &Theme, la
         .child(body(s, w, tt, at, t))
         .child(rule(t))
         .child(bar(s, tt, at, t, layer))
+        .child(grid::menu(s, at, t, layer))
 }

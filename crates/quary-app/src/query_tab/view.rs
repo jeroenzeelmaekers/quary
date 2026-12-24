@@ -179,7 +179,15 @@ fn transaction_badge(q: &QueryTab, t: &Theme) -> Option<El> {
 }
 
 /// The pane of the query tab `q`, which `at` finds again from a handler.
-pub fn view(s: &AppState, w: &Workspace, q: &QueryTab, at: TabAt, cx: &mut Cx<AppState>, t: &Theme) -> El {
+pub fn view(
+    s: &AppState,
+    w: &Workspace,
+    q: &QueryTab,
+    at: TabAt,
+    cx: &mut Cx<AppState>,
+    t: &Theme,
+    layer: &mut Vec<El>,
+) -> El {
     let mut editor = CodeEditor::new(&q.sql)
         .language("sql")
         .label("SQL")
@@ -218,6 +226,7 @@ pub fn view(s: &AppState, w: &Workspace, q: &QueryTab, at: TabAt, cx: &mut Cx<Ap
     pane.child(body.unwrap_or_else(|| placeholder(w, q, t)))
         .child(rule(t))
         .child(status_bar(w, q, t))
+        .child(crate::grid::menu(s, at, t, layer))
 }
 
 #[cfg(test)]

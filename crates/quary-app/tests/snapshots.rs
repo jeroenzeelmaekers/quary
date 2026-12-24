@@ -14,12 +14,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use support::image::{Image, compare};
 use support::tree::Tree;
 
-const SCENES: [&str; 38] = [
+const SCENES: [&str; 42] = [
     "demo",
     "table",
     "table-loading",
     "table-failed",
     "table-empty",
+    "grid-range",
+    "grid-rows",
+    "grid-column",
+    "grid-menu",
     "sidebar",
     "sidebar-loading",
     "sidebar-filtered",
@@ -129,6 +133,10 @@ fn render(scene: &str, theme: &str) -> PathBuf {
 
 /// Replays `tests/scripts/<script>.json` on `scene` and reads the tree once it has settled.
 fn play(scene: &str, script: &str) -> Tree {
+    Tree::parse(&play_json(scene, script))
+}
+
+fn play_json(scene: &str, script: &str) -> String {
     let steps = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/scripts")
         .join(format!("{script}.json"));
@@ -141,7 +149,7 @@ fn play(scene: &str, script: &str) -> Tree {
         OsStr::new("--script"),
         steps.as_os_str(),
     ];
-    Tree::parse(&capture_tree("scripted", script, &args))
+    capture_tree("scripted", script, &args)
 }
 
 /// The workspace's tabs, in order, and the one selected.
@@ -284,6 +292,44 @@ fn a_table_opened_from_the_sidebar_pages_forward_and_back() {
         tree.by_key("unstable").is_none(),
         "a table with a key pages in a stable order"
     );
+}
+
+/// The keys, in order of the rows, of the drawn rows that hold an element keyed `part`.
+fn rows_with(dump: &str, part: &str) -> Vec<usize> {
+    let dump: serde_json::Value = serde_json::from_str(dump).expect("the tree is JSON");
+    let elements = dump["elements"].as_array().expect("the tree lists its elements");
+    let mut rows: Vec<usize> = elements
+        .iter()
+        .filter(|e| e["key"] == part)
+        .filter_map(|e| e["path"].as_str()?.rsplit('/').nth(1)?.parse().ok())
+        .collect();
+    rows.sort_unstable();
+    rows
+}
+
+#[test]
+fn the_selection_scenes_mark_the_selected_rows_and_the_active_cell() {
+    let range = tree_json("grid-range", "light");
+    assert_eq!(rows_with(&range, "selected-cells"), [3, 4, 5, 6, 7]);
+    assert_eq!(rows_with(&range, "active-cell"), [7]);
+    let rows = tree_json("grid-rows", "light");
+    assert_eq!(rows_with(&rows, "selected-cells"), [2, 3, 4]);
+    assert_eq!(rows_with(&rows, "active-cell"), [2]);
+    let column = tree_json("grid-column", "light");
+    assert!(rows_with(&column, "selected-cells").len() > 10);
+    assert_eq!(rows_with(&column, "active-cell"), [0]);
+    let menu = scene_tree("grid-menu", "light");
+    for command in ["grid.copy", "grid.copy_csv", "grid.copy_headers", "grid.select_column"] {
+        let key = format!("grid-menu/{command}");
+        assert!(menu.by_key(&key).is_some(), "{key} is not drawn");
+    }
+}
+
+#[test]
+fn keys_move_and_extend_the_selection_of_a_focused_grid() {
+    let dump = play_json("demo", "grid-keys");
+    assert_eq!(rows_with(&dump, "active-cell"), [2]);
+    assert_eq!(rows_with(&dump, "selected-cells"), [2, 3, 4]);
 }
 
 #[test]

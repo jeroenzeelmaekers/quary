@@ -7,6 +7,7 @@ use rune_kit::{SelectState, TableState, TreeModel};
 
 use crate::commands::Keymap;
 use crate::diagnostics::Diagnostics;
+use crate::grid::Copying;
 use crate::prefs::{News, Prefs, Problem};
 use crate::query_tab::QueryTab;
 use crate::sidebar::Node;
@@ -31,6 +32,7 @@ pub struct AppState {
     /// What went wrong reading or saving the preferences, shown in every window until dismissed
     /// or over.
     pub prefs_problems: Vec<Problem>,
+    pub copying: Copying,
     /// Shows the component gallery in place of the workspace: only the `gallery` scene sets it.
     pub gallery: bool,
 }
@@ -64,6 +66,7 @@ impl AppState {
             keymap: Keymap::default(),
             prefs: Prefs::memory(),
             prefs_problems: Vec::new(),
+            copying: Copying::default(),
             gallery: false,
         }
     }

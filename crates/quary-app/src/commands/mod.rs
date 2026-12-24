@@ -7,7 +7,7 @@ mod menu;
 use rune::{KeyEvent, Tx};
 
 use crate::state::AppState;
-use crate::{connection_form, diagnostics, help, query_tab, sidebar, table_tab, welcome, windows, workspace};
+use crate::{connection_form, diagnostics, grid, help, query_tab, sidebar, table_tab, welcome, windows, workspace};
 
 pub use keymap::Keymap;
 pub use menu::MenuSync;
@@ -37,6 +37,7 @@ const REGISTRY: &[&[Command]] = &[
     sidebar::COMMANDS,
     query_tab::COMMANDS,
     table_tab::COMMANDS,
+    grid::COMMANDS,
     help::COMMANDS,
     diagnostics::COMMANDS,
 ];
@@ -63,6 +64,11 @@ pub fn missing(s: &AppState, id: &str) -> Option<String> {
         .or_else(|| table_tab::missing(s, id))
 }
 
+/// Whether the setting the command `id` toggles is on; `None` for a command that toggles none.
+pub fn checked(s: &AppState, id: &str) -> Option<bool> {
+    grid::checked(s, id)
+}
+
 /// The commands that act on what a window shows, which a dialog or a menu open over it holds
 /// back. The others act on the windows themselves, or on the dialog.
 const HELD_BACK: &[&[Command]] = &[
@@ -71,6 +77,7 @@ const HELD_BACK: &[&[Command]] = &[
     sidebar::COMMANDS,
     query_tab::COMMANDS,
     table_tab::COMMANDS,
+    grid::COMMANDS,
 ];
 
 /// Whether a dialog or a menu open over the focused window holds the command `id` back.
@@ -93,6 +100,7 @@ pub fn can_run(s: &AppState, id: &str) -> bool {
 pub fn invoke(s: &mut AppState, id: &str, tx: &mut Tx) -> bool {
     match find(id) {
         Some(command) if can_run(s, id) => {
+            grid::dismiss_menu(s, tx);
             (command.run)(s, tx);
             true
         }

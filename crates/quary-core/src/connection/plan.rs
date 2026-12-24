@@ -19,31 +19,27 @@ pub enum ConnectPlan {
 }
 
 impl ConnectionConfig {
-    /// Whether `other` reaches the same server the same way: the driver, host, `hostaddr`, port
-    /// and SSH servers are written as they were. An SSH port left empty is not 22: ssh then
+    /// Whether `other` reaches the same database as the same user, by the same way: the driver,
+    /// host, `hostaddr`, port, user, database and SSH servers are written as they were. How it is
+    /// called, marked or secured does not matter. An SSH port left empty is not 22: ssh then
     /// reads it from `~/.ssh/config`.
-    pub fn same_server(&self, other: &ConnectionConfig) -> bool {
-        self.server_parts() == other.server_parts()
-    }
-
-    /// Whether `other` also reaches the same database as the same user. How it is called, marked
-    /// or secured does not matter.
     pub fn same_destination(&self, other: &ConnectionConfig) -> bool {
-        let account = |config: &ConnectionConfig| {
-            let ssh_user = config.ssh.as_ref().and_then(|ssh| ssh.user.clone());
-            (config.user.clone(), config.database.clone(), ssh_user)
-        };
-        self.same_server(other) && account(self) == account(other)
+        self.destination() == other.destination()
     }
 
-    fn server_parts(&self) -> impl PartialEq + '_ {
-        let route = self.ssh.as_ref().map(|ssh| (&ssh.host, ssh.port, &ssh.jump_host));
+    fn destination(&self) -> impl PartialEq + '_ {
+        let tunnel = self
+            .ssh
+            .as_ref()
+            .map(|ssh| (&ssh.host, ssh.port, &ssh.user, &ssh.jump_host));
         (
             self.driver,
             &self.host,
             self.options.get("hostaddr"),
             self.effective_port(),
-            route,
+            &self.user,
+            &self.database,
+            tunnel,
         )
     }
 
@@ -76,8 +72,8 @@ impl ConnectionConfig {
 /// strictest: no environment, which claims nothing, then Local, Development, Staging and
 /// Production.
 ///
-/// - A stricter environment is taken over whenever the connection still names the window's
-///   server, whatever else the edit changed.
+/// - A stricter environment is taken over from any edit, wherever the connection now points:
+///   the same server can be written in ways Quary cannot tell from another one.
 /// - A less strict one only when the edit itself changed the environment and left the
 ///   destination alone, and that destination is the window's.
 /// - Anything else changes nothing.
@@ -88,12 +84,9 @@ pub fn environment_after_edit(
     after: &ConnectionConfig,
 ) -> Option<Environment> {
     let edited = Some(after.environment);
-    let raises = edited > shown && opened.same_server(after);
-    let lowers = edited < shown
-        && before.environment != after.environment
-        && before.same_destination(after)
-        && opened.same_destination(after);
-    match raises || lowers {
+    let said_of_the_window =
+        before.environment != after.environment && before.same_destination(after) && opened.same_destination(after);
+    match edited > shown || said_of_the_window {
         true => edited,
         false => shown,
     }
@@ -186,34 +179,29 @@ mod tests {
     #[test]
     fn each_part_of_where_it_connects_changes_the_destination() {
         type Edit = fn(&mut ConnectionConfig);
-        let elsewhere: [(&str, Edit); 8] = [
+        let edits: [(&str, Edit); 11] = [
             ("driver", |c| c.driver = DriverKind::MySql),
             ("host", |c| c.host = "localhost".into()),
             ("port", |c| c.port = Some(6432)),
+            ("user", |c| c.user = Some("app".into())),
+            ("database", |c| c.database = Some("orders".into())),
             ("hostaddr", |c| {
                 c.options.insert("hostaddr".into(), "127.0.0.1".into());
             }),
             ("no ssh", |c| c.ssh = None),
             ("ssh host", |c| edit_ssh(c, |ssh| ssh.host = "gateway".into())),
             ("ssh port 22", |c| edit_ssh(c, |ssh| ssh.port = Some(22))),
+            ("ssh user", |c| edit_ssh(c, |ssh| ssh.user = Some("deploy".into()))),
             ("jump host", |c| {
                 edit_ssh(c, |ssh| ssh.jump_host = Some("gateway".into()))
             }),
         ];
-        let same_server: [(&str, Edit); 3] = [
-            ("user", |c| c.user = Some("app".into())),
-            ("database", |c| c.database = Some("orders".into())),
-            ("ssh user", |c| edit_ssh(c, |ssh| ssh.user = Some("deploy".into()))),
-        ];
         let mut tunnelled = shop();
         tunnelled.ssh = Some(bastion());
-        for (edits, server) in [(&elsewhere[..], false), (&same_server[..], true)] {
-            for (what, edit) in edits {
-                let mut edited = tunnelled.clone();
-                edit(&mut edited);
-                assert!(!tunnelled.same_destination(&edited), "{what}");
-                assert_eq!(tunnelled.same_server(&edited), server, "{what}");
-            }
+        for (what, edit) in edits {
+            let mut edited = tunnelled.clone();
+            edit(&mut edited);
+            assert!(!tunnelled.same_destination(&edited), "{what}");
         }
     }
 
@@ -260,17 +248,17 @@ mod tests {
         let mut server = shop();
         server.host = "localhost".into();
         let table = [
-            (&after, &after, true, true),
-            (&after, &database, true, false),
-            (&after, &server, true, false),
-            (&database, &after, true, false),
-            (&database, &database, true, false),
-            (&database, &server, true, false),
-            (&server, &after, false, false),
-            (&server, &database, false, false),
-            (&server, &server, false, false),
+            (&after, &after, true),
+            (&after, &database, false),
+            (&after, &server, false),
+            (&database, &after, false),
+            (&database, &database, false),
+            (&database, &server, false),
+            (&server, &after, false),
+            (&server, &database, false),
+            (&server, &server, false),
         ];
-        for (row, (opened, before, may_raise, may_lower)) in table.into_iter().enumerate() {
+        for (row, (opened, before, may_lower)) in table.into_iter().enumerate() {
             for (shown_at, shown) in STRICTNESS.into_iter().enumerate() {
                 for said_before in STRICTNESS.into_iter().flatten() {
                     for (edited_at, edited) in STRICTNESS.into_iter().enumerate() {
@@ -281,7 +269,7 @@ mod tests {
                         after.environment = environment;
                         let changed = said_before != environment;
                         let takes = match edited_at.cmp(&shown_at) {
-                            Ordering::Greater => may_raise,
+                            Ordering::Greater => true,
                             Ordering::Less => may_lower && changed,
                             Ordering::Equal => false,
                         };

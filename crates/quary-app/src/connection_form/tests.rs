@@ -629,6 +629,21 @@ fn a_window_is_marked_production_by_a_save_that_also_changes_the_user_and_databa
 }
 
 #[test]
+fn a_window_takes_production_from_an_edit_that_writes_its_host_another_way() {
+    let mut f = fixture();
+    let saved = f.saved.clone();
+    edit_and_save(&mut f.s, &saved, |form| form.draft.set_environment(Environment::Local));
+    let window = open_window(&mut f, &saved);
+    let server = target(&f.s, window);
+    edit_and_save(&mut f.s, &saved, |form| {
+        form.set_field(TextField::Host, "db".into());
+        form.draft.set_environment(Environment::Production);
+    });
+    assert_eq!(marking(&f.s, window).2, Some(Environment::Production));
+    assert_eq!(target(&f.s, window), server, "it stays on its server");
+}
+
+#[test]
 fn a_window_whose_connection_was_deleted_stays_as_it_was() {
     let mut f = fixture();
     let saved = f.saved.clone();

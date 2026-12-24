@@ -125,6 +125,9 @@ cargo run --release -- --url postgres://user:password@localhost:5432/mydb
 cargo run --release -- --demo     # generated data, no database needed
 ```
 
+`scripts/bundle` builds the same binary into `target/bundle/Quary.app`, an app to double-click or
+move to `/Applications`. It needs macOS 13 or later.
+
 ## Connecting
 
 Quary opens a window on the first of these that is set:

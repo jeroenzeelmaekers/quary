@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+launch=false
+if [ "${1:-}" = --launch ]; then launch=true; shift; fi
+[ $# -eq 1 ] || { echo "usage: scripts/bundle-check [--launch] <path to Quary.app>" >&2; exit 2; }
+app=$(cd "$1" && pwd)
+plist="$app/Contents/Info.plist"
+work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+
+fail() { echo "FAIL $*" >&2; exit 1; }
+value() { /usr/bin/plutil -extract "$1" raw -o - "$plist"; }
+expect() { [ "$2" = "$3" ] || fail "$1 is '$2', expected '$3'"; }
+
+/usr/bin/plutil -lint -s "$plist"
+expect "bundle id" "$(value CFBundleIdentifier)" dev.quary.app
+expect "bundle name" "$(value CFBundleName)" Quary
+[[ "$(value CFBundleVersion)" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "CFBundleVersion is not three numbers"
+[ "$(value CFBundleVersion)" != 0.0.0 ] || fail "the version from Cargo.toml is missing"
+
+binary="$app/Contents/MacOS/$(value CFBundleExecutable)"
+[ -x "$binary" ] || fail "the executable is missing"
+expect "architecture" "$(/usr/bin/lipo -archs "$binary")" arm64
+
+libraries=$(/usr/bin/otool -L "$binary" | sed -n 's/^[[:space:]]*\(.*\) (compatibility.*/\1/p')
+[ -n "$libraries" ] || fail "otool lists no linked libraries"
+foreign=$(grep -Ev '^(/usr/lib/|/System/Library/)' <<< "$libraries" || true)
+[ -z "$foreign" ] || fail "links libraries other Macs don't have: $foreign"
+load_commands=$(/usr/bin/otool -l "$binary")
+if grep -F /nix/store <<< "$load_commands"; then fail "the executable refers to /nix/store"; fi
+
+minimum=$(value LSMinimumSystemVersion)
+built_for=$(awk '$1 == "minos" { print $2; exit }' <<< "$load_commands")
+[ -n "$built_for" ] || fail "the executable names no minimum macOS"
+expect "newest of the minimum macOS versions ($built_for in the executable)" \
+  "$(printf '%s\n' "$built_for" "$minimum" | sort -V | tail -n 1)" "$minimum"
+
+icon="$app/Contents/Resources/$(value CFBundleIconFile).icns"
+/usr/bin/iconutil --convert iconset --output "$work/icon.iconset" "$icon"
+for points in 16 32 128 256 512; do
+  for name in "icon_${points}x${points}" "icon_${points}x${points}@2x"; do
+    [ -f "$work/icon.iconset/$name.png" ] || fail "the icon has no $name"
+  done
+done
+
+/usr/bin/codesign --verify --strict "$app"
+echo "bundle ok: $(value CFBundleShortVersionString), $built_for or later, arm64"
+
+$launch || exit 0
+
+script() { /usr/bin/osascript -l JavaScript -e "ObjC.import('AppKit'); $1"; }
+
+mkdir "$work/ready"
+/usr/bin/open -n --env "RUNE_READY_DIR=$work/ready" "$app"
+pid=
+for _ in $(seq 60); do
+  receipt=$(find "$work/ready" -name 'dev.quary.app.*' | head -n 1)
+  pid=${receipt##*.}
+  if [[ "$pid" =~ ^[0-9]+$ ]]; then break; fi
+  pid=
+  sleep 1
+done
+[ -n "$pid" ] || fail "Quary drew no window within a minute"
+trap 'kill "$pid" 2>/dev/null || true; rm -rf "$work"' EXIT
+
+running="\$.NSRunningApplication.runningApplicationWithProcessIdentifier($pid)"
+expect "name in the Dock" "$(script "$running.localizedName.js")" Quary
+expect "running bundle" "$(script "$running.bundleIdentifier.js")" dev.quary.app
+expect "activation policy" "$(script "$running.activationPolicy")" 0
+
+for scheme in quary postgres postgresql mysql; do
+  found=$(script "const u = \$.NSWorkspace.sharedWorkspace.URLsForApplicationsToOpenURL(\$.NSURL.URLWithString('$scheme://x'));
+    ObjC.unwrap(u).map(a => \$.NSBundle.bundleWithURL(a).bundleIdentifier.js).includes('dev.quary.app')")
+  expect "Quary opens $scheme links" "$found" true
+done
+echo "launch ok: pid $pid drew its window"

@@ -121,7 +121,10 @@ most heavily unit-tested code in the project.
   with groups, a colour, and an environment tag (local, development, staging, production).
 - Passwords and passphrases live only in the macOS Keychain, keyed by connection id.
 - TLS through rustls with the platform verifier; `sslmode`-style choices (disable, prefer, require,
-  verify-ca, verify-full) and optional CA and client certificate files.
+  verify-ca, verify-full) and optional CA and client certificate files. As in libpq, a CA file makes
+  `prefer` and `require` check the chain, and `verify-ca` is refused without one: it accepts any host
+  name, so with the public roots anyone holding a publicly signed certificate could pose as the
+  server. Only `verify-full` uses the macOS trust store, where libpq asks for `sslrootcert=system`.
 - SSH tunnels by running the system `ssh -N -L` as a child process, so `~/.ssh/config`, agents and
   hardware keys work unchanged. Password auth over SSH comes later.
 

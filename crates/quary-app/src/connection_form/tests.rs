@@ -596,9 +596,36 @@ fn a_window_keeps_its_marking_and_its_server_when_the_connection_moves_elsewhere
     edit_and_save(&mut f.s, &saved, |form| {
         form.set_field(TextField::Host, "db.example.com".into());
     });
-    assert_eq!(marking(&f.s, window).0, "Orders local", "it is that server again");
+    let back = marking(&f.s, window);
+    assert_eq!(back.0, "Orders local", "it is that connection again");
+    assert_eq!(
+        back.2,
+        Some(Environment::Production),
+        "Local was only ever said of localhost"
+    );
     assert_eq!(marking(&f.s, reopened).2, Some(Environment::Local));
     assert!(target(&f.s, reopened).contains("localhost"));
+}
+
+#[test]
+fn a_window_is_marked_production_by_a_save_that_also_changes_the_user_and_database() {
+    let mut f = fixture();
+    let saved = f.saved.clone();
+    edit_and_save(&mut f.s, &saved, |form| form.draft.set_environment(Environment::Local));
+    let window = open_window(&mut f, &saved);
+    assert_eq!(marking(&f.s, window).2, Some(Environment::Local));
+    edit_and_save(&mut f.s, &saved, |form| {
+        form.set_field(TextField::User, "readonly".into());
+        form.set_field(TextField::Database, "orders".into());
+        form.draft.set_environment(Environment::Production);
+    });
+    assert_eq!(marking(&f.s, window).2, Some(Environment::Production));
+    edit_and_save(&mut f.s, &saved, |form| form.draft.set_environment(Environment::Local));
+    assert_eq!(
+        marking(&f.s, window).2,
+        Some(Environment::Production),
+        "Local was said of another database"
+    );
 }
 
 #[test]
@@ -611,4 +638,17 @@ fn a_window_whose_connection_was_deleted_stays_as_it_was() {
     assert!(f.s.welcome.store().unwrap().connection(&saved).is_none());
     assert_eq!(marking(&f.s, window), before);
     assert_eq!(target(&f.s, window), server);
+}
+
+#[test]
+fn the_empty_ca_field_says_what_its_mode_does_without_one() {
+    for mode in TlsMode::ALL {
+        let shown = super::view::ca_placeholder(mode);
+        assert_eq!(shown == "Required", mode.needs_ca_file(), "{mode:?}: {shown}");
+        assert_eq!(
+            shown.contains("system"),
+            mode == TlsMode::VerifyFull,
+            "{mode:?}: {shown}"
+        );
+    }
 }

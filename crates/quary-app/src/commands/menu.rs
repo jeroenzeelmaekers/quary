@@ -157,7 +157,7 @@ fn checked(s: &AppState, id: &str) -> Option<bool> {
                 .is_some_and(|q| q.on_error == OnError::Continue),
         ),
         history::RECORD => Some(s.current().is_some_and(|w| w.history.journal.is_recording())),
-        _ => None,
+        _ => super::checked(s, id),
     }
 }
 

@@ -31,7 +31,7 @@ use crate::workspace::TabId;
 pub use commands::{COMMANDS, CONTINUE_ON_ERROR, PIN_RESULT, RUN, STOP, missing};
 #[cfg(test)]
 pub use commands::{FORMAT, MINIFY, RUN_ALL, RUN_SELECTION};
-pub use output::{Outcome, Output, Shown};
+pub use output::{Outcome, Output, ResultSet, Shown};
 pub use view::view;
 
 use output::Failure;
@@ -293,8 +293,8 @@ impl QueryTab {
 
     /// Sorts the result set on screen.
     pub fn sort(&mut self, column: &str, dir: SortDir) {
-        if let Some(grid) = self.grid_mut() {
-            output::sort_grid(grid, column, dir);
+        if let Some(set) = self.output.shown_set_mut() {
+            set.sort(column, dir);
         }
     }
 

@@ -109,8 +109,14 @@ the result grid and a status line.
   error is left out when it may hold a part of what was left out; a very short password does that to
   nearly every error.
   The demo and connections opened from a URL keep their history in memory until the window closes.
-- **Grid**: sort by clicking a column header (numbers sort as numbers), select cells,
-  and see `NULL` shown apart from empty text. Values are shown as the text the server sends.
+- **Grid**: sort a query's result by clicking a column header (numbers sort as numbers), and see
+  `NULL` shown apart from empty text. Values are shown as the text the server sends.
+- **Selecting and copying**: click a cell, a row number or, in a table tab, a column header; drag
+  or <kbd>⇧</kbd>-click for a range, and click the corner over the row numbers for everything.
+  <kbd>⌘</kbd> <kbd>C</kbd> copies tab-separated text, and a single cell as it is. The context menu
+  and the Edit menu copy as CSV, JSON, a Markdown table, a SQL `INSERT` or a SQL `IN (…)` list,
+  with or without headers, and copy a row as JSON or a column's name. A large copy is written in
+  the background.
 - **Status line**: row and column counts, how long the query took, and the server's error
   message when a query fails.
 - **Tabs**: each window holds query and table tabs, each with its own connection, and each query
@@ -229,6 +235,11 @@ Example: `postgres://app@db.example.com/app?sslmode=verify-full&sslrootcert=/etc
 | <kbd>⌃</kbd> <kbd>⌥</kbd> <kbd>F</kbd> | Format the selection, or the whole editor |
 | <kbd>⌘</kbd> <kbd>[</kbd> · <kbd>⌘</kbd> <kbd>]</kbd> | In a table tab: show the previous or the next page |
 | <kbd>⌘</kbd> <kbd>R</kbd> (table tab in front) | Load the table tab's page again |
+| <kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd> · <kbd>⇥</kbd> | In a grid: move by a cell, or to the next cell; with <kbd>⇧</kbd> the arrows extend the selection and <kbd>⇥</kbd> goes back |
+| <kbd>⌘</kbd> <kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd> · <kbd>Home</kbd> <kbd>End</kbd> | In a grid: move to the edge, or to the start or end of the row; <kbd>⌘</kbd> <kbd>Home</kbd> and <kbd>⌘</kbd> <kbd>End</kbd> go to the first and last cell |
+| <kbd>Page Up</kbd> <kbd>Page Down</kbd> | In a grid: move by a screen of rows |
+| <kbd>⇧</kbd> <kbd>Space</kbd> · <kbd>⌃</kbd> <kbd>Space</kbd> | In a grid: select the whole rows or columns of the selection |
+| <kbd>⌘</kbd> <kbd>A</kbd> · <kbd>⌘</kbd> <kbd>C</kbd> · <kbd>⎋</kbd> | In a grid: select everything, copy the selection, go back to one cell |
 | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>S</kbd> · <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>B</kbd> | Show or hide the sidebar |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>F</kbd> | Filter the sidebar's objects |
 | <kbd>↑</kbd> <kbd>↓</kbd> · <kbd>←</kbd> <kbd>→</kbd> · <kbd>↩</kbd> | In the sidebar: move, close or open a schema or group, open a table or view in the preview tab |
@@ -255,7 +266,9 @@ Every action is also in the menu bar, with the keys it has now and disabled whil
 
 - **File**: Welcome Window, New Connection, New Tab, Open in New Tab, Reopen Closed Tab, Keep Tab
   Open and Close Tab.
-- **Edit**, after the system's own items: Copy Name, Copy Qualified Name and Copy SELECT Statement.
+- **Edit**, after the system's own items: Copy Name, Copy Qualified Name, Copy SELECT Statement, Copy
+  Cells, the Copy as formats, Include Headers in Copy As (checked while it is on), Copy Row as JSON,
+  Copy Column Name, Select Row and Select Column.
 - **View**: Show or Hide Sidebar, Find in Sidebar, Show or Hide Query History, Refresh and Refresh
   All.
 - **Query**: Run, Run Selection, Run All, Stop, Continue on Error (checked while it is on), Jump to
@@ -321,6 +334,8 @@ the build profiles that every crate shares.
 | File | What it holds |
 | --- | --- |
 | `crates/quary-core/src/grid.rs` | The result set: columns, rows, sorting and column widths |
+| `crates/quary-core/src/selection.rs` | What is selected in a grid, and how keys and clicks move it |
+| `crates/quary-core/src/row_format.rs` | Rows written as tab-separated text, CSV, JSON, Markdown, `INSERT` statements and `IN` lists |
 | `crates/quary-core/src/query/` | The `TableQuery` behind a table tab, and in `page.rs` the order that keeps its pages stable and what it knows of the row count, and in `identity.rs` how a row is addressed |
 | `crates/quary-core/src/sql.rs` | SQL text helpers: quoting identifiers, telling queries from other statements |
 | `crates/quary-core/src/format/` | Formatting SQL: which words are keywords, where lines break, and the check that a new layout reads the same |
@@ -340,6 +355,7 @@ the build profiles that every crate shares.
 | `crates/quary-app/src/workspace/` | One open connection: connecting, its tables, its tabs and their commands, the tab strip, and the toolbar around the active tab |
 | `crates/quary-app/src/sidebar/` | The object tree: its outline of the catalog, filter, context menu and commands |
 | `crates/quary-core/src/script.rs` | Running a script one statement at a time, and mapping a server's error position into it |
+| `crates/quary-app/src/grid/` | Selecting in a grid and copying from it: keys, pointer, context menu, commands and scenes |
 | `crates/quary-app/src/table_tab/` | The tab that pages through a table: its loading state machine, paging, counting, bottom bar, commands and scenes |
 | `crates/quary-app/src/query_tab/` | The tab with the editor, result tabs, messages and status line: what each run command sends, the run's state machine, error marks, pinning, cancelling, sorting and its scenes |
 | `crates/quary-app/src/history/` | The query history panel, its commands and scenes, and the thread that keeps the history files |

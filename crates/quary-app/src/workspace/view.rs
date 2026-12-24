@@ -19,7 +19,7 @@ fn tab_pane(s: &AppState, w: &Workspace, tab: &Tab, cx: &mut Cx<AppState>, t: &T
         tab: tab.id,
     };
     match &tab.kind {
-        TabKind::Query(query) => query_tab::view(s, w, query, at, cx, t),
+        TabKind::Query(query) => query_tab::view(s, w, query, at, cx, t, layer),
         TabKind::Table(table) => table_tab::view(s, w, table, at, t, layer),
     }
 }

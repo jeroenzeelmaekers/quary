@@ -13,6 +13,8 @@ use quary_core::history::Entry;
 use quary_core::script::error_offset;
 use rune_kit::TableState;
 
+use crate::grid::GridUi;
+
 /// One statement of the last run.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Statement {
@@ -82,10 +84,28 @@ pub struct ResultSet {
     pub title: String,
     pub grid: Grid,
     pub table: TableState,
+    pub ui: GridUi,
     /// Kept when the next run starts.
     pub pinned: bool,
     /// The statement of the last run it came from; `None` for one pinned in an earlier run.
     statement: Option<usize>,
+}
+
+fn table_key(id: u64) -> String {
+    format!("results-{id}")
+}
+
+impl ResultSet {
+    /// The key of its grid's table, which holds the keyboard focus.
+    pub fn table_key(&self) -> String {
+        table_key(self.id)
+    }
+
+    /// Orders the rows by `column`, and drops the selection made on the order before.
+    pub fn sort(&mut self, column: &str, dir: SortDir) {
+        sort_grid(&mut self.grid, column, dir);
+        self.ui.clear();
+    }
 }
 
 /// What the area under the editor shows.
@@ -146,7 +166,7 @@ impl Output {
             .collect();
         self.current = None;
         self.started = None;
-        self.shown = Shown::Nothing;
+        self.show(Shown::Nothing);
     }
 
     /// The statement at `index` of the SQL that was to run, which is `sql` and starts at byte `start`
@@ -163,7 +183,7 @@ impl Output {
                 notices: Vec::new(),
             },
         });
-        self.shown = Shown::Messages;
+        self.show(Shown::Messages);
     }
 
     /// The statement at `index` starts; one sent again, after its connection dropped, starts over.
@@ -210,7 +230,8 @@ impl Output {
             id,
             title: format!("Result {}", count + 1),
             grid,
-            table: TableState::new().key(format!("results-{id}")).multi_select(true),
+            table: TableState::new().key(table_key(id)),
+            ui: GridUi::default(),
             pinned: false,
             statement,
         });
@@ -250,7 +271,7 @@ impl Output {
         if let Some(set) = self.loading_mut() {
             set.grid.status = finish.clone().into();
             if let Some((column, dir)) = set.table.sort().map(|(c, d)| (c.to_owned(), d)) {
-                sort_grid(&mut set.grid, &column, crate::query_tab::sort_dir(dir));
+                set.sort(&column, crate::query_tab::sort_dir(dir));
             }
             rows = Some(set.grid.len());
         }
@@ -305,7 +326,7 @@ impl Output {
         }
         self.settle(Outcome::Cancelled);
         if self.failures().next().is_some() {
-            self.shown = Shown::Messages;
+            self.show(Shown::Messages);
         } else if self.shown == Shown::Nothing {
             let first = self.sets.iter().find(|set| set.statement.is_some());
             self.shown = first.map_or(Shown::Messages, |set| Shown::Result(set.id));
@@ -400,7 +421,13 @@ impl Output {
         self.shown
     }
 
+    /// Shows `shown`. A result set that leaves the screen loses its open context menu.
     pub fn show(&mut self, shown: Shown) {
+        if shown != self.shown
+            && let Some(set) = self.shown_set_mut()
+        {
+            set.ui.forget_menu();
+        }
         self.shown = shown;
     }
 
@@ -460,7 +487,7 @@ impl Output {
 }
 
 /// Sorts `grid` by the column `id`, or puts it back in arrival order when it has none.
-pub fn sort_grid(grid: &mut Grid, column: &str, dir: SortDir) {
+fn sort_grid(grid: &mut Grid, column: &str, dir: SortDir) {
     match grid.column_index(column) {
         Some(index) => grid.sort(index, dir),
         None => grid.unsort(),

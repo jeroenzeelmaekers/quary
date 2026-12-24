@@ -9,8 +9,8 @@ use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, TextInput};
 use crate::commands;
 use crate::source::Source;
 use crate::state::AppState;
-use crate::ui::Theme;
 use crate::ui::icons::Icon;
+use crate::ui::{self, Theme};
 use crate::windows;
 
 use super::{CONNECT, DELETE, FIND, NEW, Saved, Welcome};
@@ -264,32 +264,6 @@ fn actions(s: &AppState, t: &Theme) -> El {
         .child(demo(t))
 }
 
-fn notice(w: &Welcome, t: &Theme) -> Option<El> {
-    let notice = w.notice.clone()?;
-    Some(
-        row()
-            .key("welcome/notice")
-            .w_full()
-            .gap(t.space.md)
-            .center_y()
-            .child(
-                text(notice)
-                    .font(t.ty.secondary)
-                    .color(t.change.deleted.text)
-                    .wrap()
-                    .grow(1.0)
-                    .shrink(),
-            )
-            .child(
-                Button::new("Dismiss")
-                    .variant(ButtonVariant::Ghost)
-                    .control_size(ControlSize::Small)
-                    .on_press(|s: &mut AppState| s.welcome.notice = None)
-                    .build(&t.kit),
-            ),
-    )
-}
-
 fn list(s: &AppState, store: &ConnectionStore, t: &Theme) -> El {
     let w = &s.welcome;
     let filter = w.filter();
@@ -370,8 +344,11 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .min_h(0.0)
         .max_w(t.size.message)
         .gap(t.space.md);
-    if let Some(notice) = notice(&s.welcome, &t) {
-        content = content.child(notice);
+    if let Some(problem) = &s.prefs_problem {
+        content = content.child(ui::notice("welcome/prefs", problem, |s| s.prefs_problem = None, &t));
+    }
+    if let Some(notice) = &s.welcome.notice {
+        content = content.child(ui::notice("welcome/notice", notice, |s| s.welcome.notice = None, &t));
     }
     let page = col()
         .w_full()

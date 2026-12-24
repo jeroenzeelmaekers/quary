@@ -246,6 +246,14 @@ fn capped(s: &mut AppState) {
     freeze_run_time(w);
 }
 
+/// Saving the preferences failed, said above the tabs.
+fn save_failed(s: &mut AppState) {
+    demo(s);
+    s.report_prefs(
+        "could not write ~/Library/Application Support/Quary/settings.json: No space left on device (os error 28)",
+    );
+}
+
 fn freeze_run_time(w: &mut Workspace) {
     if let Some(table) = w.active_table_mut()
         && table.took.is_some()
@@ -309,7 +317,7 @@ fn open_prefs(app: AppHandle<AppState>) -> Prefs {
     let redraw = app.clone();
     Prefs::open(
         move || redraw.update(|_, _| {}),
-        move |problem| app.update(move |s, _| s.welcome.notice = Some(problem)),
+        move |problem| app.update(move |s, _| s.report_prefs(&problem)),
     )
 }
 
@@ -345,6 +353,7 @@ fn main() {
             ("query", query),
             ("running", running),
             ("capped", capped),
+            ("save-failed", save_failed),
             ("results", |s| script_run(s, query_tab::scenes::results)),
             ("messages", |s| script_run(s, query_tab::scenes::messages)),
             ("error-position", |s| script_run(s, query_tab::scenes::error_position)),

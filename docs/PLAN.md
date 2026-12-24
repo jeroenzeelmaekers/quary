@@ -135,7 +135,7 @@ most heavily unit-tested code in the project.
   keymap overrides (command id to shortcut).
 - What the interface remembers per connection lives next to it in `ui-state.json`, keyed by
   connection id: column widths, hidden columns and column order per database and table, pinned and
-  recent objects, and sidebar expansion.
+  recent objects per database, and sidebar expansion.
 - Both are versioned JSON read leniently by `quary_core::prefs`: a missing or mistyped value takes
   its default on its own, numbers are clamped, unknown keys and values this build cannot read are
   written back until they are changed, and a file that is not JSON is renamed to
@@ -143,9 +143,13 @@ most heavily unit-tested code in the project.
 - The app reads both off the UI thread at start-up and writes them off the UI thread, atomically,
   half a second after the last change and when it quits. A save that fails is reported once and
   tried again after a second, then ever less often, up to five minutes apart. Scenes keep
-  preferences in memory.
+  preferences in memory, and a headless run leaves the real folder alone.
+- A save first reads the file again and changes only what changed in this run, so edits made by hand
+  or by a second running copy are kept; when both changed the same value, the last save wins. Such
+  edits take effect at the next start. `connections.json` is saved whole: the last save wins.
 - These files and `connections.json` share `quary_core::storage`: it writes through a symlink and
-  removes partial files older than an hour that a crash left behind.
+  removes partial files older than an hour that a crash left behind. A symlink into a missing folder
+  is an error, not an empty file, as its disk may not be mounted.
 
 ### App structure
 

@@ -176,3 +176,16 @@ fn the_welcome_window_is_active_when_it_has_focus_or_is_all_there_is() {
     s.windows.focus(&workspace_key(id));
     assert!(!s.windows.welcome_active());
 }
+
+#[test]
+fn a_preferences_problem_stays_beside_later_ones_and_other_notices() {
+    let mut s = welcome();
+    s.report_prefs("could not write settings.json");
+    s.report_prefs("could not write ui-state.json");
+    s.report_prefs("could not write settings.json");
+    s.welcome.notice = Some("The connection was kept".to_owned());
+    assert_eq!(
+        s.prefs_problem.as_deref(),
+        Some("could not write settings.json\ncould not write ui-state.json")
+    );
+}

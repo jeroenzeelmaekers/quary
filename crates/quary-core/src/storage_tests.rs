@@ -214,3 +214,42 @@ fn only_a_leading_byte_order_mark_is_left_out() {
     assert_eq!(without_byte_order_mark(b"{}\xef\xbb\xbf"), b"{}\xef\xbb\xbf");
     assert_eq!(without_byte_order_mark(b""), b"");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_link_into_a_missing_folder_is_an_error_until_the_folder_is_back() {
+    let dir = TempDir::new("unmounted");
+    let disk = dir.0.join("disk");
+    let path = dir.0.join("settings.json");
+    std::os::unix::fs::symlink("second-link", &path).unwrap();
+    std::os::unix::fs::symlink("disk/settings.json", dir.0.join("second-link")).unwrap();
+    let storage = FileStorage::new(&path);
+
+    let message = storage.read().unwrap_err().to_string();
+    assert!(message.contains("disk, which is missing"), "{message}");
+    assert!(storage.write(b"defaults").is_err());
+    assert!(!disk.exists());
+
+    fs::create_dir(&disk).unwrap();
+    assert_eq!(storage.read(), Ok(None));
+    fs::write(disk.join("settings.json"), b"good").unwrap();
+    assert_eq!(storage.read(), Ok(Some(b"good".to_vec())));
+    assert_eq!(storage.write(b"new"), Ok(()));
+    assert_eq!(fs::read(disk.join("settings.json")).unwrap(), b"new");
+    assert_eq!(dir.names(), ["disk", "second-link", "settings.json"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_links_to_a_missing_one_is_an_error_too() {
+    let dir = TempDir::new("unmounted-folder");
+    std::os::unix::fs::symlink("disk", dir.0.join("Quary")).unwrap();
+    let storage = FileStorage::new(dir.0.join("Quary/settings.json"));
+
+    assert!(storage.read().is_err());
+    assert!(storage.write(b"defaults").is_err());
+
+    fs::create_dir(dir.0.join("disk")).unwrap();
+    assert_eq!(storage.read(), Ok(None));
+    assert_eq!(storage.write(b"new"), Ok(()));
+}

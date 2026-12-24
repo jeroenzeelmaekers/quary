@@ -142,7 +142,8 @@ one there.
 
 Quary reads its settings from `settings.json` in the same folder when it starts. `table_page_size`
 (1,000) is the rows a new table tab loads per page, and `query_row_cap` (100,000) the most rows a
-query keeps per result set. If the settings cannot be read or saved, the welcome window says why.
+query keeps per result set. An edit made while Quary runs is kept and takes effect at the next start.
+If the settings cannot be read or saved, every window says why.
 
 The URL is a standard
 [libpq connection URI](https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING-URIS).

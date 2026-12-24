@@ -33,6 +33,8 @@ pub const FIRST_RETRY: Duration = Duration::from_secs(1);
 /// The longest wait between two tries while saving keeps failing.
 pub const LONGEST_RETRY: Duration = Duration::from_secs(5 * 60);
 
+const ROOT: &str = "RUNE_DIRS_ROOT";
+
 type Job = Box<dyn FnOnce() + Send>;
 type Report = Box<dyn Fn(String) + Send + Sync>;
 type Store = Box<dyn Storage + Send + Sync>;
@@ -85,12 +87,17 @@ impl Files {
 }
 
 /// `~/Library/Application Support/Quary`, or `<RUNE_DIRS_ROOT>/config/Quary` when that variable
-/// moves an isolated run away from the real folder. `None` without a home folder.
+/// moves an isolated run away from the real folder. `None` without a home folder, and for a
+/// headless run that is not isolated, which must leave the user's files alone.
 pub fn folder() -> Option<PathBuf> {
-    folder_from(|name| std::env::var_os(name))
+    folder_from(rune::is_headless(), |name| std::env::var_os(name))
 }
 
-fn folder_from(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+fn folder_from(headless: bool, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let isolated = var(ROOT).is_some_and(|root| !root.is_empty());
+    if headless && !isolated {
+        return None;
+    }
     rune::dirs::AppDirs::from_env(FOLDER, var).map(|dirs| dirs.config().to_path_buf())
 }
 
@@ -164,7 +171,8 @@ struct State {
     settings: Kept<Arc<Settings>>,
     ui_state: Kept<UiState>,
     loaded: bool,
-    timer_armed: bool,
+    /// When each timer that has not run yet goes off.
+    timers: Vec<Instant>,
     on_loaded: Option<Job>,
 }
 
@@ -208,7 +216,7 @@ impl Prefs {
                     settings: Kept::new(),
                     ui_state: Kept::new(),
                     loaded: !stored,
-                    timer_armed: false,
+                    timers: Vec::new(),
                     on_loaded: stored.then_some(on_loaded),
                 }),
                 disk: Mutex::new(()),
@@ -287,12 +295,13 @@ impl Prefs {
         self.arm();
     }
 
-    /// Forgets a connection, when it is deleted.
+    /// Forgets a connection, when it is deleted, whether or not the files have been read yet.
     pub fn forget_connection(&self, id: &ConnectionId) {
         let now = self.shared.runtime.now();
         {
             let mut state = self.state();
-            if !state.ui_state.value.forget_connection(id) {
+            let remembered = state.ui_state.value.forget_connection(id);
+            if state.loaded && !remembered && !UiState::is_stored(id, &state.ui_state.stored) {
                 return;
             }
             state.ui_state.unsaved.touch(now);
@@ -388,12 +397,14 @@ impl Prefs {
                 let settings = state.settings.take_unsaved(now, all);
                 let ui_state = state.ui_state.take_unsaved(now, all);
                 (
-                    settings.then(|| documents::encode_onto(&*state.settings.value, &state.settings.stored)),
-                    ui_state.then(|| documents::encode_onto(&state.ui_state.value, &state.ui_state.stored)),
+                    settings.then(|| (state.settings.value.clone(), state.settings.stored.clone())),
+                    ui_state.then(|| (state.ui_state.value.clone(), state.ui_state.stored.clone())),
                 )
             };
-            let settings = settings.map(|(bytes, stored)| files.settings.write(&bytes).map(|()| stored));
-            let ui_state = ui_state.map(|(bytes, stored)| files.ui_state.write(&bytes).map(|()| stored));
+            let settings = settings
+                .map(|(value, stored)| documents::save(files.settings.as_ref(), SETTINGS_FILE, &*value, &stored));
+            let ui_state = ui_state
+                .map(|(value, stored)| documents::save(files.ui_state.as_ref(), UI_STATE_FILE, &value, &stored));
             let mut state = self.state();
             let settings = settings.and_then(|written| state.settings.wrote(written, now));
             let ui_state = ui_state.and_then(|written| state.ui_state.wrote(written, now));
@@ -409,26 +420,34 @@ impl Prefs {
             return;
         }
         let now = self.shared.runtime.now();
-        let delay = {
+        let deadline = {
             let mut state = self.state();
-            if !state.loaded || state.timer_armed {
+            if !state.loaded {
                 return;
             }
             let deadlines = [state.settings.deadline(), state.ui_state.deadline()];
             let Some(deadline) = deadlines.into_iter().flatten().min() else {
                 return;
             };
-            state.timer_armed = true;
-            deadline.saturating_duration_since(now)
+            if state.timers.iter().any(|timer| *timer <= deadline) {
+                return;
+            }
+            state.timers.push(deadline);
+            deadline
         };
+        let delay = deadline.saturating_duration_since(now);
         let prefs = self.clone();
-        if !self.shared.runtime.spawn_after(delay, Box::new(move || prefs.tick())) {
-            self.state().timer_armed = false;
+        if !self
+            .shared
+            .runtime
+            .spawn_after(delay, Box::new(move || prefs.tick(deadline)))
+        {
+            self.state().timers.retain(|timer| *timer != deadline);
         }
     }
 
-    fn tick(&self) {
-        self.state().timer_armed = false;
+    fn tick(&self, timer: Instant) {
+        self.state().timers.retain(|armed| *armed != timer);
         self.write(false);
         self.arm();
     }

@@ -25,6 +25,8 @@ pub struct AppState {
     pub keymap: Keymap,
     /// Kept in memory unless the app opens the saved ones.
     pub prefs: Prefs,
+    /// What went wrong reading or saving the preferences, shown in every window until dismissed.
+    pub prefs_problem: Option<String>,
     /// Shows the component gallery in place of the workspace: only the `gallery` scene sets it.
     pub gallery: bool,
 }
@@ -56,8 +58,21 @@ impl AppState {
             },
             keymap: Keymap::default(),
             prefs: Prefs::memory(),
+            prefs_problem: None,
             gallery: false,
         }
+    }
+
+    /// Shows `problem` below the ones not dismissed yet.
+    pub fn report_prefs(&mut self, problem: &str) {
+        let shown = self.prefs_problem.get_or_insert_default();
+        if shown.lines().any(|line| line == problem) {
+            return;
+        }
+        if !shown.is_empty() {
+            shown.push('\n');
+        }
+        shown.push_str(problem);
     }
 
     /// Adds a workspace for `source`, not yet connected and in no window.

@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-use super::document::{Document, Fields, Migration, Object, text, texts};
+use super::document::{Document, Fields, Migration, Object, Stored, text, texts};
 use crate::connection::ConnectionId;
 use crate::object::ObjectRef;
 
@@ -123,13 +123,16 @@ fn unrepeat<T: PartialEq + Clone>(items: &mut Vec<T>) {
 /// One database's tables: schema to table name to what is remembered.
 type Tables = BTreeMap<String, BTreeMap<String, TableState>>;
 
-/// What the interface remembers about one saved connection.
+/// Lists of objects, by database.
+type Objects = BTreeMap<String, Vec<ObjectRef>>;
+
+/// What the interface remembers about one saved connection. Objects are remembered by database,
+/// as a connection can open several that hold objects of the same name.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ConnectionState {
-    /// By database, as a connection can open several that hold tables of the same name.
     tables: BTreeMap<String, Tables>,
-    pinned: Vec<ObjectRef>,
-    recent: Vec<ObjectRef>,
+    pinned: Objects,
+    recent: Objects,
     /// The sidebar nodes left open, by the key the sidebar gives each node.
     pub expanded: BTreeSet<String>,
     unknown: Object,
@@ -162,6 +165,29 @@ fn read_object_ref(value: Value) -> Option<ObjectRef> {
     Some(ObjectRef { schema, name })
 }
 
+fn read_objects(databases: Object) -> Objects {
+    databases
+        .into_iter()
+        .filter_map(|(database, objects)| match objects {
+            Value::Array(objects) => Some((database, objects.into_iter().filter_map(read_object_ref).collect())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn write_objects(databases: &Objects) -> Value {
+    let databases: Object = databases
+        .iter()
+        .filter(|(_, objects)| !objects.is_empty())
+        .map(|(database, objects)| (database.clone(), write_object_refs(objects)))
+        .collect();
+    Value::Object(databases)
+}
+
+fn listed<'a>(objects: &'a Objects, database: &str) -> &'a [ObjectRef] {
+    objects.get(database).map_or(&[], Vec::as_slice)
+}
+
 fn write_object_refs(objects: &[ObjectRef]) -> Value {
     let one = |object: &ObjectRef| {
         let mut fields = Object::new();
@@ -175,7 +201,7 @@ fn write_object_refs(objects: &[ObjectRef]) -> Value {
 }
 
 impl ConnectionState {
-    /// How many recently opened objects are remembered.
+    /// How many recently opened objects are remembered per database.
     pub const RECENT_LIMIT: usize = 20;
 
     /// What is remembered about a table of `database`, or `None` when nothing is.
@@ -204,49 +230,50 @@ impl ConnectionState {
             .flat_map(|(schema, names)| names.keys().map(move |name| object_at(schema, name)))
     }
 
-    /// The pinned objects, in the order they were pinned.
-    pub fn pinned(&self) -> &[ObjectRef] {
-        &self.pinned
+    /// The pinned objects of `database`, in the order they were pinned.
+    pub fn pinned(&self, database: &str) -> &[ObjectRef] {
+        listed(&self.pinned, database)
     }
 
-    pub fn is_pinned(&self, object: &ObjectRef) -> bool {
-        self.pinned.contains(object)
+    pub fn is_pinned(&self, database: &str, object: &ObjectRef) -> bool {
+        self.pinned(database).contains(object)
     }
 
-    pub fn pin(&mut self, object: &ObjectRef) {
-        if !self.is_pinned(object) {
-            self.pinned.push(object.clone());
+    pub fn pin(&mut self, database: &str, object: &ObjectRef) {
+        if !self.is_pinned(database, object) {
+            self.pinned.entry(database.to_owned()).or_default().push(object.clone());
         }
     }
 
-    pub fn unpin(&mut self, object: &ObjectRef) {
-        self.pinned.retain(|pinned| pinned != object);
+    pub fn unpin(&mut self, database: &str, object: &ObjectRef) {
+        if let Some(pinned) = self.pinned.get_mut(database) {
+            pinned.retain(|pinned| pinned != object);
+        }
     }
 
-    /// The recently opened objects, latest first.
-    pub fn recent(&self) -> &[ObjectRef] {
-        &self.recent
+    /// The recently opened objects of `database`, latest first.
+    pub fn recent(&self, database: &str) -> &[ObjectRef] {
+        listed(&self.recent, database)
     }
 
-    /// Records that an object was opened just now.
-    pub fn opened(&mut self, object: &ObjectRef) {
-        self.recent.retain(|recent| recent != object);
-        self.recent.insert(0, object.clone());
-        self.recent.truncate(Self::RECENT_LIMIT);
+    /// Records that an object of `database` was opened just now.
+    pub fn opened(&mut self, database: &str, object: &ObjectRef) {
+        let recent = self.recent.entry(database.to_owned()).or_default();
+        recent.retain(|recent| recent != object);
+        recent.insert(0, object.clone());
+        recent.truncate(Self::RECENT_LIMIT);
     }
 
-    /// Forgets the tables `database` no longer has, once its objects are known.
-    pub fn retain_tables(&mut self, database: &str, exists: impl Fn(&ObjectRef) -> bool) {
+    /// Forgets the objects `database` no longer has, once its objects are known.
+    pub fn retain_objects(&mut self, database: &str, exists: impl Fn(&ObjectRef) -> bool) {
         for (schema, names) in self.tables.get_mut(database).into_iter().flatten() {
             names.retain(|name, _| exists(&object_at(schema, name)));
         }
-        self.normalize();
-    }
-
-    /// Forgets the pinned and recent objects that no longer exist.
-    pub fn retain_objects(&mut self, exists: impl Fn(&ObjectRef) -> bool) {
-        self.pinned.retain(&exists);
-        self.recent.retain(&exists);
+        for objects in [&mut self.pinned, &mut self.recent] {
+            if let Some(objects) = objects.get_mut(database) {
+                objects.retain(&exists);
+            }
+        }
         self.normalize();
     }
 
@@ -257,8 +284,8 @@ impl ConnectionState {
             .flat_map(BTreeMap::values)
             .flat_map(BTreeMap::values)
             .all(TableState::is_empty)
-            && self.pinned.is_empty()
-            && self.recent.is_empty()
+            && self.pinned.values().all(Vec::is_empty)
+            && self.recent.values().all(Vec::is_empty)
             && self.expanded.is_empty()
             && self.unknown.is_empty()
     }
@@ -273,9 +300,13 @@ impl ConnectionState {
             schemas.retain(|_, names| !names.is_empty());
         }
         self.tables.retain(|_, schemas| !schemas.is_empty());
-        unrepeat(&mut self.pinned);
-        unrepeat(&mut self.recent);
-        self.recent.truncate(Self::RECENT_LIMIT);
+        for objects in [&mut self.pinned, &mut self.recent] {
+            objects.values_mut().for_each(unrepeat);
+            objects.retain(|_, objects| !objects.is_empty());
+        }
+        for recent in self.recent.values_mut() {
+            recent.truncate(Self::RECENT_LIMIT);
+        }
     }
 
     fn from_object(object: Object) -> ConnectionState {
@@ -287,16 +318,8 @@ impl ConnectionState {
             .collect();
         let mut connection = ConnectionState {
             tables,
-            pinned: fields
-                .take_items(PINNED)
-                .into_iter()
-                .filter_map(read_object_ref)
-                .collect(),
-            recent: fields
-                .take_items(RECENT)
-                .into_iter()
-                .filter_map(read_object_ref)
-                .collect(),
+            pinned: read_objects(fields.take_object(PINNED)),
+            recent: read_objects(fields.take_object(RECENT)),
             expanded: fields.take_texts(EXPANDED).into_iter().collect(),
             unknown: fields.rest(),
         };
@@ -314,8 +337,8 @@ impl ConnectionState {
             .map(|(database, schemas)| (database, Value::Object(schemas)))
             .collect();
         put_filled(&mut object, TABLES, Value::Object(tables));
-        put_filled(&mut object, PINNED, write_object_refs(&self.pinned));
-        put_filled(&mut object, RECENT, write_object_refs(&self.recent));
+        put_filled(&mut object, PINNED, write_objects(&self.pinned));
+        put_filled(&mut object, RECENT, write_objects(&self.recent));
         put_filled(&mut object, EXPANDED, texts(&self.expanded));
         object
     }
@@ -365,6 +388,8 @@ fn write_tables(schemas: &Tables) -> Object {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct UiState {
     connections: BTreeMap<ConnectionId, ConnectionState>,
+    /// The connections deleted in this run, whose entries leave the file whole.
+    forgotten: BTreeSet<ConnectionId>,
     unknown: Object,
 }
 
@@ -382,13 +407,21 @@ impl UiState {
         if state.is_empty() {
             self.connections.remove(id);
         } else {
+            self.forgotten.remove(id);
             self.connections.insert(id.clone(), state);
         }
     }
 
-    /// Forgets a connection, when it is deleted. Says whether anything was remembered.
+    /// Forgets a connection, when it is deleted, also what a file read later says about it. Says
+    /// whether anything was remembered.
     pub fn forget_connection(&mut self, id: &ConnectionId) -> bool {
+        self.forgotten.insert(id.clone());
         self.connections.remove(id).is_some()
+    }
+
+    /// Whether the file holds an entry for a connection, readable or not.
+    pub fn is_stored(id: &ConnectionId, stored: &Stored) -> bool {
+        stored.holds(CONNECTIONS, id.as_str())
     }
 
     /// The connections something is remembered about.
@@ -402,8 +435,13 @@ impl Document for UiState {
 
     fn from_object(object: Object) -> Self {
         let mut fields = Fields::new(object);
-        let connections = fields
-            .take_object(CONNECTIONS)
+        let entries = fields.take_object(CONNECTIONS);
+        let forgotten = entries
+            .iter()
+            .filter(|(_, connection)| connection.is_null())
+            .filter_map(|(id, _)| ConnectionId::parse(id).ok())
+            .collect();
+        let connections = entries
             .into_iter()
             .filter_map(|(id, connection)| match (ConnectionId::parse(&id), connection) {
                 (Ok(id), Value::Object(connection)) => Some((id, ConnectionState::from_object(connection))),
@@ -413,6 +451,7 @@ impl Document for UiState {
             .collect();
         UiState {
             connections,
+            forgotten,
             unknown: fields.rest(),
         }
     }
@@ -424,6 +463,7 @@ impl Document for UiState {
             .iter()
             .filter(|(_, connection)| !connection.is_empty())
             .map(|(id, connection)| (id.to_string(), Value::Object(connection.to_object())))
+            .chain(self.forgotten.iter().map(|id| (id.to_string(), Value::Null)))
             .collect();
         object.insert(CONNECTIONS.to_owned(), Value::Object(connections));
         object

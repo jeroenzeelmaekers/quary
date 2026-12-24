@@ -11,6 +11,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// How old a partial file has to be before it counts as left by a run that crashed.
 const STALE_AFTER: Duration = Duration::from_secs(60 * 60);
+/// How many symlinks are followed from one file to the next.
+const MOST_LINKS: usize = 40;
 const BYTE_ORDER_MARK: &[u8] = b"\xef\xbb\xbf";
 
 /// Where one document's bytes are kept.
@@ -101,22 +103,36 @@ impl FileStorage {
         self.path.with_file_name(name)
     }
 
+    /// The file itself, or the one it links to, whether or not that exists.
     fn destination(&self) -> PathBuf {
-        let is_link = fs::symlink_metadata(&self.path).is_ok_and(|meta| meta.file_type().is_symlink());
-        if !is_link {
-            return self.path.clone();
+        let mut path = self.path.clone();
+        for _ in 0..MOST_LINKS {
+            let Ok(target) = fs::read_link(&path) else { break };
+            path = match path.parent() {
+                Some(directory) => directory.join(target),
+                None => target,
+            };
         }
-        fs::canonicalize(&self.path)
-            .or_else(|_| {
-                fs::read_link(&self.path).map(|target| match self.path.parent() {
-                    Some(directory) => directory.join(target),
-                    None => target,
-                })
-            })
-            .unwrap_or_else(|_| self.path.clone())
+        path
+    }
+
+    /// The folder a symlink on the way to the file leads to, when it is missing: its disk may not
+    /// be mounted, so nothing can be said about the file and no folder may be made in its place.
+    fn missing_behind_link(&self) -> Option<PathBuf> {
+        let destination = self.destination();
+        let folder = destination.parent().filter(|folder| !folder.as_os_str().is_empty())?;
+        let missing = if destination == self.path {
+            folder.ancestors().any(|above| above.is_symlink() && !above.exists())
+        } else {
+            !folder.is_dir()
+        };
+        missing.then(|| folder.to_path_buf())
     }
 
     fn write_with(&self, fill: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
+        if let Some(folder) = self.missing_behind_link() {
+            return Err(io::Error::new(io::ErrorKind::NotFound, linked_folder_missing(&folder)));
+        }
         let destination = FileStorage::new(self.destination());
         let directory = destination.path.parent().filter(|dir| !dir.as_os_str().is_empty());
         if let Some(directory) = directory {
@@ -169,6 +185,10 @@ impl FileStorage {
     }
 }
 
+fn linked_folder_missing(folder: &Path) -> String {
+    format!("it links to {}, which is missing", folder.display())
+}
+
 fn is_temp_name(name: &str, other: &str) -> bool {
     let is_number = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
     other
@@ -206,7 +226,14 @@ impl Storage for FileStorage {
     fn read(&self) -> Result<Option<Vec<u8>>, StorageError> {
         match fs::read(&self.path) {
             Ok(bytes) => Ok(Some(bytes)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => match self.missing_behind_link() {
+                Some(folder) => Err(StorageError::new(
+                    "read",
+                    self.path.display().to_string(),
+                    linked_folder_missing(&folder),
+                )),
+                None => Ok(None),
+            },
             Err(error) => Err(StorageError::io("read", &self.path, &error)),
         }
     }

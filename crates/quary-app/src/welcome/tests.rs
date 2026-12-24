@@ -169,12 +169,13 @@ fn deleting_asks_first_then_removes_the_connection_and_its_secrets() {
         )
         .unwrap();
     let orders = ObjectRef::new(Some("public"), "orders");
-    f.s.prefs.update_connection(&f.ids[1], |state| state.pin(&orders));
+    f.s.prefs
+        .update_connection(&f.ids[1], |state| state.pin("shop", &orders));
     f.s.welcome.select(&f.ids[1]);
     assert!(registry::invoke(&mut f.s, DELETE, &mut tx()));
     assert_eq!(f.s.welcome.confirm_delete, Some(f.ids[1].clone()));
     assert_eq!(f.s.welcome.store().unwrap().connections().len(), 3);
-    assert!(f.s.prefs.connection(&f.ids[1]).is_pinned(&orders));
+    assert!(f.s.prefs.connection(&f.ids[1]).is_pinned("shop", &orders));
     assert!(!registry::is_enabled(&f.s, DELETE));
 
     delete(&mut f.s, &f.ids[1]);
@@ -182,7 +183,7 @@ fn deleting_asks_first_then_removes_the_connection_and_its_secrets() {
     assert!(f.s.welcome.store().unwrap().connection(&f.ids[1]).is_none());
     assert!(f.storage.stored().connection(&f.ids[1]).is_none());
     assert!(f.secrets.is_empty());
-    assert!(!f.s.prefs.connection(&f.ids[1]).is_pinned(&orders));
+    assert!(!f.s.prefs.connection(&f.ids[1]).is_pinned("shop", &orders));
     assert_eq!(f.s.welcome.selected, Some(f.ids[2].clone()));
 }
 

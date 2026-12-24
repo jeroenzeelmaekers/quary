@@ -3,11 +3,13 @@
 //! points to.
 
 use quary_core::connection::Environment;
+use quary_core::display::CellValue;
 use quary_core::type_class::TypeClass;
-use rune::{Color, Cx, El, TextStyle, col, el, row, text};
+use rune::{Color, Cx, El, col, el, row, text};
 use rune_kit::shell::SidebarRow;
 use rune_kit::{Button, ButtonVariant, ControlSize};
 
+use super::cells::Cells;
 use super::icons::{Group, Icon};
 use super::{Theme, rule};
 
@@ -139,7 +141,8 @@ fn environments(t: &Theme) -> El {
 }
 
 fn cell_types(t: &Theme) -> El {
-    let sample = |name: &str, value: &str, color: Color, font: TextStyle| {
+    let cells = Cells::new(t);
+    let sample = |name: &str, class: TypeClass, value: CellValue<'_>| {
         row()
             .key(format!("type/{name}"))
             .h(t.size.grid_compact)
@@ -150,21 +153,20 @@ fn cell_types(t: &Theme) -> El {
                     .color(t.faint_text)
                     .w(COLUMN / 2.5),
             )
-            .child(text(value.to_owned()).font(font).color(color))
+            .child(cells.draw(class, value))
     };
-    let rows = TYPE_SAMPLES.iter().map(|&(class, name, value)| {
-        let font = if class == TypeClass::Number {
-            t.ty.mono
-        } else {
-            t.ty.body
-        };
-        sample(name, value, t.types.of(class), font)
-    });
+    let rows = TYPE_SAMPLES
+        .iter()
+        .map(|&(class, name, value)| sample(name, class, CellValue::Text(value)));
     section(
         t,
         "types",
         "Cell types",
-        rows.chain([sample("null", "NULL", t.types.null, t.ty.body)]),
+        rows.chain([
+            sample("null", TypeClass::Text, CellValue::Null),
+            sample("empty", TypeClass::Text, CellValue::Text("")),
+            sample("default", TypeClass::Text, CellValue::Default),
+        ]),
     )
 }
 

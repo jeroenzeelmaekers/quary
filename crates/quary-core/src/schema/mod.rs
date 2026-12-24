@@ -115,6 +115,25 @@ impl TableStructure {
         self.columns.iter().find(|c| c.name == name)
     }
 
+    /// Whether the column `name` is part of the primary key.
+    pub fn in_primary_key(&self, name: &str) -> bool {
+        self.primary_key
+            .as_ref()
+            .is_some_and(|key| key.columns.iter().any(|c| c == name))
+    }
+
+    /// How many kinds of key the column `name` is part of, each marked in its header.
+    pub fn keys_of(&self, name: &str) -> usize {
+        usize::from(self.in_primary_key(name)) + usize::from(self.in_foreign_key(name))
+    }
+
+    /// Whether the column `name` is part of a key that points at another table.
+    pub fn in_foreign_key(&self, name: &str) -> bool {
+        self.foreign_keys
+            .iter()
+            .any(|key| key.columns.iter().any(|c| c == name))
+    }
+
     /// The columns that address one row of this table itself, the rows of [inheriting
     /// tables](TableStructure::has_inheriting_tables) left out: the primary key, else the first unique key whose
     /// columns are all `NOT NULL`. `None` when the table has neither.

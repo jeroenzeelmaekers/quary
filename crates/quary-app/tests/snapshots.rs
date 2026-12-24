@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use support::image::{Image, compare};
 use support::tree::Tree;
 
-const SCENES: [&str; 49] = [
+const SCENES: [&str; 50] = [
     "demo",
     "table",
     "table-loading",
@@ -47,6 +47,7 @@ const SCENES: [&str; 49] = [
     "unreachable",
     "failed",
     "gallery",
+    "cells",
     "welcome",
     "welcome-empty",
     "welcome-search",
@@ -466,7 +467,7 @@ fn status_line(tree: &Tree) -> String {
 fn the_query_scene_shows_the_rows_of_the_statement_under_the_caret() {
     let tree = scene_tree("query", "light");
     assert!(status_line(&tree).starts_with("480 rows · 14 columns · 12 ms"));
-    assert!(tree.by_text("NULL").is_some());
+    assert!(tree.by_text("null value").is_some());
     assert!(tree.by_key("capped").is_none());
 }
 
@@ -496,6 +497,27 @@ fn typing_a_script_and_pressing_run_runs_the_statement_under_the_caret() {
 }
 
 #[test]
+fn the_cells_scene_shows_every_kind_of_value_at_both_densities() {
+    let tree = scene_tree("cells", "light");
+    for density in ["cells/regular", "cells/compact"] {
+        let panel = tree.by_key(density).expect("the density is drawn");
+        let shown = tree.text_within(panel);
+        for value in [
+            "1024.50",
+            "Call before delivery.↵Gate code on file",
+            "Walnut<U+00A0>desk<U+200B>, with marks for hidden characters",
+            "true",
+            "16 bytes 89504e470d0a1a0a…",
+            "null value",
+            "empty text",
+            "default value",
+        ] {
+            assert!(shown.contains(value), "{density} has no {value}");
+        }
+    }
+}
+
+#[test]
 fn the_gallery_has_a_section_for_every_token_and_component() {
     let tree = scene_tree("gallery", "light");
     for section in [
@@ -517,7 +539,7 @@ fn the_gallery_has_a_section_for_every_token_and_component() {
         );
     }
     assert!(tree.by_key("environment/production").is_some());
-    assert!(tree.by_text("NULL").is_some());
+    assert!(tree.by_text("null value").is_some());
 }
 
 #[test]

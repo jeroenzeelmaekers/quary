@@ -13,8 +13,9 @@ grid, sorts in memory, and runs other statements as written. Each tab keeps its 
 with a real cancel and reconnects. Each connection opens in a window of its own; without a URL the app
 opens a welcome window listing the saved connections, which its form adds, edits and tests. A window holds query
 tabs and table tabs, each with its own session; a table tab pages through a table or view built by
-`TableQuery`, without filter or sort yet, and its other side shows how it is built, read-only. There
-is no editing, and no other database.
+`TableQuery`, without filter or sort yet, and its other side shows how it is built, read-only. Its
+cells can be edited, and the edits previewed, committed in one transaction or discarded; rows cannot be
+added or deleted yet. There is no other database.
 
 ## Product principles
 
@@ -68,6 +69,9 @@ pub trait Session: Send {                // one live connection
     fn definition(&mut self, o: &SchemaObject) -> Result<String, DbError>; // CREATE text
     fn create_statement(&mut self, o: &SchemaObject) -> Result<String, DbError>; // a table's or view's, whole
     fn run(&mut self, sql: &str, opts: RunOptions, sink: &mut dyn FnMut(Event)) -> Result<(), DbError>;
+    fn run_discarding(&mut self, sql: &str) -> Result<Finish, DbError>;    // for a SQL file: no rows kept
+    fn copy_in(&mut self, sql: &str, feed: &mut CopyFeed) -> Result<Finish, DbError>; // COPY … FROM stdin
+    fn syntax(&mut self, known: Syntax) -> Result<Syntax, DbError>;   // how the session reads quotes now
     fn canceller(&self) -> Box<dyn Cancel>;                           // usable from another thread
 }
 ```
@@ -104,7 +108,8 @@ pub trait Session: Send {                // one live connection
   when the server answered the statement or no longer lists the backend with that transaction: the
   signal alone says nothing of a backend that hangs.
 - Closing a query tab or a window, and quitting, disconnect the editor's queries in flight, except
-  a `COMMIT` in flight. The tunnel closes only after these requests were answered
+  a `COMMIT` in flight, and closing the window or quitting stops a SQL file that runs, which holds a
+  farewell until its connection is closed. The tunnel closes only after these requests were answered
   (`session/farewell.rs` counts them), and the quit hooks wait for them as they do for the files.
 - **An open transaction** ends only when the user says so. Whatever would drop its session asks
   first (`workspace/confirm.rs`), and a commit from there (`changes::commit_open`) has three
@@ -118,6 +123,25 @@ pub trait Session: Send {                // one live connection
   running, nothing promises a rollback. A
   command that reconnects or edits the connection of an open window has to ask the same way.
   Force Quit, a crash and a forced shutdown cannot ask.
+- **Staged edits** are committed by `Workspace::request_commit`, the one way in for the shortcut,
+  the preview and the closing question; what holds a commit back for a question belongs there. The
+  tab's own session runs `changes::commit`, never inside a transaction it finds open. The edits are
+  locked while it runs (`table_tab/commit/machine.rs`). A commit leaves no transaction on that
+  session, which the next page needs without one: when it is not known to have ended, also after a
+  panic, the connection is closed and replaced before the tab's next job. A transaction of the user
+  is never ended for it: the job says whether its session can hold one
+  (`ApplyJob::may_meet_users_transaction`), which a table tab's cannot. After a refusal they stay.
+  After a dropped connection they stay locked until `changes::compare` has found every row as it was
+  read, or they are discarded; Quary never sends them again by itself. It counts the rows while it
+  holds them (`Dialect::row_lock`), with a short wait and in a transaction it rolls back, because the
+  server can still be busy with the `COMMIT`. It counts them without the lock too, since a policy of row security can hide
+  a row from the lock alone. A mixed count tells nothing, and with new rows only a
+  deleted row that is still there does. A commit that missed a row reads that row again
+  (`table_tab/commit/conflict.rs`), and the user stages the edit anew on what it holds now or drops
+  it. The strip, the bar and the cells take their words from one place
+  (`table_tab/commit/words.rs`); the closing question has its own for the same phases
+  (`workspace/confirm.rs`). Closing a tab during a commit ends its connection. After
+  a commit the page is read again, and the selection goes along with its row.
 - `Event` stays a stream (`Begin(columns)`, `Rows`, `Notice`, `Finished(status)`), and a script can
   produce several result sets. A script runs one statement at a time on its tab's session
   (`quary_core::script`), which adds `Statement(index)` before each statement's events and
@@ -167,6 +191,38 @@ pub trait Session: Send {                // one live connection
   is the exception to "Nothing blocks the UI thread": an ordinary script is far below a megabyte,
   and a worker needs a phase, a stop and a rule for text edited meanwhile. So a whole script of
   several megabytes makes the window wait, until later work moves it to a worker.
+- **Run SQL File** (`quary_core::sql_file`) streams a file through `StatementReader` on a session
+  opened for it and closed after it, so its settings reach no tab and what it left open is rolled
+  back. Nothing is kept but counts and the first 100 errors. The driver methods it uses never open a
+  new connection, and nothing is repeated after a cancel or a lost connection.
+  - It stops at the first error, continues, or wraps the file in a single transaction. Continuing
+    inside a single transaction is not offered: it takes a savepoint per statement, which the server
+    keeps until the end, and would save half of a file that was asked for whole. The single
+    transaction needs `transactional_ddl`, and refuses a file with transactions of its own.
+  - Outside it the file's own `BEGIN` and `COMMIT` run as written. A `COMMIT` of a failed transaction
+    counts as an error, and the report says when a transaction was left open.
+  - A `COPY` that fails ends the run in every mode, and its connection is closed. For a `COPY` that
+    the server refuses before it reads rows, `tokio-postgres` still sends their end, which the server
+    answers as well: every later answer would be taken for that of the statement after it, and
+    errors reported on the wrong lines. The driver has no way back in step, and Quary does not patch
+    it. The driver holds the end of the rows back until 5 ms after the server took the statement, so
+    that what it refuses at once keeps its own words. A refusal that comes later, from a slow trigger, can
+    lose them to the second answer: it is still reported as a refusal that saved nothing. In a
+    transaction that already failed the server would refuse the `COPY` as it does everything else, so
+    there it is not sent: a `SELECT 1` gets that answer without costing the connection, the `COPY`
+    counts as failed with it, and a run that continues passes over the rows and goes on.
+  - After a cancel only an answer of the server counts as cancelled. A connection lost during a
+    `COMMIT` is reported as unknown, never as rolled back.
+  - The file's length and modification time, and the bytes read, are compared at its end, before the
+    last statement or `COPY` and before the `COMMIT` around it: half a file is never committed. They
+    are compared once more when everything that was read has run. A change found then has its own end
+    (`End::Changed`) and its own words, since running the file again would do its work twice.
+  - A psql command such as `\connect` or `\gexec` ends the run in every mode, wherever it stands,
+    since what follows it can be meant for another database. `\restrict` and `\unrestrict` are
+    skipped. So does a `SET` or `set_config` of `client_encoding` to anything but UTF-8: the driver
+    sends UTF-8, which the server would then store as other characters without an error. One hidden
+    in a function, a `DO` block or an `UPDATE` of `pg_settings` is not seen.
+  - `FileRun::send` is the only way a statement of a file reaches the server: safe mode checks there.
 
 ### Editing: the change set
 
@@ -189,6 +245,9 @@ a row away from a deleted one then takes two commits. Rows that trade their keys
 once, nor can a changed key and a new reference within the table when the foreign key clears references
 to a changed key. The commit (#45) reads the table's structure again first, because these rules follow
 its foreign keys.
+A cell editor starts from the whole value the server sent, or the staged one, and stages its text
+under the row's key when it closes. A type the server prints but does not read back
+(`Dialect::reads_back`) and a value over 32 KB are not edited in the grid.
 `ChangeSet -> Vec<Statement>` is a pure function per dialect and the most heavily unit-tested code
 in the project.
 
@@ -216,6 +275,10 @@ in the project.
 - What the interface remembers per connection lives next to it in `ui-state.json`, keyed by
   connection id: column widths, hidden columns and column order per database and table, pinned and
   recent objects per database, and sidebar expansion.
+- A first run is one without `settings.json`, `ui-state.json` and `connections.json`. The welcome
+  window then introduces the demo database, which writes nothing. Opening the demo or dismissing the
+  introduction is remembered in `ui-state.json` (`intro_dismissed`); saving a connection or a setting
+  ends it too.
 - Both are versioned JSON read leniently by `quary_core::prefs`: a missing or mistyped value takes
   its default on its own, numbers are clamped, unknown keys and values this build cannot read are
   written back until they are changed, and a file that is not JSON is renamed to
@@ -243,6 +306,8 @@ in the project.
 - Only `Redacted` text can be logged: text fixed in the source, or cleaned by a `Redactor` that
   knows the connection's password. SQL, server messages about a statement and panic messages with
   values in them are never written, since they can quote a row.
+- A SQL file that runs is logged as started and as ended, with the SQLSTATE of its first error, and
+  never by its name or contents. The query history gets nothing of it.
 - Release builds keep their symbol table (`strip = "debuginfo"`), so a crash report's backtrace
   names functions.
 

@@ -12,6 +12,7 @@ mod session;
 mod settings;
 mod sidebar;
 mod source;
+mod sql_file;
 mod state;
 mod table_tab;
 mod transfer;
@@ -259,6 +260,25 @@ fn query(s: &mut AppState) {
     freeze_run_time(w);
 }
 
+/// A new window on a database without tables.
+fn no_tables(s: &mut AppState) {
+    open_in_main(s, Source::demo());
+    if let Some(w) = main_workspace(s) {
+        w.connect();
+        sidebar::scenes::no_tables(w);
+    }
+}
+
+/// A query that returned no rows.
+fn query_no_rows(s: &mut AppState) {
+    let Some(w) = script(s) else { return };
+    if let Some(q) = w.active_query_mut() {
+        q.sql = TextEdit::new("SELECT * FROM products LIMIT 0");
+    }
+    w.run_active(RunScope::Current);
+    freeze_run_time(w);
+}
+
 /// The statement under the caret is running, marked in the editor.
 fn running(s: &mut AppState) {
     let Some(w) = script(s) else { return };
@@ -309,7 +329,7 @@ fn freeze_run_time(w: &mut Workspace) {
     }
 }
 
-/// The demo, changed by `scene`: a script that ran in a new tab, or a table's structure.
+/// The demo with what `scene` adds to it.
 fn script_run(s: &mut AppState, scene: fn(&mut Workspace)) {
     demo(s);
     if let Some(w) = main_workspace(s) {
@@ -488,6 +508,16 @@ fn main() {
             ("grid-rows", |s| selected(s, grid::scenes::rows)),
             ("grid-column", |s| selected(s, grid::scenes::column)),
             ("grid-menu", |s| selected(s, grid::scenes::menu)),
+            ("cell-editing", |s| selected(s, table_tab::edit::scenes::editing)),
+            ("cell-edited", |s| selected(s, table_tab::edit::scenes::edited)),
+            ("cell-read-only", |s| selected(s, table_tab::edit::scenes::read_only)),
+            ("commit-preview", |s| selected(s, table_tab::commit::scenes::preview)),
+            ("commit-discard", |s| selected(s, table_tab::commit::scenes::discard)),
+            ("commit-running", |s| selected(s, table_tab::commit::scenes::running)),
+            ("commit-refused", |s| selected(s, table_tab::commit::scenes::refused)),
+            ("commit-conflict", |s| selected(s, table_tab::commit::scenes::conflict)),
+            ("commit-unknown", |s| selected(s, table_tab::commit::scenes::unknown)),
+            ("commit-close", |s| selected(s, table_tab::commit::scenes::close)),
             ("tabs", tabs),
             ("tab-overflow", tab_overflow),
             ("close-tab", close_tab),
@@ -517,11 +547,13 @@ fn main() {
                 connection(s, workspace::scenes::wide_sidebar)
             }),
             ("connection-info", |s| connection(s, workspace::scenes::info)),
+            ("no-tables", no_tables),
             ("connecting", connecting),
             ("from-url", from_url),
             ("unreachable", unreachable),
             ("failed", failed),
             ("query", query),
+            ("query-no-rows", query_no_rows),
             ("running", running),
             ("capped", capped),
             ("save-failed", save_failed),
@@ -529,10 +561,18 @@ fn main() {
             ("messages", |s| script_run(s, query_tab::scenes::messages)),
             ("error-position", |s| script_run(s, query_tab::scenes::error_position)),
             ("transaction", |s| script_run(s, query_tab::scenes::transaction)),
+            ("sql-file", |s| script_run(s, sql_file::scenes::chosen)),
+            ("sql-file-production", |s| script_run(s, sql_file::scenes::production)),
+            ("sql-file-running", |s| script_run(s, sql_file::scenes::running)),
+            ("sql-file-hidden", |s| script_run(s, sql_file::scenes::hidden)),
+            ("sql-file-errors", |s| script_run(s, sql_file::scenes::errors)),
+            ("sql-file-copy", |s| script_run(s, sql_file::scenes::copy_failed)),
+            ("sql-file-stopped", |s| script_run(s, sql_file::scenes::stopped)),
             ("gallery", |s| s.gallery = Some(ui::Gallery::Components)),
             ("cells", |s| s.gallery = Some(ui::Gallery::Cells)),
             ("welcome", welcome::scenes::welcome),
             ("welcome-empty", welcome::scenes::empty),
+            ("welcome-first-run", welcome::scenes::first_run),
             ("welcome-search", welcome::scenes::searching),
             ("crash-report", diagnostics::scene),
             ("connection-new", connection_form::scenes::new),

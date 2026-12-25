@@ -1,23 +1,23 @@
 //! The commits a question started before it closes anything: waiting for the server to answer each
 //! of them, and closing only once all went through.
 
-use quary_core::changes::ApplyError;
 use rune::machine::Effects;
 
+use super::asking::At;
 use super::{Risk, TabAt};
 
-/// One tab whose open transaction is being committed.
+/// One tab whose open transaction or edited rows are being committed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Commit {
     pub at: TabAt,
     /// What the question called the tab.
     pub name: String,
-    /// `None` until the server answers.
-    pub answer: Option<Result<(), ApplyError>>,
+    /// `None` until the server answers. A commit that did not go through says why.
+    pub answer: Option<Result<(), String>>,
 }
 
-/// What a tab was going to lose when the user said to close it.
-pub type Loss = (TabAt, Vec<Risk>);
+/// What a tab or the window was going to lose when the user said to close it.
+pub type Loss = (At, Vec<Risk>);
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Commits {
@@ -38,7 +38,7 @@ pub enum Event {
     },
     Answered {
         at: TabAt,
-        answer: Result<(), ApplyError>,
+        answer: Result<(), String>,
     },
     /// The tab closed, after a question of its own.
     Closed {
@@ -48,7 +48,7 @@ pub enum Event {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
-    /// Every transaction was committed: close, unless that would now lose more than `accepted`.
+    /// Every commit went through: close, unless that would now lose more than `accepted`.
     Close { accepted: Vec<Loss> },
 }
 
@@ -110,8 +110,6 @@ impl Commits {
 
 #[cfg(test)]
 mod tests {
-    use quary_core::error::DbError;
-
     use super::*;
     use crate::workspace::{TabId, WorkspaceId};
 
@@ -125,18 +123,18 @@ mod tests {
     fn waiting(tabs: &[u64]) -> Commits {
         let mut commits = Commits::default();
         let tabs = tabs.iter().map(|&n| (at(n), format!("Query {n}"))).collect();
-        let accepted = vec![(at(9), vec![Risk::Unsaved])];
+        let accepted = vec![(At::Tab(at(9)), vec![Risk::Unsaved])];
         assert_eq!(commits.step(Event::Start { tabs, accepted }), Effects::none());
         commits
     }
 
-    fn answered(tab: u64, answer: Result<(), ApplyError>) -> Event {
+    fn answered(tab: u64, answer: Result<(), String>) -> Event {
         Event::Answered { at: at(tab), answer }
     }
 
     fn close() -> Effects<Effect> {
         Effects::one(Effect::Close {
-            accepted: vec![(at(9), vec![Risk::Unsaved])],
+            accepted: vec![(At::Tab(at(9)), vec![Risk::Unsaved])],
         })
     }
 
@@ -151,7 +149,7 @@ mod tests {
 
     #[test]
     fn one_commit_that_did_not_go_through_keeps_everything_open() {
-        let lost = ApplyError::Unconfirmed(Box::new(DbError::new("connection closed")));
+        let lost = "Commit not confirmed: connection closed".to_owned();
         for first in [true, false] {
             let mut commits = waiting(&[1, 2]);
             let (bad, good) = if first { (1, 2) } else { (2, 1) };

@@ -3,6 +3,8 @@
 //! [`structure`].
 
 mod commands;
+pub mod commit;
+pub mod edit;
 mod load;
 pub mod scenes;
 pub mod structure;
@@ -34,6 +36,8 @@ use crate::workspace::TabId;
 pub use commands::{COMMANDS, REFRESH, missing};
 pub use view::view;
 
+use commit::Committing;
+use edit::Edits;
 use load::{Effect, Phase};
 use structure::StructurePane;
 
@@ -58,6 +62,8 @@ pub struct TableTab {
     incoming: Grid,
     pub table: TableState,
     pub ui: GridUi,
+    edits: Edits,
+    commits: Committing,
     pub page_sizes: SelectState,
     seq: Seq,
     phase: Phase,
@@ -99,6 +105,8 @@ impl TableTab {
             incoming: Grid::default(),
             table: table_state(),
             ui: GridUi::default(),
+            edits: Edits::default(),
+            commits: Committing::default(),
             page_sizes: SelectState::default(),
             seq: Seq::default(),
             phase: Phase::Idle,
@@ -121,6 +129,12 @@ impl TableTab {
     /// The page loading, counted from 0, while one is.
     pub fn loading_page(&self) -> Option<u64> {
         self.phase.fetching().map(|(_, page)| page)
+    }
+
+    /// Whether the page loading is another than the one shown, and not that one read again.
+    fn is_leaving_page(&self) -> bool {
+        self.loading_page()
+            .is_some_and(|page| self.paging.offset_of(page) != self.shown_from)
     }
 
     pub fn is_counting(&self) -> bool {
@@ -252,8 +266,12 @@ impl TableTab {
         }
     }
 
-    /// The SQL of page `page`.
-    pub fn page_sql(&self, page: u64) -> Result<String, QueryError> {
+    /// The SQL that loads page `page`, with what addresses its rows.
+    fn page_sql(&self, page: u64) -> Result<String, QueryError> {
+        self.page_query(page).to_sql(self.dialect)
+    }
+
+    fn page_query(&self, page: u64) -> TableQuery {
         TableQuery {
             sort: with_stable_order(&self.sort, &self.stable.sort),
             tiebreak: self.stable.tiebreak,
@@ -261,13 +279,14 @@ impl TableTab {
             offset: self.paging.offset_of(page),
             ..self.query.clone()
         }
-        .to_sql(self.dialect)
     }
 
-    /// The SQL of the page shown, once the structure is known.
+    /// The SQL of the page shown, once the structure is known, without the columns the table does
+    /// not have itself.
     pub fn sql(&self) -> Option<String> {
         self.structure.as_ref()?;
-        self.page_sql(self.paging.page).ok()
+        let page = self.page_query(self.paging.page);
+        TableQuery { identity: None, ..page }.to_sql(self.dialect).ok()
     }
 
     /// Takes the structure read as `job`, and asks for the first page.
@@ -279,6 +298,7 @@ impl TableTab {
             Ok(structure) => {
                 self.query.columns = query_columns(&structure);
                 self.stable = stable_order(&structure, self.kind, self.dialect);
+                self.prepare_edits(&structure);
                 self.paging.count = structure.estimated_rows.map_or(RowCount::Unknown, RowCount::Estimate);
                 self.structure = Some(structure);
                 None
@@ -320,6 +340,7 @@ impl TableTab {
             }
             RunUpdate::Ended(Ok(())) => {
                 let mut grid = std::mem::take(&mut self.incoming);
+                self.locate_rows(&mut grid);
                 keep_widths(&self.grid, &mut grid);
                 if let Some(structure) = &self.structure {
                     grid.fit_keys(|name| structure.keys_of(name));
@@ -331,14 +352,16 @@ impl TableTab {
                 };
                 let from = self.paging.offset_of(page);
                 if from == self.shown_from {
-                    let key = self.key_columns(&grid);
-                    self.ui.reloaded(&self.grid, &grid, &key);
+                    self.keep_selection(&grid);
                 } else {
+                    self.commits.follows = false;
                     self.ui.clear();
                 }
                 self.shown_from = from;
                 self.paging.arrived(page, grid.len() as u64);
                 self.grid = grid;
+                self.mark_edits();
+                self.follow_edit();
                 let mut jobs = self.step(tab, load::Event::Fetched { attempt, error: None });
                 if self.paging.wants_count()
                     && self.counting.is_none()
@@ -403,13 +426,15 @@ impl TableTab {
         } else if let Some((attempt, _)) = self.phase.fetching() {
             load::step(&mut self.seq, &mut self.phase, load::Event::Fetched { attempt, error });
         }
-        self.forget_hidden_menu();
+        self.leave_covered_page();
     }
 
-    /// A failure covers the page shown, so the context menu over it closes with it.
-    fn forget_hidden_menu(&mut self) {
+    /// A failure covers the page shown, so the context menu over it and the editor in it close with
+    /// it.
+    fn leave_covered_page(&mut self) {
         if self.error().is_some() {
             self.ui.forget_menu();
+            self.page_failed();
         }
     }
 
@@ -429,6 +454,7 @@ impl TableTab {
                 }
                 Effect::Fetch { attempt, page } => {
                     self.restart();
+                    self.page_asked();
                     match self.page_sql(page) {
                         Ok(sql) => jobs.push(TabJob::Run(one_statement(
                             tab,
@@ -445,7 +471,7 @@ impl TableTab {
                 }
             }
         }
-        self.forget_hidden_menu();
+        self.leave_covered_page();
         jobs
     }
 

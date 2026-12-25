@@ -15,6 +15,7 @@ use rune::TextEdit;
 use crate::session::RunUpdate;
 
 use super::commits::Event as CommitEvent;
+use super::confirm::told;
 use super::{Tab, TabAt, TabId, Workspace};
 
 const UPDATE: &str = "BEGIN;\nUPDATE orders SET status = 'packed' WHERE customer_id = 7;";
@@ -167,7 +168,8 @@ pub fn not_committed(w: &mut Workspace) {
             ApplyError::Unconfirmed(Box::new(DbError::new("connection closed"))),
         ),
     ] {
-        step(w, CommitEvent::Answered { at, answer: Err(error) });
+        let answer = told(&Err(error));
+        step(w, CommitEvent::Answered { at, answer });
     }
 }
 

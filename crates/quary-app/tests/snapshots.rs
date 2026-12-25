@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use support::image::{Image, compare};
 use support::tree::{Node, Tree};
 
-const SCENES: [&str; 72] = [
+const SCENES: [&str; 92] = [
     "demo",
     "table",
     "table-loading",
@@ -32,12 +32,24 @@ const SCENES: [&str; 72] = [
     "grid-rows",
     "grid-column",
     "grid-menu",
+    "cell-editing",
+    "cell-edited",
+    "cell-read-only",
+    "commit-preview",
+    "commit-discard",
+    "commit-running",
+    "commit-refused",
+    "commit-conflict",
+    "commit-unknown",
+    "commit-close",
     "sidebar",
     "sidebar-loading",
     "sidebar-filtered",
     "sidebar-no-match",
     "sidebar-large",
+    "no-tables",
     "query",
+    "query-no-rows",
     "running",
     "capped",
     "save-failed",
@@ -45,6 +57,13 @@ const SCENES: [&str; 72] = [
     "messages",
     "error-position",
     "transaction",
+    "sql-file",
+    "sql-file-production",
+    "sql-file-running",
+    "sql-file-hidden",
+    "sql-file-errors",
+    "sql-file-copy",
+    "sql-file-stopped",
     "tabs",
     "tab-overflow",
     "close-tab",
@@ -68,6 +87,7 @@ const SCENES: [&str; 72] = [
     "cells",
     "welcome",
     "welcome-empty",
+    "welcome-first-run",
     "welcome-search",
     "crash-report",
     "connection-new",
@@ -298,6 +318,35 @@ fn the_demo_scene_shows_the_order_lines_table_with_a_frozen_run_time() {
     assert!(tree.by_role("table").is_some() || tree.by_role("grid").is_some());
 }
 
+#[test]
+fn the_sql_file_scenes_offer_follow_and_report_a_run() {
+    let tree = scene_tree("sql-file", "light");
+    assert!(tree.by_text("Run “shop.sql”?").is_some());
+    assert!(tree.by_text("Use a single transaction").is_some());
+    assert!(tree.by_key("sql-file/run").is_some());
+    let tree = scene_tree("sql-file-production", "light");
+    let place = tree.by_key("sql-file/place").expect("the connection is named");
+    assert!(tree.text_within(place).contains("Shop · demo"));
+    assert!(tree.text_within(place).contains("Production"));
+    let tree = scene_tree("sql-file-running", "light");
+    let progress = tree.by_role("progress-indicator").expect("the progress is drawn");
+    let said = tree.text_within(progress);
+    assert!(said.contains("2,404,112 rows copied"), "{said}");
+    assert!(tree.by_key("sql-file/cancel").is_some());
+    let tree = scene_tree("sql-file-hidden", "light");
+    assert!(tree.by_role("dialog").is_none());
+    let line = tree.by_key("sql-file/line").expect("the line is drawn");
+    assert!(tree.text_within(line).contains("shop.sql: 42%"));
+    assert!(tree.text_within(line).contains("Shop · demo"));
+    let tree = scene_tree("sql-file-errors", "light");
+    let errors = tree.by_key("sql-file/errors").expect("the errors are listed");
+    assert!(tree.text_within(errors).contains("Line 90,417 · statement 41"));
+    let tree = scene_tree("sql-file-copy", "light");
+    assert!(tree.by_text("Stopped at line 90,417").is_some());
+    let tree = scene_tree("sql-file-stopped", "light");
+    assert!(tree.by_text("Stopped at line 212").is_some());
+}
+
 /// The text of the table tab's row range in its bottom bar.
 fn range(tree: &Tree) -> String {
     let range = tree.by_key("range").expect("the row range is drawn");
@@ -326,6 +375,7 @@ fn the_table_scenes_show_a_page_loading_failing_and_empty() {
     let tree = scene_tree("table-empty", "light");
     assert!(tree.by_text("This table has no rows").is_some());
     assert_eq!(range(&tree), "no rows");
+    assert!(tree.by_key("next-action").is_some(), "an empty table can be read again");
 }
 
 #[test]
@@ -354,6 +404,22 @@ fn rows_with(dump: &str, part: &str) -> Vec<usize> {
     rows
 }
 
+/// The cells that hold an element keyed `part`, by row and the id of their column, in order.
+fn cells_with(dump: &str, part: &str) -> Vec<(usize, String)> {
+    let dump: serde_json::Value = serde_json::from_str(dump).expect("the tree is JSON");
+    let elements = dump["elements"].as_array().expect("the tree lists its elements");
+    let mut cells: Vec<(usize, String)> = elements
+        .iter()
+        .filter(|e| e["key"] == part)
+        .filter_map(|e| {
+            let mut path = e["path"].as_str()?.split('/').skip_while(|key| *key != "rows").skip(1);
+            Some((path.next()?.parse().ok()?, path.next()?.to_owned()))
+        })
+        .collect();
+    cells.sort_unstable();
+    cells
+}
+
 #[test]
 fn the_selection_scenes_mark_the_selected_rows_and_the_active_cell() {
     let range = tree_json("grid-range", "light");
@@ -366,10 +432,83 @@ fn the_selection_scenes_mark_the_selected_rows_and_the_active_cell() {
     assert!(rows_with(&column, "selected-cells").len() > 10);
     assert_eq!(rows_with(&column, "active-cell"), [0]);
     let menu = scene_tree("grid-menu", "light");
-    for command in ["grid.copy", "grid.copy_csv", "grid.copy_headers", "grid.select_column"] {
+    for command in [
+        "cell.edit",
+        "cell.set_null",
+        "grid.copy",
+        "grid.copy_csv",
+        "grid.copy_headers",
+        "grid.select_column",
+    ] {
         let key = format!("grid-menu/{command}");
         assert!(menu.by_key(&key).is_some(), "{key} is not drawn");
     }
+}
+
+#[test]
+fn the_editing_scenes_show_the_editor_the_edits_and_why_there_are_none() {
+    let tree = scene_tree("cell-editing", "light");
+    assert!(tree.by_key("cell-input").is_some(), "the editor is not drawn");
+    let edited = tree.by_key("edited").expect("the bottom bar counts the edits");
+    assert_eq!(tree.text_within(edited), "1 row changed, not committed");
+    let dump = tree_json("cell-edited", "dark");
+    for mark in ["edited-cell", "edited-bar"] {
+        assert_eq!(
+            cells_with(&dump, mark),
+            [(1, "c4"), (3, "c3"), (4, "c5"), (6, "c2"), (7, "c4")].map(|(row, column)| (row, column.to_owned())),
+            "{mark}"
+        );
+    }
+    let tree = Tree::parse(&dump);
+    let names: Vec<&str> = tree.nodes().into_iter().filter_map(|n| n["name"].as_str()).collect();
+    for start in ["Standing desk", "null value", "empty text", "default value"] {
+        let start = format!("{start}, changed from ");
+        let read = names
+            .iter()
+            .any(|name| name.starts_with(&start) && name.ends_with(", not committed"));
+        assert!(read, "no cell reads \"{start}…\"");
+    }
+    let tree = scene_tree("cell-read-only", "light");
+    let refused = tree.by_key("edit-refused").expect("the bottom bar says why");
+    assert!(tree.text_within(refused).starts_with("Read-only: "));
+    assert!(tree.by_key("cell-input").is_none());
+}
+
+#[test]
+fn the_commit_scenes_show_what_can_be_done_about_the_edits() {
+    for (scene, keys) in [
+        ("commit-preview", &["preview/sql", "preview/copy", "preview/commit"][..]),
+        ("commit-discard", &["discard/row-2", "discard/revert-1", "discard/all"]),
+        ("commit-running", &["commit-strip", "table.stop_commit"]),
+        ("commit-refused", &["commit-strip", "refused-row", "table.show_refused"]),
+        (
+            "commit-conflict",
+            &["commit-strip", "table.keep_mine", "table.use_theirs"],
+        ),
+        ("commit-unknown", &["commit-strip", "table.compare", "table.discard"]),
+        ("commit-close", &["confirm/commit", "confirm/close"]),
+    ] {
+        let tree = scene_tree(scene, "light");
+        for key in keys {
+            assert!(tree.by_key(key).is_some(), "{scene} does not draw {key}");
+        }
+    }
+    for (scene, said) in [
+        ("commit-refused", "value too long"),
+        (
+            "commit-conflict",
+            "theirs Standing desk, oak, mine Standing desk, walnut",
+        ),
+        ("commit-unknown", "may or may not be saved"),
+    ] {
+        let tree = scene_tree(scene, "light");
+        let strip = tree.by_key("commit-strip").expect("the strip is drawn");
+        let text = tree.text_within(strip).to_lowercase();
+        assert!(text.contains(&said.to_lowercase()), "{scene}: {text}");
+    }
+    let unknown = scene_tree("commit-unknown", "light");
+    let bar = unknown.by_key("edited").expect("the bar counts the rows");
+    assert_eq!(unknown.text_within(bar), "3 rows changed, not confirmed");
 }
 
 #[test]
@@ -626,6 +765,21 @@ fn the_query_scene_shows_the_rows_of_the_statement_under_the_caret() {
     assert!(status_line(&tree).starts_with("480 rows · 14 columns · 12 ms"));
     assert!(tree.by_text("null value").is_some());
     assert!(tree.by_key("capped").is_none());
+}
+
+#[test]
+fn a_database_without_tables_says_so_and_can_be_read_again() {
+    let tree = scene_tree("no-tables", "light");
+    assert!(tree.by_text("This database has no tables yet").is_some());
+    assert!(tree.by_key("next-action").is_some());
+}
+
+#[test]
+fn a_query_without_rows_says_so_over_its_empty_grid() {
+    let tree = scene_tree("query-no-rows", "light");
+    assert!(status_line(&tree).starts_with("0 rows"));
+    let said = tree.by_key("no-rows").expect("the empty result is explained");
+    assert!(tree.text_within(said).contains("returned no rows"));
 }
 
 #[test]
@@ -975,6 +1129,19 @@ fn the_empty_welcome_scene_offers_a_new_connection_and_the_demo() {
     assert!(tree.by_text("No saved connections yet").is_some());
     assert!(tree.by_key("welcome/new").is_some());
     assert!(tree.by_key("welcome/demo").is_some());
+}
+
+#[test]
+fn the_first_run_scene_introduces_the_demo_and_can_be_dismissed() {
+    let tree = scene_tree("welcome-first-run", "light");
+    let title = tree
+        .by_text("Look around without a database")
+        .expect("the introduction shows");
+    assert_eq!(title["role"], "heading");
+    assert!(tree.by_text("No saved connections yet").is_none());
+    for key in ["welcome/demo", "welcome/new", "welcome/dismiss-intro"] {
+        assert!(tree.by_key(key).is_some(), "{key}");
+    }
 }
 
 #[test]

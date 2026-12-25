@@ -8,8 +8,8 @@ use rune::{KeyEvent, Tx};
 
 use crate::state::AppState;
 use crate::{
-    connection_form, diagnostics, grid, help, query_tab, settings, sidebar, table_tab, transfer, unsaved, welcome,
-    windows, workspace,
+    connection_form, diagnostics, grid, help, query_tab, settings, sidebar, sql_file, table_tab, transfer, unsaved,
+    welcome, windows, workspace,
 };
 
 pub use keymap::Keymap;
@@ -43,8 +43,12 @@ const REGISTRY: &[&[Command]] = &[
     sidebar::COMMANDS,
     query_tab::COMMANDS,
     table_tab::COMMANDS,
+    table_tab::commit::COMMANDS,
+    table_tab::edit::COMMANDS,
     table_tab::structure::COMMANDS,
     grid::COMMANDS,
+    sql_file::COMMANDS,
+    sql_file::SHEET_COMMANDS,
     help::COMMANDS,
     diagnostics::COMMANDS,
 ];
@@ -87,8 +91,11 @@ const HELD_BACK: &[&[Command]] = &[
     sidebar::COMMANDS,
     query_tab::COMMANDS,
     table_tab::COMMANDS,
+    table_tab::commit::COMMANDS,
+    table_tab::edit::COMMANDS,
     table_tab::structure::COMMANDS,
     grid::COMMANDS,
+    sql_file::COMMANDS,
 ];
 
 /// Whether a dialog or a menu open over the focused window holds the command `id` back.
@@ -113,6 +120,7 @@ pub fn invoke(s: &mut AppState, id: &str, tx: &mut Tx) -> bool {
         Some(command) if can_run(s, id) => {
             grid::dismiss_menu(s, tx);
             (command.run)(s, tx);
+            table_tab::edit::announce(s, tx);
             true
         }
         _ => false,

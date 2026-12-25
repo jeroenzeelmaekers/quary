@@ -11,16 +11,18 @@ use crate::sidebar::Node;
 use super::{Conn, Tab, TabId, Workspace};
 
 impl Workspace {
-    /// Starts the loads the sidebar needs and have not started, then builds its tree again.
+    /// Starts the loads the sidebar needs and have not started, then builds its tree again. One that
+    /// failed stays as it is, until a refresh or a new connection asks again.
     pub fn sync_sidebar(&mut self) {
         if matches!(self.conn, Conn::Ready(_)) {
             self.sidebar.seed(&self.catalog);
             if self.catalog.has_schemas()
+                && self.catalog.schemas().is_none()
                 && let Some(ticket) = self.catalog.load_schemas()
             {
                 self.describe(Describe::Schemas(ticket));
             }
-            for schema in self.sidebar.wanted(&self.catalog) {
+            for schema in self.wanted() {
                 if let Some(ticket) = self.catalog.load_objects(schema.as_deref()) {
                     self.describe(Describe::Objects(ticket, schema));
                 }
@@ -28,6 +30,29 @@ impl Workspace {
         }
         self.sidebar.rebuild(&self.catalog);
         self.drain();
+    }
+
+    /// The schemas whose objects should load now: the ones the sidebar shows, and every one while no
+    /// tables are known, since a closed schema may hold some.
+    fn wanted(&self) -> Vec<Option<String>> {
+        let mut wanted = self.sidebar.wanted(&self.catalog);
+        if self.tables.is_empty() {
+            for schema in self.schema_names().unwrap_or_default() {
+                if self.catalog.objects(schema.as_deref()).is_none() && !wanted.contains(&schema) {
+                    wanted.push(schema);
+                }
+            }
+        }
+        wanted
+    }
+
+    /// The database's schemas once they are read; `None` stands for the whole of one without any.
+    fn schema_names(&self) -> Option<Vec<Option<String>>> {
+        if !self.catalog.has_schemas() {
+            return Some(vec![None]);
+        }
+        let schemas = self.catalog.schemas()?.loaded()?;
+        Some(schemas.iter().map(|schema| Some(schema.name.clone())).collect())
     }
 
     fn describe(&mut self, describe: Describe) {
@@ -90,6 +115,16 @@ impl Workspace {
     pub fn refresh_catalog(&mut self) {
         self.catalog.refresh();
         self.sync_sidebar();
+    }
+
+    /// Whether the database had no tables or views when the window connected, and none of its
+    /// schemas holds one since. `false` until all of them are read.
+    pub fn has_no_tables(&self) -> bool {
+        let holds_none = |schema: &Option<String>| {
+            let objects = self.catalog.objects(schema.as_deref()).and_then(Load::loaded);
+            objects.is_some_and(|objects| !objects.iter().any(|object| object.kind.has_rows()))
+        };
+        self.tables.is_empty() && self.schema_names().is_some_and(|names| names.iter().all(holds_none))
     }
 
     /// Opens the sidebar's row `id`: an object with rows shows in the preview tab.

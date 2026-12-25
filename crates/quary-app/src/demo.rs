@@ -213,8 +213,8 @@ impl Session for DemoSession {
 
     /// Every statement returns order lines: as many as the table it names holds, up to the cap,
     /// from its `OFFSET` and no more than its `LIMIT`. `SELECT COUNT(*)` returns how many that is,
-    /// and a statement that begins or ends a transaction returns nothing. The first statement of a
-    /// script that returns rows also gets [`NOTICE`].
+    /// and a statement that begins or ends a transaction returns nothing. One that writes rows fails.
+    /// The first statement of a script that returns rows also gets [`NOTICE`].
     fn run(&mut self, sql: &str, options: &RunOptions, sink: &mut dyn FnMut(Event)) -> Result<(), DbError> {
         let started = Instant::now();
         if let Some(transaction) = transaction_after(sql) {
@@ -222,6 +222,9 @@ impl Session for DemoSession {
             sink(Event::Transaction(transaction));
             sink(Event::Finished(Finish::Changed(0, started.elapsed())));
             return Ok(());
+        }
+        if changes_rows(sql) {
+            return Err(DbError::new("the demo's data cannot be changed"));
         }
         let held = rows_named(sql).unwrap_or(DEFAULT_ROWS);
         if !std::mem::replace(&mut self.told, true) {
@@ -272,6 +275,13 @@ fn transaction_after(sql: &str) -> Option<Transaction> {
     begins.then_some(Transaction::Open)
 }
 
+/// Whether `sql` is a statement that writes rows, by its first word.
+fn changes_rows(sql: &str) -> bool {
+    let first = tokens(sql, Flavor::Generic).find(|token| token.kind != TokenKind::Comment);
+    let first = first.map(|token| token.text(sql).to_ascii_uppercase());
+    matches!(first.as_deref(), Some("INSERT" | "UPDATE" | "DELETE"))
+}
+
 /// How many rows the first demo table that `sql` reads or writes holds, its name quoted or not and
 /// with or without its schema.
 fn rows_named(sql: &str) -> Option<u64> {
@@ -315,7 +325,7 @@ fn is_count(sql: &str) -> bool {
 }
 
 /// The number after `word` in `sql`, as `LIMIT 1000` or `limit 1000` writes it.
-fn clause(sql: &str, word: &str) -> Option<u64> {
+pub(crate) fn clause(sql: &str, word: &str) -> Option<u64> {
     let mut words = sql.split_whitespace();
     words.find(|w| w.eq_ignore_ascii_case(word))?;
     words.next()?.parse().ok()
@@ -548,7 +558,7 @@ mod tests {
         let mut session = DemoDriver
             .connect(&ConnectionTarget::default())
             .expect("the demo always connects");
-        let sql = "SELECT 1;\nSELECT COUNT(*) FROM orders;\nUPDATE products SET note = NULL";
+        let sql = "SELECT 1;\nSELECT COUNT(*) FROM orders;\nSELECT * FROM products";
         let statements: Vec<_> = split(sql, Flavor::Postgres).into_iter().map(|s| s.range).collect();
         for run in 0..2 {
             let mut told = Vec::new();

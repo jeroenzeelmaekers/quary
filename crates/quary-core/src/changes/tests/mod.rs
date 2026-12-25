@@ -1,4 +1,6 @@
 mod applying;
+mod clashing;
+mod committing;
 mod history;
 mod ordering;
 mod speed;

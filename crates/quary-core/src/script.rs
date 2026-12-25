@@ -71,7 +71,7 @@ pub fn error_offset(statement: &str, err: &DbError) -> Option<usize> {
     if let Some(position) = err.position {
         return char_offset(statement, position);
     }
-    let internal = err.internal.as_deref().filter(|internal| !internal.query.is_empty())?;
+    let internal = err.internal().filter(|internal| !internal.query.is_empty())?;
     let base = statement.find(&internal.query)?;
     Some(base + char_offset(&internal.query, internal.position)?)
 }
@@ -91,7 +91,7 @@ fn char_offset(text: &str, position: u32) -> Option<usize> {
 mod tests {
     use super::*;
     use crate::driver::{Cancel, ServerInfo};
-    use crate::error::InternalPosition;
+    use crate::error::{ErrorPlace, InternalPosition};
     use crate::grid::Column;
     use crate::object::DbObject;
     use crate::split::{Flavor, split};
@@ -310,13 +310,13 @@ mod tests {
     #[test]
     fn an_internal_position_points_into_the_statement_holding_its_query() {
         let sql = "DO $$ BEGIN PERFORM nope(); END $$";
-        let err = DbError {
-            internal: Some(Box::new(InternalPosition {
+        let err = DbError::new("function nope() does not exist").with_place(ErrorPlace {
+            internal: Some(InternalPosition {
                 position: 8,
                 query: "SELECT nope()".into(),
-            })),
-            ..DbError::new("function nope() does not exist")
-        };
+            }),
+            ..ErrorPlace::default()
+        });
         assert_eq!(error_offset(sql, &err), None);
         let body = "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS $$ SELECT nope() $$";
         let offset = error_offset(body, &err).expect("the query is in the statement");

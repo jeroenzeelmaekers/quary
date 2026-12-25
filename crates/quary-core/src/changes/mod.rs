@@ -33,9 +33,9 @@
 //! server refuses the delete. The move has to be committed first. What a trigger does to other rows
 //! is not known here, nor is a key that changes by way of another table.
 //!
-//! All this follows the foreign keys of the [`TableStructure`] the change set was made with. Read it
-//! again before a commit, since a key may have been altered after the table was opened, and make the
-//! change set anew when its foreign keys differ.
+//! All this follows the foreign keys of the [`TableStructure`] the change set was made with. [`commit`]
+//! reads it again first, since a key may have been altered after the table was opened, and sends
+//! nothing when it differs.
 //!
 //! What has no such order is written as well as it can be, and the server decides:
 //!
@@ -51,7 +51,9 @@
 //!   any changed key together with any new reference is refused with
 //!   [`ChangeError::ReferenceCleared`], also within one row. Where one column is part of both, such as
 //!   `tenant` in `(tenant, parent)` referencing `(tenant, id)`, changing it is both by itself: clear
-//!   `parent` and commit that first, then change the key, then set `parent` again.
+//!   `parent` and commit that first, then change the key, then set `parent` again. A key that an
+//!   inheriting table holds over columns this table does not have is judged by the others, so it can
+//!   refuse a commit that would have lost nothing.
 //!
 //! # Changed keys
 //!
@@ -65,8 +67,12 @@
 //! ones. What remains is a renamed row that equals the missing one in every column checked.
 
 mod apply;
+mod blame;
+mod clash;
+mod commit;
 mod error;
 mod order;
+mod read;
 mod staged;
 mod statements;
 #[cfg(test)]
@@ -82,9 +88,12 @@ use crate::schema::TableStructure;
 use staged::Touched;
 
 pub use apply::{ApplyError, apply, commit_open};
+pub use clash::{Clash, read_again};
+pub use commit::{Check, Checks, Commit, CommitError, Standing, altered, commit, compare};
 pub use error::ChangeError;
-pub use staged::{Counts, InsertId, NewValue, Place, ReadRow, RowRef, RowState, Staged};
-pub use statements::{Change, Statement};
+pub use read::{ReadColumns, ReadRow};
+pub use staged::{Counts, InsertId, NewValue, Place, RowRef, RowState, Staged};
+pub use statements::{Change, Statement, script};
 
 /// The most steps the undo history keeps.
 const MAX_STEPS: usize = 1_000;

@@ -9,9 +9,10 @@ mod gallery;
 pub mod icons;
 pub mod theme;
 
-use rune::{Cx, El, el, row, text};
+use rune::{Cx, El, Tx, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize};
 
+use crate::commands;
 use crate::state::AppState;
 
 pub use theme::Theme;
@@ -37,6 +38,18 @@ impl Gallery {
 /// A hairline between two stacked parts of a pane.
 pub fn rule(t: &Theme) -> El {
     el().w_full().h(t.size.hairline).fill(t.kit.c.border_weak)
+}
+
+/// The button an empty state offers: it runs the command `id`.
+pub fn next_action(s: &AppState, id: &'static str, title: &str, t: &Theme) -> El {
+    Button::new(title)
+        .variant(ButtonVariant::Outline)
+        .disabled(!commands::is_enabled(s, id))
+        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+            commands::press(s, id, tx);
+        })
+        .build(&t.kit)
+        .key("next-action")
 }
 
 /// Something that went wrong out of sight, with a button that dismisses it. VoiceOver reads

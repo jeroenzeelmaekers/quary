@@ -54,6 +54,13 @@ pub struct Placed {
     pub rows: [f32; 4],
 }
 
+/// Which way something larger than its cell grows from it: down and to the right, unless it says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Growth {
+    pub up: bool,
+    pub left: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hit {
     /// The corner over the row numbers.
@@ -121,6 +128,25 @@ impl Layout {
                 _ => tx.live_only(),
             },
         );
+    }
+
+    /// Scrolls as far as it takes to show the cell `at` whole.
+    pub fn scroll_to(&self, at: CellAt, tx: &mut Tx) {
+        let found = self.clone();
+        self.placed(tx, move |_, placed, tx| {
+            tx.live_only();
+            let [x, y] = found.reveal(placed, at);
+            if let Some(x) = x {
+                tx.scroll_to_x(found.viewport_key(), x);
+            }
+            if let Some(y) = y {
+                tx.scroll_to_y(found.viewport_key(), y);
+            }
+        });
+    }
+
+    pub fn row_height(&self) -> f32 {
+        self.row
     }
 
     /// The width of the column of row numbers.
@@ -215,6 +241,25 @@ impl Layout {
             .and_then(|(left, wide)| shown(left, left + wide, from_x, width));
         [x, shown(top, top + self.row, from_y, height)]
     }
+
+    /// Which way something up to `wide` by `tall` points grows from the cell `at` to stay on screen,
+    /// once that cell is scrolled into view: up when there is more room there and too little below, and
+    /// to the left when it would pass the right edge.
+    pub fn growth(&self, placed: Placed, at: CellAt, [wide, tall]: [f32; 2]) -> Growth {
+        let [from_x, from_y] = self.scrolled(placed);
+        let [to_x, to_y] = self.reveal(placed, at);
+        let top = at.row as f32 * self.row - to_y.unwrap_or(from_y);
+        let below = placed.viewport[3] - self.header - top;
+        let above = top + self.row;
+        let left = self.span(at.column..at.column + 1).is_some_and(|(left, width)| {
+            let left = left - to_x.unwrap_or(from_x);
+            wide > width && left + wide > placed.viewport[2]
+        });
+        Growth {
+            up: below < tall && above > below,
+            left,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -279,6 +324,27 @@ mod tests {
         assert_eq!(reveal(0.0, 400.0, 3, 0), [None, Some(60.0)]);
         assert_eq!(reveal(0.0, 0.0, 0, 2), [Some(150.0), None]);
         assert_eq!(reveal(120.0, 0.0, 0, 1), [Some(100.0), None]);
+    }
+
+    #[test]
+    fn a_tall_editor_grows_up_only_where_there_is_more_room_above() {
+        let up = |y, row| layout().growth(at(0.0, y), CellAt::new(row, 0), [100.0, 120.0]).up;
+        assert!(!up(0.0, 0), "there is room below the first row");
+        assert!(
+            !up(400.0, 20),
+            "nothing but the header is above the first row on screen"
+        );
+        assert!(up(0.0, 9), "the lowest row on screen, in the middle of the page");
+        assert!(up(1800.0, 99), "the last row");
+        assert!(up(0.0, 50), "a row scrolled into view ends up lowest");
+    }
+
+    #[test]
+    fn a_wide_editor_grows_left_where_it_would_pass_the_right_edge() {
+        let left = |x, column| layout().growth(at(x, 0.0), CellAt::new(0, column), [120.0, 20.0]).left;
+        assert!(!left(0.0, 0));
+        assert!(left(0.0, 1), "column 1 is 50 wide and ends 10 before the edge");
+        assert!(!left(100.0, 1), "scrolled away from the edge");
     }
 
     #[test]

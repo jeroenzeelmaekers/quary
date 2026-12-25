@@ -137,6 +137,25 @@ the result grid and a status line.
   waits up to 3 seconds. When it does not answer, that is only noted in the log. Logging out or
   shutting down is stopped while Quary asks; do it again after you answer. A forced shutdown, Force
   Quit or a crash cannot ask: the server then rolls the transaction back.
+- **Run SQL File**: ⇧⌘O picks a `.sql` file of any size and runs it one statement at a time over a
+  connection of its own, without opening it in the editor, so a `SET` in it never reaches a tab. The
+  file is read in pieces and the rows its queries return are dropped, so memory grows with its longest
+  statement and not with the file: a statement can be 256 MB, and takes about four times its length
+  while it is sent. `COPY … FROM stdin` rows are sent as they are read, so the plain-text dumps of
+  `pg_dump` run as they are. Choose to stop at the first error, to continue and list the first 100
+  errors, or to use a single transaction that saves the whole file or nothing; a file with a `BEGIN`
+  or `COMMIT` of its own is refused in a single transaction. A `COPY` that fails ends the run even
+  when it is to continue, because its connection cannot be used after it; one in a transaction that
+  had already failed is passed over with its rows, and the run goes on. The sheet names the
+  connection, its database and its environment, and Return does not start a file on a production
+  connection. While the file runs it shows how far it is, the statement it is running and its line,
+  and it can be hidden. An error names its line and statement, also inside `COPY` rows. Cancel stops
+  the statement that is running; after a cancel or a lost connection nothing is sent again. A file
+  that changes while it is read ends the run before its last statement and before a `COMMIT` around
+  it; when it changes after its last statement was sent, the sheet says that everything it had read
+  ran. The file must be UTF-8 and may not set another `client_encoding`, with `SET` or
+  `set_config`, and a psql command such as
+  `\connect` or `\gexec` stops the run (`\restrict` and `\unrestrict` are skipped).
 - **Grid**: sort a query's result by clicking a column header (numbers sort as numbers), and see
   `NULL`, empty text and values told apart. JSON is shown on one line, a boolean as `true` or
   `false`, and a binary value as its size and first bytes. A long value is cut short with `…`. A
@@ -151,15 +170,46 @@ the result grid and a status line.
   and the Edit menu copy as CSV, JSON, a Markdown table, a SQL `INSERT` or a SQL `IN (…)` list,
   with or without headers, and copy a row as JSON or a column's name. A large copy is written in
   the background.
+- **Editing cells**: in a table tab, press <kbd>↩</kbd> or <kbd>F2</kbd>, double-click a cell, or
+  type to replace its value (a space or an input method starts no edit by itself). <kbd>↩</kbd> keeps
+  the edit and moves down, <kbd>⇥</kbd> moves right and <kbd>⎋</kbd> drops it; <kbd>⌥</kbd>
+  <kbd>↩</kbd> or <kbd>⇧</kbd> <kbd>↩</kbd> starts a new line. The context menu and the Edit menu set
+  the selected cells to `NULL`, empty text or the column's default, and revert them. Text left as it
+  was is no edit, and a number, a date or another value that cannot be empty is not kept empty: use
+  Set NULL. Edited cells are tinted with a bar at their left, have the value before in their tooltip,
+  and stay with their row when you page or refresh. A refresh leaves an open editor as it is.
+  Revert Row takes back everything on the selected rows. A table without a key that tells its rows
+  apart, a view, a column the server computes or numbers, and a value over 32 KB
+  cannot be edited; the bottom bar says why when you try.
+- **Committing edits**: edits stay in the tab until <kbd>⌘</kbd> <kbd>S</kbd> commits them all in one
+  transaction; the toolbar and the bottom bar count the changed rows. <kbd>⇧</kbd> <kbd>⌘</kbd>
+  <kbd>P</kbd> shows the SQL first, to copy or commit. <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>⌫</kbd> lists the
+  changed rows, also those on other pages, to revert one or discard all. Before it sends anything Quary
+  reads the table's structure again, and holds the commit back when that changed. When the server
+  refuses an edit, or a row was changed or deleted by someone else meanwhile, nothing is saved, the
+  edits stay, and the row and, where the server says which, the cell are marked. Rows cannot be edited
+  while a commit runs. When someone else changed a row, the strip over the bottom bar shows what each
+  value was, theirs and yours. Keep My Edit saves your values over theirs at the next <kbd>⌘</kbd>
+  <kbd>S</kbd>, in the columns you edited, and Use Theirs drops your edit. The edits of a row that is gone can only be
+  reverted. When the connection drops before the server confirms, the commit is not sent again by
+  itself and the edits are locked. Compare Rows then holds the rows for a moment and tells whether they
+  still are as they were read: when they all are, you can commit again, and else look at the page and
+  discard the edits. It cannot tell while the server is still busy with the commit, about new rows, or
+  when you may not update the table. With a rule that turns an update into
+  something else Quary goes by the rows the server counts: it reports a commit although the row can stay
+  as it was, or refuses one that counts none. Closing the tab or the window and quitting ask to
+  commit or discard the edits, which are only in memory: a crash loses them, and a tab you reopen
+  starts without them.
 - **Status line**: row and column counts, how long the query took, and the server's error
   message when a query fails.
 - **Tabs**: each window holds query and table tabs, each with its own connection, and each query
   tab with its own SQL and results, so a query keeps streaming into a tab that is not in front. A
-  dot marks a tab whose SQL changed since it was opened, and a spinner one whose query or page is
-  loading; closing a query tab with either or with an open transaction asks first, and closing a
-  tab stops what it runs.
-  Closing the window or quitting asks once, listing every such tab. Drag a tab to reorder it, and
-  reopen the last ones closed. Closing the last tab closes the window.
+  dot marks a tab whose SQL changed since it was opened or whose rows have edits, and a spinner one
+  whose query or page is loading. Closing a tab with a dot, a running query or an open transaction
+  asks first, and closing a tab stops what it runs.
+  Closing the window or quitting asks once, listing every such tab and a SQL file that runs. Drag a
+  tab to reorder it, and reopen the last ones closed. Closing the last tab closes the window, and
+  asks as that does while a SQL file runs.
 - **Saved connections**: the welcome window lists them by group, each with its database, host and
   environment tag. Type to filter, move with the arrow keys, press <kbd>↩</kbd> or double-click to
   connect, and right-click to connect, duplicate, copy its URL or delete it. Drag a connection to
@@ -222,7 +272,9 @@ the result grid and a status line.
   address and an SSH tunnel it always shows the whole host and port. A name is
   saved as the file has it, with a space for a line break.
 - **The demo database**: generated tables to look around in without a server. It returns sample rows
-  and does not run SQL, which the Messages tab says once for every run.
+  and does not run SQL, which the Messages tab says once for every run. On a first run the welcome
+  window introduces it, until you open the demo, choose Don’t Show Again, or save a connection or a
+  setting.
 - **Windows**: a welcome window lists the saved connections and opens the demo database, and
   every connection opened from it gets a window of its own, with its own sessions. Closing a
   connection's window stops its queries and closes its sessions, after asking when that would lose
@@ -237,8 +289,8 @@ the result grid and a status line.
   the kinds of database that are open and the last 200 log lines without those names; Reveal Logs
   shows the log in the Finder. Nothing is sent anywhere.
 
-Not built yet: creating groups, testing or opening other databases than Postgres, editing cells
-and query history.
+Not built yet: creating groups, testing or opening other databases than Postgres, adding and
+deleting rows, and query history.
 
 ## Run
 
@@ -272,8 +324,8 @@ unknown flag ends the program with an error and exit status 2. A `DATABASE_URL` 
 leaves a notice in the welcome window. Neither message repeats the URL, which may hold a password.
 
 With none of them, it opens the welcome window. That lists the saved connections in
-`~/Library/Application Support/Quary/connections.json` and opens the demo database. A saved
-connection connects with the password stored for it in the Keychain, if any. New Connection adds
+`~/Library/Application Support/Quary/connections.json` and opens the demo database, as the
+File menu does. A saved connection connects with the password stored for it in the Keychain, if any. New Connection adds
 one there.
 
 The URL is a standard
@@ -347,12 +399,17 @@ comma as well as a point for its decimals.
 | <kbd>Page Up</kbd> <kbd>Page Down</kbd> | In a grid: move by a screen of rows |
 | <kbd>⇧</kbd> <kbd>Space</kbd> · <kbd>⌃</kbd> <kbd>Space</kbd> | In a grid: select the whole rows or columns of the selection |
 | <kbd>⌘</kbd> <kbd>A</kbd> · <kbd>⌘</kbd> <kbd>C</kbd> · <kbd>⎋</kbd> | In a grid: select everything, copy the selection, go back to one cell |
+| <kbd>⌘</kbd> <kbd>S</kbd> | In a table tab: commit the edited rows |
+| <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>P</kbd> · <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>⌫</kbd> | In a table tab: preview the SQL of the edits, or discard them after asking |
+| <kbd>↩</kbd> · <kbd>F2</kbd> · any character but a space | In a table tab's grid: edit the active cell, or replace its value |
+| <kbd>↩</kbd> · <kbd>⇥</kbd> · <kbd>⇧</kbd> <kbd>⇥</kbd> · <kbd>⎋</kbd> | While editing a cell: keep the edit and move down, right or left, or drop it; <kbd>⌥</kbd> <kbd>↩</kbd> or <kbd>⇧</kbd> <kbd>↩</kbd> starts a new line |
 | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>S</kbd> · <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>B</kbd> | Show or hide the sidebar |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>F</kbd> | Filter the sidebar's objects |
 | <kbd>↑</kbd> <kbd>↓</kbd> · <kbd>←</kbd> <kbd>→</kbd> · <kbd>↩</kbd> | In the sidebar: move, close or open a schema or group, open a table or view in the preview tab |
 | <kbd>⌘</kbd>-double-click (sidebar) | Open a table or view in a tab that stays |
 | <kbd>⌘</kbd> <kbd>R</kbd> (sidebar, its filter or a row's menu focused) | Read the schema under the cursor again |
 | <kbd>⌘</kbd> <kbd>T</kbd> | Open a new query tab |
+| <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>O</kbd> | Run a SQL file, or show the one that is running |
 | <kbd>⌘</kbd> <kbd>W</kbd> | Close the tab, and the window with its last tab; a window without tabs closes |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>T</kbd> | Reopen the tab closed last |
 | <kbd>⌃</kbd> <kbd>⇥</kbd> · <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>]</kbd> | Show the next tab |
@@ -371,16 +428,19 @@ comma as well as a point for its decimals.
 Every action is also in the menu bar, with the keys it has now and disabled while it cannot run:
 
 - **Quary**, after About: Settings….
-- **File**: Welcome Window, New Connection, New Connection from URL, New Tab, Open in New Tab,
-  Reopen Closed Tab, Keep Tab Open, Close Tab, Import Connections and Export Connections.
-- **Edit**, after the system's own items: Copy Name, Copy Qualified Name, Copy SELECT Statement, Copy
-  Cells, the Copy as formats, Include Headers in Copy As (checked while it is on), Copy Row as JSON,
-  Copy Column Name, Select Row and Select Column.
+- **File**: Welcome Window, New Connection, New Connection from URL, Open Demo Database, New Tab,
+  Open in New Tab, Reopen Closed Tab, Run SQL File (Show SQL File while one is hidden), Cancel SQL
+  File, Keep Tab Open, Close Tab, Import Connections and Export Connections.
+- **Edit**, after the system's own items: Edit Cell, Set NULL, Set Empty, Set Default, Revert Cell,
+  Revert Row, Copy Name, Copy Qualified Name, Copy SELECT Statement, Copy Cells, the Copy as formats, Include
+  Headers in Copy As (checked while it is on), Copy Row as JSON, Copy Column Name, Select Row and
+  Select Column.
 - **View**: Show or Hide Sidebar, Find in Sidebar, Refresh and Refresh All.
 - **Query**: Run, Run Selection, Run All, Stop, Continue on Error (checked while it is on), Jump to
   Error, Pin or Unpin Result, Format, Uppercase Keywords and Minify to One Line.
-- **Table**: Previous Page, Next Page, Refresh Rows, Refresh Structure, Count Rows, Stop Counting,
-  Show Structure, Show Data, Copy Page SQL, Copy CREATE Statement and Open SQL in Query Tab.
+- **Table**: Previous Page, Next Page, Refresh Rows, Refresh Structure, Commit Changes, Preview Changes,
+  Discard Changes, Stop Commit, Compare Rows, Show Refused Row, Keep My Edit, Use Theirs, Count Rows,
+  Stop Counting, Show Structure, Show Data, Copy Page SQL, Copy CREATE Statement and Open SQL in Query Tab.
 - **Connection**: Connection Info, Find, Connect, Edit, Duplicate, Copy URL and Delete, and the form's
   Save, Save and Connect, Test, Stop Testing and Discard while it is open, and Save This Connection.
 - **Window**, between the system's own items and the list of open windows, except that the system's
@@ -466,7 +526,9 @@ the build profiles that every crate shares.
 | `crates/quary-app/src/sidebar/` | The object tree: its outline of the catalog, filter, context menu and commands |
 | `crates/quary-core/src/script.rs` | Running a script one statement at a time, and mapping a server's error position into it |
 | `crates/quary-app/src/grid/` | Selecting in a grid and copying from it: keys, pointer, context menu, commands and scenes |
-| `crates/quary-app/src/table_tab/` | The tab that pages through a table: its loading state machine, paging, counting, bottom bar, commands and scenes |
+| `crates/quary-core/src/sql_file.rs` | Running a SQL file from a stream: its modes, transactions, errors and what was saved |
+| `crates/quary-app/src/sql_file/` | Run SQL File: the run's state machine, its worker, the sheet and the line above the tabs, its commands and scenes |
+| `crates/quary-app/src/table_tab/` | The tab that pages through a table: its loading state machine, paging, counting, bottom bar, commands and scenes; `edit/` edits its cells |
 | `crates/quary-app/src/table_tab/structure/` | A table tab's structure side: its loading state machine, sections, definition, commands and scenes |
 | `crates/quary-app/src/query_tab/` | The tab with the editor, result tabs, messages and status line: what each run command sends, the run's state machine, error marks, pinning, cancelling, sorting and its scenes |
 | `crates/quary-app/src/ui/` | What every view draws with: the design tokens, icons, shared view helpers, the component gallery and the fonts scenes render with |

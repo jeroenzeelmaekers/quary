@@ -3,9 +3,9 @@
 use crate::dialect::Dialect;
 use crate::query::{RowKey, raw, table_name};
 
-use super::ChangeError;
 use super::order;
-use super::staged::{Edited, InsertId, NewValue, Staged};
+use super::staged::{Edited, InsertId, NewValue, RowRef, Staged};
+use super::{ChangeError, Check, Checks};
 
 /// One statement of a commit.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -16,6 +16,17 @@ pub struct Statement {
     pub rows: Option<u64>,
 }
 
+/// `statements` as the transaction that commits them, for reading and copying.
+pub fn script(statements: &[Statement]) -> String {
+    let mut script = String::from("BEGIN;\n\n");
+    for statement in statements {
+        script.push_str(&statement.sql);
+        script.push_str(";\n\n");
+    }
+    script.push_str("COMMIT;\n");
+    script
+}
+
 /// What a statement does, and to which row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
@@ -24,7 +35,63 @@ pub enum Change {
     Insert(InsertId),
 }
 
+impl Change {
+    /// The row it is about.
+    pub fn row(&self) -> RowRef {
+        match self {
+            Change::Delete(key) | Change::Update(key) => RowRef::Read(key.clone()),
+            Change::Insert(id) => RowRef::Inserted(*id),
+        }
+    }
+}
+
+/// The most rows one [`Check`] asks about.
+const CHECKED_AT_ONCE: usize = 200;
+
 impl Staged {
+    /// The queries that tell whether the edited and deleted rows still are as they were read, for
+    /// [`compare`](super::compare) after a commit the server did not confirm. When a key was edited,
+    /// a row that took the key of another is told apart by its other columns.
+    pub fn to_checks(&self, dialect: &dyn Dialect) -> Result<Checks, ChangeError> {
+        let table = table_name(&self.table.object, dialect)?;
+        let mut staged: Vec<(&RowKey, &Edited)> = self.rows.iter().map(|(key, row)| (&**key, &**row)).collect();
+        staged.sort_by_key(|(_, row)| (row.deleted, row.staged_at));
+        let keys_moved = staged.iter().any(|(_, row)| row.writes(&self.table.key));
+        let lock = dialect.row_lock();
+        let queries = staged
+            .chunk_by(|(_, a), (_, b)| a.deleted == b.deleted)
+            .flat_map(|rows| rows.chunks(CHECKED_AT_ONCE))
+            .map(|rows| {
+                let conditions = rows
+                    .iter()
+                    .map(|(key, row)| Ok(format!("({})", self.conditions(key, row, keys_moved, dialect)?)))
+                    .collect::<Result<Vec<String>, ChangeError>>()?;
+                let conditions = conditions.join("\n   OR ");
+                let plain = format!("SELECT COUNT(*) FROM {table}\nWHERE {conditions}");
+                let held = lock.map(|lock| {
+                    format!(
+                        "SELECT COUNT(*) FROM (SELECT 1 FROM {table}\nWHERE {conditions}\n{}) AS held",
+                        lock.clause
+                    )
+                });
+                let (sql, unheld) = match held {
+                    Some(held) => (held, Some(plain)),
+                    None => (plain, None),
+                };
+                Ok(Check {
+                    sql,
+                    unheld,
+                    rows: rows.len() as u64,
+                    deleted: rows.iter().all(|(_, row)| row.deleted),
+                })
+            })
+            .collect::<Result<Vec<Check>, ChangeError>>()?;
+        Ok(Checks {
+            queries,
+            has_new_rows: !self.inserted.is_empty(),
+        })
+    }
+
     /// One statement per staged row, in the order the [module](super) describes. Each has to touch
     /// exactly one row, which [`apply`](super::apply) checks.
     pub fn to_statements(&self, dialect: &dyn Dialect) -> Result<Vec<Statement>, ChangeError> {
@@ -111,8 +178,8 @@ impl Staged {
     ) -> Result<String, ChangeError> {
         let table = &self.table;
         let mut conditions = vec![table.identity.predicate(key, dialect)?];
-        let written = row.edits.keys().filter(|at| !row.read.contains_key(*at));
-        let mut columns: Vec<usize> = row.read.keys().chain(written).copied().collect();
+        let written = row.edits.keys().filter(|at| row.read.get(**at).is_none());
+        let mut columns: Vec<usize> = row.read.columns().chain(written.copied()).collect();
         columns.sort_unstable();
         for at in columns {
             let checked = row.writes(&[at])

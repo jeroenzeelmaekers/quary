@@ -146,7 +146,7 @@ pub(super) fn classify(word: &[u8]) -> Word {
         b"SELECT" => Word::Select,
         b"SET" => Word::Set,
         b"SHOW" => Word::Show,
-        b"STDIN" => Word::Stdin,
+        b"STDIN" | b"STDOUT" => Word::Stdin,
         b"TABLE" => Word::Table,
         b"TEMP" => Word::Temp,
         b"TEMPORARY" => Word::Temporary,

@@ -8,7 +8,8 @@ use rune::{AppHandle, MenuItem, Shortcut, Tx};
 use quary_core::script::OnError;
 
 use crate::state::AppState;
-use crate::{query_tab, sidebar};
+use crate::table_tab::{TableTab, commit};
+use crate::{query_tab, sidebar, sql_file};
 
 use super::{Command, Keymap};
 
@@ -19,19 +20,30 @@ const MENUS: &[(&str, &[&[&str]])] = &[
     (
         "File",
         &[
-            &["window.welcome", "welcome.new", "welcome.new_from_url"],
+            &["window.welcome", "welcome.new", "welcome.new_from_url", "welcome.demo"],
             &["tab.new", "sidebar.open", "tab.reopen"],
+            &["sql_file.run", "sql_file.cancel"],
             &["table.keep_open", "tab.close"],
             &["transfer.import", "transfer.export"],
         ],
     ),
     (
         "Edit",
-        &[&[
-            "sidebar.copy_name",
-            "sidebar.copy_qualified_name",
-            "sidebar.copy_select",
-        ]],
+        &[
+            &[
+                "cell.edit",
+                "cell.set_null",
+                "cell.set_empty",
+                "cell.set_default",
+                "cell.revert",
+                "row.revert",
+            ],
+            &[
+                "sidebar.copy_name",
+                "sidebar.copy_qualified_name",
+                "sidebar.copy_select",
+            ],
+        ],
     ),
     (
         "View",
@@ -57,6 +69,14 @@ const MENUS: &[(&str, &[&[&str]])] = &[
                 "table.next_page",
                 "table.refresh",
                 "structure.refresh",
+            ],
+            &["table.commit", "table.preview", "table.discard"],
+            &[
+                "table.stop_commit",
+                "table.compare",
+                "table.show_refused",
+                "table.keep_mine",
+                "table.use_theirs",
             ],
             &["table.count", "table.stop_count"],
             &["structure.show", "structure.show_data"],
@@ -142,6 +162,11 @@ fn title(s: &AppState, command: &Command) -> &'static str {
     match command.id {
         sidebar::TOGGLE if w.sidebar.pane.is_open() => "Hide Sidebar",
         sidebar::TOGGLE => "Show Sidebar",
+        sql_file::RUN if w.sql_file.is_put_away() => "Show SQL File",
+        commit::USE_THEIRS => w
+            .active_table()
+            .filter(|table| table.can_use_theirs())
+            .map_or(command.title, TableTab::theirs_title),
         query_tab::PIN_RESULT
             if w.active_query()
                 .and_then(|q| q.output.shown_set())

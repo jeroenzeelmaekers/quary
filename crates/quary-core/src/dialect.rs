@@ -30,6 +30,19 @@ pub struct RowLocator {
     pub columns: &'static [LocatorColumn],
 }
 
+/// How a transaction holds the rows of a query.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowLock {
+    /// What a `SELECT` ends with.
+    pub clause: &'static str,
+    /// The statement that keeps the transaction from waiting long for rows another one holds.
+    pub limit_wait: &'static str,
+    /// The SQLSTATE of a wait that took too long.
+    pub timed_out: &'static str,
+    /// The SQLSTATE of a role that may read the rows but not hold them.
+    pub denied: &'static str,
+}
+
 pub trait Dialect: Send + Sync {
     /// How the statement splitter reads this dialect's scripts under the server's default
     /// settings; a [`Syntax`](crate::split::Syntax) made from it can be told of others.
@@ -92,6 +105,24 @@ pub trait Dialect: Send + Sync {
             Some(value) => self.holds(expr, value, class, type_name),
             None => format!("{expr} IS NULL"),
         }
+    }
+
+    /// Whether the server reads the text it prints for a value of the type `type_name`, so that the
+    /// text can be edited and written back.
+    fn reads_back(&self, _type_name: &str) -> bool {
+        true
+    }
+
+    /// Whether empty text is a value of the type `type_name`, which is of `class`. For a type the
+    /// dialect does not know the server decides.
+    fn takes_empty_text(&self, _type_name: &str, class: TypeClass) -> bool {
+        matches!(class, TypeClass::Text | TypeClass::Binary | TypeClass::Other)
+    }
+
+    /// How a transaction holds the rows it reads, when the database can: then a query waits for
+    /// another transaction that changed them, such as a commit the server is still busy with.
+    fn row_lock(&self) -> Option<RowLock> {
+        None
     }
 
     /// Where the server keeps a row of a relation of `kind`, when the database can tell:

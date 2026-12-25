@@ -10,11 +10,12 @@ use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-use quary_core::changes::ApplyError;
+use quary_core::changes::{ApplyError, CommitError, Standing};
 use quary_core::driver::{Disconnected, Event, OnDisconnected, ServerInfo};
 use quary_core::error::DbError;
+use quary_core::grid::Row;
 use quary_core::object::DbObject;
 use quary_core::schema::{SchemaInfo, SchemaObject, TableStructure, Ticket};
 use quary_core::session::{Health, Stop};
@@ -23,10 +24,13 @@ use rune::AppHandle;
 use crate::grid;
 use crate::source::Source;
 use crate::state::AppState;
+use crate::table_tab::edit;
 use crate::workspace::{self, TabId, WorkspaceId};
 
 pub use farewell::{Farewell, Farewells};
-pub use runner::{CommitJob, Describe, Details, DetailsJob, Job, RunJob, StructureJob, TabJob};
+pub use runner::{
+    ApplyJob, CommitJob, CompareJob, Describe, Details, DetailsJob, Job, LookJob, RunJob, StructureJob, TabJob,
+};
 
 use runner::Runner;
 
@@ -53,11 +57,29 @@ pub enum Report {
         job: u64,
         result: Result<(), ApplyError>,
     },
+    /// What became of the edits a table tab asked to commit.
+    Applied {
+        tab: TabId,
+        job: u64,
+        result: Result<(), CommitError>,
+    },
+    /// How the rows of a commit nobody confirmed stand now.
+    Compared {
+        tab: TabId,
+        job: u64,
+        result: Result<Standing, DbError>,
+    },
     /// What became of the connection the tab's session was let go with, asked for as `asked`.
     Disconnected {
         tab: TabId,
         asked: u64,
         what: Disconnected,
+    },
+    /// What a row a commit missed holds now, `None` when it is gone.
+    Looked {
+        tab: TabId,
+        job: u64,
+        result: Result<Option<Row>, DbError>,
     },
     Described {
         generation: u64,
@@ -122,11 +144,23 @@ enum Mode {
     InPlace(Arc<Mutex<Vec<Report>>>),
 }
 
-/// One session and what stops its jobs: the one in flight, which may be a run that was replaced
-/// and has not returned, and last the newest, which closing it stops.
+/// One session and the jobs it was given, which closing it stops when they still run or wait.
 struct Lane {
     kind: LaneKind,
-    stops: Vec<Arc<Stop>>,
+    given: Vec<Weak<Stop>>,
+}
+
+impl Lane {
+    /// Remembers how to stop a job, and forgets the jobs that are done and let go of.
+    fn remember(&mut self, stop: &Arc<Stop>) {
+        self.given.retain(|stop| stop.strong_count() > 0);
+        self.given.push(Arc::downgrade(stop));
+    }
+
+    /// What stops the jobs that may still run or wait, in the order they were given.
+    fn stops(&self) -> Vec<Arc<Stop>> {
+        self.given.iter().filter_map(Weak::upgrade).collect()
+    }
 }
 
 enum LaneKind {
@@ -136,7 +170,7 @@ enum LaneKind {
 
 impl Drop for Lane {
     fn drop(&mut self) {
-        if let Some(stop) = self.stops.last() {
+        for stop in self.stops() {
             stop.request();
         }
     }
@@ -152,6 +186,7 @@ impl Sessions {
                         if let Some(workspace) = s.workspace_mut(id) {
                             grid::changing(workspace, tx, |w| w.receive(report));
                         }
+                        edit::announce(s, tx);
                         workspace::settle(s, tx);
                     })
                 });
@@ -234,8 +269,7 @@ impl Sessions {
         };
         let lanes = if counting { &mut self.counts } else { &mut self.tabs };
         let lane = lanes.entry(tab).or_insert(lane);
-        lane.stops.retain(|stop| stop.is_armed());
-        lane.stops.push(job.stop().clone());
+        lane.remember(job.stop());
         let submitted = submit(lane, job.into_job());
         if submitted.is_err() {
             lanes.remove(&tab);
@@ -243,7 +277,7 @@ impl Sessions {
         submitted
     }
 
-    /// Stops the tab's runs in flight and lets its sessions go, without waiting for either.
+    /// Stops the tab's jobs, in flight or waiting, and lets its sessions go, without waiting for either.
     pub fn close_tab(&mut self, tab: TabId) {
         self.tabs.remove(&tab);
         self.counts.remove(&tab);
@@ -253,7 +287,7 @@ impl Sessions {
     /// end the connection its job in flight runs on with the transaction it holds, instead of only
     /// to stop the statement. `heard` learns whether that is known to have worked.
     pub fn disconnect_tab(&mut self, tab: TabId, heard: OnDisconnected) {
-        let stops = self.tabs.get(&tab).map_or(&[][..], |lane| lane.stops.as_slice());
+        let stops = self.tabs.get(&tab).map(Lane::stops).unwrap_or_default();
         let in_flight = stops.iter().position(|stop| stop.is_armed()).unwrap_or(0);
         let waiting = stops.iter().enumerate().filter(|(at, _)| *at != in_flight);
         for (_, stop) in waiting {
@@ -308,7 +342,7 @@ impl Sessions {
         };
         Ok(Lane {
             kind,
-            stops: Vec::new(),
+            given: Vec::new(),
         })
     }
 }

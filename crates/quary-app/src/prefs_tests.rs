@@ -764,6 +764,36 @@ fn a_memory_store_is_loaded_from_the_start_and_keeps_changes() {
 }
 
 #[test]
+fn the_introduction_shows_only_to_someone_without_files_and_until_it_is_dismissed() {
+    let rig = Rig::new();
+    assert!(!rig.prefs.shows_intro(), "not before the files were read");
+    rig.runtime.run_spawned();
+    assert!(rig.prefs.shows_intro());
+    rig.runtime.advance(60_000);
+    assert_eq!(rig.writes(), (0, 0), "showing it writes nothing");
+
+    rig.prefs.dismiss_intro();
+    assert!(!rig.prefs.shows_intro());
+    rig.prefs.flush();
+    assert_eq!(rig.writes(), (0, 1));
+    assert!(rig.stored_ui_state().intro_dismissed);
+
+    let used = Rig::holding(r#"{"version": 1}"#, r#"{"version": 1, "connections": {}}"#);
+    used.runtime.run_spawned();
+    assert!(!used.prefs.shows_intro());
+}
+
+#[test]
+fn the_introduction_ends_when_a_setting_changes() {
+    let rig = Rig::new();
+    rig.runtime.run_spawned();
+    rig.prefs.update(|_| {});
+    assert!(rig.prefs.shows_intro(), "nothing changed");
+    rig.prefs.update(|settings| settings.appearance = Appearance::Dark);
+    assert!(!rig.prefs.shows_intro());
+}
+
+#[test]
 fn clones_share_one_store() {
     let rig = Rig::ready();
     let other = rig.prefs.clone();

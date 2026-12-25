@@ -3,10 +3,12 @@
 //! asked, off the UI thread. New and Edit open the connection form over the list.
 
 mod commands;
+mod intro;
 pub mod scenes;
 mod view;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use quary_core::connection::{
@@ -30,7 +32,7 @@ use crate::windows;
 
 #[cfg(test)]
 pub(crate) use commands::EDIT;
-pub use commands::{COMMANDS, CONNECT, DELETE, FIND, NEW, context_menu};
+pub use commands::{COMMANDS, CONNECT, DELETE, DEMO, FIND, NEW, context_menu};
 #[cfg(test)]
 use commands::{COPY_URL, DUPLICATE, NEW_FROM_URL};
 pub use view::view;
@@ -79,6 +81,8 @@ pub struct Welcome {
     /// What a form control's handler edits once the form has closed under it.
     pub form_spare: Spare,
     pub transfer: Transfer,
+    /// Whether there was no file of connections, and none has been written since.
+    pub first_run: bool,
     issued: u64,
     written: Arc<Mutex<u64>>,
 }
@@ -106,6 +110,7 @@ impl Welcome {
             forms_opened: 0,
             form_spare: Spare::default(),
             transfer: Transfer::default(),
+            first_run: false,
             issued: 0,
             written: Arc::default(),
         }
@@ -195,6 +200,11 @@ impl Welcome {
 /// window's copy is the one that counts: it is written back after each change, so it is not read
 /// again.
 pub fn load(s: &mut AppState) {
+    load_from(s, prefs::folder());
+}
+
+/// [`load`], from the file in `folder`; without one there is nothing to read.
+pub(crate) fn load_from(s: &mut AppState, folder: Option<PathBuf>) {
     if matches!(s.welcome.saved, Saved::Loaded(_)) {
         s.welcome.search.focused = true;
         return;
@@ -202,7 +212,7 @@ pub fn load(s: &mut AppState) {
     if s.host.is_none() {
         return;
     }
-    let Some(folder) = prefs::folder() else {
+    let Some(folder) = folder else {
         s.welcome.loaded(Saved::Loaded(ConnectionStore::new()));
         return;
     };
@@ -212,8 +222,9 @@ pub fn load(s: &mut AppState) {
     off_ui(
         s,
         "quary.welcome.load",
-        move || read(reader.as_ref()),
-        move |s, saved| {
+        move || (matches!(reader.read(), Ok(None)), read(reader.as_ref())),
+        move |s, (first_run, saved)| {
+            s.welcome.first_run = first_run;
             if matches!(saved, Saved::Loaded(_)) {
                 s.welcome.storage = Some(storage);
             }
@@ -281,6 +292,7 @@ pub(crate) fn persist(s: &mut AppState) {
     let (Some(storage), Some(store)) = (w.storage.clone(), w.store().cloned()) else {
         return;
     };
+    w.first_run = false;
     w.issued += 1;
     let (change, written) = (w.issued, Arc::clone(&w.written));
     off_ui(

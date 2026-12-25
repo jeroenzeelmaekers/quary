@@ -15,6 +15,8 @@ mod tabs;
 mod view;
 
 #[cfg(test)]
+mod catalog_tests;
+#[cfg(test)]
 pub mod disconnect_tests;
 #[cfg(test)]
 mod rune_exit_tests;
@@ -22,6 +24,8 @@ mod rune_exit_tests;
 use std::sync::Arc;
 
 use quary_core::capabilities::Capabilities;
+use quary_core::changes::CommitError;
+use quary_core::connection::Environment;
 use quary_core::driver::{OnDisconnected, ServerInfo};
 use quary_core::error::DbError;
 use quary_core::object::DbObject;
@@ -37,7 +41,9 @@ use crate::query_tab::QueryTab;
 use crate::session::{Farewell, Farewells, Report, Sessions, TabJob};
 use crate::sidebar::Sidebar;
 use crate::source::Source;
+use crate::sql_file::SqlFile;
 use crate::state::AppState;
+use crate::table_tab::TableTab;
 
 use asking::Asking;
 
@@ -58,6 +64,29 @@ pub enum Conn {
     /// Connected, with the database's name.
     Ready(String),
     Failed(String),
+}
+
+/// A connection, the database it opened and how the user marked it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Place {
+    pub connection: String,
+    /// As the server reports it, or what the connection asks for before that.
+    pub database: Option<String>,
+    /// `None` for a connection that is not saved.
+    pub environment: Option<Environment>,
+}
+
+/// What became of a commit that was asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Requested {
+    /// The server has it, and the tab hears how it ends.
+    Sent,
+    /// The user is asked first, so nothing has been sent.
+    #[expect(
+        dead_code,
+        reason = "the confirmation of commits by safe mode is the first to use it"
+    )]
+    Asks,
 }
 
 pub struct Workspace {
@@ -89,6 +118,8 @@ pub struct Workspace {
     /// The tabs closed most recently, the last closed last, for reopening.
     closed: Vec<tabs::Closed>,
     pub tab_drag: TabDragState,
+    /// The SQL file picked, running or just run.
+    pub sql_file: SqlFile,
     /// The app's settings; the defaults until the app hands them over.
     pub prefs: Prefs,
 }
@@ -132,6 +163,7 @@ impl Workspace {
             confirm: None,
             closed: Vec::new(),
             tab_drag: TabDragState::new(),
+            sql_file: SqlFile::default(),
             prefs: Prefs::memory(),
         };
         workspace.open_query_tab();
@@ -157,9 +189,26 @@ impl Workspace {
     /// Whether a dialog or a menu is open over the workspace.
     pub fn has_overlay(&self) -> bool {
         self.confirm.is_some()
+            || self.sql_file.is_shown
             || self.sidebar.menu.is_some()
-            || self.active_table().is_some_and(|table| table.page_sizes.is_open())
+            || self
+                .active_table()
+                .is_some_and(|table| table.page_sizes.is_open() || table.has_sheet())
             || crate::grid::has_menu(self)
+    }
+
+    /// What the window works on, to name it where something is about to change it.
+    pub fn place(&self) -> Place {
+        Place {
+            connection: self.source.name.clone(),
+            database: self.database().map(str::to_owned),
+            environment: self.source.environment,
+        }
+    }
+
+    /// The app a worker thread reports to, if one runs.
+    pub fn app_handle(&self) -> Option<AppHandle<AppState>> {
+        self.handle.clone()
     }
 
     pub fn tab(&self, id: TabId) -> Option<&Tab> {
@@ -197,6 +246,9 @@ impl Workspace {
         for query in self.tabs.iter_mut().filter_map(Tab::as_query_mut) {
             query.let_go();
         }
+        for table in self.tabs.iter_mut().filter_map(Tab::as_table_mut) {
+            table.let_commit_go();
+        }
         self.catalog.refresh();
         self.sidebar.rebuild(&self.catalog);
         if let Err(err) = self.sessions.open()
@@ -221,6 +273,22 @@ impl Workspace {
                     query.committed(job, result);
                 }
                 self.drop_moot_question();
+            }
+            Report::Applied { tab, job, result } => {
+                self.applied(tab, job, result);
+                self.drop_moot_question();
+            }
+            Report::Compared { tab, job, result } => {
+                if let Some(table) = self.tab_mut(tab).and_then(Tab::as_table_mut) {
+                    let jobs = table.compared(tab, job, result);
+                    self.submit(tab, jobs);
+                }
+                self.drop_moot_question();
+            }
+            Report::Looked { tab, job, result } => {
+                if let Some(table) = self.tab_mut(tab).and_then(Tab::as_table_mut) {
+                    table.looked(job, result);
+                }
             }
             Report::Disconnected { tab, asked, what } => {
                 let query = self.tab_mut(tab).and_then(Tab::as_query_mut);
@@ -349,8 +417,43 @@ impl Workspace {
         }
     }
 
+    /// Stops the commit of the table tab `id`, or its comparison. When the server has not answered the
+    /// last stop, only dropping the connection is left, which asks first.
+    pub fn stop_commit(&mut self, id: TabId) {
+        let Some(table) = self.tab_mut(id).and_then(Tab::as_table_mut) else {
+            return;
+        };
+        let is_unanswered = table.is_stopping_commit();
+        table.stop_commit();
+        if is_unanswered && self.confirm.is_none() {
+            self.ask(Question::Disconnect(id));
+        }
+    }
+
+    /// Commits what the tab `id` holds: the edits staged in a table, or the transaction a query left
+    /// open. Every commit starts here, and the tab says how it ended. The error says why nothing was
+    /// sent.
+    pub fn request_commit(&mut self, id: TabId) -> Result<Requested, String> {
+        let Some(table) = self.tab_mut(id).and_then(Tab::as_table_mut) else {
+            self.commit_transaction(id);
+            return Ok(Requested::Sent);
+        };
+        let jobs = table.start_commit(id)?;
+        self.submit(id, jobs);
+        self.drain();
+        Ok(Requested::Sent)
+    }
+
+    /// Hears how a commit of staged edits ended.
+    fn applied(&mut self, id: TabId, job: u64, result: Result<(), CommitError>) {
+        if let Some(table) = self.tab_mut(id).and_then(Tab::as_table_mut) {
+            let jobs = table.applied(id, job, result);
+            self.submit(id, jobs);
+        }
+    }
+
     /// Commits the transaction the tab `id` holds open. The tab says how it ended.
-    fn commit(&mut self, id: TabId) {
+    fn commit_transaction(&mut self, id: TabId) {
         let Some(job) = self
             .tab_mut(id)
             .and_then(Tab::as_query_mut)
@@ -370,6 +473,15 @@ impl Workspace {
     /// transaction it holds, and shows in the tab what became of it. The tab's next run opens a new
     /// one.
     fn disconnect(&mut self, id: TabId) {
+        if let Some(table) = self.tab_mut(id).and_then(Tab::as_table_mut) {
+            table.let_commit_go();
+            let was_loading = table.is_loading();
+            self.leave(id);
+            if was_loading {
+                self.table_do(id, TableTab::refresh);
+            }
+            return;
+        }
         let Some(query) = self.tab_mut(id).and_then(Tab::as_query_mut) else {
             return;
         };
@@ -400,10 +512,11 @@ impl Workspace {
         (self.farewells.begin(), self.tunnel.clone())
     }
 
-    /// Ends every query in flight that closing the window takes with it, by ending its connection:
-    /// stopping only the statement may not reach a server that is busy, and a transaction the user
-    /// let go of would keep its locks. Returns at once.
+    /// Ends what closing the window takes with it. The SQL file that runs is asked to stop, and every
+    /// query in flight loses its connection: stopping only the statement may not reach a server that
+    /// is busy, and a transaction the user let go of would keep its locks. Returns at once.
     pub fn end_runs(&mut self) {
+        self.sql_file.cancel();
         let ending = self.tabs.iter().filter(|tab| tab.ends_with_the_tab());
         for id in ending.map(|tab| tab.id).collect::<Vec<_>>() {
             self.leave(id);
@@ -413,7 +526,7 @@ impl Workspace {
     /// Takes back the question whether to stop waiting for the server once it has answered.
     fn drop_moot_question(&mut self) {
         if let Some(Question::Disconnect(id)) = self.question()
-            && !self.tab(id).is_some_and(Tab::is_running)
+            && !self.tab(id).is_some_and(Tab::waits_for_an_answer)
         {
             self.confirm = None;
         }
@@ -510,6 +623,16 @@ mod tests {
         assert_eq!(w.title(), "Shop production — demo");
         w.receive(health(&w, Health::Lost(DbError::new("connection refused"))));
         assert_eq!(w.title(), "Shop production — demo");
+    }
+
+    #[test]
+    fn before_the_server_answers_a_place_names_the_database_asked_for() {
+        let mut source = Source::demo();
+        source.database = Some("shop".into());
+        let mut w = Workspace::new(WorkspaceId(0), source, None);
+        assert_eq!(w.place().database.as_deref(), Some("shop"));
+        w.source.database = None;
+        assert_eq!(w.place().database, None);
     }
 
     #[test]

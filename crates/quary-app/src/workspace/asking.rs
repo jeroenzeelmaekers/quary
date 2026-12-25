@@ -5,16 +5,24 @@
 use rune::machine::Effects;
 
 use super::commits::{Effect, Event};
-use super::{Commits, Question, Risk, TabAt};
+use super::{Commits, Question, Risk, TabAt, WorkspaceId};
 
 /// How long after the question changed a press may still be meant for what it replaced, in
 /// milliseconds.
 const SETTLE_MS: i64 = 700;
 
-/// A tab a question is about.
+/// Whose work a question is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum At {
+    Tab(TabAt),
+    /// The window's own, such as a SQL file.
+    Window(WorkspaceId),
+}
+
+/// Work a question is about.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Asked {
-    pub at: TabAt,
+    pub at: At,
     /// What the question calls it.
     pub name: String,
     /// What it would lose.
@@ -24,10 +32,10 @@ pub struct Asked {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Asking {
     pub question: Question,
-    /// The tabs it is about with what each would lose, as the user reads it.
+    /// What it is about with what each would lose, as the user reads it.
     pub shown: Vec<Asked>,
     /// Everything it has shown since it was asked, also what is no longer at risk.
-    read: Vec<(TabAt, Risk)>,
+    read: Vec<(At, Risk)>,
     /// The commits it started, which it waits for.
     pub commits: Commits,
     /// Whether a Commit button may show by its end, so it has a place no other button takes.
@@ -51,7 +59,7 @@ impl Asking {
     }
 
     fn show(&mut self, shown: Vec<Asked>) {
-        let may_commit = |risk: &Risk| risk.rolls_back() || matches!(risk, Risk::Running | Risk::Saving);
+        let may_commit = |risk: &Risk| risk.rolls_back() || matches!(risk, Risk::Running | Risk::Saving | Risk::Edited);
         self.has_commit_place |= !matches!(self.question, Question::Disconnect(_))
             && shown.iter().any(|tab| tab.risks.iter().any(may_commit));
         for tab in &shown {
@@ -64,11 +72,11 @@ impl Asking {
         self.shown = shown;
     }
 
-    fn has_read(&self, at: TabAt, risk: Risk) -> bool {
+    fn has_read(&self, at: At, risk: Risk) -> bool {
         self.read.contains(&(at, risk))
     }
 
-    /// Shows `present`, and returns the tabs that would lose something it had not shown before. Only
+    /// Shows `present`, and returns what would lose something it had not shown before. Only
     /// those hold presses off for a moment, so a script whose transactions come and go does not keep
     /// the question from being answered.
     pub fn show_anew(&mut self, present: Vec<Asked>, now: i64) -> Vec<Asked> {
@@ -107,14 +115,14 @@ impl Asking {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workspace::{TabId, WorkspaceId};
+    use crate::workspace::TabId;
 
     fn tab(risks: &[Risk]) -> Vec<Asked> {
         vec![Asked {
-            at: TabAt {
+            at: At::Tab(TabAt {
                 workspace: WorkspaceId(0),
                 tab: TabId(1),
-            },
+            }),
             name: "Query".to_owned(),
             risks: risks.to_vec(),
         }]
@@ -155,7 +163,14 @@ mod tests {
         assert!(!place(&[Risk::Unsaved]));
         let disconnect = Asking::new(Question::Disconnect(TabId(1)), tab(&[Risk::Running, Risk::Held]));
         assert!(!disconnect.has_commit_place(), "it never offers to commit");
-        for risk in [Risk::Running, Risk::Held, Risk::Open, Risk::Failed, Risk::Saving] {
+        for risk in [
+            Risk::Running,
+            Risk::Held,
+            Risk::Open,
+            Risk::Failed,
+            Risk::Saving,
+            Risk::Edited,
+        ] {
             assert!(place(&[risk]), "{risk:?}");
         }
         let mut asking = Asking::new(Question::Window, tab(&[Risk::Running]));

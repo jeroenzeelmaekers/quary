@@ -32,6 +32,14 @@ impl Held {
         (0..self.columns.0.len()).filter(|&at| self.get(at).is_some())
     }
 
+    /// Whether every column was read with the same value as in `other`.
+    pub(super) fn is_same(&self, other: &Held) -> bool {
+        let same_row = Arc::ptr_eq(&self.row, &other.row) && Arc::ptr_eq(&self.columns.0, &other.columns.0);
+        same_row
+            || (self.columns.0.len() == other.columns.0.len()
+                && (0..self.columns.0.len()).all(|at| self.get(at) == other.get(at)))
+    }
+
     #[cfg(test)]
     pub(super) fn is_shared_with(&self, other: &Held) -> bool {
         Arc::ptr_eq(&self.row, &other.row)

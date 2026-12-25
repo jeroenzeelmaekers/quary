@@ -766,6 +766,9 @@ pub(crate) fn describe(err: postgres::Error) -> DbError {
         internal,
         copy_line: db.where_().and_then(copy_line),
         sqlstate: Some(db.code().code().to_owned()),
+        table: db.table().map(|table| ObjectRef::new(db.schema(), table)),
+        column: db.column().map(str::to_owned),
+        constraint: db.constraint().map(str::to_owned),
     }
 }
 

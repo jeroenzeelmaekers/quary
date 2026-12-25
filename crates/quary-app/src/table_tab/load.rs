@@ -36,6 +36,8 @@ pub enum Retry {
 pub enum Event {
     /// Show the table: read its structure, then its first page.
     Open,
+    /// Read the structure of a table that was shown again, then its first page.
+    Reopen,
     /// Show page `page`, counted from 0.
     Go {
         page: u64,
@@ -122,6 +124,7 @@ pub fn step(seq: &mut Seq, phase: &mut Phase, event: Event) -> Effects<Effect> {
             },
             Event::Open | Event::Retry,
         ) => describe(seq, phase),
+        (Phase::Fetching { .. } | Phase::Ready | Phase::Failed { .. }, Event::Reopen) => describe(seq, phase),
         (
             Phase::Failed {
                 retry: Retry::Page(page),

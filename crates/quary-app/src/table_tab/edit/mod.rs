@@ -1,8 +1,9 @@
 //! Editing the cells of a table tab. An edit is staged in the tab's [`ChangeSet`] under the key of
-//! its row, so it stays with that row while pages come and go, and nothing here sends it to the
-//! server.
+//! its row, so it stays with that row while pages come and go, until [`super::commit`] sends it to
+//! the server.
 
 mod commands;
+mod held;
 mod machine;
 pub mod scenes;
 mod view;
@@ -10,7 +11,7 @@ mod view;
 #[cfg(test)]
 mod screen_tests;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Display;
@@ -153,7 +154,7 @@ pub struct Changed<'a> {
     pub was: CellValue<'a>,
 }
 
-fn shown(value: &NewValue) -> CellValue<'_> {
+pub(super) fn shown(value: &NewValue) -> CellValue<'_> {
     match value {
         NewValue::Value(text) | NewValue::Expr(text) => CellValue::Text(text),
         NewValue::Null => CellValue::Null,
@@ -181,7 +182,7 @@ fn never_empty(class: TypeClass, type_name: &str, nullable: bool) -> String {
 }
 
 /// `why` with a capital, to stand on its own.
-fn sentence(why: impl Display) -> String {
+pub(super) fn sentence(why: impl Display) -> String {
     let why = why.to_string();
     let mut chars = why.chars();
     match chars.next() {
@@ -226,7 +227,7 @@ impl TableTab {
     }
 
     fn find_edits(&self, rows: Range<usize>) -> Vec<(usize, Marked)> {
-        let Ok((staged, keys)) = self.staging() else {
+        let Ok((staged, keys)) = self.tracked() else {
             return Vec::new();
         };
         if staged.is_empty() {
@@ -246,8 +247,16 @@ impl TableTab {
         .collect()
     }
 
-    /// The staged edits and what reads the key of a row, or why there are none to be made.
+    /// The staged edits and what reads the key of a row, or why there are none to be made now.
     fn staging(&self) -> Result<(&ChangeSet, &KeyReader), String> {
+        match self.commits.locked() {
+            Some(why) => Err(why.to_owned()),
+            None => self.tracked(),
+        }
+    }
+
+    /// The staged edits and what reads the key of a row, also while a commit holds the edits.
+    fn tracked(&self) -> Result<(&ChangeSet, &KeyReader), String> {
         match (&self.edits.staging, &self.edits.keys) {
             (Some(Err(why)), _) | (_, Some(Err(why))) => Err(why.to_string()),
             (Some(Ok(staged)), Some(Ok(keys))) => Ok((staged, keys)),
@@ -338,6 +347,21 @@ impl TableTab {
         self.edits.news = Some(self.refuse(On::Left, what));
     }
 
+    /// Has `what` said aloud.
+    pub(super) fn tell(&mut self, what: String) {
+        self.edits.news = Some(what);
+    }
+
+    /// Drops everything staged with its undo history, and an open editor.
+    pub(super) fn drop_edits(&mut self) {
+        self.cancel_edit();
+        if let Some(staged) = self.edits.staged_mut() {
+            staged.clear();
+        }
+        self.edits.marked.clear();
+        self.edits.refusal = None;
+    }
+
     /// What became of an edit since this was last asked, to be said aloud.
     pub fn take_news(&mut self) -> Option<String> {
         self.edits.news.take()
@@ -368,7 +392,7 @@ impl TableTab {
         field.never_empty.as_deref().filter(|_| emptied)
     }
 
-    fn column_info(&self, name: &str) -> Option<&ColumnInfo> {
+    pub(super) fn column_info(&self, name: &str) -> Option<&ColumnInfo> {
         self.structure.as_ref()?.columns.iter().find(|c| c.name == name)
     }
 
@@ -523,7 +547,7 @@ impl TableTab {
             self.edits.refusal = self.edits.refusal.take().filter(|refusal| refusal.on == On::Left);
             return;
         };
-        let row = self.staging().ok().and_then(|(_, keys)| {
+        let row = self.tracked().ok().and_then(|(_, keys)| {
             let is_it = |&i: &usize| {
                 let key = self.grid.row(i).and_then(|row| keys.key(row).ok());
                 key.is_some_and(|key| key == *field.row.key())
@@ -615,7 +639,13 @@ impl TableTab {
         if let Some(at) = at {
             self.mark_rows(at.row..at.row + 1);
         }
-        staged.map_err(|why| self.refuse(On::Left, sentence(why)))
+        match staged {
+            Ok(()) => {
+                self.edits_changed();
+                Ok(())
+            }
+            Err(why) => Err(self.refuse(On::Left, sentence(why))),
+        }
     }
 
     /// Sets every selected cell as `what` says, in one step of the undo history; when one of them
@@ -625,6 +655,9 @@ impl TableTab {
         let Some(area) = self.ui.area(&self.grid) else {
             return Ok(());
         };
+        if let Some(why) = self.commits.locked() {
+            return Err(why.to_owned());
+        }
         match self.edits.phase.at() {
             Some(at) if !(area.rows.contains(&at.row) && area.columns.contains(&at.column)) => self.settle_edit()?,
             _ => self.cancel_edit(),
@@ -635,6 +668,7 @@ impl TableTab {
         match (assigned, self.ui.selection()) {
             (Ok(()), _) => {
                 self.preview = false;
+                self.edits_changed();
                 Ok(())
             }
             (Err(why), Some(selection)) => Err(self.refuse(On::Cell(selection.active()), why)),
@@ -692,6 +726,15 @@ impl TableTab {
                 Ok(())
             })
             .map_err(sentence)
+    }
+
+    /// The selected rows of the page that have staged edits.
+    pub fn edited_selected(&self) -> Vec<RowRef> {
+        let Some(area) = self.ui.area(&self.grid) else {
+            return Vec::new();
+        };
+        let marked = self.edits.marked.range(area.rows);
+        marked.map(|(_, marked)| marked.row.clone()).collect()
     }
 
     /// Whether a selected cell has a staged edit.

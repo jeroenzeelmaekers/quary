@@ -1,5 +1,5 @@
 //! What closing a tab, a window or the app would lose, and the one question asked before any of
-//! them does. A transaction left open can be committed from it: then nothing closes until the
+//! them does. A transaction left open and edited rows can be committed from it: then nothing closes until the
 //! server has confirmed every commit. What a tab would lose can change while the question is on
 //! screen, so an answer counts only for what the user read: after a change it is asked again.
 
@@ -18,11 +18,13 @@ use crate::windows;
 
 use super::asking::{Asked, Asking, At};
 use super::commits::{Commit, Effect, Event, Loss};
-use super::{Closing, Commits, Tab, TabAt, TabId, Workspace, WorkspaceId};
+use super::{Closing, Commits, Tab, TabAt, TabId, TabKind, Workspace, WorkspaceId};
 
 const WIDTH: f32 = 340.0;
 /// The width of a question with room for Commit beside its other two buttons.
 const WIDTH_WITH_COMMIT: f32 = 400.0;
+/// The width of one that rolls back and discards, since its button names both.
+const WIDTH_WITH_BOTH: f32 = 460.0;
 
 const CHANGED: &str = "What this would lose has changed";
 const REFUSED: &str = "Nothing was closed";
@@ -46,7 +48,7 @@ pub enum Question {
 pub enum Risk {
     /// The editor holds SQL that was not saved.
     Unsaved,
-    /// Rows of a table have edits that were not saved.
+    /// Rows of a table have edits that were not committed, and can be first.
     Edited,
     /// A query is in flight.
     Running,
@@ -63,6 +65,10 @@ pub enum Risk {
     Committing,
     /// The window runs a SQL file.
     FileRunning,
+    /// Nobody knows whether the last commit of a table's edits was saved, and no answer will come.
+    Unconfirmed,
+    /// The rows say that such a commit was saved, though the server did not.
+    ProbablySaved,
 }
 
 impl Risk {
@@ -70,7 +76,7 @@ impl Risk {
     fn label(self) -> &'static str {
         match self {
             Risk::Unsaved => "Unsaved SQL",
-            Risk::Edited => "Edited rows",
+            Risk::Edited => "Edited rows, not committed",
             Risk::Running => "Query running",
             Risk::Open => "Transaction open",
             Risk::Held => "Its open transaction is rolled back",
@@ -78,6 +84,8 @@ impl Risk {
             Risk::Failed => "Transaction failed, can only be rolled back",
             Risk::Committing => "Commit not confirmed",
             Risk::FileRunning => "SQL file running",
+            Risk::Unconfirmed => "Edited rows, not confirmed",
+            Risk::ProbablySaved => "Edited rows, probably saved",
         }
     }
 
@@ -85,7 +93,7 @@ impl Risk {
     fn sentence(self) -> &'static str {
         match self {
             Risk::Unsaved => "Its SQL has changes that will be lost.",
-            Risk::Edited => "Its rows have edits that were not saved and will be lost.",
+            Risk::Edited => "Its rows have edits that were not committed: commit them, or discard them.",
             Risk::Running => "Its query is still running. Closing the tab stops it.",
             Risk::Open => "Its transaction is open: commit it, or roll it back.",
             Risk::Held => "The transaction it runs in is rolled back.",
@@ -97,12 +105,28 @@ impl Risk {
                 "The server has not confirmed its commit. Closing the tab now leaves unknown whether it was saved."
             }
             Risk::FileRunning => "The SQL file is still running. Closing the window stops it.",
+            Risk::Unconfirmed => {
+                "Nobody knows whether its last commit was saved. Cancel to look at the rows before its edits are dropped."
+            }
+            Risk::ProbablySaved => {
+                "Its last commit was most likely saved. Cancel to look at the rows before its edits are dropped."
+            }
         }
+    }
+
+    /// Whether it can be committed before closing.
+    fn can_commit(self) -> bool {
+        matches!(self, Risk::Open | Risk::Edited)
     }
 
     /// Whether closing rolls back a transaction.
     pub(super) fn rolls_back(self) -> bool {
         matches!(self, Risk::Open | Risk::Held | Risk::Failed)
+    }
+
+    /// Whether closing drops edited rows.
+    fn drops_edits(self) -> bool {
+        matches!(self, Risk::Edited | Risk::Unconfirmed | Risk::ProbablySaved)
     }
 }
 
@@ -317,7 +341,7 @@ fn press_commit(s: &mut AppState, id: WorkspaceId, tx: &mut Tx) {
     }
 }
 
-/// Commits every transaction the window's question can offer to, and closes once all of them went
+/// Commits every transaction and every edited row the window's question can offer to, and closes once all of them went
 /// through.
 fn commit(s: &mut AppState, id: WorkspaceId, tx: &mut Tx) {
     let Some(asking) = s.workspace(id).and_then(|w| w.confirm.as_ref()) else {
@@ -327,9 +351,9 @@ fn commit(s: &mut AppState, id: WorkspaceId, tx: &mut Tx) {
     let mut accepted = Vec::new();
     for Asked { at, name, mut risks } in asking.shown.clone() {
         if let At::Tab(tab) = at
-            && risks.contains(&Risk::Open)
+            && risks.iter().any(|risk| risk.can_commit())
         {
-            risks.retain(|risk| *risk != Risk::Open);
+            risks.retain(|risk| !risk.can_commit());
             tabs.push((tab, name));
         }
         accepted.push((at, risks));
@@ -338,7 +362,7 @@ fn commit(s: &mut AppState, id: WorkspaceId, tx: &mut Tx) {
     step(s, id, Event::Start { tabs, accepted }, tx);
     for at in committing {
         if let Some(w) = s.workspace_mut(at.workspace) {
-            w.commit(at.tab);
+            let _ = w.request_commit(at.tab);
         }
     }
     settle(s, tx);
@@ -382,18 +406,31 @@ pub fn settle(s: &mut AppState, tx: &mut Tx) {
     }
 }
 
+/// How the commit of a transaction ended, as the question says it.
+pub(super) fn told(result: &Result<(), ApplyError>) -> Result<(), String> {
+    match result {
+        Ok(()) => Ok(()),
+        Err(_) => Err(commit_line(result)),
+    }
+}
+
 /// What became of the commit of the tab `at`, `None` while the server has not said.
 fn answer(s: &AppState, at: TabAt) -> Option<Event> {
-    let Some(query) = s.query(at) else {
+    let Some(tab) = s.tab(at) else {
         return Some(Event::Closed { at });
     };
-    if query.is_committing() {
-        return None;
-    }
-    let answer = query.commit_outcome().cloned().unwrap_or_else(|| {
-        let error = DbError::new("the transaction is no longer open");
-        Err(ApplyError::NotCommitted(Box::new(error)))
-    });
+    let answer = match &tab.kind {
+        TabKind::Query(query) if query.is_committing() => return None,
+        TabKind::Query(query) => query.commit_outcome().map(told).unwrap_or_else(|| {
+            let error = DbError::new("the transaction is no longer open");
+            told(&Err(ApplyError::NotCommitted(Box::new(error))))
+        }),
+        TabKind::Table(table) if table.is_committing() => return None,
+        TabKind::Table(table) => table
+            .commit_answer()
+            .cloned()
+            .unwrap_or_else(|| Err("Not committed: its edits are no longer there".to_owned())),
+    };
     Some(Event::Answered { at, answer })
 }
 
@@ -463,21 +500,38 @@ struct Content {
     commit: bool,
 }
 
-/// `why` closing loses what is listed, and what committing first would save of it.
-fn why_closing(why: &str, commit: bool) -> String {
-    if commit {
-        format!("{why} loses this work. Commit saves the open transactions first, and nothing else:")
-    } else {
-        format!("{why} loses this work:")
-    }
+/// `why` closing loses what is listed, and what committing first would save of it: `open`
+/// transactions, `edited` rows, or both.
+fn why_closing(why: &str, open: bool, edited: bool) -> String {
+    let saved = match (open, edited) {
+        (false, false) => return format!("{why} loses this work:"),
+        (true, false) => "the open transactions",
+        (false, true) => "the edited rows",
+        (true, true) => "the open transactions and the edited rows",
+    };
+    format!("{why} loses this work. Commit saves {saved} first, and nothing else:")
 }
 
 fn question_content(w: &Workspace, asking: &Asking) -> Content {
     let question = asking.question;
     let about = &asking.shown;
     let has = |test: fn(Risk) -> bool| about.iter().any(|tab| tab.risks.iter().any(|risk| test(*risk)));
-    let commit = has(|risk| risk == Risk::Open);
+    let open = has(|risk| risk == Risk::Open);
+    let edited = has(|risk| risk == Risk::Edited);
     let rolls_back = has(Risk::rolls_back);
+    let drops = has(Risk::drops_edits);
+    let closing = |plain: &'static str| match (rolls_back, drops) {
+        (true, true) => "Roll Back, Discard and Close",
+        (true, false) => "Roll Back and Close",
+        (false, true) => "Discard and Close",
+        (false, false) => plain,
+    };
+    let quitting = match (rolls_back, drops) {
+        (true, true) => "Roll Back, Discard and Quit",
+        (true, false) => "Roll Back and Quit",
+        (false, true) => "Discard and Quit",
+        (false, false) => "Quit",
+    };
     let tabs = listed(asking);
     let title = |id| w.tab(id).map(|tab| tab.title.as_str()).unwrap_or_default();
     let (key, title, why, close) = match question {
@@ -487,24 +541,20 @@ fn question_content(w: &Workspace, asking: &Asking) -> Content {
                 "close-tab",
                 format!("Close “{}”?", title(id)),
                 joined(risks, Risk::sentence, " "),
-                if rolls_back { "Roll Back and Close" } else { "Close Tab" },
+                closing("Close Tab"),
             )
         }
         Question::Window => (
             "close-window",
             format!("Close “{}”?", w.source.name),
-            why_closing("Closing the window", commit),
-            if rolls_back {
-                "Roll Back and Close"
-            } else {
-                "Close Window"
-            },
+            why_closing("Closing the window", open, edited),
+            closing("Close Window"),
         ),
         Question::Quit => (
             "quit",
             "Quit Quary?".to_owned(),
-            why_closing("Quitting", commit),
-            if rolls_back { "Roll Back and Quit" } else { "Quit" },
+            why_closing("Quitting", open, edited),
+            quitting,
         ),
         Question::Disconnect(id) => {
             let is_unknown = has(|risk| matches!(risk, Risk::Committing | Risk::Saving));
@@ -536,7 +586,7 @@ fn question_content(w: &Workspace, asking: &Asking) -> Content {
             _ => "Cancel",
         },
         close: Some(close),
-        commit: commit && !matches!(question, Question::Disconnect(_)),
+        commit: (open || edited) && !matches!(question, Question::Disconnect(_)),
     }
 }
 
@@ -544,10 +594,11 @@ fn answers<'a>(commits: impl IntoIterator<Item = &'a Commit>) -> Vec<Line> {
     commits
         .into_iter()
         .map(|commit| {
-            let line = commit
-                .answer
-                .as_ref()
-                .map_or_else(|| "Committing…".to_owned(), commit_line);
+            let line = match &commit.answer {
+                None => "Committing…".to_owned(),
+                Some(Ok(())) => "Committed".to_owned(),
+                Some(Err(why)) => why.clone(),
+            };
             (commit.name.clone(), line)
         })
         .collect()
@@ -585,6 +636,8 @@ pub fn view(w: &Workspace, t: &Theme, layer: &mut Vec<El>) {
     let k = &t.kit;
     let id = w.id;
     let content = content(w, asking);
+    let risks = || asking.shown.iter().flat_map(|tab| &tab.risks);
+    let does_both = risks().any(|risk| risk.rolls_back()) && risks().any(|risk| risk.drops_edits());
     let keep = Button::new(content.keep)
         .variant(ButtonVariant::Ghost)
         .on_press(move |s: &mut AppState, tx: &mut Tx| press_keep(s, id, tx))
@@ -607,9 +660,14 @@ pub fn view(w: &Workspace, t: &Theme, layer: &mut Vec<El>) {
     });
     let buttons = row().w_full().gap(t.space.md).child(keep).children(close);
     let has_commit_place = asking.has_commit_place();
+    let width = match has_commit_place {
+        true if does_both => WIDTH_WITH_BOTH,
+        true => WIDTH_WITH_COMMIT,
+        false => WIDTH,
+    };
     let mut dialog = Dialog::new(content.key, content.title)
         .open(true)
-        .width(if has_commit_place { WIDTH_WITH_COMMIT } else { WIDTH })
+        .width(width)
         .fit()
         .description(content.why)
         .on_close_tx(move |s: &mut AppState, tx: &mut Tx| press_keep(s, id, tx))
@@ -705,5 +763,37 @@ mod tests {
             joined(&both, Risk::sentence, " "),
             "Its SQL has changes that will be lost. Its query is still running. Closing the tab stops it."
         );
+    }
+
+    #[test]
+    fn the_button_that_closes_names_all_it_takes() {
+        let mut s = AppState::new(None);
+        let id = edited(&mut s, &[]);
+        let label = |question, risks: &[Risk]| {
+            let w = s.workspace(id).expect("it is open");
+            let at = TabAt {
+                workspace: id,
+                tab: w.tabs[0].id,
+            };
+            let shown = vec![Asked {
+                at: At::Tab(at),
+                name: "orders".to_owned(),
+                risks: risks.to_vec(),
+            }];
+            question_content(w, &Asking::new(question, shown)).close
+        };
+        let both = [Risk::Open, Risk::Edited];
+        for (question, risks, close) in [
+            (Question::Window, &[Risk::Edited][..], "Discard and Close"),
+            (Question::Window, &[Risk::Unconfirmed], "Discard and Close"),
+            (Question::Window, &[Risk::Open], "Roll Back and Close"),
+            (Question::Window, &both, "Roll Back, Discard and Close"),
+            (Question::Window, &[Risk::Unsaved], "Close Window"),
+            (Question::Quit, &[Risk::Edited], "Discard and Quit"),
+            (Question::Quit, &both, "Roll Back, Discard and Quit"),
+            (Question::Quit, &[Risk::Running], "Quit"),
+        ] {
+            assert_eq!(label(question, risks), Some(close), "{question:?} {risks:?}");
+        }
     }
 }

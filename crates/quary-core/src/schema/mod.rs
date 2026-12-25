@@ -136,6 +136,16 @@ impl TableStructure {
             .is_some_and(|key| key.columns.iter().any(|c| c == name))
     }
 
+    /// Whether the key called `constraint` holds the column `name`.
+    pub fn constrains(&self, constraint: &str, name: &str) -> bool {
+        let keys = self.primary_key.iter().chain(&self.unique_keys);
+        let columns = keys.map(|key| (&key.name, &key.columns));
+        let references = self.foreign_keys.iter().map(|key| (&key.name, &key.columns));
+        columns
+            .chain(references)
+            .any(|(key, columns)| key == constraint && columns.iter().any(|c| c == name))
+    }
+
     /// How many kinds of key the column `name` is part of, each marked in its header.
     pub fn keys_of(&self, name: &str) -> usize {
         usize::from(self.in_primary_key(name)) + usize::from(self.in_foreign_key(name))

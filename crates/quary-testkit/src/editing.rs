@@ -11,6 +11,7 @@ use quary_core::schema::TableStructure;
 
 /// A table as a tab reads it, and the edits staged on it.
 pub struct Opened {
+    pub object: ObjectRef,
     pub names: Vec<String>,
     pub values: Vec<Vec<Value>>,
     pub rows: Vec<ReadRow>,
@@ -104,7 +105,7 @@ pub fn open_as(
         Err(reason) => panic!("{sql}: {reason}"),
     };
     names.truncate(structure.columns.len());
-    let changes = changes(object, &structure, identity);
+    let changes = changes(object.clone(), &structure, identity);
     let rows = read
         .iter()
         .map(|row| {
@@ -117,6 +118,7 @@ pub fn open_as(
         .collect();
     let values = read.iter().map(|row| row[..names.len()].to_vec()).collect();
     Opened {
+        object,
         names,
         values,
         rows,

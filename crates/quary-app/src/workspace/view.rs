@@ -8,13 +8,14 @@ use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant
 use crate::commands;
 use crate::query_tab::QueryTab;
 use crate::state::AppState;
+use crate::table_tab::commit::rows_label;
 use crate::ui::icons::Icon;
 use crate::ui::{self, Theme};
 use crate::{diagnostics, query_tab, sidebar, sql_file, table_tab, unsaved, windows};
 
 use super::{Tab, TabAt, TabKind, Workspace, confirm, pill, strip};
 
-/// Below this width of the main pane the toolbar's button is an icon, so the connection pill
+/// Below this width of the main pane the toolbar's buttons are icons, so the connection pill
 /// keeps room for its environment tag.
 const COMPACT_BELOW: f32 = 400.0;
 
@@ -29,9 +30,9 @@ fn tab_pane(s: &AppState, w: &Workspace, tab: &Tab, cx: &mut Cx<AppState>, t: &T
     }
 }
 
-/// A toolbar button for the command `id`: its title, its shortcut, and enabled while it is.
-fn command_button(s: &AppState, id: &'static str, k: &rune_kit::Kit) -> El {
-    let title = commands::find(id).map_or(id, |c| c.title);
+/// A toolbar button for the command `id`: its title, or `title`, its shortcut, and enabled while it is.
+fn command_button(s: &AppState, id: &'static str, title: Option<String>, k: &rune_kit::Kit) -> El {
+    let title = title.unwrap_or_else(|| commands::find(id).map_or(id, |c| c.title).to_owned());
     let shortcut = commands::shortcut(s, id);
     let mut button = Button::new(title)
         .variant(ButtonVariant::Ghost)
@@ -50,12 +51,12 @@ fn command_button(s: &AppState, id: &'static str, k: &rune_kit::Kit) -> El {
 }
 
 /// [`command_button`] as an icon, with the title and the shortcut in its tooltip.
-fn compact_button(s: &AppState, id: &'static str, icon: Icon, k: &rune_kit::Kit) -> El {
-    let title = commands::find(id).map_or(id, |c| c.title);
+fn compact_button(s: &AppState, id: &'static str, icon: Icon, title: Option<String>, k: &rune_kit::Kit) -> El {
+    let title = title.unwrap_or_else(|| commands::find(id).map_or(id, |c| c.title).to_owned());
     let shortcut = commands::shortcut(s, id);
     let mut button = IconButton::new(icon.svg())
         .variant(IconButtonVariant::Ghost)
-        .label(title)
+        .label(title.clone())
         .help(title)
         .disabled(!commands::is_enabled(s, id))
         .on_press(move |s: &mut AppState, tx: &mut Tx| {
@@ -110,13 +111,26 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
         (query_tab::RUN, "run", Icon::Run)
     };
     let compact = cx.layout_with("main", |rect| rect[2] < COMPACT_BELOW).unwrap_or(false);
-    let action = match compact {
-        true => compact_button(s, command, icon, k),
-        false => command_button(s, command, k),
-    }
-    .key(key);
+    let button = |command, icon, title| match compact {
+        true => compact_button(s, command, icon, title, k),
+        false => command_button(s, command, title, k),
+    };
+    let action = button(command, icon, None).key(key);
+    let committable = w
+        .active_table()
+        .filter(|table| table.can_commit() || table.is_committing());
+    let edited = committable.map_or(0, |table| table.edited_rows());
+    let commit = (edited > 0).then(|| {
+        let title = format!("Commit {}", rows_label(edited));
+        button(table_tab::commit::COMMIT, Icon::Commit, Some(title)).key("commit")
+    });
     let connection = pill::view(w, &t);
     pill::info(w, &t, &mut layer);
+    let toolbar = Toolbar::new().center(connection).label(title);
+    let toolbar = match commit {
+        Some(commit) => toolbar.trailing(commit),
+        None => toolbar,
+    };
     diagnostics::prompt(s, cx.window_key(), &t, &mut layer);
     sql_file::sheet(w, &t, &mut layer);
     confirm::view(w, &t, &mut layer);
@@ -127,7 +141,7 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
             move |s: &mut AppState| sidebar::pane_mut(s, id),
             sidebar,
         )
-        .toolbar(Toolbar::new().center(connection).label(title).trailing(action))
+        .toolbar(toolbar.trailing(action))
         .titlebar_inset(cx.titlebar_inset())
         .flat_main(true)
         .reduced_motion(cx.is_reduced_motion())

@@ -718,3 +718,16 @@ fn a_review_is_current_until_what_is_saved_changes() {
     assert!(review.is_current(&store));
     assert!(!review.is_current(&moved(&store, "Orders")));
 }
+
+#[test]
+fn replacing_keeps_whether_the_history_is_recorded() {
+    let store = store();
+    let id = id_of(&store, "Orders");
+    let mut saved = store.clone();
+    let mut config = saved.connection(&id).unwrap().clone();
+    config.no_history = true;
+    saved.update(config).unwrap();
+    assert!(conflicts(&exported(&store), &saved).is_empty());
+    let (merged, _) = merge(&exported(&moved(&store, "Orders")), &saved, OnConflict::Replace);
+    assert!(merged.connection(&id).unwrap().no_history);
+}

@@ -8,8 +8,8 @@ use rune::{KeyEvent, Tx};
 
 use crate::state::AppState;
 use crate::{
-    connection_form, diagnostics, grid, help, query_tab, settings, sidebar, sql_file, table_tab, transfer, unsaved,
-    welcome, windows, workspace,
+    connection_form, diagnostics, grid, help, history, query_tab, settings, sidebar, sql_file, table_tab, transfer,
+    unsaved, welcome, windows, workspace,
 };
 
 pub use keymap::Keymap;
@@ -50,6 +50,7 @@ const REGISTRY: &[&[Command]] = &[
     grid::COMMANDS,
     sql_file::COMMANDS,
     sql_file::SHEET_COMMANDS,
+    history::COMMANDS,
     help::COMMANDS,
     diagnostics::COMMANDS,
 ];
@@ -99,6 +100,7 @@ const HELD_BACK: &[&[Command]] = &[
     table_tab::structure::COMMANDS,
     grid::COMMANDS,
     sql_file::COMMANDS,
+    history::COMMANDS,
 ];
 
 /// Whether a dialog or a menu open over the focused window holds the command `id` back.
@@ -381,12 +383,15 @@ mod tests {
             "tab.close",
             table_tab::REFRESH,
             table_tab::structure::SHOW,
+            history::TOGGLE,
+            history::CLEAR,
             unsaved::SAVE,
             "transfer.export",
             "transfer.import",
         ];
-        let overlays: [fn(&mut Workspace); 3] = [
+        let overlays: [fn(&mut Workspace); 4] = [
             |w| w.ask(workspace::Question::Window),
+            |w| w.history.ask_to_clear(),
             |w| w.sidebar.menu = Some(("schema/public".into(), rune::PointerPress { x: 0.0, y: 0.0 })),
             |w| {
                 w.open_table(0);

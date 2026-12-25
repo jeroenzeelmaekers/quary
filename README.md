@@ -181,6 +181,30 @@ the result grid and a status line.
   ran. The file must be UTF-8 and may not set another `client_encoding`, with `SET` or
   `set_config`, and a psql command such as
   `\connect` or `\gexec` stops the run (`\restrict` and `\unrestrict` are skipped).
+- **Query history**: every statement a query tab runs is kept with the time, how long it took, its
+  rows or its error, and the database; never its results. ⌘Y opens a panel that lists them by day,
+  newest first, and searches their SQL for every word you type. <kbd>↩</kbd> or a double-click puts
+  one at the editor's caret, ⌘↩ opens it in a new tab, and the panel deletes one or clears all. A
+  statement you stop, or that closing its tab or window or quitting stops, is kept as stopped; one
+  that runs when Quary crashes or is force quit is not kept, and at a logout or shutdown Quary waits
+  half a second at most for the file. Turn off Record history there to stop recording a connection;
+  a saved connection remembers it. A saved connection keeps its 5,000 most recent statements, up to
+  4 MB, in a file only you can read, until you delete them or the connection; statements over 256 KB
+  are left out. Passwords are left out: `[password-left-out-by-quary]` stands
+  in their place, in the server's error too, and Quary refuses to run a statement that still has it
+  until you replace it. A statement that is not about rows and names a secret anywhere, such as
+  `ALTER ROLE app PASSWORD '…'`, `SET app.api_key = '…'` or a `CREATE TABLE` with a `password`
+  column, keeps its words and names and loses its literals and numbers; only the size of a column's
+  type, as in `varchar(255)`, stays. `SELECT`, `INSERT`,
+  `UPDATE` and `DELETE` keep their data, except what they give a column whose name says it is a
+  secret, or compare it with: `password`, `db_pass`, `reset_token`, `api_key` and `password_hash`
+  are, and `key` and `token_id` are not. A value stored under such a name, as in
+  `VALUES ('smtp_password', '…')`, goes too. They also lose the passwords in connection strings, in `set_config`, in
+  functions such as `PASSWORD(…)` and in SQL in quotes. An `INSERT` that does not list its columns, a
+  password in JSON and one put together from pieces are kept. The
+  server's whole error is left out when it may hold a part of what was left out; a very short password does that to
+  nearly every error.
+  The demo and connections opened from a URL keep their history in memory until the window closes.
 - **Grid**: sort a query's result by clicking a column header (numbers sort as numbers), and see
   `NULL`, empty text and values told apart. JSON is shown on one line, a boolean as `true` or
   `false`, and a binary value as its size and first bytes. A long value is cut short with `…`. A
@@ -338,8 +362,7 @@ the result grid and a status line.
   the kinds of database that are open and the last 200 log lines without those names; Reveal Logs
   shows the log in the Finder. Nothing is sent anywhere.
 
-Not built yet: creating groups, testing or opening other databases than Postgres, and
-query history.
+Not built yet: creating groups, and testing or opening other databases than Postgres.
 
 ## Run
 
@@ -375,7 +398,8 @@ leaves a notice in the welcome window. Neither message repeats the URL, which ma
 With none of them, it opens the welcome window. That lists the saved connections in
 `~/Library/Application Support/Quary/connections.json` and opens the demo database, as the
 File menu does. A saved connection connects with the password stored for it in the Keychain, if any. New Connection adds
-one there.
+one there. The query history of each saved connection is in the `history` folder beside it, one
+`<connection id>.jsonl` each.
 
 The URL is a standard
 [libpq connection URI](https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING-URIS).
@@ -460,6 +484,9 @@ comma as well as a point for its decimals.
 | <kbd>↑</kbd> <kbd>↓</kbd> · <kbd>←</kbd> <kbd>→</kbd> · <kbd>↩</kbd> | In the sidebar: move, close or open a schema or group, open a table or view in the preview tab |
 | <kbd>⌘</kbd>-double-click (sidebar) | Open a table or view in a tab that stays |
 | <kbd>⌘</kbd> <kbd>R</kbd> (sidebar, its filter or a row's menu focused) | Read the schema under the cursor again |
+| <kbd>⌘</kbd> <kbd>Y</kbd> | Show or hide the query history |
+| <kbd>↑</kbd> <kbd>↓</kbd> · <kbd>↩</kbd> · <kbd>⌘</kbd> <kbd>↩</kbd> | In the history: move, insert the statement at the caret, open it in a new tab |
+| <kbd>⌘</kbd> <kbd>⌫</kbd> · <kbd>⎋</kbd> | In the history: delete the statement the arrows, a click or a search chose, or the one next to the last deleted (search empty), clear the search or close the panel |
 | <kbd>⌘</kbd> <kbd>T</kbd> | Open a new query tab |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>O</kbd> | Run a SQL file, or show the one that is running |
 | <kbd>⌘</kbd> <kbd>W</kbd> | Close the tab, and the window with its last tab; a window without tabs closes |
@@ -488,9 +515,12 @@ Every action is also in the menu bar, with the keys it has now and disabled whil
   Row, Duplicate Row, Delete or Restore Row, Copy Name, Copy Qualified Name, Copy SELECT Statement,
   Copy Cells, the Copy as formats, Include Headers in Copy As (checked while it is on), Copy Row as
   JSON, Copy Column Name, Select Row and Select Column.
-- **View**: Show or Hide Sidebar, Find in Sidebar, Refresh and Refresh All.
+- **View**: Show or Hide Sidebar, Find in Sidebar, Show or Hide Query History, Refresh and Refresh
+  All.
 - **Query**: Run, Run Selection, Run All, Stop, Continue on Error (checked while it is on), Jump to
-  Error, Pin or Unpin Result, Format, Uppercase Keywords and Minify to One Line.
+  Error, Pin or Unpin Result, Format, Uppercase Keywords, Minify to One Line, Insert from History,
+  Open from History in New Tab, Delete from History, Record History (checked while it is on) and
+  Clear History.
 - **Table**: Previous Page, Next Page, Refresh Rows, Refresh Structure, Commit Changes, Preview Changes,
   Discard Changes, Stop Commit, Compare Rows, Show Refused Row, Keep My Edit, Use Theirs, Count Rows,
   Stop Counting, Show Structure, Show Data, Copy Page SQL, Copy CREATE Statement and Open SQL in Query Tab.
@@ -586,6 +616,8 @@ the build profiles that every crate shares.
 | `crates/quary-app/src/table_tab/` | The tab that pages through a table: its loading state machine, paging, counting, bottom bar, commands and scenes; `edit/` edits its cells |
 | `crates/quary-app/src/table_tab/structure/` | A table tab's structure side: its loading state machine, sections, definition, commands and scenes |
 | `crates/quary-app/src/query_tab/` | The tab with the editor, result tabs, messages and status line: what each run command sends, the run's state machine, error marks, pinning, cancelling, sorting and its scenes |
+| `crates/quary-app/src/history/` | The query history panel, its commands and scenes, and the thread that keeps the history files |
+| `crates/quary-core/src/history/` | What a history keeps: its entries, caps, search and file |
 | `crates/quary-app/src/ui/` | What every view draws with: the design tokens, icons, shared view helpers, the component gallery and the fonts scenes render with |
 | `crates/quary-app/snapshots/` | The reference PNG of every headless scene, in light and dark |
 | `crates/quary-app/tests/snapshots.rs` | Renders every scene and compares it with its reference, and replays the input scripts in `tests/scripts/` |

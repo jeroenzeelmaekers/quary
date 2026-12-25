@@ -28,6 +28,7 @@ use quary_core::capabilities::Capabilities;
 use quary_core::changes::CommitError;
 use quary_core::connection::Environment;
 use quary_core::driver::{OnDisconnected, ServerInfo};
+use quary_core::history::Entry;
 use quary_core::object::DbObject;
 use quary_core::schema::SchemaCache;
 use quary_core::split::RunScope;
@@ -35,6 +36,7 @@ use rune::AppHandle;
 use rune_kit::shell::TabDragState;
 
 use crate::diagnostics;
+use crate::history::{Journal, Panel};
 use crate::prefs::Prefs;
 use crate::query_tab::QueryTab;
 use crate::session::{Farewell, Farewells, Report, Sessions, TabJob};
@@ -103,6 +105,7 @@ pub struct Workspace {
     /// What the database's catalog holds, as far as the sidebar has read it.
     pub catalog: SchemaCache,
     pub sidebar: Sidebar,
+    pub history: Panel,
     pub tabs: Vec<Tab>,
     pub active_tab: Option<TabId>,
     /// Counts tabs ever opened, so an id is never used twice.
@@ -152,6 +155,7 @@ impl Workspace {
             tables: Vec::new(),
             catalog: SchemaCache::default(),
             sidebar: Sidebar::default(),
+            history: Panel::new(Journal::in_memory()),
             tabs: Vec::new(),
             active_tab: None,
             next_tab: 0,
@@ -185,6 +189,7 @@ impl Workspace {
     pub fn has_overlay(&self) -> bool {
         self.confirm.is_some()
             || self.sql_file.is_shown
+            || self.history.is_clearing()
             || self.sidebar.menu.is_some()
             || self
                 .active_table()
@@ -271,6 +276,7 @@ impl Workspace {
             Report::Run { tab, job, update } => match self.tab_mut(tab).map(|t| &mut t.kind) {
                 Some(TabKind::Query(query)) => {
                     query.apply(job, update);
+                    self.record_runs(tab);
                     self.drop_moot_question();
                 }
                 Some(TabKind::Table(table)) => {
@@ -336,6 +342,7 @@ impl Workspace {
         {
             query.worker_failed(err);
         }
+        self.record_runs(id);
         self.drain();
     }
 
@@ -364,6 +371,7 @@ impl Workspace {
         let Some(query) = self.active_query_mut() else { return };
         let is_unanswered = query.is_stopping() || query.is_committing();
         query.cancel();
+        self.record_runs(id);
         if is_unanswered && self.confirm.is_none() {
             self.ask(Question::Disconnect(id));
         }
@@ -425,6 +433,7 @@ impl Workspace {
     /// transaction it holds, and shows in the tab what became of it. The tab's next run opens a new
     /// one.
     fn disconnect(&mut self, id: TabId) {
+        self.note_stopped(id);
         if let Some(table) = self.tab_mut(id).and_then(Tab::as_table_mut) {
             table.let_commit_go();
             let was_loading = table.is_loading();
@@ -469,9 +478,43 @@ impl Workspace {
     /// is busy, and a transaction the user let go of would keep its locks. Returns at once.
     pub fn end_runs(&mut self) {
         self.sql_file.cancel();
-        let ending = self.tabs.iter().filter(|tab| tab.ends_with_the_tab());
-        for id in ending.map(|tab| tab.id).collect::<Vec<_>>() {
-            self.leave(id);
+        let tabs: Vec<(TabId, bool)> = self.tabs.iter().map(|tab| (tab.id, tab.ends_with_the_tab())).collect();
+        for (id, ends) in tabs {
+            self.note_stopped(id);
+            if ends {
+                self.leave(id);
+            }
+        }
+    }
+
+    /// Notes the statement the query tab `id` is running as stopped, for the history, without
+    /// asking the server anything: its connection is ended elsewhere.
+    fn note_stopped(&mut self, id: TabId) {
+        if let Some(query) = self.tab_mut(id).and_then(Tab::as_query_mut)
+            && query.is_running()
+        {
+            query.output.cancel();
+            self.record_runs(id);
+        }
+    }
+
+    /// Adds what the query tab `id` ran since the last call to the connection's history, without
+    /// the passwords in it.
+    fn record_runs(&mut self, id: TabId) {
+        let Some(query) = self.tab_mut(id).and_then(Tab::as_query_mut) else {
+            return;
+        };
+        let ran = query.output.take_ran();
+        if ran.is_empty() {
+            return;
+        }
+        let flavor = self.source.driver.dialect().flavor();
+        let database = self.database().map(str::to_owned);
+        for entry in ran.into_iter().filter_map(|entry| entry.without_passwords(flavor)) {
+            self.history.journal.record(Entry {
+                database: database.clone(),
+                ..entry
+            });
         }
     }
 

@@ -16,6 +16,8 @@
 //!   snapshot; a row updated between two pages gets a new place and can still move. A table with
 //!   a foreign partition or inheriting table gets none, since a foreign table's row places are
 //!   the remote server's and need not be unique, and its order is never total.
+//!   A place that stays with its row ([`RowLocator::stays`]: SQLite's `rowid`) is the whole order,
+//!   without the columns: it needs no sort, which a large table would wait for on every page.
 //! - else, when every column is sorted, by nothing more: rows that tie then hold the same value
 //!   in every column, so a page may show one where its twin belongs and no one can tell.
 //! - else (a view with a column the server cannot sort) no order is total, and
@@ -50,13 +52,21 @@ pub struct StableOrder {
 /// The order that gives every row of a relation of `kind` one place, as far as `dialect`
 /// allows; see the [module](self).
 pub fn stable_order(structure: &TableStructure, kind: ObjectKind, dialect: &dyn Dialect) -> StableOrder {
-    let located = row_locator(structure, kind, dialect).is_some();
+    let locator = row_locator(structure, kind, dialect);
+    let located = locator.is_some();
     if let Some(key) = structure.row_key() {
         let repeats = structure.has_inheriting_tables;
         return StableOrder {
             sort: key.iter().map(|name| Sort::new(name, SortDir::Ascending)).collect(),
             tiebreak: (repeats && located).then_some(kind),
             total: !repeats || located,
+        };
+    }
+    if locator.is_some_and(|locator| locator.stays) {
+        return StableOrder {
+            sort: Vec::new(),
+            tiebreak: Some(kind),
+            total: true,
         };
     }
     let sort = structure
@@ -79,10 +89,12 @@ pub fn stable_order(structure: &TableStructure, kind: ObjectKind, dialect: &dyn 
     }
 }
 
-/// The dialect's row locator for a relation of `kind`, `None` when some of its rows live on
-/// another server, whose row places need not be unique.
+/// The dialect's row locator for a relation of `kind`, `None` when it does not reach all the rows or when
+/// some of them live on another server, whose row places need not be unique.
 pub(super) fn row_locator(structure: &TableStructure, kind: ObjectKind, dialect: &dyn Dialect) -> Option<RowLocator> {
-    dialect.row_locator(kind).filter(|_| !structure.has_foreign_parts)
+    dialect
+        .row_locator(kind)
+        .filter(|_| !structure.has_foreign_parts && !structure.has_no_locator)
 }
 
 /// The table's columns as a [`TableQuery`](super::TableQuery) selects them, in table order.
@@ -249,6 +261,7 @@ pub(super) mod tests {
                 sql: "file_of(ctid)",
             },
         ],
+        stays: false,
     };
 
     impl Dialect for Located {
@@ -278,12 +291,48 @@ pub(super) mod tests {
         }
     }
 
+    /// Standard SQL for a database whose rows carry a number.
+    pub(in crate::query) struct Numbered;
+
+    impl Dialect for Numbered {
+        fn quote_ident(&self, name: &str) -> String {
+            AnsiDialect.quote_ident(name)
+        }
+        fn literal(&self, value: Option<&str>, class: TypeClass) -> String {
+            AnsiDialect.literal(value, class)
+        }
+        fn limit_offset(&self, limit: u64, offset: u64) -> String {
+            AnsiDialect.limit_offset(limit, offset)
+        }
+        fn placeholder(&self, position: usize) -> String {
+            AnsiDialect.placeholder(position)
+        }
+        fn as_text(&self, expr: &str, class: TypeClass) -> String {
+            AnsiDialect.as_text(expr, class)
+        }
+        fn comparable(&self, expr: &str, class: TypeClass, type_name: &str) -> String {
+            AnsiDialect.comparable(expr, class, type_name)
+        }
+        fn like_ignoring_case(&self, text: &str, pattern: &str) -> String {
+            AnsiDialect.like_ignoring_case(text, pattern)
+        }
+        fn row_locator(&self, _: ObjectKind) -> Option<RowLocator> {
+            Some(RowLocator {
+                place: &["rowid"],
+                columns: &[LocatorColumn::system("rowid")],
+                stays: true,
+            })
+        }
+    }
+
     pub(in crate::query) fn column(name: &str, class: TypeClass, nullable: bool) -> ColumnInfo {
         ColumnInfo {
             name: name.to_owned(),
+            number: None,
             type_name: String::new(),
             type_class: class,
             orderable: class != TypeClass::Other,
+            loses_type: false,
             nullable,
             default: None,
             identity: None,
@@ -363,6 +412,20 @@ pub(super) mod tests {
         let empty = order(&TableStructure::default(), ObjectKind::Table, &Located);
         assert!(empty.sort.is_empty() && empty.total);
         assert_eq!(empty.tiebreak, Some(ObjectKind::Table));
+    }
+
+    #[test]
+    fn a_place_that_stays_with_its_row_orders_the_pages_alone() {
+        let mut table = structure();
+        let numbered = order(&table, ObjectKind::Table, &Numbered);
+        assert!(numbered.sort.is_empty() && numbered.total);
+        assert_eq!(numbered.tiebreak, Some(ObjectKind::Table));
+        table.has_no_locator = true;
+        let unreached = order(&table, ObjectKind::Table, &Numbered);
+        assert_eq!(names(&unreached.sort), ["tenant", "id", "email", "tags", "doc"]);
+        assert_eq!((unreached.tiebreak, unreached.total), (None, false));
+        table.primary_key = Some(key(&["id"]));
+        assert_eq!(names(&order(&table, ObjectKind::Table, &Numbered).sort), ["id"]);
     }
 
     #[test]

@@ -65,7 +65,7 @@ pub fn step(seq: &mut Seq, state: &mut State, event: Event) -> Effects<Effect> {
 
 fn explain(err: DbError) -> String {
     match err.hint {
-        Some(hint) => format!("{} {hint}", err.message),
+        Some(hint) => format!("{}. {hint}", err.message.trim_end_matches('.')),
         None => err.message,
     }
 }
@@ -82,7 +82,10 @@ pub fn run(config: &ConnectionConfig, password: Option<&Password>) -> Result<Str
         explain(err)
     })?;
     let info = session.server_info().map_err(explain)?;
-    Ok(info.version)
+    Ok(match info.note() {
+        Some(note) => format!("{}. {note}", info.version),
+        None => info.version,
+    })
 }
 
 #[cfg(test)]
@@ -144,11 +147,24 @@ mod tests {
 
     #[test]
     fn a_database_without_a_driver_is_not_tried() {
-        let config = ConnectionConfig::new("Notes", DriverKind::Sqlite);
+        let config = ConnectionConfig::new("Notes", DriverKind::Demo);
         assert_eq!(
             run(&config, None),
-            Err("Quary cannot connect to SQLite databases yet.".into())
+            Err("Quary cannot connect to Demo databases yet.".into())
         );
+    }
+
+    #[test]
+    fn a_test_of_a_file_opens_it_and_never_makes_it() {
+        let path = std::env::temp_dir().join(format!("quary-probe-{}.db", std::process::id()));
+        let mut config = ConnectionConfig::new("Notes", DriverKind::Sqlite);
+        config.database = Some(path.to_string_lossy().into_owned());
+        let refused = run(&config, None).expect_err("there is no file");
+        assert!(refused.contains("there is no file") && !path.exists(), "{refused}");
+        std::fs::write(&path, "").expect("an empty file is an empty database");
+        let version = run(&config, None);
+        let _ = std::fs::remove_file(&path);
+        assert!(version.as_ref().is_ok_and(|v| v.starts_with("3.")), "{version:?}");
     }
 
     #[test]
@@ -170,7 +186,7 @@ mod tests {
         err.hint = Some("Check the password.".into());
         assert_eq!(
             explain(err),
-            "password authentication failed for user \"app\" Check the password."
+            "password authentication failed for user \"app\". Check the password."
         );
     }
 }

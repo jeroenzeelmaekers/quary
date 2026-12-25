@@ -45,12 +45,14 @@ fi
 
 failures=0 cases=0
 fail() { failures=$((failures + 1)); echo "FAIL $*"; }
-expect() {
-  local want="$1" name="$2" base="${3-HEAD^1}" got
+expect_answer() {
+  local question="$1" want="$2" name="$3" base="$4" got
   cases=$((cases + 1))
-  got=$(cd "$repo" && "$classify" "$base" 2>/dev/null)
-  [ "$got" = "$want" ] || fail "$name: code=$got, expected $want"
+  got=$(cd "$repo" && "$classify" "$base" "$question" 2>/dev/null)
+  [ "$got" = "$want" ] || fail "$name: $question=$got, expected $want"
 }
+expect() { expect_answer code "$1" "$2" "${3-HEAD^1}"; }
+expect_duckdb() { expect_answer duckdb "$1" "$2" "${3-HEAD^1}"; }
 
 snapshot() { g add -A; g commit -q --allow-empty --message "test: $1"; }
 fresh() {
@@ -92,6 +94,23 @@ expect true "no base" ""
 expect true "a base that looks like an option" "--output=$work/written-by-option"
 cases=$((cases + 1))
 [ ! -e "$work/written-by-option" ] || fail "a base that looks like an option was read as one"
+
+fresh; append README.md; append src/main.rs; mkdir -p "$repo/crates/quary-app/src"
+write crates/quary-app/src/grid.rs x; write crates/quary-duckdb.rs y; change
+expect_duckdb false "paths the duckdb driver does not use"
+for path in crates/quary-duckdb/src/engine.rs crates/quary-core/src/notes.md crates/quary-testkit/src/lib.rs \
+  fixtures/duckdb/01-schema.sql Cargo.toml Cargo.lock rust-toolchain.toml scripts/check .github/workflows/ci.yml; do
+  fresh; mkdir -p "$repo/$(dirname "$path")"; append "$path"; append README.md; change
+  expect_duckdb true "$path"
+done
+fresh; mkdir -p "$repo/fixtures/duckdb"; g mv src/main.rs fixtures/duckdb/main.rs; change
+expect_duckdb true "a file moved to where the duckdb driver looks"
+fresh; g mv Cargo.toml docs/Cargo.md; change; expect_duckdb true "the manifest moved into docs"
+fresh; change; expect_duckdb true "an empty diff"
+fresh; append README.md; change
+expect_duckdb true "a base that does not resolve" 0000000000000000000000000000000000000000
+expect_duckdb true "no base" ""
+expect_answer other true "a question that is not known" "HEAD^1"
 
 echo "$cases cases, $failures failed"
 [ "$failures" -eq 0 ]

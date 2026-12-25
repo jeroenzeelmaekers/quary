@@ -196,8 +196,18 @@ pub(super) fn paging_without_a_key(bench: &mut Bench<'_>) {
     let log = bench.fixture_table("event_log");
     let (query, total) = opened(bench, &log);
     let order: Vec<&str> = query.sort.iter().map(|sort| sort.column.as_str()).collect();
-    assert_eq!(order, ["logged_at", "level", "message"]);
-    assert!(total, "an order by every column is total");
+    if dialect
+        .row_locator(ObjectKind::Table)
+        .is_some_and(|locator| locator.stays)
+    {
+        assert!(
+            order.is_empty() && query.tiebreak.is_some(),
+            "a place that stays with its row is the whole order, not {order:?}"
+        );
+    } else {
+        assert_eq!(order, ["logged_at", "level", "message"]);
+    }
+    assert!(total, "every row has one place in the order");
     let mut paged = every_page(&mut *bench.session, dialect, &query, 2);
     assert_eq!(paged.len(), 3);
     let mut all = bench.run(&dialect.select_all(&log)).rows;

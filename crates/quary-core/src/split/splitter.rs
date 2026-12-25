@@ -222,10 +222,18 @@ fn is_restrict_command(line: &[u8]) -> bool {
 }
 
 pub(super) fn split(sql: &str, syntax: Syntax) -> Vec<Statement> {
+    split_in_turns(sql, syntax, &[])
+}
+
+pub(super) fn split_in_turns(sql: &str, first: Syntax, turns: &[(usize, Syntax)]) -> Vec<Statement> {
     let bytes = sql.as_bytes();
-    let mut splitter = Splitter::new(syntax);
+    let mut splitter = Splitter::new(first);
     let mut statements: Vec<Statement> = Vec::new();
+    let mut turns = turns.iter().peekable();
     loop {
+        while let Some((_, syntax)) = turns.next_if(|(from, _)| *from <= statements.len()) {
+            splitter.set_syntax(*syntax);
+        }
         match splitter.step(bytes, true) {
             Step::Statement(statement) => statements.push(statement),
             Step::CopyData(data) => {

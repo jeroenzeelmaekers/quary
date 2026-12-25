@@ -167,7 +167,7 @@ fn choose_file(tx: &mut Tx) {
 }
 
 /// Opens a pipe nobody writes to at once, instead of waiting for a writer.
-const O_NONBLOCK: i32 = if cfg!(target_os = "linux") { 0o4000 } else { 0x4 };
+pub(crate) const O_NONBLOCK: i32 = if cfg!(target_os = "linux") { 0o4000 } else { 0x4 };
 
 /// Reads the connections of a regular file, and of one that is or grows too large no more than it
 /// takes to know.

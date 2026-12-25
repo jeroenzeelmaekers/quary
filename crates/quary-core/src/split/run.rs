@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use super::{Statement, Syntax, split, statement_at};
+use super::{Statement, Syntax, split_in_turns, statement_at};
 
 /// What a run takes from the editor's script.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,25 +22,42 @@ pub fn run_range(
     scope: RunScope,
     selection: Range<usize>,
 ) -> Option<Range<usize>> {
-    let syntax = syntax.into();
-    let selected = selection.start < selection.end;
-    match scope {
-        RunScope::Current if selected => selection_range(sql, syntax, selection),
-        RunScope::Current => statement_at(sql, syntax, selection.end).map(|statement| statement.extent()),
-        RunScope::All => span(&split(sql, syntax), 0),
-        RunScope::Selection if selected => selection_range(sql, syntax, selection),
-        RunScope::Selection => None,
+    run_statements(sql, syntax.into(), &[], scope, selection).map(|(range, _)| range)
+}
+
+/// [`run_range`] with the statements in it, whose own ranges are counted from its start. They are the ones
+/// found in all of the script or the selection, also when a `DELIMITER` line before the first says where
+/// they end. `turns` are those of [`split_in_turns`].
+pub(crate) fn run_statements(
+    sql: &str,
+    syntax: Syntax,
+    turns: &[(usize, Syntax)],
+    scope: RunScope,
+    selection: Range<usize>,
+) -> Option<(Range<usize>, Vec<Statement>)> {
+    let is_selected = selection.start < selection.end;
+    let (offset, statements) = match scope {
+        RunScope::Current | RunScope::Selection if is_selected => {
+            let offset = selection.start;
+            (offset, split_in_turns(sql.get(selection)?, syntax, turns))
+        }
+        RunScope::Current => (0, vec![statement_at(sql, syntax, selection.end)?]),
+        RunScope::All => (0, split_in_turns(sql, syntax, turns)),
+        RunScope::Selection => return None,
+    };
+    let start = statements.first()?.range.start;
+    let end = statements.last()?.extent().end;
+    let statements = statements.into_iter().map(|statement| from(statement, start)).collect();
+    Some((start + offset..end + offset, statements))
+}
+
+/// `statement` with its ranges counted from byte `start`.
+fn from(statement: Statement, start: usize) -> Statement {
+    let moved = |range: Range<usize>| range.start.saturating_sub(start)..range.end.saturating_sub(start);
+    Statement {
+        range: moved(statement.range),
+        keyword: moved(statement.keyword),
+        copy_data: statement.copy_data.map(moved),
+        ..statement
     }
-}
-
-fn selection_range(sql: &str, syntax: Syntax, selection: Range<usize>) -> Option<Range<usize>> {
-    let start = selection.start;
-    let selected = sql.get(selection)?;
-    span(&split(selected, syntax), start)
-}
-
-fn span(statements: &[Statement], offset: usize) -> Option<Range<usize>> {
-    let first = statements.first()?;
-    let last = statements.last()?;
-    Some(first.range.start + offset..last.extent().end + offset)
 }

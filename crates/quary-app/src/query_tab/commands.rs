@@ -148,7 +148,7 @@ fn has_sql(s: &AppState) -> bool {
 
 fn rewrite(s: &mut AppState, how: Rewrite) {
     let Some(w) = s.current_mut() else { return };
-    let flavor = w.source.driver.dialect().flavor();
+    let flavor = w.dialect().flavor();
     if let Some(q) = w.active_query_mut() {
         q.rewrite(flavor, how);
     }

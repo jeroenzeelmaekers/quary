@@ -10,6 +10,8 @@ pub enum ChangeError {
     Generated(String),
     /// The column is `GENERATED ALWAYS AS IDENTITY`.
     AlwaysIdentity(String),
+    /// The text of the column's values does not say their type.
+    LosesType(String),
     /// The column's value was not read, so a change of it could not be checked.
     NotRead(String),
     /// The row is staged to be deleted, so its cells cannot be edited.
@@ -46,6 +48,11 @@ impl fmt::Display for ChangeError {
             ChangeError::AlwaysIdentity(column) => {
                 write!(f, "\"{column}\" is always numbered by the server and cannot be edited")
             }
+            ChangeError::LosesType(column) => write!(
+                f,
+                "\"{column}\" cannot be edited here: its text does not say the type of a value, which an edit would \
+                 change; use SQL"
+            ),
             ChangeError::NotRead(column) => write!(f, "the value of \"{column}\" is not loaded"),
             ChangeError::RowDeleted => f.write_str("the row is marked for deletion; restore it to edit it"),
             ChangeError::NoSuchInsert => f.write_str("the new row is no longer there"),

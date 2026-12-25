@@ -1,13 +1,13 @@
-//! The headless scenes of a workspace on the demo's data: the connections it is shown on, and
-//! closing with transactions open: the question for one tab and for a window, the wait for its
-//! commits, a commit that did not go through, and a server that does not answer a stop. The
-//! server's replies are generated here.
+//! The headless scenes of a workspace on the demo's data: the connections it is shown on, one of
+//! them through a pooler, and closing with transactions open: the question for one tab and for a
+//! window, the wait for its commits, a commit that did not go through, and a server that does not
+//! answer a stop. The server's replies are generated here.
 
 use std::time::Duration;
 
 use quary_core::changes::ApplyError;
 use quary_core::connection::Environment;
-use quary_core::driver::{Disconnected, Event, Finish, ServerInfo, Transaction};
+use quary_core::driver::{Disconnected, Event, Finish, ServerInfo, ServerProfile, Transaction};
 use quary_core::error::DbError;
 use quary_core::split::{Flavor, RunScope};
 use rune::TextEdit;
@@ -15,6 +15,7 @@ use rune::TextEdit;
 use crate::session::RunUpdate;
 
 use super::commits::Event as CommitEvent;
+use super::confirm::told;
 use super::{Tab, TabAt, TabId, Workspace};
 
 const UPDATE: &str = "BEGIN;\nUPDATE orders SET status = 'packed' WHERE customer_id = 7;";
@@ -28,6 +29,7 @@ fn connected(w: &mut Workspace, name: &str, colour: &str, environment: Environme
     w.server = Some(ServerInfo {
         database: "shop".to_owned(),
         version: "17.2".to_owned(),
+        profile: None,
     });
 }
 
@@ -167,8 +169,19 @@ pub fn not_committed(w: &mut Workspace) {
             ApplyError::Unconfirmed(Box::new(DbError::new("connection closed"))),
         ),
     ] {
-        step(w, CommitEvent::Answered { at, answer: Err(error) });
+        let answer = told(&Err(error));
+        step(w, CommitEvent::Answered { at, answer });
     }
+}
+
+/// A connection through a pooler that gives each transaction another server session.
+pub fn pooled(w: &mut Workspace) {
+    let profile = ServerProfile {
+        capabilities: w.capabilities(),
+        dialect: w.dialect(),
+        note: Some(quary_pg::POOLER_NOTE),
+    };
+    w.server.get_or_insert_default().profile = Some(profile);
 }
 
 /// Stop a second time, while the server has not answered the first.

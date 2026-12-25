@@ -1,16 +1,20 @@
 //! One Postgres connection. Every call blocks and is meant for a worker thread.
 
+mod columns;
+mod transaction;
+
 use std::io;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use postgres::error::{ErrorPosition, SqlState};
+use postgres::fallible_iterator::FallibleIterator;
 use postgres::{Client, Config, SimpleQueryMessage, SimpleQueryRow};
 use quary_core::connection::TlsSettings;
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 use quary_core::driver::{
-    Cancel, ConnectionTarget, CopyFeed, Event, Finish, RunOptions, ServerInfo, Session, Transaction,
+    Cancel, ConnectionTarget, CopyFeed, Event, Finish, RunOptions, ServerInfo, ServerProfile, Session, Transaction,
 };
 use quary_core::error::{DbError, InternalPosition};
 use quary_core::grid::{Column, Row};
@@ -20,13 +24,16 @@ use quary_core::split::{Flavor, Syntax, split};
 use quary_core::sql::{TransactionEnd, is_cursor_query, transaction_end};
 use quary_core::type_class::TypeClass;
 
-use crate::cancel::{Holder, PgCancel, Runs};
-use crate::copy_end::{EARLY_REFUSAL, refusal};
-use crate::introspect;
-use crate::types::type_class;
-use crate::{target, tls};
+use crate::cancel::{PgCancel, Runs};
+use crate::connect::{self, CONNECT_TIMEOUT, Met};
+use crate::notices::Notices;
+use crate::pooler::{self, POOLER_NOTE, POOLER_NOTE_PREPARED};
+use crate::server::{Family, Server};
+use crate::{introspect, target, tls};
+use columns::Columns;
+use transaction::{follow, rolls_back, takes_snapshot};
 
-const SERVER_INFO: &str = "SELECT current_database(), current_setting('server_version')";
+const DATABASE: &str = "SELECT current_database()";
 
 const LIST_DATABASES: &str = "SELECT datname FROM pg_database \
     WHERE datallowconn AND NOT datistemplate ORDER BY datname";
@@ -34,52 +41,14 @@ const LIST_DATABASES: &str = "SELECT datname FROM pg_database \
 const LIST_OBJECTS: &str = "SELECT n.nspname, c.relname, c.relkind, c.reltuples::bigint \
     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
     WHERE c.relkind IN ('r', 'p', 'v', 'm') \
-      AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_toast' \
+      AND n.nspname <> 'information_schema' AND n.nspname !~ '^(pg_catalog$|pg_toast|pg_extension$|crdb_internal$|_?timescaledb_)' \
     ORDER BY n.nspname, c.relname";
 
-/// Makes the server print values that read back as the same value, whatever the role, the database
-/// and the connection's `options` set: every digit of a float, dates in the ISO order, intervals and
-/// `bytea` in the forms the grid shows. A row is found again by the values it was read with. What a
-/// script sets later stays.
-const PRINT_EXACTLY: &str = "SET extra_float_digits = 1; SET DateStyle = 'ISO'; \
-    SET IntervalStyle = 'postgres'; SET bytea_output = 'hex'";
+/// How long to listen for the end of a connection the server closed earlier: long enough to read
+/// what has already arrived.
+const LISTEN: Duration = Duration::from_millis(50);
 
-/// How long a read of the structure side waits for a table another session has locked. It shares
-/// its connection with the sidebar, which would wait with it.
-const SHORT_WAIT: &str = "SET LOCAL lock_timeout = '3s'";
-
-/// How long opening a connection may take, a cancel request's included, unless the target says.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// Where a cancel request that comes after its statement ended may land without failing the
-/// transaction: a statement that waits for it after a savepoint.
-const SAVEPOINT: &str = "SAVEPOINT quary_stop";
-const CATCH_CANCEL: &str = "SELECT pg_sleep(1)";
-const CAUGHT_CANCEL: &str = "ROLLBACK TO SAVEPOINT quary_stop";
-const RELEASE_SAVEPOINT: &str = "RELEASE SAVEPOINT quary_stop";
-
-/// Asks whether a transaction is open without taking its snapshot, since a script may still set the
-/// isolation level, import a snapshot or lock tables before its first query. The two statements of
-/// [`MARK_TRANSACTION`] share a transaction of their own when none is open, which takes the mark
-/// with it and spares the server a warning, so the mark is still there only in an open one.
-const MARK_TRANSACTION: &str = "SET LOCAL quary.open = 'on'; SHOW quary.open";
-const SHOW_MARK: &str = "SHOW quary.open";
-
-/// Whether a transaction is open, and which: the backend that holds it and when it began, written
-/// the same whatever the script set `DateStyle` or `TimeZone` to. A query, so it takes the
-/// transaction's snapshot: only for one that has it.
-const ASK_TRANSACTION: &str = "SELECT transaction_timestamp() <> statement_timestamp(), pg_backend_pid(), \
-    to_char(transaction_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US')";
-
-/// The first words of statements for which the server takes a snapshot before anything else, so a
-/// query right before or after one changes nothing. `LOCK`, `SET` and what controls a transaction
-/// are not among them. After one that is left out, the state costs another round trip, and during
-/// one that comes first in its transaction, nobody knows yet which backend holds it: a disconnect
-/// can then only cancel the statement.
-const TAKE_SNAPSHOT: [&str; 21] = [
-    "SELECT", "WITH", "VALUES", "TABLE", "INSERT", "UPDATE", "DELETE", "MERGE", "EXPLAIN", "CALL", "DO", "CREATE",
-    "ALTER", "DROP", "TRUNCATE", "COPY", "REFRESH", "REINDEX", "CLUSTER", "ANALYZE", "EXECUTE",
-];
+const SHOW_QUOTING: &str = "SHOW standard_conforming_strings";
 
 const COMMIT_CANCELLED: &str = "The commit was stopped, so the server rolled the transaction back.";
 
@@ -87,15 +56,21 @@ pub struct PgSession {
     config: Config,
     tls: TlsSettings,
     connector: MakeRustlsConnect,
-    /// `None` once a run outside a transaction was cancelled: a cancel request reaches the server
-    /// some time after it is sent, so the connection it was sent for is never used again, and the
-    /// next call opens one. Inside a transaction the connection stays, since closing it would roll
-    /// the transaction back, and the next statement waits until the request has landed.
+    /// `None` once a run was cancelled outside a transaction and its request may still be on the way,
+    /// since that would stop whatever runs next: the connection is never used again, and the next
+    /// call opens one. Inside a transaction the connection stays, since closing it would roll the
+    /// transaction back, and the next statement waits until the request has landed.
     client: Option<Client>,
     runs: Arc<Runs>,
     notices: Notices,
     /// Where the transaction stood after the last statement run, on the open connection.
     transaction: Transaction,
+    server: Server,
+    /// Whether a pooler may give the next transaction another server session.
+    is_shared: bool,
+    /// Whether a backslash in a plain string escapes, as the server last said. `None` since a statement
+    /// ran that can have changed it.
+    escapes: Option<bool>,
 }
 
 impl PgSession {
@@ -104,37 +79,34 @@ impl PgSession {
             mut config,
             tls,
             key_passphrase,
+            keeps_session,
         } = target::parse(target.as_str())?;
         if config.get_connect_timeout().is_none() {
             config.connect_timeout(CONNECT_TIMEOUT);
         }
+        connect::keep_alive(&mut config);
         let connector = tls::connector(&tls, key_passphrase)?;
         let notices = Notices::default();
         let heard = notices.clone();
         config.notice_callback(move |notice| heard.push(&notice));
-        let mut session = PgSession {
+        let Met {
+            client,
+            server,
+            config,
+            is_shared,
+        } = connect::meet(&config, &connector, &tls, keeps_session)?;
+        Ok(PgSession {
             config,
             tls,
             connector,
-            client: None,
+            client: Some(client),
             runs: Arc::default(),
             notices,
             transaction: Transaction::Idle,
-        };
-        session.client()?;
-        Ok(session)
-    }
-
-    fn open(&self) -> Result<Client, DbError> {
-        let mut client = self.config.connect(self.connector.clone()).map_err(|err| {
-            if is_password_missing(&err) {
-                return DbError::password_not_sent();
-            }
-            let host = self.config.get_hosts().first().map(host_name).unwrap_or_default();
-            tls::explain(&err, &self.tls, &host).unwrap_or_else(|| describe(err))
-        })?;
-        client.batch_execute(PRINT_EXACTLY).map_err(describe)?;
-        Ok(client)
+            server,
+            is_shared,
+            escapes: None,
+        })
     }
 
     /// The open connection, opening a new one when the last was retired.
@@ -142,8 +114,9 @@ impl PgSession {
         let client = match self.client.take() {
             Some(client) => client,
             None => {
-                let client = self.open()?;
+                let client = connect::open(&self.config, &self.connector, &self.tls, &self.server, self.is_shared)?;
                 self.transaction = Transaction::Idle;
+                self.escapes = None;
                 self.runs.state().holder = None;
                 client
             }
@@ -161,6 +134,7 @@ impl PgSession {
             self.client = None;
             return Ok(Finish::Cancelled);
         }
+        self.escapes = None;
         let ran = self.work_on_client(work);
         let broke = self.client.as_ref().is_some_and(|client| broke(client, &ran));
         if self.runs.is_disconnected() {
@@ -193,6 +167,19 @@ impl PgSession {
         }
     }
 
+    /// Opens a connection as a run does, so that a disconnect meanwhile holds for it.
+    fn open_for_script(&mut self) -> Result<(), DbError> {
+        if !self.runs.enter() {
+            return Err(DbError::new("the connection is closed"));
+        }
+        let opened = self.client().map(|_| ());
+        if self.runs.is_disconnected() {
+            self.client = None;
+        }
+        self.runs.leave(false);
+        opened
+    }
+
     fn query(&mut self, sql: &str) -> Result<Vec<SimpleQueryRow>, DbError> {
         Ok(rows(self.client()?.simple_query(sql).map_err(describe)?))
     }
@@ -204,20 +191,21 @@ impl PgSession {
     /// connection cut short, so a repeat can never change data twice.
     fn stream(&mut self, sql: &str, options: &RunOptions, sink: &mut dyn FnMut(Event)) -> Result<Finish, DbError> {
         let started = Instant::now();
-        let statement = self.client()?.prepare(sql).map_err(describe)?;
-        let columns = statement
-            .columns()
-            .iter()
-            .enumerate()
-            .map(|(i, c)| Column::new(i, c.name(), c.type_().name(), type_class(c.type_())))
-            .collect();
-        sink(Event::Begin(columns));
+        let shared = self.is_shared;
+        if !shared {
+            let columns = self.prepared_columns(sql)?;
+            sink(Event::Begin(columns));
+        }
         let inside = self.in_transaction()?;
         if !inside {
-            let begin = if options.read_only { "BEGIN READ ONLY" } else { "BEGIN" };
-            self.client()?.batch_execute(begin).map_err(describe)?;
+            self.begin(options.read_only)?;
         }
-        let fetched = self.fetch_through_cursor(sql, options, sink, started);
+        let columns = if shared {
+            self.columns_inside(sql).map(Some)
+        } else {
+            Ok(None)
+        };
+        let fetched = columns.and_then(|columns| self.fetch_through_cursor(sql, columns, options, sink, started));
         let end = if inside { "CLOSE quary_rows" } else { "COMMIT" };
         let closed = self.client()?.batch_execute(end).map_err(describe);
         let finish = fetched?;
@@ -225,105 +213,25 @@ impl PgSession {
         Ok(finish)
     }
 
-    /// Where a cancelled run left the transaction it ran in, once its cancel requests can no longer
-    /// reach a later statement: one stopped the run and the others have gone out, or they have
-    /// landed in a savepoint. `None` when the connection was lost.
-    fn transaction_after_cancel(
-        &mut self,
-        finish: &Result<Finish, DbError>,
-        has_snapshot: bool,
-    ) -> Option<Transaction> {
-        let requests = self.runs.wait_for_requests(CONNECT_TIMEOUT);
-        if !finish.as_ref().err().is_some_and(is_cancelled) {
-            let client = self.client.as_mut()?;
-            match client.batch_execute(SAVEPOINT) {
-                Ok(()) => {
-                    for _ in 0..requests {
-                        let _ = client.batch_execute(CATCH_CANCEL);
-                        let _ = client.batch_execute(CAUGHT_CANCEL);
-                    }
-                    let _ = client.batch_execute(RELEASE_SAVEPOINT);
-                }
-                Err(err) if err.code() == Some(&SqlState::NO_ACTIVE_SQL_TRANSACTION) => {
-                    self.client = None;
-                    return Some(Transaction::Idle);
-                }
-                Err(_) => {}
-            }
-        }
-        self.transaction(has_snapshot)
-    }
-
-    /// Where the transaction stands now, `None` when the server could not be asked. A question that
-    /// fails, as when it times out, fails the transaction too, which only a second one shows.
-    fn transaction(&mut self, has_snapshot: bool) -> Option<Transaction> {
-        self.ask_transaction(has_snapshot)
-            .or_else(|| self.ask_transaction(has_snapshot))
-    }
-
-    /// A failed transaction refuses to answer, however it is asked.
-    fn ask_transaction(&mut self, has_snapshot: bool) -> Option<Transaction> {
-        let open = if has_snapshot {
-            self.in_transaction()
+    fn begin(&mut self, read_only: bool) -> Result<(), DbError> {
+        let begin = if read_only { "BEGIN READ ONLY" } else { "BEGIN" };
+        let sql = if self.is_shared {
+            format!("{begin}; {}", self.server.print_exactly(true))
         } else {
-            self.is_marked()
+            begin.to_owned()
         };
-        match open {
-            Ok(true) => Some(Transaction::Open),
-            Ok(false) => Some(Transaction::Idle),
-            Err(err) if err.sqlstate.as_deref() == Some(SqlState::IN_FAILED_SQL_TRANSACTION.code()) => {
-                Some(Transaction::Failed)
-            }
-            Err(_) => None,
-        }
+        self.client()?.batch_execute(&sql).map_err(describe)
     }
 
-    /// Whether a transaction is open, by a mark that only lives inside one.
-    fn is_marked(&mut self) -> Result<bool, DbError> {
-        self.client()?.batch_execute(MARK_TRANSACTION).map_err(describe)?;
-        let open = match self.client()?.simple_query(SHOW_MARK) {
-            Ok(messages) => rows(messages).first().and_then(|row| row.get(0)) == Some("on"),
-            Err(err) if err.code() == Some(&SqlState::UNDEFINED_OBJECT) => false,
-            Err(err) => return Err(describe(err)),
-        };
-        if !open {
-            self.runs.state().holder = None;
-        }
-        Ok(open)
-    }
-
-    /// Learns which backend holds the open transaction before the first statement that may keep it
-    /// busy, so it can be ended meanwhile.
-    fn know_holder(&mut self, takes_snapshot: bool) -> Result<(), DbError> {
-        let is_known = self.runs.state().holder.is_some();
-        if takes_snapshot && !is_known && self.transaction == Transaction::Open {
-            self.in_transaction()?;
-        }
-        Ok(())
-    }
-
-    /// Whether a transaction the script began is open, which a query's cursor joins instead of
-    /// committing it: outside one, each statement starts a transaction of its own.
-    fn in_transaction(&mut self) -> Result<bool, DbError> {
-        let rows = self.query(ASK_TRANSACTION)?;
-        let field = |i| rows.first().and_then(|row| row.get(i));
-        let open = field(0) == Some("t");
-        let holder = field(1).and_then(|pid| pid.parse().ok()).zip(field(2));
-        self.runs.state().holder = holder.filter(|_| open).map(|(pid, began)| Holder {
-            pid,
-            began: began.to_owned(),
-        });
-        Ok(open)
-    }
-
-    /// Runs `read` under `settings` and [`SHORT_WAIT`] and takes them back however it ends: they
+    /// Runs `read` under `settings` and the server's short wait and takes them back however it ends: they
     /// hold for a transaction of their own, or for a savepoint inside one the script began, and a
     /// connection that cannot undo them is not used again.
     fn with_settings<T>(
         &mut self,
         settings: &str,
-        read: impl FnOnce(&mut Client) -> Result<T, DbError>,
+        read: impl FnOnce(&mut Client, &Server) -> Result<T, DbError>,
     ) -> Result<T, DbError> {
+        let server = self.server.clone();
         let (begin, end) = if self.in_transaction()? {
             (
                 "SAVEPOINT quary_read",
@@ -335,9 +243,9 @@ impl PgSession {
         let client = self.client()?;
         client.batch_execute(begin).map_err(describe)?;
         let read = client
-            .batch_execute(&format!("{SHORT_WAIT}; {settings}"))
+            .batch_execute(&format!("{}; {settings}", server.short_wait()))
             .map_err(describe)
-            .and_then(|()| read(client));
+            .and_then(|()| read(client, &server));
         if let Err(err) = client.batch_execute(end) {
             self.client = None;
             return read.and(Err(describe(err)));
@@ -345,17 +253,23 @@ impl PgSession {
         read
     }
 
+    /// Reads `sql` in the open transaction. `columns` are the ones the sink has not heard of yet.
     fn fetch_through_cursor(
         &mut self,
         sql: &str,
+        columns: Option<Columns>,
         options: &RunOptions,
         sink: &mut dyn FnMut(Event),
         started: Instant,
     ) -> Result<Finish, DbError> {
-        let declare = format!("{DECLARE}{sql}");
+        let declare = self.server.declare();
         self.client()?
-            .batch_execute(&declare)
-            .map_err(|err| shifted(describe(err), DECLARE))?;
+            .batch_execute(&format!("{declare}{sql}"))
+            .map_err(|err| shifted(describe(err), declare))?;
+        if let Some(columns) = columns {
+            let columns = self.cursor_columns(columns)?;
+            sink(Event::Begin(columns));
+        }
         let mut size = options.first_batch.max(1);
         let mut left = options.row_cap;
         loop {
@@ -363,8 +277,9 @@ impl PgSession {
                 return Ok(Finish::Cancelled);
             }
             let wanted = left.map_or(size, |left| size.min(left.saturating_add(1)));
+            let wanted = wanted.min(self.server.largest_fetch());
             let mut batch: Vec<Row> = self
-                .query(&format!("FETCH {wanted} FROM quary_rows"))?
+                .query(&format!("FETCH FORWARD {wanted} FROM quary_rows"))?
                 .iter()
                 .map(text_row)
                 .collect();
@@ -388,8 +303,29 @@ impl PgSession {
         }
     }
 
-    /// Anything else (DML, DDL, several statements): run it as is and show the last result.
+    /// Runs what no cursor can read. On a shared session a change that returns rows gets a
+    /// transaction, since only there the server prints them exactly.
     fn execute(&mut self, sql: &str, options: &RunOptions, sink: &mut dyn FnMut(Event)) -> Result<Finish, DbError> {
+        let alone = self.is_shared && self.transaction == Transaction::Idle;
+        if !(alone && returns_what_it_changed(sql)) {
+            return self.execute_as_is(sql, options, sink);
+        }
+        self.begin(false)?;
+        let ran = self.execute_as_is(sql, options, sink);
+        let end = if ran.is_ok() { "COMMIT" } else { "ROLLBACK" };
+        let ended = self.client()?.batch_execute(end).map_err(describe);
+        let finish = ran?;
+        ended?;
+        Ok(finish)
+    }
+
+    /// Anything else (DML, DDL, several statements): run it as is and show the last result.
+    fn execute_as_is(
+        &mut self,
+        sql: &str,
+        options: &RunOptions,
+        sink: &mut dyn FnMut(Event),
+    ) -> Result<Finish, DbError> {
         let started = Instant::now();
         let mut changed = 0;
         let mut batch: Vec<Row> = Vec::new();
@@ -434,8 +370,19 @@ impl PgSession {
         let sql = sql.trim().trim_end_matches(';').trim_end();
         self.notices.clear();
         let token = self.client()?.cancel_token();
+        if self.is_shared
+            && let Some(refused) = pooler::left_behind(sql)
+        {
+            sink(Event::Transaction(self.transaction));
+            return Err(refused);
+        }
         let inside = self.transaction != Transaction::Idle;
-        let end = transaction_end(sql, Flavor::Postgres);
+        let escapes = self.server.family.escapes().or(self.escapes);
+        let syntax = Syntax {
+            backslash_escapes: escapes.unwrap_or_default(),
+            ..Flavor::Postgres.into()
+        };
+        let end = transaction_end(sql, syntax);
         let rolls_back = rolls_back(self.transaction, end);
         let has_snapshot = takes_snapshot(sql);
         if !self.runs.start(token) {
@@ -445,24 +392,42 @@ impl PgSession {
         let finish = match self.know_holder(has_snapshot) {
             Err(err) => Err(err),
             Ok(()) if self.runs.state().cancelled => Ok(Finish::Cancelled),
-            Ok(()) if is_cursor_query(sql, Flavor::Postgres) => self.stream(sql, options, sink),
+            Ok(()) if is_cursor_query(sql, syntax) => self.stream(sql, options, sink),
             Ok(()) => self.execute(sql, options, sink),
         };
+        self.escapes = None;
         let cancelled = self.runs.end();
         if end.is_some() {
             self.runs.state().holder = None;
         }
         let ended = end.is_some() && finish.as_ref().is_ok_and(|finish| *finish != Finish::Cancelled);
-        let left = if !cancelled {
-            self.transaction(has_snapshot)
-        } else if inside && !self.runs.is_disconnected() {
-            self.transaction_after_cancel(&finish, has_snapshot)
-        } else {
-            if !self.runs.is_disconnected() {
+        let stays = !cancelled || (inside && !self.runs.is_disconnected());
+        let mut left = if !stays {
+            if !self.runs.is_disconnected() && !self.outlasts_cancel(&finish) {
                 self.client = None;
             }
             Some(Transaction::Idle)
+        } else if self.server.family == Family::Redshift {
+            if cancelled {
+                self.runs.wait_for_requests(CONNECT_TIMEOUT);
+            }
+            Some(follow(self.transaction, sql, end, finish.is_err()))
+        } else if cancelled {
+            self.transaction_after_cancel(&finish, has_snapshot)
+        } else {
+            self.transaction(has_snapshot)
         };
+        let is_new = left == Some(Transaction::Open) && (!inside || end.is_some());
+        if is_new && self.is_shared {
+            let settings = self.server.print_exactly(true);
+            let refused = self
+                .client
+                .as_mut()
+                .is_some_and(|c| c.batch_execute(&settings).is_err());
+            if refused {
+                left = self.transaction(has_snapshot);
+            }
+        }
         if let Some(transaction) = left.or(ended.then_some(Transaction::Idle)) {
             self.transaction = transaction;
             sink(Event::Transaction(transaction));
@@ -486,11 +451,20 @@ impl PgSession {
 
 impl Session for PgSession {
     fn server_info(&mut self) -> Result<ServerInfo, DbError> {
-        let rows = self.query(SERVER_INFO)?;
-        let field = |i| rows.first().and_then(|r| r.get(i)).unwrap_or_default().to_owned();
+        let rows = self.query(DATABASE)?;
+        let database = rows.first().and_then(|row| row.get(0)).unwrap_or_default();
         Ok(ServerInfo {
-            database: field(0),
-            version: field(1),
+            database: database.to_owned(),
+            version: self.server.version.clone(),
+            profile: Some(ServerProfile {
+                capabilities: self.server.capabilities(),
+                dialect: self.server.dialect(),
+                note: self.is_shared.then_some(if self.server.tells_result_types() {
+                    POOLER_NOTE
+                } else {
+                    POOLER_NOTE_PREPARED
+                }),
+            }),
         })
     }
 
@@ -526,24 +500,28 @@ impl Session for PgSession {
     }
 
     fn schema_objects(&mut self, schema: Option<&str>) -> Result<Vec<SchemaObject>, DbError> {
-        introspect::schema_objects(self.client()?, schema.unwrap_or("public"))
+        let server = self.server.clone();
+        introspect::schema_objects(self.client()?, &server, schema.unwrap_or("public"))
     }
 
     fn table_structure(&mut self, table: &ObjectRef) -> Result<TableStructure, DbError> {
-        introspect::table_structure(self.client()?, table)
+        let server = self.server.clone();
+        introspect::table_structure(self.client()?, &server, table)
     }
 
     fn table_structure_unless_locked(&mut self, table: &ObjectRef) -> Result<TableStructure, DbError> {
-        self.with_settings("", |client| introspect::table_structure(client, table))
+        self.with_settings("", |client, server| introspect::table_structure(client, server, table))
     }
 
     fn definition(&mut self, object: &SchemaObject) -> Result<String, DbError> {
-        self.with_settings(introspect::PORTABLE, |client| introspect::definition(client, object))
+        let portable = introspect::portable(self.server.family);
+        self.with_settings(portable, |client, _| introspect::definition(client, object))
     }
 
     fn create_statement(&mut self, object: &SchemaObject) -> Result<String, DbError> {
-        self.with_settings(introspect::PORTABLE, |client| {
-            introspect::create_statement(client, &object.object)
+        let portable = introspect::portable(self.server.family);
+        self.with_settings(portable, |client, server| {
+            introspect::create_statement(client, server, object)
         })
     }
 
@@ -569,6 +547,11 @@ impl Session for PgSession {
 
     /// The rows are read and dropped as the server sends them.
     fn run_discarding(&mut self, sql: &str) -> Result<Finish, DbError> {
+        if self.is_shared
+            && let Some(refused) = pooler::left_behind(sql)
+        {
+            return Err(refused);
+        }
         self.on_this_connection(|client| client.batch_execute(sql).map_err(describe).map(|()| 0))
     }
 
@@ -578,12 +561,8 @@ impl Session for PgSession {
     fn copy_in(&mut self, sql: &str, feed: &mut CopyFeed<'_>) -> Result<Finish, DbError> {
         let copied = self.on_this_connection(|client| {
             let mut rows = client.copy_in(sql).map_err(describe)?;
-            let opened = Instant::now();
             match feed(&mut rows) {
-                Ok(()) => {
-                    std::thread::sleep(EARLY_REFUSAL.saturating_sub(opened.elapsed()));
-                    rows.finish().map_err(|err| refusal(describe(err)))
-                }
+                Ok(()) => rows.finish().map_err(describe),
                 Err(err) => Err(unsent(err)),
             }
         });
@@ -593,17 +572,34 @@ impl Session for PgSession {
         copied
     }
 
+    /// Mostly answered by the question about the transaction after the last statement. A failed
+    /// transaction refuses the question, and there nothing runs anyway.
     fn syntax(&mut self, known: Syntax) -> Result<Syntax, DbError> {
-        let Some(client) = self.client.as_mut() else {
-            return Ok(known);
+        if let Some(backslash_escapes) = self.server.family.escapes() {
+            return Ok(Syntax {
+                backslash_escapes,
+                ..known
+            });
+        }
+        if self.client.is_none() {
+            self.open_for_script()?;
+        }
+        if self.escapes.is_none() {
+            self.escapes = match self.query(SHOW_QUOTING) {
+                Ok(rows) => rows.first().and_then(|row| escapes(row.get(0))),
+                Err(err) if err.sqlstate.as_deref() == Some(SqlState::IN_FAILED_SQL_TRANSACTION.code()) => {
+                    return Ok(known);
+                }
+                Err(err) => return Err(err),
+            };
+        }
+        let Some(backslash_escapes) = self.escapes else {
+            return Err(DbError::new(
+                "the server did not say what standard_conforming_strings is",
+            ));
         };
-        let shown = rows(
-            client
-                .simple_query("SHOW standard_conforming_strings")
-                .map_err(describe)?,
-        );
         Ok(Syntax {
-            backslash_escapes: shown.first().and_then(|row| row.get(0)) == Some("off"),
+            backslash_escapes,
             ..known
         })
     }
@@ -628,6 +624,42 @@ impl Session for PgSession {
     fn is_closed(&self) -> bool {
         self.client.as_ref().is_none_or(Client::is_closed)
     }
+
+    fn was_ended(&mut self) -> bool {
+        let Some(client) = self.client.as_mut() else {
+            return false;
+        };
+        let mut notifications = client.notifications();
+        let mut arriving = notifications.timeout_iter(LISTEN);
+        while let Ok(Some(_)) = arriving.next() {}
+        drop(arriving);
+        drop(notifications);
+        client.is_closed()
+    }
+
+    /// Sends an empty query, which takes no snapshot. A connection that stays silent is let go on
+    /// a thread of its own, since closing it waits for the answer.
+    fn check(&mut self, limit: Duration) -> Result<(), DbError> {
+        let Some(client) = self.client.as_mut() else {
+            return Ok(());
+        };
+        let Err(err) = client.is_valid(limit) else {
+            return Ok(());
+        };
+        if !client.is_closed()
+            && let Some(silent) = self.client.take()
+        {
+            let _ = std::thread::Builder::new()
+                .name("quary.pg.retire".into())
+                .spawn(move || drop(silent));
+        }
+        Err(describe(err))
+    }
+}
+
+/// Whether a backslash escapes in a plain string, by what `standard_conforming_strings` is.
+pub(crate) fn escapes(conforming: Option<&str>) -> Option<bool> {
+    conforming.map(|setting| setting == "off")
 }
 
 /// Whether the connection broke under a run, so nobody knows what the server still does, rather than
@@ -647,63 +679,10 @@ fn is_cancelled(err: &DbError) -> bool {
     err.sqlstate.as_deref() == Some(SqlState::QUERY_CANCELED.code())
 }
 
-/// Whether the server answers a statement that would save the transaction by rolling it back,
-/// without an error: it does when the transaction failed.
-fn rolls_back(transaction: Transaction, end: Option<TransactionEnd>) -> bool {
-    transaction == Transaction::Failed && end == Some(TransactionEnd::Saves)
-}
-
-/// Whether `sql` is one statement that takes the transaction's snapshot by itself.
-fn takes_snapshot(sql: &str) -> bool {
+/// Whether `sql` is one `INSERT`, `UPDATE`, `DELETE` or `MERGE` that returns rows.
+fn returns_what_it_changed(sql: &str) -> bool {
     let statements = split(sql, Flavor::Postgres);
-    let [statement] = statements.as_slice() else {
-        return false;
-    };
-    let keyword = statement.first_keyword(sql);
-    keyword.is_some_and(|word| TAKE_SNAPSHOT.iter().any(|taker| word.eq_ignore_ascii_case(taker)))
-}
-
-const DECLARE: &str = "DECLARE quary_rows NO SCROLL CURSOR FOR ";
-
-/// What the server says while a statement runs, kept until the run sends it on.
-#[derive(Clone, Default)]
-struct Notices(Arc<Mutex<Heard>>);
-
-#[derive(Default)]
-struct Heard {
-    notices: Vec<String>,
-    /// Nobody reads them, so none is kept: a statement can send any number.
-    drops_all: bool,
-}
-
-impl Notices {
-    fn push(&self, notice: &postgres::error::DbError) {
-        let mut heard = self.heard();
-        if !heard.drops_all {
-            heard
-                .notices
-                .push(format!("{}: {}", notice.severity(), notice.message()));
-        }
-    }
-
-    fn drop_all(&self, drops_all: bool) {
-        self.heard().drops_all = drops_all;
-    }
-
-    fn clear(&self) {
-        self.heard().notices.clear();
-    }
-
-    fn send(&self, sink: &mut dyn FnMut(Event)) {
-        let notices = std::mem::take(&mut self.heard().notices);
-        for notice in notices {
-            sink(Event::Notice(notice));
-        }
-    }
-
-    fn heard(&self) -> MutexGuard<'_, Heard> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
+    matches!(statements.as_slice(), [statement] if statement.returns_rows && statement.modifies_data)
 }
 
 /// `err` from a statement sent after `prefix`, with its position counted in the statement alone.
@@ -719,12 +698,6 @@ fn unshifted(mut err: DbError, skipped: &str) -> DbError {
     let chars = u32::try_from(skipped.chars().count()).unwrap_or(u32::MAX);
     err.position = err.position.map(|at| at.saturating_add(chars));
     err
-}
-
-/// Whether the server asked for a password and the config holds none, which the client reports as a
-/// configuration error with this cause.
-fn is_password_missing(err: &postgres::Error) -> bool {
-    std::error::Error::source(err).is_some_and(|cause| cause.to_string() == "password missing")
 }
 
 /// Why the rows of a `COPY` could not be written: the connection's own error when it is one.
@@ -771,13 +744,9 @@ pub(crate) fn describe(err: postgres::Error) -> DbError {
         internal,
         copy_line: db.where_().and_then(copy_line),
         sqlstate: Some(db.code().code().to_owned()),
-    }
-}
-
-fn host_name(host: &postgres::config::Host) -> String {
-    match host {
-        postgres::config::Host::Tcp(name) => name.clone(),
-        postgres::config::Host::Unix(path) => path.display().to_string(),
+        table: db.table().map(|table| ObjectRef::new(db.schema(), table)),
+        column: db.column().map(str::to_owned),
+        constraint: db.constraint().map(str::to_owned),
     }
 }
 
@@ -800,60 +769,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_saving_a_failed_transaction_rolls_it_back_instead() {
-        let answer = |transaction, sql| rolls_back(transaction, transaction_end(sql, Flavor::Postgres));
-        for sql in [
-            "COMMIT",
-            "-- done\nEnd work",
-            "COMMIT AND CHAIN",
-            "prepare transaction 'orders'",
-        ] {
-            assert!(answer(Transaction::Failed, sql), "{sql}");
-            assert!(!answer(Transaction::Open, sql), "{sql}");
-        }
-        for sql in [
-            "ROLLBACK",
-            "PREPARE q AS SELECT 1",
-            "COMMENT ON TABLE t IS 'commit'",
-            "",
-        ] {
-            assert!(!answer(Transaction::Failed, sql), "{sql}");
-        }
-    }
-
-    #[test]
-    fn nothing_that_may_come_before_a_transactions_first_query_is_taken_for_one() {
-        for sql in [
-            "BEGIN",
-            "START TRANSACTION",
-            "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
-            "SET TRANSACTION SNAPSHOT '00000003-0000001B-1'",
-            "SHOW transaction_isolation",
-            "LOCK TABLE orders",
-            "SAVEPOINT a",
-            "COMMIT AND CHAIN",
-            "BEGIN; SELECT 1",
-            "SELECT 1; COMMIT AND CHAIN",
-            "",
-        ] {
-            assert!(!takes_snapshot(sql), "{sql}");
-        }
-        for sql in [
-            "select 1",
-            "-- all\nUPDATE t SET a = 1",
-            "WITH x AS (SELECT 1) TABLE x",
-            "COPY orders FROM '/tmp/orders.csv'",
-            "REFRESH MATERIALIZED VIEW totals",
-            "REINDEX TABLE orders",
-            "CLUSTER orders",
-            "ANALYZE orders",
-            "EXECUTE monthly(1)",
-        ] {
-            assert!(takes_snapshot(sql), "{sql}");
-        }
-    }
-
-    #[test]
     fn the_line_a_copy_failed_on_is_read_from_the_server_s_context() {
         assert_eq!(copy_line("COPY orders, line 3, column id: \"x\""), Some(3));
         assert_eq!(copy_line("COPY orders, line 12"), Some(12));
@@ -870,7 +785,7 @@ mod tests {
             position: Some(position),
             ..DbError::new("syntax error")
         };
-        assert_eq!(shifted(at(45), DECLARE).position, Some(5));
+        assert_eq!(shifted(at(45), Server::default().declare()).position, Some(5));
         assert_eq!(unshifted(at(5), "  \n ").position, Some(9));
     }
 }

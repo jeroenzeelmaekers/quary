@@ -49,7 +49,7 @@ fn a_refused_command_line_ends_with_status_2_and_the_usage_but_no_password() {
     for args in [
         &["postgres://app:hunter2@localhost:port/shop"][..],
         &["postgres://app:hunter2@localhost/shop?schema=public"],
-        &["--url", "mysql://app:hunter2@localhost/shop"],
+        &["--url", "mysql://app:hunter2@localhost/shop?schema=public"],
         &["host=localhost password=correct hunter2"],
         &["app:hunter2@tcp(localhost:3306)/shop?parseTime=true"],
         &["--password=hunter2"],

@@ -62,6 +62,10 @@ Values for the default (blue) accent, in sRGB.
 | `types.null` | `#5c5f65` | `#a2a5aa` |
 | `types.empty` | `#5d5f62` | `#a2a4a7` |
 
+In the grid, `ui::cells::Cells::edited` marks a cell with an edit by the fill of `change.modified` and a 2 pt bar at its
+left, so it is told apart without its colour. Its text is `Theme::cell_text`: the tint's own, moved further where the
+selection's tint over the fill needs it for AA, and the marks for characters that do not show take that colour too.
+
 Cell colours are held to AA on a plain row, a striped row, and either of them selected. The tint of a selected row is
 the accent's, so another accent moves them a little. Row numbers draw in `types.null`. `ui::cells::Cells` draws a
 cell from them, for table tabs and query results alike; what it writes comes from `quary_core::display`:
@@ -111,6 +115,8 @@ from average advances per script.
 | `status_bar` | 26 | The query tab's status line |
 | `sidebar`, `sidebar_min`, `sidebar_max` | 240, 160, 480 | The sidebar's width and its range |
 | `sidebar_row` | 28 | A table row in the sidebar |
+| `detail`, `detail_min`, `detail_max` | 360, 240, 640 | The row detail panel's width, in which a line of eight bytes fits, and its range |
+| `grid_min` | 320 | The least room a grid keeps beside the row detail panel |
 | `editor` | 132 | The SQL editor's height |
 | `message` | 520 | The widest a centred message runs |
 | `column_min` | 48 | The narrowest a result column resizes to |
@@ -150,7 +156,7 @@ hidden from VoiceOver so each is read once.
 `ui::icons::Icon` is the one set every view draws icons from: object kinds (database, schema, table, view,
 materialized view, column, index, trigger, function, procedure, sequence, type, extension), actions (run, stop,
 refresh, filter, sort ascending and descending, add, remove, add and delete row, commit, discard, connect,
-disconnect, copy, export, import, pin, search, settings, sidebar, panel, console), type classes (text, number,
+disconnect, copy, export, import, pin, search, settings, sidebar, row detail, panel, console), type classes (text, number,
 boolean, date and time, JSON, binary, UUID, array) and states (warning, error, primary and foreign key, null,
 locked, link). `Icon::of_kind` and `Icon::of_type` pick the icon for an `ObjectKind` and a `TypeClass`.
 

@@ -1,9 +1,18 @@
 //! How Postgres spells SQL.
 
-use quary_core::dialect::{self, Dialect, LocatorColumn, RowLocator};
-use quary_core::object::ObjectKind;
+mod family;
+
+use quary_core::alter::{Step, Unsupported, Written};
+use quary_core::dialect::{self, Dialect, LocatorColumn, NameLimit, RowLocator, RowLock};
+use quary_core::object::{ObjectKind, ObjectRef};
+use quary_core::schema::TableStructure;
 use quary_core::split::Flavor;
 use quary_core::type_class::TypeClass;
+
+use crate::ddl;
+use crate::server::SHORT_WAIT;
+
+pub use family::{CockroachDialect, PlacelessDialect, RedshiftDialect};
 
 pub struct PgDialect;
 
@@ -26,7 +35,69 @@ const LOCATOR: RowLocator = RowLocator {
             sql: "pg_catalog.pg_relation_filenode(tableoid)",
         },
     ],
+    stays: false,
 };
+
+/// The types whose input function refuses every text.
+const PRINTED_ONLY: &[&str] = &[
+    "anyarray",
+    "gtsvector",
+    "pg_brin_bloom_summary",
+    "pg_brin_minmax_multi_summary",
+    "pg_dependencies",
+    "pg_mcv_list",
+    "pg_ndistinct",
+    "pg_node_tree",
+];
+
+/// The types of [`TypeClass::Other`] whose input function refuses empty text, without what is in
+/// parentheses.
+const NEVER_EMPTY: &[&str] = &[
+    "aclitem",
+    "bit",
+    "box",
+    "cid",
+    "cidr",
+    "circle",
+    "datemultirange",
+    "daterange",
+    "inet",
+    "int4multirange",
+    "int4range",
+    "int8multirange",
+    "int8range",
+    "jsonpath",
+    "line",
+    "lseg",
+    "macaddr",
+    "macaddr8",
+    "nummultirange",
+    "numrange",
+    "path",
+    "pg_lsn",
+    "pg_snapshot",
+    "point",
+    "polygon",
+    "regclass",
+    "regcollation",
+    "regconfig",
+    "regdictionary",
+    "regnamespace",
+    "regoper",
+    "regoperator",
+    "regproc",
+    "regprocedure",
+    "regrole",
+    "regtype",
+    "tid",
+    "tsmultirange",
+    "tsrange",
+    "tstzmultirange",
+    "tstzrange",
+    "txid_snapshot",
+    "xid",
+    "xid8",
+];
 
 const EQUALS: &str = "OPERATOR(pg_catalog.=)";
 
@@ -121,12 +192,63 @@ impl Dialect for PgDialect {
         }
     }
 
+    fn reads_back(&self, type_name: &str) -> bool {
+        let name = type_name.strip_prefix("pg_catalog.").unwrap_or(type_name);
+        !PRINTED_ONLY.contains(&name)
+    }
+
+    fn takes_empty_text(&self, type_name: &str, class: TypeClass) -> bool {
+        let name = type_name.strip_prefix("pg_catalog.").unwrap_or(type_name);
+        let name = name.split_once('(').map_or(name, |(name, _)| name);
+        match class {
+            TypeClass::Text | TypeClass::Binary => true,
+            TypeClass::Other => !NEVER_EMPTY.contains(&name),
+            _ => false,
+        }
+    }
+
+    fn row_lock(&self) -> Option<RowLock> {
+        Some(RowLock {
+            clause: "FOR UPDATE",
+            limit_wait: "SET LOCAL lock_timeout = '2s'",
+            timed_out: "55P03",
+            denied: "42501",
+        })
+    }
+
     /// Views have no place for a row, and a foreign table's are the remote server's to give.
     fn row_locator(&self, kind: ObjectKind) -> Option<RowLocator> {
         match kind {
             ObjectKind::Table | ObjectKind::PartitionedTable | ObjectKind::MaterializedView => Some(LOCATOR),
             _ => None,
         }
+    }
+
+    fn alter(&self, table: &ObjectRef, step: &Step) -> Result<Vec<Written>, Unsupported> {
+        ddl::alter(self, table, step)
+    }
+
+    /// Every other change to the structure needs a lock this one keeps out, and readers and writers
+    /// need none of those. Partitions are left alone, but tables that inherit from it are held too:
+    /// someone could give one of them a child, which would lose a dropped column unseen.
+    fn hold_structure(&self, table: &ObjectRef, read: &TableStructure) -> Option<String> {
+        let only = if read.has_inheriting_tables { "" } else { "ONLY " };
+        Some(format!(
+            "LOCK TABLE {only}{} IN SHARE UPDATE EXCLUSIVE MODE",
+            self.qualified(table)
+        ))
+    }
+
+    fn limit_lock_wait(&self) -> Option<&'static str> {
+        Some(SHORT_WAIT)
+    }
+
+    fn locks_linked_tables(&self) -> bool {
+        true
+    }
+
+    fn longest_name(&self) -> Option<NameLimit> {
+        Some(NameLimit::Bytes(63))
     }
 }
 
@@ -151,7 +273,6 @@ fn string(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use quary_core::object::ObjectRef;
 
     #[test]
     fn tables_and_materialized_views_end_their_order_with_the_row_s_place() {
@@ -370,6 +491,41 @@ mod tests {
             "(c IS DISTINCT FROM NULL AND pg_catalog.format('%s', c) COLLATE pg_catalog.\"C\" OPERATOR(pg_catalog.=) '')"
         );
         assert_eq!(unchanged(None), "c IS NOT DISTINCT FROM NULL");
+    }
+
+    #[test]
+    fn a_type_the_server_only_prints_is_not_read_back() {
+        for printed in ["pg_node_tree", "pg_catalog.pg_mcv_list", "anyarray"] {
+            assert!(!PgDialect.reads_back(printed), "{printed}");
+        }
+        for read in ["text", "integer", "tsvector", "mood[]", "character varying(40)"] {
+            assert!(PgDialect.reads_back(read), "{read}");
+        }
+    }
+
+    #[test]
+    fn empty_text_is_a_value_only_of_types_that_read_it() {
+        for (name, class) in [
+            ("text", TypeClass::Text),
+            ("bytea", TypeClass::Binary),
+            ("bit varying(5)", TypeClass::Other),
+            ("tsvector", TypeClass::Other),
+            ("public.shape", TypeClass::Other),
+        ] {
+            assert!(PgDialect.takes_empty_text(name, class), "{name}");
+        }
+        for (name, class) in [
+            ("integer", TypeClass::Number),
+            ("timestamp(3) with time zone", TypeClass::DateTime),
+            ("jsonb", TypeClass::Json),
+            ("text[]", TypeClass::Array),
+            ("inet", TypeClass::Other),
+            ("bit(3)", TypeClass::Other),
+            ("pg_catalog.int4range", TypeClass::Other),
+        ] {
+            assert!(!PgDialect.takes_empty_text(name, class), "{name}");
+        }
+        assert!(NEVER_EMPTY.is_sorted());
     }
 
     #[test]

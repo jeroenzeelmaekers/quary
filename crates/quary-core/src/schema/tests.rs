@@ -5,9 +5,11 @@ use crate::split::Flavor;
 fn column(name: &str, nullable: bool) -> ColumnInfo {
     ColumnInfo {
         name: name.to_owned(),
+        number: None,
         type_name: "integer".to_owned(),
         type_class: TypeClass::Number,
         orderable: true,
+        loses_type: false,
         nullable,
         default: None,
         identity: None,
@@ -43,6 +45,18 @@ fn the_primary_key_addresses_a_row() {
         ..TableStructure::default()
     };
     assert_eq!(table.row_key(), Some(&["id".to_owned()][..]));
+}
+
+#[test]
+fn a_primary_key_that_allows_null_addresses_no_row() {
+    let mut table = TableStructure {
+        columns: vec![column("code", true), column("email", false)],
+        primary_key: Some(key("t_pkey", &["code"])),
+        ..TableStructure::default()
+    };
+    assert_eq!(table.row_key(), None);
+    table.unique_keys = vec![key("t_email_key", &["email"])];
+    assert_eq!(table.row_key(), Some(&["email".to_owned()][..]));
 }
 
 #[test]
@@ -111,6 +125,11 @@ fn identity_and_generated_columns_have_defaults_and_some_are_read_only() {
         ..column("twice", true)
     };
     assert!(generated.has_default() && !generated.is_writable());
+    let loses_type = ColumnInfo {
+        loses_type: true,
+        ..column("anything", true)
+    };
+    assert!(!loses_type.has_default() && !loses_type.is_writable());
     let defaulted = ColumnInfo {
         default: Some("now()".to_owned()),
         ..column("at", false)
@@ -309,6 +328,29 @@ fn refreshing_one_schema_keeps_the_others_and_restarts_loads_in_flight() {
     assert!(cache.structure(&ObjectRef::new(Some("hr"), "t")).is_some());
     assert!(cache.objects(Some("ops")).is_none());
     assert!(cache.load_objects(Some("ops")).is_some());
+}
+
+#[test]
+fn only_what_failed_is_forgotten_with_the_failures() {
+    let mut cache = SchemaCache::default();
+    let Some(ticket) = cache.load_schemas() else {
+        panic!("the schemas load");
+    };
+    cache.store_schemas(ticket, Err(DbError::new("refused")));
+    for (schema, result) in [("sales", Ok(Vec::new())), ("hr", Err(DbError::new("refused")))] {
+        let Some(ticket) = cache.load_objects(Some(schema)) else {
+            panic!("{schema} loads");
+        };
+        cache.store_objects(ticket, Some(schema), result);
+    }
+    let Some(in_flight) = cache.load_objects(Some("ops")) else {
+        panic!("ops loads");
+    };
+    cache.forget_failures();
+    assert!(cache.schemas().is_none() && cache.objects(Some("hr")).is_none());
+    assert!(cache.objects(Some("sales")).and_then(Load::loaded).is_some());
+    cache.store_objects(in_flight, Some("ops"), Ok(Vec::new()));
+    assert!(cache.objects(Some("ops")).and_then(Load::loaded).is_some());
 }
 
 #[test]

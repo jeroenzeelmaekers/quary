@@ -5,8 +5,12 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use quary_core::changes::{ApplyError, Change, ChangeError, ChangeSet, NewValue, RowRef, RowState, apply};
-use quary_core::driver::{Driver, RunOptions, Session, Transaction};
+use quary_core::changes::{
+    self, AnyRow, ApplyError, Change, ChangeError, ChangeSet, CommitError, CopyPlan, NewValue, ReadRow, RowRef,
+    RowState, Standing, apply,
+};
+use quary_core::driver::{Driver, Event, RunOptions, Session, Transaction};
+use quary_core::error::DbError;
 use quary_core::grid::{Row, Value};
 use quary_core::object::ObjectRef;
 use quary_core::query::{QueryColumn, RowIdentity};
@@ -100,9 +104,11 @@ const NAMES: &str = "SELECT string_agg(coalesce(name, '-'), ',' ORDER BY id) FRO
 fn described(name: &str, type_name: &str, class: TypeClass) -> ColumnInfo {
     ColumnInfo {
         name: name.to_owned(),
+        number: None,
         type_name: type_name.to_owned(),
         type_class: class,
         orderable: true,
+        loses_type: false,
         nullable: true,
         default: None,
         identity: None,
@@ -727,6 +733,17 @@ fn a_new_reference_that_only_an_inheriting_table_would_clear_is_refused_on_its_p
 
 #[test]
 #[ignore = "needs a Postgres server"]
+fn a_new_reference_over_a_column_only_the_inheriting_table_has_is_refused_on_its_parent() {
+    let setup = "CREATE TABLE {schema}.nodes (id int, name text, parent int); \
+         CREATE TABLE {schema}.low (region int DEFAULT 1, UNIQUE (id, region), \
+           FOREIGN KEY (parent, region) REFERENCES {schema}.low (id, region) ON UPDATE SET NULL) \
+           INHERITS ({schema}.nodes); \
+         INSERT INTO {schema}.low VALUES (1, 'root', NULL), (2, 'leaf', 1), (5, 'other', NULL)";
+    assert_part_s_reference_is_kept("cleared over a column of the child", setup);
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
 fn a_row_whose_parent_was_deleted_can_be_renamed_with_another() {
     let setup = TREE.replace("{action}", "ON DELETE SET NULL");
     let Some(mut db) = Scratch::new("renamed orphan", &setup) else {
@@ -1044,4 +1061,266 @@ fn a_connection_dropped_in_the_commit_leaves_the_outcome_open() {
     };
     assert!(matches!(result, Err(ApplyError::Unconfirmed(_))), "{result:?}");
     assert_eq!(db.scalar(NAMES).as_deref(), Some("Ada,Alan,Grace"));
+}
+
+/// Commits `opened` as the app does, which reads the structure of the table again first.
+fn commit_as_read(session: &mut dyn Session, opened: &Opened, structure: &TableStructure) -> Result<(), CommitError> {
+    let commit = changes::Commit {
+        table: opened.object.clone(),
+        structure: structure.clone(),
+        statements: staged(opened.changes.to_statements(PgDriver.dialect())),
+    };
+    changes::commit(session, &commit, &|| false, &mut |_| {})
+}
+
+const STOCK: &str = "CREATE TABLE {schema}.stock (id int PRIMARY KEY, name varchar(5), amount int CHECK (amount >= 0));
+     INSERT INTO {schema}.stock VALUES (1, 'desk', 5), (2, 'lamp', 7)";
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn the_cell_a_refused_value_is_in_is_found_and_nothing_is_saved() {
+    let Some(mut scratch) = Scratch::new("blamed", STOCK) else {
+        return;
+    };
+    let mut opened = scratch.open("stock");
+    let structure = scratch
+        .session
+        .table_structure(&opened.object)
+        .expect("the table is there");
+    opened.update(0, "amount", new("6"));
+    opened.update(1, "amount", new("many"));
+    opened.update(1, "name", new("light"));
+    let result = commit_as_read(&mut *scratch.session, &opened, &structure);
+    let Err(CommitError::Failed(ApplyError::Refused { index, error, .. })) = result else {
+        panic!("{result:?}")
+    };
+    assert_eq!(index, 1);
+    let row = RowRef::Read(opened.rows[1].key().clone());
+    assert_eq!(opened.changes.blamed(&row, &error, &structure), ["amount"]);
+    let kept = scratch.scalar("SELECT string_agg(amount::text, ',' ORDER BY id) FROM {schema}.stock");
+    assert_eq!(kept.as_deref(), Some("5,7"));
+    assert_eq!(scratch.session.transaction_state(), Transaction::Idle);
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_table_altered_meanwhile_holds_the_commit_back() {
+    let Some(mut scratch) = Scratch::new("altered", STOCK) else {
+        return;
+    };
+    let mut opened = scratch.open("stock");
+    let structure = scratch
+        .session
+        .table_structure(&opened.object)
+        .expect("the table is there");
+    opened.update(0, "amount", new("6"));
+    scratch.sql("ALTER TABLE {schema}.stock ADD COLUMN note text");
+    let result = commit_as_read(&mut *scratch.session, &opened, &structure);
+    assert_eq!(
+        result,
+        Err(CommitError::Altered(vec!["column \"note\" is new".to_owned()]))
+    );
+    let kept = scratch.scalar("SELECT amount FROM {schema}.stock WHERE id = 1");
+    assert_eq!(kept.as_deref(), Some("5"));
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn comparing_tells_whether_a_commit_was_saved() {
+    let Some(mut scratch) = Scratch::new("compared", STOCK) else {
+        return;
+    };
+    let mut opened = scratch.open("stock");
+    let structure = scratch
+        .session
+        .table_structure(&opened.object)
+        .expect("the table is there");
+    opened.update(0, "amount", new("6"));
+    opened.update(1, "name", NewValue::Null);
+    let checks = staged(opened.changes.to_checks(PgDriver.dialect()));
+    let standing = changes::compare(&mut *scratch.session, &checks, PgDriver.dialect());
+    assert_eq!(standing, Ok(Standing::AsRead));
+    assert_eq!(commit_as_read(&mut *scratch.session, &opened, &structure), Ok(()));
+    let standing = changes::compare(&mut *scratch.session, &checks, PgDriver.dialect());
+    assert_eq!(standing, Ok(Standing::Changed));
+    scratch.sql("UPDATE {schema}.stock SET amount = 5 WHERE id = 1");
+    let standing = changes::compare(&mut *scratch.session, &checks, PgDriver.dialect());
+    assert_eq!(standing, Ok(Standing::Mixed { as_read: 1, rows: 2 }));
+}
+
+/// How the rows stand for a role that may only do what `grants` say, with the first row of the stock
+/// staged to be deleted. `{role}` stands for the role.
+fn compared_as(role: &str, grants: &str) -> Option<Result<Standing, DbError>> {
+    let setup = format!(
+        "{STOCK}; DROP ROLE IF EXISTS {{role}}; CREATE ROLE {{role}}; \
+         GRANT USAGE ON SCHEMA {{schema}} TO {{role}}; {grants}"
+    );
+    let mut scratch = Scratch::new(role, &setup.replace("{role}", role))?;
+    let mut opened = scratch.open("stock");
+    opened.delete(0);
+    let checks = staged(opened.changes.to_checks(PgDriver.dialect()));
+    scratch.sql(&format!("SET ROLE {role}"));
+    let standing = changes::compare(&mut *scratch.session, &checks, PgDriver.dialect());
+    scratch.sql("RESET ROLE");
+    scratch.sql("DROP SCHEMA {schema} CASCADE");
+    scratch.sql(&format!("DROP ROLE {role}"));
+    assert_eq!(scratch.session.transaction_state(), Transaction::Idle);
+    Some(standing)
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_role_that_may_only_delete_rows_is_told_why_they_cannot_be_compared() {
+    let grants = "GRANT SELECT, DELETE ON {schema}.stock TO {role}";
+    let Some(standing) = compared_as("quary_only_deletes", grants) else {
+        return;
+    };
+    let refused = standing.err().map(|error| error.message).unwrap_or_default();
+    assert!(
+        refused.starts_with("it takes the right to update the rows, "),
+        "{refused}"
+    );
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_row_a_policy_hides_from_updates_is_not_taken_for_a_deleted_one() {
+    let grants = "GRANT SELECT, UPDATE, DELETE ON {schema}.stock TO {role}; \
+         ALTER TABLE {schema}.stock ENABLE ROW LEVEL SECURITY; \
+         CREATE POLICY reads ON {schema}.stock FOR SELECT USING (true); \
+         CREATE POLICY deletes ON {schema}.stock FOR DELETE USING (true)";
+    let Some(standing) = compared_as("quary_no_update_policy", grants) else {
+        return;
+    };
+    assert_eq!(standing, Ok(Standing::Mixed { as_read: 1, rows: 1 }));
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn rows_a_commit_still_holds_are_not_said_to_be_as_they_were_read() {
+    let setup = format!(
+        "{STOCK}; CREATE FUNCTION {{schema}}.linger() RETURNS trigger LANGUAGE plpgsql \
+           AS $$ BEGIN PERFORM pg_sleep(5); RETURN NULL; END $$; \
+         CREATE CONSTRAINT TRIGGER lingers AFTER UPDATE ON {{schema}}.stock \
+           DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION {{schema}}.linger()"
+    );
+    let Some(mut scratch) = Scratch::new("still committing", &setup) else {
+        return;
+    };
+    let Some(mut other) = quary_testkit::pg() else { return };
+    let mut opened = scratch.open("stock");
+    opened.update(0, "amount", new("6"));
+    let checks = staged(opened.changes.to_checks(PgDriver.dialect()));
+    let pid = scratch.scalar("SELECT pg_backend_pid()").expect("the server says it");
+    let session = &mut *scratch.session;
+    std::thread::scope(|scope| {
+        let committing = scope.spawn(|| commit(session, &opened.changes));
+        let asleep = format!("SELECT count(*) FROM pg_stat_activity WHERE pid = {pid} AND wait_event = 'PgSleep'");
+        while scalar(&mut *other, &asleep).as_deref() == Some("0") && !committing.is_finished() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let standing = changes::compare(&mut *other, &checks, PgDriver.dialect());
+        assert_eq!(standing, Ok(Standing::Busy));
+        assert_eq!(other.transaction_state(), Transaction::Idle);
+        assert!(matches!(committing.join(), Ok(Ok(()))));
+    });
+    let standing = changes::compare(&mut *other, &checks, PgDriver.dialect());
+    assert_eq!(standing, Ok(Standing::Changed));
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn an_edit_of_a_row_someone_else_changed_can_be_kept() {
+    let Some(mut scratch) = Scratch::new("kept", STOCK) else {
+        return;
+    };
+    let mut opened = scratch.open("stock");
+    opened.update(0, "amount", new("6"));
+    scratch.sql("UPDATE {schema}.stock SET amount = 9 WHERE id = 1");
+    assert!(missed(&scratch.apply(&opened.changes)));
+    let key = opened.rows[0].key().clone();
+    let sql = staged(opened.changes.to_row_query(&key, PgDriver.dialect()));
+    let row = changes::read_again(&mut *scratch.session, &sql).expect("the row can be read");
+    let now = staged(opened.changes.row_read_again(&key, row.expect("the row is there")));
+    let theirs: Vec<Value> = opened.changes.clashes(&now).into_iter().map(|c| c.theirs).collect();
+    assert_eq!(theirs, [Some("9".into())]);
+    staged(opened.changes.step("Keep My Edit", |edits| {
+        edits.rebase(&now);
+        Ok(())
+    }));
+    assert_eq!(scratch.apply(&opened.changes), Ok(()));
+    let kept = scratch.scalar("SELECT amount FROM {schema}.stock WHERE id = 1");
+    assert_eq!(kept.as_deref(), Some("6"));
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn an_error_of_a_trigger_on_another_table_blames_no_cell() {
+    let setup = format!(
+        "{STOCK}; CREATE TABLE {{schema}}.audit (name text NOT NULL); \
+         CREATE FUNCTION {{schema}}.note() RETURNS trigger LANGUAGE plpgsql \
+           AS $$ BEGIN INSERT INTO {{schema}}.audit VALUES (NULL); RETURN NEW; END $$; \
+         CREATE TRIGGER notes AFTER UPDATE ON {{schema}}.stock FOR EACH ROW EXECUTE FUNCTION {{schema}}.note()"
+    );
+    let Some(mut scratch) = Scratch::new("elsewhere", &setup) else {
+        return;
+    };
+    let mut opened = scratch.open("stock");
+    let structure = scratch
+        .session
+        .table_structure(&opened.object)
+        .expect("the table is there");
+    opened.update(0, "name", new("lamp"));
+    let result = scratch.apply(&opened.changes);
+    let Err(ApplyError::Refused { error, .. }) = result else {
+        panic!("{result:?}")
+    };
+    assert_eq!(error.column.as_deref(), Some("name"));
+    let row = RowRef::Read(opened.rows[0].key().clone());
+    assert!(opened.changes.blamed(&row, &error, &structure).is_empty());
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn rows_of_the_fixture_are_added_duplicated_and_deleted_in_a_transaction_rolled_back() {
+    let Some(mut session) = quary_testkit::pg() else {
+        return;
+    };
+    let session = &mut *session;
+    let customers = ObjectRef::new(Some("public"), "customers");
+    let structure = session.table_structure(&customers).expect("the fixture has customers");
+    let plan = CopyPlan::new(&structure, PgDriver.dialect());
+    let names = "SELECT string_agg(name, ',' ORDER BY name, id) FROM public.customers";
+    let before = scalar(session, names);
+    rows(session, "BEGIN");
+    let mut opened = open(session, customers);
+    let place = |id: &str| {
+        let found = opened.values.iter().position(|row| row[0].as_deref() == Some(id));
+        found.expect("the fixture has the customer")
+    };
+    let (alan, grace) = (place("2"), place("3"));
+    opened.insert(&[("name", new("Edsger")), ("email", new("edsger@example.com"))]);
+    let copied = [AnyRow::Read(opened.rows[alan].clone())];
+    let repeated = staged(
+        opened
+            .changes
+            .step("Duplicate Row", |staged| staged.duplicate(&copied, &plan)),
+    );
+    assert_eq!(repeated, [["email".to_owned()]]);
+    let copy = opened.changes.inserted().last().expect("the row was copied");
+    staged(opened.changes.step("Edit Cell", |staged| {
+        staged.update_inserted(copy, "email", new("alan.too@example.com"))
+    }));
+    opened.delete(grace);
+    let statements = staged(opened.changes.to_statements(PgDriver.dialect()));
+    assert_eq!(statements.len(), 3);
+    for statement in &statements {
+        rows(session, &statement.sql);
+    }
+    assert_eq!(
+        scalar(session, names).as_deref(),
+        Some("Ada Lovelace,Alan Turing,Alan Turing,Edsger")
+    );
+    rows(session, "ROLLBACK");
+    assert_eq!(scalar(session, names), before);
 }

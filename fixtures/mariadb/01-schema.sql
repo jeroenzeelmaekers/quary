@@ -185,3 +185,5 @@ SELECT n, concat('row ', n), (n % 1000) / 10, TIMESTAMP '2026-01-01 00:00:00' + 
 FROM numbers;
 
 ANALYZE TABLE big_table;
+
+GRANT ALL ON `quary\_conformance%`.* TO quary;

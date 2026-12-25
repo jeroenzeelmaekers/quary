@@ -11,8 +11,10 @@ use crate::commands::Command;
 use crate::source::Source;
 use crate::state::AppState;
 use crate::workspace::{Closing, Question, Workspace, WorkspaceId, ask_to_quit};
-use crate::{connection_form, grid, welcome};
+use crate::{connection_form, grid, incoming, welcome};
 
+#[cfg(test)]
+pub(crate) use host::INCOMING_MIN_SIZE;
 pub use host::{Host, MIN_SIZE, SIZE, chrome};
 #[cfg(test)]
 pub use host::{SETTINGS_MIN_SIZE, SETTINGS_SIZE};
@@ -52,6 +54,8 @@ pub enum Role {
     Welcome,
     Workspace(WorkspaceId),
     Settings,
+    /// The questions about links and files from outside.
+    Incoming,
 }
 
 /// The windows on screen, in the order they opened, and the order they last had focus in.
@@ -129,8 +133,19 @@ impl Windows {
     pub fn current_workspace(&self) -> Option<WorkspaceId> {
         match self.role(self.current()?)? {
             Role::Workspace(id) => Some(id),
-            Role::Welcome | Role::Settings => None,
+            Role::Welcome | Role::Settings | Role::Incoming => None,
         }
+    }
+
+    /// The workspace whose window had focus last, whatever had it since; before any had, the
+    /// first one open.
+    pub fn front_workspace(&self) -> Option<WorkspaceId> {
+        let shown = |key: &str| match self.role(key) {
+            Some(Role::Workspace(id)) => Some(id),
+            Some(Role::Welcome | Role::Settings | Role::Incoming) | None => None,
+        };
+        let recent = self.recent.iter().rev().find_map(|key| shown(key));
+        recent.or_else(|| self.open.iter().find_map(|(key, _)| shown(key)))
     }
 
     /// The key of the window commands act on: the one being drawn, else the focused one, else the
@@ -148,16 +163,21 @@ impl Windows {
 
     /// The key of the window that shows the workspace `id`.
     fn showing(&self, id: WorkspaceId) -> Option<&str> {
-        self.open
-            .iter()
-            .find(|(_, role)| *role == Role::Workspace(id))
-            .map(|(k, _)| k.as_str())
+        self.first(Role::Workspace(id))
     }
 
     pub fn welcome(&self) -> Option<&str> {
+        self.first(Role::Welcome)
+    }
+
+    pub fn incoming(&self) -> Option<&str> {
+        self.first(Role::Incoming)
+    }
+
+    fn first(&self, role: Role) -> Option<&str> {
         self.open
             .iter()
-            .find(|(_, role)| *role == Role::Welcome)
+            .find(|(_, shown)| *shown == role)
             .map(|(k, _)| k.as_str())
     }
 
@@ -256,6 +276,55 @@ pub fn show_settings(s: &mut AppState, tx: &mut Tx) {
     s.windows.focus(SETTINGS);
     if let Some(host) = &s.host {
         host.open_settings(SETTINGS);
+    }
+}
+
+/// Shows the questions about what was opened from outside, in the window they have already, else in
+/// a new one named after the question `number`: a window that closed never gets its key back.
+pub fn show_incoming(s: &mut AppState, number: u64) {
+    if let Some(key) = s.windows.incoming().map(str::to_owned) {
+        come_forward(s, &key);
+        return;
+    }
+    let key = format!("incoming-{number}");
+    s.windows.opened(&key, Role::Incoming);
+    s.windows.focus(&key);
+    if let Some(host) = &s.host {
+        host.open_incoming(&key);
+    }
+}
+
+/// Closes the window of the questions, once all are answered.
+pub fn close_incoming(s: &mut AppState) {
+    let Some(key) = s.windows.incoming().map(str::to_owned) else {
+        return;
+    };
+    s.windows.closed(&key);
+    if let Some(host) = &s.host {
+        host.close(&key);
+    }
+}
+
+/// Brings the window of the workspace `id` forward from a handler of another window or none.
+pub fn show_workspace(s: &mut AppState, id: WorkspaceId) {
+    if let Some(key) = s.windows.showing(id).map(str::to_owned) {
+        come_forward(s, &key);
+    }
+}
+
+fn come_forward(s: &mut AppState, key: &str) {
+    s.windows.focus(key);
+    if let Some(host) = &s.host {
+        host.bring(key);
+    }
+}
+
+/// Brings the window in front forward for a second launch, or the welcome window when none is
+/// open.
+pub fn show_any(s: &mut AppState, tx: &mut Tx) {
+    match s.windows.current().map(str::to_owned) {
+        Some(key) => bring(s, &key, tx),
+        None => show_welcome(s, tx),
     }
 }
 
@@ -375,6 +444,7 @@ pub fn closed(s: &mut AppState, key: &str, tx: &mut Tx) {
                 show_welcome(s, tx);
             }
         }
+        Some(Role::Incoming) => incoming::dismissed(s),
         Some(Role::Settings) => s.settings.closed(&s.prefs),
         Some(Role::Welcome) => connection_form::keep_editing(s, tx),
         None => {}

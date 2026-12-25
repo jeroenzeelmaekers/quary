@@ -1,11 +1,11 @@
 //! SQL text helpers shared by the drivers and the app.
 
-use crate::split::{Flavor, TokenKind, split, tokens};
+use crate::split::{Syntax, TokenKind, split, tokens};
 
 /// Whether `sql` is one query a cursor can be declared for: a `SELECT`, `WITH`, `VALUES` or
 /// `TABLE` that returns rows and changes no data, not even through a `WITH` query.
-pub fn is_cursor_query(sql: &str, flavor: Flavor) -> bool {
-    let statements = split(sql, flavor);
+pub fn is_cursor_query(sql: &str, syntax: impl Into<Syntax>) -> bool {
+    let statements = split(sql, syntax);
     let [statement] = statements.as_slice() else {
         return false;
     };
@@ -27,8 +27,8 @@ pub enum TransactionEnd {
 }
 
 /// How the statement `sql` ends the transaction around it, when it does.
-pub fn transaction_end(sql: &str, flavor: Flavor) -> Option<TransactionEnd> {
-    let mut words = tokens(sql, flavor)
+pub fn transaction_end(sql: &str, syntax: impl Into<Syntax>) -> Option<TransactionEnd> {
+    let mut words = tokens(sql, syntax)
         .filter(|token| token.kind != TokenKind::Comment)
         .map(|token| token.text(sql).to_ascii_uppercase());
     let first = words.next()?;
@@ -48,6 +48,7 @@ pub fn transaction_end(sql: &str, flavor: Flavor) -> Option<TransactionEnd> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::split::Flavor;
 
     #[test]
     fn a_statement_that_ends_its_transaction_is_told_by_its_words() {

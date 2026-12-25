@@ -122,12 +122,7 @@ pub(super) fn transactional_ddl(bench: &mut Bench<'_>) {
         format!("CREATE TABLE {} (id integer)", dialect.qualified(&created)),
         format!("DROP TABLE {}", dialect.qualified(&dropped)),
     ];
-    if bench
-        .fixture
-        .driver
-        .capabilities()
-        .can_change(StructureChange::AddColumn)
-    {
+    if bench.capabilities().can_change(StructureChange::AddColumn) {
         changes.push(format!(
             "ALTER TABLE {} ADD COLUMN added integer",
             dialect.qualified(&altered)

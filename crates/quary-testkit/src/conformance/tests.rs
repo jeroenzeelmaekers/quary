@@ -4,11 +4,11 @@ use quary_core::driver::{
     Cancel, ConnectionTarget, Driver, DriverKind, Event, Finish, RunOptions, ServerInfo, Session,
 };
 use quary_core::error::DbError;
-use quary_core::object::DbObject;
+use quary_core::object::{DbObject, ObjectRef};
 use quary_core::query::FilterOp;
 use quary_core::type_class::TypeClass;
 
-use super::{Fixture, Report, Verdict, browsing, case_names, run, run_only, standard_change, values};
+use super::{Fixture, Report, Verdict, browsing, case_names, run, run_only, structure, values};
 
 /// A database that holds nothing and takes every statement, and connects unless told not to.
 struct Hollow {
@@ -60,6 +60,7 @@ impl Session for HollowSession {
         Ok(ServerInfo {
             database: "hollow".to_owned(),
             version: "1.0".to_owned(),
+            profile: None,
         })
     }
 
@@ -98,7 +99,7 @@ fn fixture(driver: &Hollow) -> Fixture<'_> {
         cascades: false,
         triggers: false,
         scripts: &[],
-        change: standard_change,
+        create_trigger: &[],
         explain: &[],
     }
 }
@@ -228,10 +229,11 @@ fn every_type_class_is_checked() {
 }
 
 #[test]
-fn every_change_but_a_trigger_has_a_usual_spelling() {
+fn every_change_but_a_trigger_is_made_through_the_dialect() {
+    let parent = ObjectRef::new(None, "parent");
     for change in StructureChange::ALL {
-        let statements = standard_change(change);
-        assert_eq!(statements.is_empty(), change == StructureChange::Trigger, "{change:?}");
-        assert!(statements.iter().all(|sql| sql.contains("{table}")), "{change:?}");
+        let made = structure::asked_for(change, &parent, "renamed");
+        assert_eq!(made.is_empty(), change == StructureChange::Trigger, "{change:?}");
+        assert!(made.iter().all(|alter| alter.kind() == change), "{change:?}");
     }
 }

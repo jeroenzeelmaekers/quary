@@ -13,6 +13,7 @@ mod tests;
 
 use quary_core::error::DbError;
 use quary_core::object::ObjectKind;
+use quary_core::query::page::{query_columns, stable_order};
 use quary_core::schema::{SchemaObject, TableStructure};
 use rune::machine::Seq;
 use rune_kit::TableState;
@@ -188,6 +189,14 @@ impl TableTab {
         self.pane.shown = false;
     }
 
+    /// The table was altered since its structure was read: reads it again the next time this side is
+    /// shown. While it is in front it stays until it is refreshed.
+    pub fn structure_outdated(&mut self) {
+        if !self.pane.shown {
+            load::step(&mut self.pane.seq, &mut self.pane.phase, load::Event::Outdated);
+        }
+    }
+
     /// Reads the structure again; what is shown stays until it arrives.
     pub fn refresh_structure(&mut self, tab: TabId) -> Option<DetailsJob> {
         self.read_structure(tab, load::Event::Refresh)
@@ -211,13 +220,37 @@ impl TableTab {
 
     /// Takes the structure read as `job`.
     pub fn detailed(&mut self, job: u64, result: Result<session::Details, DbError>) {
+        if let Ok(read) = &result
+            && self.pane.phase.loading().is_some_and(|a| u64::from(a.0) == job)
+        {
+            self.adopt_kind(&read.structure);
+        }
         self.pane.finish(job, result.map_err(|err| err.message));
+    }
+
+    /// An object replaced by another kind since the tab opened, such as a view by a materialized
+    /// view, shows, pages and takes edits as what it is now.
+    fn adopt_kind(&mut self, structure: &TableStructure) {
+        let Some(kind) = structure.kind.filter(|kind| *kind != self.kind) else {
+            return;
+        };
+        self.kind = kind;
+        if self.structure.is_some() {
+            self.query.columns = query_columns(structure);
+            self.stable = stable_order(structure, kind, self.dialect);
+            self.prepare_edits(structure);
+            self.structure = Some(structure.clone());
+        }
     }
 
     /// Shows that the thread the read needed could not be started.
     pub fn structure_worker_failed(&mut self, err: impl std::fmt::Display) {
+        self.structure_failed(format!("could not start a worker thread: {err}"));
+    }
+
+    /// Ends the read in flight, if any, with `error`.
+    pub(super) fn structure_failed(&mut self, error: String) {
         if let Some(attempt) = self.pane.phase.loading() {
-            let error = format!("could not start a worker thread: {err}");
             self.pane.finish(u64::from(attempt.0), Err(error));
         }
     }

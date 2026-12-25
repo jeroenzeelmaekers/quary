@@ -143,7 +143,7 @@ fn strength(tls: &TlsSettings) -> (u8, bool) {
     (mode, tls.ca_cert.is_some())
 }
 
-fn shown_path(path: &Path) -> String {
+pub(super) fn shown_path(path: &Path) -> String {
     one_line(&path.to_string_lossy(), PATH_LENGTH)
 }
 
@@ -188,7 +188,7 @@ fn jump_hosts(jump: &str) -> String {
     shown.join(", ")
 }
 
-fn describe_ssh(ssh: &SshSettings) -> String {
+pub(super) fn describe_ssh(ssh: &SshSettings) -> String {
     let mut text = String::new();
     if let Some(user) = &ssh.user {
         text.push_str(&format!("{}@", one_line(user, BESIDE_HOST_LENGTH)));
@@ -222,11 +222,11 @@ fn ssh(saved: Option<&SshSettings>, file: Option<&SshSettings>) -> Option<Note> 
     }
 }
 
-const CHANNEL_BINDING: &str = "channel_binding";
+pub(super) const CHANNEL_BINDING: &str = "channel_binding";
 
 /// How strictly the option binds the login to the TLS connection, and the word for it. Without
 /// it the driver prefers binding.
-fn binding(options: &BTreeMap<String, String>) -> (u8, &'static str) {
+pub(super) fn binding(options: &BTreeMap<String, String>) -> (u8, &'static str) {
     match options.get(CHANNEL_BINDING).map(String::as_str) {
         None => (1, "not set"),
         Some("disable") => (0, "disable"),
@@ -290,7 +290,7 @@ const NAMED_OPTIONS: usize = 6;
 const OPTION_LENGTH: usize = 40;
 
 /// An option's name as a file may spell it, on one line and of a bounded length.
-fn option_name(name: &str) -> String {
+pub(super) fn option_name(name: &str) -> String {
     let mut shown: String = name
         .chars()
         .take(OPTION_LENGTH)
@@ -303,7 +303,7 @@ fn option_name(name: &str) -> String {
 }
 
 /// The value, when showing it cannot give anything private away.
-fn plain_value<'a>(name: &str, value: &'a str) -> Option<&'a str> {
+pub(super) fn plain_value<'a>(name: &str, value: &'a str) -> Option<&'a str> {
     let number = !value.is_empty() && value.len() <= 10 && value.bytes().all(|b| b.is_ascii_digit());
     (PLAIN_OPTIONS.contains(&name) && (number || PLAIN_VALUES.contains(&value))).then_some(value)
 }

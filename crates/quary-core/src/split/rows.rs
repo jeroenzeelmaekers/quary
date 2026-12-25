@@ -41,28 +41,33 @@ pub(super) fn returns_rows(shape: &Shape, flavor: Flavor) -> bool {
     let postgres = flavor == Flavor::Postgres;
     let mysql = flavor == Flavor::MySql;
     let sqlite = flavor == Flavor::Sqlite;
+    let duckdb = flavor == Flavor::DuckDb;
     match verb {
         Word::Select => !(shape.into && (postgres || mysql)),
         Word::Values | Word::Explain => true,
         Word::Table | Word::Show => !sqlite,
-        Word::Describe | Word::Desc => mysql || flavor == Flavor::Generic,
-        Word::Call | Word::Execute => postgres || mysql,
+        Word::Describe | Word::Desc => mysql || duckdb || flavor == Flavor::Generic,
+        Word::From | Word::Summarize | Word::Pivot | Word::Unpivot => duckdb,
+        Word::Call | Word::Execute => postgres || mysql || duckdb,
         Word::Handler => mysql && shape.reads,
         Word::Help => mysql,
         Word::Xa => mysql && shape.recovers,
-        Word::Pragma => sqlite && !shape.assigns,
+        Word::Pragma => (sqlite || duckdb) && !shape.assigns,
         Word::Fetch => postgres,
         Word::Analyze | Word::Check | Word::Checksum | Word::Optimize | Word::Repair => mysql,
         Word::Insert | Word::Delete => shape.returning,
         Word::Update => shape.returning && !mysql,
         Word::Replace => shape.returning && (mysql || sqlite),
-        Word::Merge => shape.returning && (postgres || flavor == Flavor::Generic),
+        Word::Merge => shape.returning && (postgres || duckdb || flavor == Flavor::Generic),
         _ => false,
     }
 }
 
 pub(super) fn modifies_data(shape: &Shape, mentions_write: bool, replace_writes: bool) -> bool {
-    let is_query = matches!(shape.first, Word::Select | Word::Values | Word::Table | Word::With);
+    let is_query = matches!(
+        shape.first,
+        Word::Select | Word::From | Word::Values | Word::Table | Word::With
+    );
     shape.writes_in_with
         || (mentions_write && !is_query && shape.runs_its_writes())
         || matches!(shape.first, Word::Insert | Word::Update | Word::Delete | Word::Merge)

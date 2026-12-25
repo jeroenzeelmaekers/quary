@@ -5,6 +5,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use postgres::types::Type;
 use postgres::{CancelToken, Config};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
@@ -49,7 +50,8 @@ pub struct RunState {
     broke: bool,
     /// One for each cancel request of the run, which hears when it was sent, or could not be.
     requests: Vec<Receiver<()>>,
-    /// The backend that holds the open transaction, `None` while none is open.
+    /// The backend that holds the open transaction, `None` while none is open or when the server does
+    /// not tell. Without one a disconnect only cancels, and says what it could not confirm.
     pub holder: Option<Holder>,
 }
 
@@ -206,7 +208,7 @@ impl Cancel for PgCancel {
     }
 }
 
-fn in_background(work: impl FnOnce() + Send + 'static) {
+pub(crate) fn in_background(work: impl FnOnce() + Send + 'static) {
     let _ = std::thread::Builder::new().name("quary.pg.cancel".into()).spawn(work);
 }
 
@@ -216,7 +218,9 @@ fn end_backend(config: &Config, connector: MakeRustlsConnect, holder: &Holder, d
         return false;
     };
     let mut ask = |sql: &str| {
-        let rows = client.query(sql, &[&holder.pid, &holder.began]).ok()?;
+        let rows = client
+            .query_typed(sql, &[(&holder.pid, Type::INT4), (&holder.began, Type::TEXT)])
+            .ok()?;
         rows.first()?.try_get::<_, bool>(0).ok()
     };
     ask(END_BACKEND) == Some(true) && is_gone_by(deadline, || ask(HOLDS_TRANSACTION))

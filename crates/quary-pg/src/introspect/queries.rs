@@ -1,9 +1,14 @@
+//! What the driver asks the catalog. Every column of a result has a type the client library knows by
+//! itself.
+
+use crate::server::Family;
+
 pub const SCHEMAS: &str = "\
 SELECT n.nspname::text, pg_get_userbyid(n.nspowner)::text, d.description
 FROM pg_namespace n
 LEFT JOIN pg_description d
   ON d.objoid = n.oid AND d.classoid = 'pg_namespace'::regclass AND d.objsubid = 0
-WHERE n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'
+WHERE n.nspname <> 'information_schema' AND n.nspname !~ '^(pg_|crdb_internal$|_?timescaledb_)'
 ORDER BY n.nspname";
 
 pub const SCHEMA_OBJECTS: &str = "\
@@ -48,11 +53,22 @@ LEFT JOIN pg_description d
 WHERE x.extnamespace = (SELECT oid FROM ns)
 ORDER BY name, arguments";
 
-pub const TABLE: &str = "\
+/// CockroachDB has no function for the size of a table.
+pub fn table(family: Family) -> String {
+    let size = match family {
+        Family::Cockroach => "NULL::bigint",
+        _ => "pg_total_relation_size(c.oid)",
+    };
+    TABLE.replace("{size}", size)
+}
+
+const TABLE: &str = "\
 SELECT c.oid, c.relkind::text,
   CASE WHEN c.relkind IN ('r', 'p', 'f', 'm') AND c.reltuples >= 0 THEN c.reltuples::bigint END,
-  CASE WHEN c.relkind IN ('r', 'm') THEN pg_total_relation_size(c.oid) END,
-  d.description
+  CASE WHEN c.relkind IN ('r', 'm') THEN {size} END,
+  d.description, pg_get_userbyid(c.relowner)::text,
+  CASE WHEN version() LIKE 'PostgreSQL%' THEN pg_has_role(c.relowner, 'USAGE') END,
+  EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'timescaledb')
 FROM pg_class c
 JOIN pg_namespace n ON n.oid = c.relnamespace
 LEFT JOIN pg_description d
@@ -79,7 +95,23 @@ JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE c.oid <> $1::oid
 ORDER BY n.nspname, c.relname";
 
-pub const COLUMNS: &str = "\
+pub const HYPERTABLE: &str = "\
+SELECT 1 FROM timescaledb_information.hypertables
+WHERE hypertable_schema = $1 AND hypertable_name = $2";
+
+pub const HIDDEN_COLUMNS: &str = "\
+SELECT attname::text FROM pg_attribute WHERE attrelid = $1 AND attnum > 0 AND attishidden";
+
+/// CockroachDB marks the columns `SELECT *` leaves out.
+pub fn columns(family: Family) -> String {
+    let shown = match family {
+        Family::Cockroach => "AND NOT a.attishidden",
+        _ => "",
+    };
+    COLUMNS.replace("{shown}", shown)
+}
+
+const COLUMNS: &str = "\
 SELECT a.attname::text, format_type(a.atttypid, a.atttypmod), a.attnotnull,
   pg_get_expr(ad.adbin, ad.adrelid, true), a.attidentity::text, a.attgenerated::text,
   d.description, b.oid, b.typcategory::text,
@@ -106,7 +138,8 @@ SELECT a.attname::text, format_type(a.atttypid, a.atttypmod), a.attnotnull,
     )
     FROM pg_type e
     WHERE e.oid = CASE WHEN b.typcategory = 'A' AND b.typelem <> 0 THEN b.typelem ELSE b.oid END
-  )
+  ),
+  a.attnum::int4
 FROM pg_attribute a
 JOIN pg_type t ON t.oid = a.atttypid
 CROSS JOIN LATERAL (
@@ -123,9 +156,11 @@ JOIN pg_type b ON b.oid = base.oid
 LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
 LEFT JOIN pg_description d
   ON d.objoid = a.attrelid AND d.classoid = 'pg_class'::regclass AND d.objsubid = a.attnum
-WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped
+WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped {shown}
 ORDER BY a.attnum";
 
+/// Only a key that a valid index over every row holds is one: CockroachDB also lists the partial ones,
+/// and those no index checks.
 pub const CONSTRAINTS: &str = "\
 WITH RECURSIVE part(oid) AS (
   SELECT $1::oid
@@ -162,8 +197,8 @@ JOIN pg_class sc ON sc.oid = con.conrelid
 JOIN pg_namespace sn ON sn.oid = sc.relnamespace
 LEFT JOIN pg_class fc ON fc.oid = con.confrelid
 LEFT JOIN pg_namespace fn ON fn.oid = fc.relnamespace
-WHERE (r.outgoing OR r.incoming) AND NOT (con.contype IN ('p', 'u') AND EXISTS (
-  SELECT 1 FROM pg_index i WHERE i.indexrelid = con.conindid AND NOT i.indisvalid
+WHERE (r.outgoing OR r.incoming) AND (con.contype NOT IN ('p', 'u') OR EXISTS (
+  SELECT 1 FROM pg_index i WHERE i.indexrelid = con.conindid AND i.indisvalid AND i.indpred IS NULL
 ))
 ORDER BY con.conname, sn.nspname, sc.relname, fn.nspname, fc.relname";
 
@@ -192,9 +227,9 @@ WHERE t.tgrelid = $1 AND NOT t.tgisinternal
 ORDER BY t.tgname";
 
 pub const VIEW_DEFINITION: &str = "\
-SELECT pg_get_viewdef(c.oid, true)
+SELECT c.relkind::text, pg_get_viewdef(c.oid, true)
 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind::text = $3";
+WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind IN ('v', 'm')";
 
 pub const ROUTINE_DEFINITION: &str = "\
 SELECT pg_get_functiondef(p.oid)

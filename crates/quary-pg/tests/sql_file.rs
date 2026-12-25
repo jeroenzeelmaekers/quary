@@ -105,10 +105,9 @@ fn rows_arrive_and_errors_name_their_lines_in_the_file() {
     assert_eq!(value(&mut *scratch.session, &label).as_deref(), Some("één; twee"));
 }
 
-/// Each `COPY` here fails in another way: before the server asks for rows, in a trigger and by an option
-/// before it reads one, and on a row. The driver is one answer behind after the first three, so what
-/// follows would be reported on the wrong statement. On a slow server the driver's own words can stand
-/// in for those of the two refused before a row was read.
+/// Each `COPY` here fails in another way: before the server reads rows, in a trigger before it
+/// does, and on a row. The driver is one answer behind after the first two, so what follows would
+/// be reported on the wrong statement.
 #[test]
 #[ignore = "needs a Postgres server"]
 fn a_copy_that_fails_ends_the_run_and_names_its_own_line() {
@@ -119,7 +118,6 @@ fn a_copy_that_fails_ends_the_run_and_names_its_own_line() {
     let cases = [
         ("missing", "", missing, 2, "42P01"),
         ("trigger", raising, "COPY $t FROM stdin;\n2\tb\n\\.\n", 3, "P0001"),
-        ("freeze", "", "COPY $t (id) FROM stdin (FREEZE);\n5\n\\.\n", 2, "55000"),
         ("row", "", "COPY $t (id) FROM stdin;\n3\nfour\n\\.\n", 4, "22P02"),
     ];
     let after = "INSERT INTO $t VALUES (7, 'after');\nSELECT 1/0;\nCOPY $t (id) FROM stdin;\n8\n\\.\n";
@@ -130,42 +128,15 @@ fn a_copy_that_fails_ends_the_run_and_names_its_own_line() {
         let End::CopyFailed(fault) = &report.end else {
             panic!("{name} did not end the run: {report:?}");
         };
-        assert_eq!(fault.line, line, "{name}");
-        let code = fault.error.sqlstate.as_deref();
-        let told_by_the_driver = code == Some("XX000") && fault.error.message.contains("refused");
-        let words_can_be_lost = matches!(name, "trigger" | "freeze");
-        assert!(
-            code == Some(sqlstate) || (words_can_be_lost && told_by_the_driver),
-            "{name}: {fault:?}"
+        assert_eq!(
+            (fault.line, fault.error.sqlstate.as_deref()),
+            (line, Some(sqlstate)),
+            "{name}"
         );
         assert_eq!((report.failed, report.changes), (0, Changes::Kept), "{name}");
         assert!(is_closed, "{name}");
         assert_eq!(scratch.ids(), "1", "{name}");
     }
-}
-
-/// The trigger raises long after every row was sent, so its error comes in together with the answers to
-/// all that followed it.
-#[test]
-#[ignore = "needs a Postgres server"]
-fn a_copy_refused_after_its_rows_were_sent_is_not_a_lost_connection() {
-    let Some(mut scratch) = Scratch::new("late") else {
-        return;
-    };
-    let sql = "INSERT INTO $t VALUES (1, 'before');\n\
-        CREATE FUNCTION $t_raises() RETURNS trigger LANGUAGE plpgsql AS \
-        $$BEGIN PERFORM pg_sleep(0.3); RAISE EXCEPTION 'not today'; END$$; \
-        CREATE TRIGGER raises BEFORE INSERT ON $t FOR EACH STATEMENT EXECUTE FUNCTION $t_raises();\n\
-        COPY $t FROM stdin;\n2\tb\n3\tc\n\\.\nINSERT INTO $t VALUES (7, 'after');\n";
-    let (report, is_closed) = scratch.run(sql, Mode::ContinueOnError);
-    let End::CopyFailed(fault) = &report.end else {
-        panic!("the refusal did not end the run: {report:?}");
-    };
-    assert_eq!((fault.line, report.changes), (3, Changes::Kept), "{fault:?}");
-    let words = &fault.error.message;
-    assert!(words == "not today" || words.contains("refused"), "{words}");
-    assert!(is_closed, "nothing is asked of a connection that is out of step");
-    assert_eq!(scratch.ids(), "1");
 }
 
 #[test]

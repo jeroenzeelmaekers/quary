@@ -15,8 +15,10 @@ mod screen_tests;
 #[cfg(test)]
 mod tests;
 
-use quary_core::grid::Grid;
-use quary_core::selection::{Area, Selection};
+use std::cell::RefCell;
+
+use quary_core::grid::{Column, Grid};
+use quary_core::selection::{Area, CellAt, Selection};
 use rune::{PointerPress, Tx};
 
 use crate::query_tab::ResultSet;
@@ -25,9 +27,9 @@ use crate::table_tab::{self, TableTab};
 use crate::workspace::{TabAt, TabKind, Workspace};
 
 pub use commands::{COMMANDS, checked};
-pub use copy::Copying;
+pub use copy::{Copying, copy_value};
 use layout::Placed;
-pub use layout::{Layout, ROW_NUMBER, columns};
+pub use layout::{Growth, Layout, ROW_NUMBER, columns};
 pub use view::{decorate, finish, header_menu, menu, number_cell};
 
 /// What a grid remembers beside its rows and its table's own state.
@@ -41,9 +43,20 @@ pub struct GridUi {
     menu: Option<PointerPress>,
     /// The grid's height with its header, which says how far a page is.
     height: f32,
+    /// How the grid was last laid out, noted as it is drawn, for commands that come from outside it.
+    layout: RefCell<Option<Layout>>,
 }
 
 impl GridUi {
+    /// Notes how the grid is laid out.
+    pub fn note_layout(&self, layout: &Layout) {
+        self.layout.replace(Some(layout.clone()));
+    }
+
+    pub fn layout(&self) -> Option<Layout> {
+        self.layout.borrow().clone()
+    }
+
     pub fn selection(&self) -> Option<Selection> {
         self.selection
     }
@@ -80,6 +93,24 @@ impl GridUi {
         }
     }
 
+    /// [`GridUi::reloaded`] for rows that were just changed from here, so they may be elsewhere now:
+    /// a selection that no longer covers the same ones goes with the row of its active cell.
+    pub fn follow(&mut self, before: &Grid, after: &Grid, key: &[usize]) {
+        let Some(selection) = self.selection else {
+            return self.clear();
+        };
+        if covers_the_same(selection, before, after, key) {
+            return;
+        }
+        let at = selection.active();
+        let is_it = |&row: &usize| is_same_row((before, at.row), (after, row), key);
+        let is_known = at.row < before.len() && have_same_columns(before, after);
+        match (0..after.len()).filter(|_| is_known).find(is_it) {
+            Some(row) => self.select(Selection::cell(CellAt::new(row, at.column))),
+            None => self.clear(),
+        }
+    }
+
     /// Takes the context menu away at once, as the sidebar's does.
     fn close_menu(&mut self, tx: &mut Tx) {
         tx.instant();
@@ -91,21 +122,28 @@ fn covers_the_same(selection: Selection, before: &Grid, after: &Grid, key: &[usi
     let Some(area) = selection.area(before.size()) else {
         return false;
     };
-    let same_columns = before
-        .columns
-        .iter()
-        .map(|c| (&c.name, &c.ty))
-        .eq(after.columns.iter().map(|c| (&c.name, &c.ty)));
-    let same = |row: usize, column: usize| before.value(row, column) == after.value(row, column);
-    same_columns
+    have_same_columns(before, after)
         && selection.area(after.size()).as_ref() == Some(&area)
-        && area.rows.clone().all(|row| {
-            if key.is_empty() {
-                (0..before.columns.len()).all(|column| same(row, column))
-            } else {
-                key.iter().all(|&column| same(row, column))
-            }
-        })
+        && area
+            .rows
+            .clone()
+            .all(|row| is_same_row((before, row), (after, row), key))
+}
+
+fn have_same_columns(before: &Grid, after: &Grid) -> bool {
+    let named = |(a, b): (&Column, &Column)| (&a.name, &a.ty) == (&b.name, &b.ty);
+    before.columns.len() == after.columns.len() && before.columns.iter().zip(&after.columns).all(named)
+}
+
+/// Whether two rows have the same values in the columns `key`, or in every column when there is no
+/// key.
+fn is_same_row((before, a): (&Grid, usize), (after, b): (&Grid, usize), key: &[usize]) -> bool {
+    let same = |column: usize| before.value(a, column) == after.value(b, column);
+    if key.is_empty() {
+        (0..before.columns.len()).all(same)
+    } else {
+        key.iter().all(|&column| same(column))
+    }
 }
 
 /// The grid on screen in a tab, with what surrounds it.
@@ -114,6 +152,8 @@ pub(crate) struct Shown<'a> {
     pub(crate) ui: &'a GridUi,
     /// The query result it is of, or `None` for a table tab's page.
     pub(crate) result: Option<&'a ResultSet>,
+    /// The table tab whose page it is.
+    page: Option<&'a TableTab>,
 }
 
 impl Shown<'_> {
@@ -123,12 +163,13 @@ impl Shown<'_> {
             .map_or_else(|| table_tab::GRID.to_owned(), ResultSet::table_key)
     }
 
-    /// The key of the row at position `i`: its number in a result, which sorting keeps, and its
-    /// position in a page.
+    /// The key of the row at position `i`: its number in a result, which sorting keeps, and what
+    /// [`TableTab::row_key`] says in a page.
     fn row_key(&self, i: usize) -> String {
-        match self.result {
-            Some(set) => set.grid.row_number(i).to_string(),
-            None => i.to_string(),
+        match (self.result, self.page) {
+            (Some(set), _) => set.grid.row_number(i).to_string(),
+            (None, Some(page)) => page.row_key(i).to_string(),
+            (None, None) => i.to_string(),
         }
     }
 }
@@ -141,6 +182,7 @@ pub(crate) fn shown(s: &AppState, at: TabAt) -> Option<Shown<'_>> {
             grid: &tab.grid,
             ui: &tab.ui,
             result: None,
+            page: Some(tab),
         }),
         TabKind::Query(tab) => {
             let set = tab.output.shown_set()?;
@@ -148,8 +190,16 @@ pub(crate) fn shown(s: &AppState, at: TabAt) -> Option<Shown<'_>> {
                 grid: &set.grid,
                 ui: &set.ui,
                 result: Some(set),
+                page: None,
             })
         }
+    }
+}
+
+/// Gives the keyboard to the grid on screen in the tab at `at`.
+pub fn focus(s: &AppState, at: TabAt, tx: &mut Tx) {
+    if let Some(grid) = shown(s, at) {
+        tx.focus(grid.key(), false);
     }
 }
 
@@ -213,7 +263,7 @@ pub fn put_menu_away(w: &mut Workspace, tx: &mut Tx) {
 }
 
 /// The active tab of the focused window's workspace.
-fn active(s: &AppState) -> Option<TabAt> {
+pub(crate) fn active(s: &AppState) -> Option<TabAt> {
     let w = s.current()?;
     Some(TabAt {
         workspace: w.id,

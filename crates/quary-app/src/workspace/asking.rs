@@ -27,6 +27,8 @@ pub struct Asked {
     pub name: String,
     /// What it would lose.
     pub risks: Vec<Risk>,
+    /// What committing its edits does beyond its own rows.
+    pub also: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -59,7 +61,8 @@ impl Asking {
     }
 
     fn show(&mut self, shown: Vec<Asked>) {
-        let may_commit = |risk: &Risk| risk.rolls_back() || matches!(risk, Risk::Running | Risk::Saving);
+        let may_commit =
+            |risk: &Risk| risk.rolls_back() || matches!(risk, Risk::Running | Risk::Saving | Risk::Edited(_));
         self.has_commit_place |= !matches!(self.question, Question::Disconnect(_))
             && shown.iter().any(|tab| tab.risks.iter().any(may_commit));
         for tab in &shown {
@@ -114,6 +117,8 @@ impl Asking {
 
 #[cfg(test)]
 mod tests {
+    use quary_core::changes::Counts;
+
     use super::*;
     use crate::workspace::TabId;
 
@@ -125,6 +130,7 @@ mod tests {
             }),
             name: "Query".to_owned(),
             risks: risks.to_vec(),
+            also: None,
         }]
     }
 
@@ -163,7 +169,14 @@ mod tests {
         assert!(!place(&[Risk::Unsaved]));
         let disconnect = Asking::new(Question::Disconnect(TabId(1)), tab(&[Risk::Running, Risk::Held]));
         assert!(!disconnect.has_commit_place(), "it never offers to commit");
-        for risk in [Risk::Running, Risk::Held, Risk::Open, Risk::Failed, Risk::Saving] {
+        for risk in [
+            Risk::Running,
+            Risk::Held,
+            Risk::Open,
+            Risk::Failed,
+            Risk::Saving,
+            Risk::Edited(Counts::default()),
+        ] {
             assert!(place(&[risk]), "{risk:?}");
         }
         let mut asking = Asking::new(Question::Window, tab(&[Risk::Running]));

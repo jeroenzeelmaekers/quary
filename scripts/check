@@ -30,11 +30,21 @@ for s in "${steps[@]}"; do
       fi
       ;;
     integration) step integration; scripts/integration ;;
+    duckdb)
+      step duckdb
+      cargo clippy -p quary-duckdb --features engine --locked --profile "$profile" --all-targets -- -D warnings
+      cargo test -p quary-duckdb --features engine --locked --profile "$profile"
+      ;;
+    duckdb-app)
+      step duckdb in the app
+      cargo clippy -p quary-app --features duckdb --locked --profile "$profile" --all-targets -- -D warnings
+      cargo test -p quary-app --features duckdb --locked --profile "$profile" -- source files
+      ;;
     bundle)
       step bundle
       scripts/bundle
       scripts/bundle-check --launch "${CARGO_TARGET_DIR:-target}/bundle/Quary.app"
       ;;
-    *) echo "unknown step: $s (${all_steps[*]} integration bundle)" >&2; exit 2 ;;
+    *) echo "unknown step: $s (${all_steps[*]} integration duckdb duckdb-app bundle)" >&2; exit 2 ;;
   esac
 done

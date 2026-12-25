@@ -48,9 +48,11 @@ fn fresh() -> TableTab {
 fn structure() -> TableStructure {
     let column = |name: &str| quary_core::schema::ColumnInfo {
         name: name.to_owned(),
+        number: None,
         type_name: "int4".to_owned(),
         type_class: TypeClass::Number,
         orderable: true,
+        loses_type: false,
         nullable: false,
         default: None,
         identity: None,
@@ -73,7 +75,7 @@ fn job_of(jobs: &[TabJob]) -> u64 {
     match jobs.first() {
         Some(TabJob::Run(run) | TabJob::Count(run)) => run.job,
         Some(TabJob::Structure(structure)) => structure.job,
-        Some(TabJob::Commit(_)) | None => panic!("a job was asked for"),
+        _ => panic!("a job was asked for"),
     }
 }
 

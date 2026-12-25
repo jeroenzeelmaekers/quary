@@ -346,7 +346,7 @@ fn every_message(s: &mut AppState) {
 
 fn older_notice(s: &mut AppState) {
     crate::welcome::scenes::welcome(s);
-    s.welcome.notice = Some("Quary cannot open SQLite databases yet. ".repeat(3));
+    s.welcome.notice = Some("Quary cannot open MySQL databases yet. ".repeat(3));
 }
 
 #[test]

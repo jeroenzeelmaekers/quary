@@ -8,6 +8,12 @@ use postgres::config::SslMode;
 use quary_core::connection::{DriverKind, TlsMode, TlsSettings, format_connection_url, parse_connection_url};
 use quary_core::error::DbError;
 
+use crate::pooler;
+
+/// Why any value but [`pooler::KEEPS_SESSION`] is refused.
+const UNKNOWN_POOLER: &str = "pooler has an unknown value; use pooler=session for one that keeps a server session for \
+    each connection, or leave it out";
+
 /// The options a `key=value` string may give, which an error may name: anything else could be
 /// part of an unquoted password.
 const CONNINFO_OPTIONS: [&str; 23] = [
@@ -43,11 +49,13 @@ pub(crate) struct Target {
     pub tls: TlsSettings,
     /// Whether the target gave a passphrase for the client key.
     pub key_passphrase: bool,
+    /// Whether the target says that its pooler keeps one server session for each connection.
+    pub keeps_session: bool,
 }
 
 /// Reads a `postgres://` URL or a libpq `key=value` connection string.
 pub(crate) fn parse(target: &str) -> Result<Target, DbError> {
-    let (config, tls, key_passphrase) = if target.contains("://") {
+    let (config, tls, key_passphrase, keeps_session) = if target.contains("://") {
         from_url(target)?
     } else {
         from_conninfo(target)?
@@ -62,27 +70,39 @@ pub(crate) fn parse(target: &str) -> Result<Target, DbError> {
         config,
         tls,
         key_passphrase,
+        keeps_session,
     })
 }
 
-fn from_url(target: &str) -> Result<(Config, TlsSettings, bool), DbError> {
+fn keeps_session(value: &str) -> Result<bool, DbError> {
+    match value {
+        "" => Ok(false),
+        pooler::KEEPS_SESSION => Ok(true),
+        _ => Err(DbError::new(UNKNOWN_POOLER)),
+    }
+}
+
+fn from_url(target: &str) -> Result<(Config, TlsSettings, bool, bool), DbError> {
     let parsed = parse_connection_url(target).map_err(|err| DbError::new(err.message))?;
     if parsed.config.driver != DriverKind::Postgres {
         return Err(DbError::new("this is not a Postgres URL; start it with postgres://"));
     }
     let mut plain = parsed.config.clone();
     plain.tls = TlsSettings::default();
+    let given = plain.options.remove(pooler::OPTION).unwrap_or_default();
     let config = format_connection_url(&plain, parsed.password.as_ref())
         .parse()
         .map_err(|_: postgres::Error| DbError::new(UNKNOWN_URL_OPTION))?;
-    Ok((config, parsed.config.tls, parsed.client_key_passphrase.is_some()))
+    let key_passphrase = parsed.client_key_passphrase.is_some();
+    Ok((config, parsed.config.tls, key_passphrase, keeps_session(&given)?))
 }
 
-fn from_conninfo(target: &str) -> Result<(Config, TlsSettings, bool), DbError> {
+fn from_conninfo(target: &str) -> Result<(Config, TlsSettings, bool, bool), DbError> {
     let mut tls = TlsSettings::default();
     let mut mode = None;
     let mut system_trust = false;
     let mut key_passphrase = false;
+    let mut one_session = false;
     let mut rest = Vec::new();
     for (key, value) in conninfo_pairs(target)? {
         let path = || (!value.is_empty()).then(|| PathBuf::from(&value));
@@ -99,6 +119,7 @@ fn from_conninfo(target: &str) -> Result<(Config, TlsSettings, bool), DbError> {
             "sslcert" => tls.client_cert = path(),
             "sslkey" => tls.client_key = path(),
             "sslpassword" => key_passphrase = !value.is_empty(),
+            pooler::OPTION => one_session = keeps_session(&value)?,
             key if !CONNINFO_OPTIONS.contains(&key) => {
                 return Err(DbError::new(
                     "the connection string has an option Quary does not know; write it as key=value pairs, with \
@@ -122,7 +143,7 @@ fn from_conninfo(target: &str) -> Result<(Config, TlsSettings, bool), DbError> {
         .join(" ")
         .parse()
         .map_err(|err: postgres::Error| DbError::new(err.to_string()))?;
-    Ok((config, tls, key_passphrase))
+    Ok((config, tls, key_passphrase, one_session))
 }
 
 /// The `key=value` pairs of a libpq connection string. Values may be single-quoted, and a
@@ -247,6 +268,22 @@ mod tests {
         assert!(parsed.key_passphrase);
         assert_eq!(parsed.config.get_password(), Some(&b"p w"[..]));
         assert_eq!(parsed.config.get_dbname(), Some("app"));
+    }
+
+    #[test]
+    fn a_target_can_say_that_its_pooler_keeps_the_session() {
+        for (text, keeps_session) in [
+            ("postgres://localhost/app", false),
+            ("postgres://localhost/app?pooler=session&connect_timeout=5", true),
+            ("host=localhost", false),
+            ("host=localhost pooler=session", true),
+        ] {
+            assert_eq!(target(text).keeps_session, keeps_session, "{text}");
+        }
+        for text in ["postgres://localhost/app?pooler=transaction", "host=localhost pooler=1"] {
+            let err = parse(text).err().unwrap_or_else(|| panic!("{text} parsed"));
+            assert!(err.message.contains("pooler=session"), "{}", err.message);
+        }
     }
 
     #[test]

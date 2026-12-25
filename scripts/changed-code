@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -uo pipefail
 base="${1:-}"
+question="${2:-code}"
 
 every_path_is_docs() {
   local seen=0 path
@@ -15,7 +16,26 @@ every_path_is_docs() {
   [ "$seen" -eq 1 ]
 }
 
-if [ -n "$base" ] && git diff --no-renames --name-only -z --end-of-options "$base" HEAD | every_path_is_docs; then
+no_path_reaches_duckdb() {
+  local seen=0 path
+  while IFS= read -r -d '' path || [ -n "$path" ]; do
+    seen=1
+    case "$path" in
+      crates/quary-duckdb/* | crates/quary-core/* | crates/quary-testkit/* | fixtures/duckdb/*) return 1 ;;
+      Cargo.toml | Cargo.lock | rust-toolchain.toml | .cargo/*) return 1 ;;
+      scripts/check | scripts/changed-code | .github/workflows/ci.yml) return 1 ;;
+    esac
+  done
+  [ "$seen" -eq 1 ]
+}
+
+case "$question" in
+  code) can_skip=every_path_is_docs ;;
+  duckdb) can_skip=no_path_reaches_duckdb ;;
+  *) echo true; exit 0 ;;
+esac
+
+if [ -n "$base" ] && git diff --no-renames --name-only -z --end-of-options "$base" HEAD | "$can_skip"; then
   echo false
 else
   echo true

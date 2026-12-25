@@ -7,14 +7,14 @@
 
 mod support;
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use support::image::{Image, compare};
 use support::tree::{Node, Tree};
 
-const SCENES: [&str; 79] = [
+const SCENES: [&str; 118] = [
     "demo",
     "table",
     "table-loading",
@@ -32,12 +32,31 @@ const SCENES: [&str; 79] = [
     "grid-rows",
     "grid-column",
     "grid-menu",
+    "cell-editing",
+    "cell-edited",
+    "cell-read-only",
+    "commit-preview",
+    "commit-discard",
+    "commit-running",
+    "commit-refused",
+    "commit-conflict",
+    "commit-unknown",
+    "commit-close",
+    "rows-added",
+    "rows-deleted",
+    "rows-mixed",
+    "row-detail",
+    "row-detail-json",
+    "row-detail-rows",
+    "row-detail-none",
     "sidebar",
     "sidebar-loading",
     "sidebar-filtered",
     "sidebar-no-match",
     "sidebar-large",
+    "no-tables",
     "query",
+    "query-no-rows",
     "running",
     "capped",
     "save-failed",
@@ -45,6 +64,10 @@ const SCENES: [&str; 79] = [
     "messages",
     "error-position",
     "transaction",
+    "history",
+    "history-search",
+    "history-empty",
+    "history-clear",
     "sql-file",
     "sql-file-production",
     "sql-file-running",
@@ -67,14 +90,22 @@ const SCENES: [&str; 79] = [
     "not-committed",
     "disconnect",
     "disconnect-unconfirmed",
+    "pooler",
     "connecting",
     "from-url",
     "unreachable",
+    "connecting-tunnel",
+    "connecting-schema",
+    "connecting-cancelled",
+    "unreachable-query",
+    "reconnecting",
+    "connection-lost",
     "failed",
     "gallery",
     "cells",
     "welcome",
     "welcome-empty",
+    "welcome-first-run",
     "welcome-search",
     "crash-report",
     "connection-new",
@@ -85,6 +116,7 @@ const SCENES: [&str; 79] = [
     "connection-passed",
     "connection-failed",
     "connection-ssh",
+    "connection-tls",
     "connection-url",
     "transfer-export",
     "transfer-conflict",
@@ -94,16 +126,29 @@ const SCENES: [&str; 79] = [
     "settings-appearance",
     "settings-editor",
     "settings-data",
+    "incoming-url",
+    "incoming-weaker",
+    "incoming-small",
+    "incoming-waiting",
+    "incoming-saved",
+    "incoming-files",
+    "incoming-refused",
 ];
 const THEMES: [&str; 2] = ["light", "dark"];
 
-/// The settings window's own size: its scenes draw at it, not at the main window's.
-fn size(scene: &str) -> &'static [&'static str] {
-    if scene.starts_with("settings-") {
-        &["--size", "600x440"]
-    } else {
-        &[]
+/// The size in points of a scene about a window of another size than the main one.
+fn size(scene: &str) -> Option<&'static str> {
+    match scene {
+        "incoming-small" => Some("480x450"),
+        _ => scene.starts_with("settings-").then_some("600x440"),
     }
+}
+
+/// The arguments that render `scene` in `theme`, settled and at its size.
+fn scene_args(scene: &str, theme: &str) -> Vec<OsString> {
+    let size = size(scene).map(|size| ["--size", size]).into_iter().flatten();
+    let args = ["--scene", scene, "--theme", theme, "--settle"];
+    args.into_iter().chain(size).map(OsString::from).collect()
 }
 
 fn references() -> PathBuf {
@@ -148,10 +193,8 @@ fn capture_tree(dir: &str, name: &str, args: &[&OsStr]) -> String {
 
 /// The element tree of `scene` in `theme`, as JSON, rendered by this caller alone.
 fn tree_json(scene: &str, theme: &str) -> String {
-    let mut args = ["--scene", scene, "--theme", theme, "--settle"]
-        .map(OsStr::new)
-        .to_vec();
-    args.extend(size(scene).iter().map(OsStr::new));
+    let args = scene_args(scene, theme);
+    let args: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
     capture_tree("trees", &format!("{scene}-{theme}"), &args)
 }
 
@@ -166,8 +209,7 @@ fn render(scene: &str, theme: &str) -> PathBuf {
     let name = format!("{scene}-{theme}");
     let png = dir.join(format!("{name}.png"));
     let status = std::process::Command::new(env!("CARGO_BIN_EXE_quary"))
-        .args(["--scene", scene, "--theme", theme, "--settle"])
-        .args(size(scene))
+        .args(scene_args(scene, theme))
         .arg("--snap")
         .arg(&png)
         .arg("--tree")
@@ -276,7 +318,8 @@ fn every_scene_matches_its_snapshot_in_light_and_dark() {
 fn pixels(scene: &str, theme: &str) -> Image {
     let png = private_path("repeated", &format!("{scene}-{theme}"), "png");
     let status = std::process::Command::new(env!("CARGO_BIN_EXE_quary"))
-        .args(["--scene", scene, "--theme", theme, "--settle", "--snap"])
+        .args(scene_args(scene, theme))
+        .arg("--snap")
         .arg(&png)
         .status()
         .expect("the quary binary runs");
@@ -340,6 +383,33 @@ fn range(tree: &Tree) -> String {
     tree.text_within(range)
 }
 
+/// The heading of the row detail panel.
+fn detail_title(tree: &Tree) -> String {
+    let title = tree.by_key("row-detail-title").expect("the panel is open");
+    tree.text_within(title)
+}
+
+#[test]
+fn the_row_detail_scenes_show_one_row_several_and_none() {
+    let tree = scene_tree("row-detail", "light");
+    assert_eq!(detail_title(&tree), "Row 19");
+    let panel = tree.by_key("row-detail").expect("the panel is open");
+    let shown = tree.text_within(panel);
+    for part in ["order_id", "unit_price", "numeric"] {
+        assert!(shown.contains(part), "{part} is not in {shown}");
+    }
+    let tree = scene_tree("row-detail-json", "dark");
+    let panel = tree.by_key("row-detail").expect("the panel is open");
+    let shown = tree.text_within(panel);
+    for part in ["\"analyst\"", "empty text", "89 50 4e 47", "timestamptz"] {
+        assert!(shown.contains(part), "{part} is not in {shown}");
+    }
+    let tree = scene_tree("row-detail-rows", "light");
+    assert_eq!(detail_title(&tree), "5 Rows Selected");
+    let tree = scene_tree("row-detail-none", "light");
+    assert_eq!(detail_title(&tree), "No Row Selected");
+}
+
 #[test]
 fn the_table_scenes_show_a_page_loading_failing_and_empty() {
     let tree = scene_tree("table", "light");
@@ -362,6 +432,7 @@ fn the_table_scenes_show_a_page_loading_failing_and_empty() {
     let tree = scene_tree("table-empty", "light");
     assert!(tree.by_text("This table has no rows").is_some());
     assert_eq!(range(&tree), "no rows");
+    assert!(tree.by_key("next-action").is_some(), "an empty table can be read again");
 }
 
 #[test]
@@ -390,6 +461,22 @@ fn rows_with(dump: &str, part: &str) -> Vec<usize> {
     rows
 }
 
+/// The cells that hold an element keyed `part`, by row and the id of their column, in order.
+fn cells_with(dump: &str, part: &str) -> Vec<(usize, String)> {
+    let dump: serde_json::Value = serde_json::from_str(dump).expect("the tree is JSON");
+    let elements = dump["elements"].as_array().expect("the tree lists its elements");
+    let mut cells: Vec<(usize, String)> = elements
+        .iter()
+        .filter(|e| e["key"] == part)
+        .filter_map(|e| {
+            let mut path = e["path"].as_str()?.split('/').skip_while(|key| *key != "rows").skip(1);
+            Some((path.next()?.parse().ok()?, path.next()?.to_owned()))
+        })
+        .collect();
+    cells.sort_unstable();
+    cells
+}
+
 #[test]
 fn the_selection_scenes_mark_the_selected_rows_and_the_active_cell() {
     let range = tree_json("grid-range", "light");
@@ -402,10 +489,123 @@ fn the_selection_scenes_mark_the_selected_rows_and_the_active_cell() {
     assert!(rows_with(&column, "selected-cells").len() > 10);
     assert_eq!(rows_with(&column, "active-cell"), [0]);
     let menu = scene_tree("grid-menu", "light");
-    for command in ["grid.copy", "grid.copy_csv", "grid.copy_headers", "grid.select_column"] {
+    for command in [
+        "cell.edit",
+        "cell.set_null",
+        "grid.copy",
+        "grid.copy_csv",
+        "grid.copy_headers",
+        "grid.select_column",
+    ] {
         let key = format!("grid-menu/{command}");
         assert!(menu.by_key(&key).is_some(), "{key} is not drawn");
     }
+}
+
+#[test]
+fn the_editing_scenes_show_the_editor_the_edits_and_why_there_are_none() {
+    let tree = scene_tree("cell-editing", "light");
+    assert!(tree.by_key("cell-input").is_some(), "the editor is not drawn");
+    let edited = tree.by_key("edited").expect("the bottom bar counts the edits");
+    assert_eq!(tree.text_within(edited), "1 row changed, not committed");
+    let dump = tree_json("cell-edited", "dark");
+    for mark in ["edited-cell", "edited-bar"] {
+        assert_eq!(
+            cells_with(&dump, mark),
+            [(1, "c4"), (3, "c3"), (4, "c5"), (6, "c2"), (7, "c4")].map(|(row, column)| (row, column.to_owned())),
+            "{mark}"
+        );
+    }
+    let tree = Tree::parse(&dump);
+    let names: Vec<&str> = tree.nodes().into_iter().filter_map(|n| n["name"].as_str()).collect();
+    for start in ["Standing desk", "null value", "empty text", "default value"] {
+        let start = format!("{start}, changed from ");
+        let read = names
+            .iter()
+            .any(|name| name.starts_with(&start) && name.ends_with(", not committed"));
+        assert!(read, "no cell reads \"{start}…\"");
+    }
+    let tree = scene_tree("cell-read-only", "light");
+    let refused = tree.by_key("edit-refused").expect("the bottom bar says why");
+    assert!(tree.text_within(refused).starts_with("Read-only: "));
+    assert!(tree.by_key("cell-input").is_none());
+}
+
+#[test]
+fn the_commit_scenes_show_what_can_be_done_about_the_edits() {
+    for (scene, keys) in [
+        ("commit-preview", &["preview/sql", "preview/copy", "preview/commit"][..]),
+        ("commit-discard", &["discard/row-2", "discard/revert-1", "discard/all"]),
+        ("commit-running", &["commit-strip", "table.stop_commit"]),
+        ("commit-refused", &["commit-strip", "refused-row", "table.show_refused"]),
+        (
+            "commit-conflict",
+            &["commit-strip", "table.keep_mine", "table.use_theirs"],
+        ),
+        ("commit-unknown", &["commit-strip", "table.compare", "table.discard"]),
+        ("commit-close", &["confirm/commit", "confirm/close"]),
+    ] {
+        let tree = scene_tree(scene, "light");
+        for key in keys {
+            assert!(tree.by_key(key).is_some(), "{scene} does not draw {key}");
+        }
+    }
+    for (scene, said) in [
+        ("commit-refused", "value too long"),
+        (
+            "commit-conflict",
+            "theirs Standing desk, oak, mine Standing desk, walnut",
+        ),
+        ("commit-unknown", "may or may not be saved"),
+    ] {
+        let tree = scene_tree(scene, "light");
+        let strip = tree.by_key("commit-strip").expect("the strip is drawn");
+        let text = tree.text_within(strip).to_lowercase();
+        assert!(text.contains(&said.to_lowercase()), "{scene}: {text}");
+    }
+    let unknown = scene_tree("commit-unknown", "light");
+    let bar = unknown.by_key("edited").expect("the bar counts the rows");
+    assert_eq!(unknown.text_within(bar), "3 rows changed, not confirmed");
+}
+
+#[test]
+fn the_row_scenes_mark_new_and_deleted_rows_and_say_how_many_there_are() {
+    let marked = |dump: &str, bar: &str| -> Vec<usize> {
+        let cells = cells_with(dump, bar).into_iter();
+        cells
+            .inspect(|(_, column)| assert_eq!(column, "#", "{bar}"))
+            .map(|(row, _)| row)
+            .collect()
+    };
+    let expected: [(&str, &[usize], &[usize], &str); 3] = [
+        ("rows-added", &[10, 11], &[], "2 rows added, not committed"),
+        ("rows-deleted", &[], &[2, 3, 4, 7], "4 rows deleted, not committed"),
+        (
+            "rows-mixed",
+            &[10, 11],
+            &[3],
+            "2 rows added, 1 deleted, 1 changed, not committed",
+        ),
+    ];
+    for (scene, new, deleted, counts) in expected {
+        let dump = tree_json(scene, "light");
+        assert_eq!(marked(&dump, "new-bar"), new, "{scene}");
+        assert_eq!(marked(&dump, "deleted-bar"), deleted, "{scene}");
+        let tree = Tree::parse(&dump);
+        let edited = tree.by_key("edited").expect("the bottom bar counts the rows");
+        assert_eq!(tree.text_within(edited), counts);
+        let names: Vec<&str> = tree.nodes().into_iter().filter_map(|n| n["name"].as_str()).collect();
+        for (rows, end) in [(new, ", new, not committed"), (deleted, ", deleted, not committed")] {
+            let is_read = names.iter().any(|name| name.ends_with(end));
+            assert_eq!(is_read, !rows.is_empty(), "{scene}: {end}");
+        }
+        assert!(tree.by_key("row.add").is_some(), "{scene}: the button is not drawn");
+    }
+    let tree = scene_tree("rows-mixed", "dark");
+    let refused = tree
+        .by_key("edit-refused")
+        .expect("the bottom bar says what is repeated");
+    assert!(tree.text_within(refused).contains("\"id\", which has to be unique"));
 }
 
 #[test]
@@ -650,6 +850,70 @@ fn the_error_position_scene_offers_to_jump_to_the_failure() {
     assert!(tree.by_key("jump-to-error").is_some());
 }
 
+#[test]
+fn the_history_scenes_list_the_statements_under_their_days_and_ask_before_clearing() {
+    let tree = scene_tree("history", "light");
+    for key in [
+        "history-search",
+        "history/7",
+        "history/6",
+        "history-record",
+        "history-clear",
+    ] {
+        assert!(tree.by_key(key).is_some(), "{key} is not drawn");
+    }
+    assert!(tree.by_text("Today").is_some());
+    assert!(tree.by_text("Yesterday").is_some());
+    let tree = scene_tree("history-search", "light");
+    for (key, listed) in [("history/6", true), ("history/3", true), ("history/7", false)] {
+        assert_eq!(tree.by_key(key).is_some(), listed, "{key}");
+    }
+    let tree = scene_tree("history-empty", "dark");
+    assert!(tree.by_text("No History Yet").is_some());
+    let tree = scene_tree("history-clear", "light");
+    assert!(tree.by_key("history-clear/confirm").is_some());
+    assert!(
+        scene_tree("demo", "light").by_key("history-search").is_none(),
+        "the panel starts closed"
+    );
+}
+
+#[test]
+fn the_search_field_says_which_statement_the_arrows_chose() {
+    let chosen = |tree: &Tree| {
+        let nodes = tree.nodes().into_iter();
+        let mut chosen = nodes.filter_map(|node| node.get("activeDescendant")?.as_str());
+        chosen.find(|key| key.starts_with("history/")).map(str::to_owned)
+    };
+    assert_eq!(chosen(&scene_tree("history", "light")), Some("history/7".to_owned()));
+    assert_eq!(chosen(&play("history", "history-step")), Some("history/6".to_owned()));
+    assert_eq!(chosen(&scene_tree("history-empty", "dark")), None);
+}
+
+#[test]
+fn the_delete_keys_take_the_statement_the_arrows_or_a_search_found() {
+    let tree = play("history", "history-delete");
+    for (key, listed) in [
+        ("history/7", true),
+        ("history/6", false),
+        ("history/5", true),
+        ("history/4", true),
+        ("history/3", false),
+        ("history/2", true),
+    ] {
+        assert_eq!(tree.by_key(key).is_some(), listed, "{key}");
+    }
+}
+
+#[test]
+fn an_entry_opens_in_a_tab_of_its_own_and_the_panel_closes_by_its_key() {
+    let tree = play("history", "history-open");
+    let (names, selected) = tabs(&tree);
+    assert_eq!(names, ["order_lines", "Query", "Query 2"]);
+    assert_eq!(selected.as_deref(), Some("Query 2"));
+    assert!(tree.by_key("history-search").is_none(), "the panel closed");
+}
+
 /// The text of the status line under the results.
 fn status_line(tree: &Tree) -> String {
     let status = tree.by_key("status").expect("the status line is drawn");
@@ -662,6 +926,21 @@ fn the_query_scene_shows_the_rows_of_the_statement_under_the_caret() {
     assert!(status_line(&tree).starts_with("480 rows · 14 columns · 12 ms"));
     assert!(tree.by_text("null value").is_some());
     assert!(tree.by_key("capped").is_none());
+}
+
+#[test]
+fn a_database_without_tables_says_so_and_can_be_read_again() {
+    let tree = scene_tree("no-tables", "light");
+    assert!(tree.by_text("This database has no tables yet").is_some());
+    assert!(tree.by_key("next-action").is_some());
+}
+
+#[test]
+fn a_query_without_rows_says_so_over_its_empty_grid() {
+    let tree = scene_tree("query-no-rows", "light");
+    assert!(status_line(&tree).starts_with("0 rows"));
+    let said = tree.by_key("no-rows").expect("the empty result is explained");
+    assert!(tree.text_within(said).contains("returned no rows"));
 }
 
 #[test]
@@ -1014,6 +1293,19 @@ fn the_empty_welcome_scene_offers_a_new_connection_and_the_demo() {
 }
 
 #[test]
+fn the_first_run_scene_introduces_the_demo_and_can_be_dismissed() {
+    let tree = scene_tree("welcome-first-run", "light");
+    let title = tree
+        .by_text("Look around without a database")
+        .expect("the introduction shows");
+    assert_eq!(title["role"], "heading");
+    assert!(tree.by_text("No saved connections yet").is_none());
+    for key in ["welcome/demo", "welcome/new", "welcome/dismiss-intro"] {
+        assert!(tree.by_key(key).is_some(), "{key}");
+    }
+}
+
+#[test]
 fn the_searching_welcome_scene_lists_only_the_matches() {
     let tree = scene_tree("welcome-search", "dark");
     let listed = tree.text_within(tree.by_key("welcome/connections").expect("the matches are listed"));
@@ -1057,14 +1349,11 @@ fn the_edit_form_is_filled_from_the_saved_connection() {
 #[test]
 fn the_details_page_says_that_safe_mode_is_not_enforced() {
     let tree = scene_tree("connection-details", "light");
-    let field = tree
-        .nodes()
-        .into_iter()
-        .find(|n| n["role"] == "group" && n["name"] == "Safe mode")
-        .expect("the picker has its field");
-    assert_eq!(
-        field["description"],
-        "Not enforced yet: statements still run without a check."
+    let sheet = tree.by_role("dialog").expect("the form is open");
+    let shown = tree.text_within(sheet);
+    assert!(
+        shown.contains("Not enforced yet: statements still run without a check."),
+        "{shown}"
     );
 }
 
@@ -1112,6 +1401,19 @@ fn the_ssh_page_shows_the_tunnel_once_switched_on() {
         "connection-form/ssh-host",
         "connection-form/ssh-user",
         "connection-form/ssh-identity",
+    ] {
+        assert!(tree.by_key(key).is_some(), "no {key}");
+    }
+}
+
+#[test]
+fn the_tls_page_shows_the_mode_and_the_certificate_files() {
+    let tree = scene_tree("connection-tls", "light");
+    for key in [
+        "connection-form/tls-mode",
+        "connection-form/ca-cert",
+        "connection-form/client-cert",
+        "connection-form/client-key",
     ] {
         assert!(tree.by_key(key).is_some(), "no {key}");
     }
@@ -1250,4 +1552,25 @@ fn a_scene_run_neither_reads_nor_writes_the_saved_preferences() {
     let _ = std::fs::remove_file(&tree);
     assert!(status.success(), "capturing the scene failed: {status}");
     assert_eq!((files, kept.as_str()), (1, "moved aside when it is read"));
+}
+
+#[test]
+fn the_message_about_a_pooler_leaves_room_in_the_smallest_window() {
+    let args = ["--scene", "pooler", "--size", "720x420", "--settle"];
+    let json = capture_tree("trees", "pooler-small", &args.map(OsStr::new));
+    let tree: serde_json::Value = serde_json::from_str(&json).expect("the tree is JSON");
+    let elements = tree["elements"].as_array().expect("the tree lists its elements");
+    let message = elements
+        .iter()
+        .find(|element| element["key"] == "workspace/server")
+        .expect("the window shows the message");
+    let rect: Vec<f64> = message["rect"]
+        .as_array()
+        .expect("an element has a place")
+        .iter()
+        .filter_map(serde_json::Value::as_f64)
+        .collect();
+    assert_eq!(rect.len(), 4, "{rect:?}");
+    assert!(rect[3] <= 80.0, "the message is {} points high", rect[3]);
+    assert!(rect[0] + rect[2] <= 720.0, "the message is cut off: {rect:?}");
 }

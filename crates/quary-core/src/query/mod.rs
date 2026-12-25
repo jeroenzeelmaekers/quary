@@ -92,8 +92,8 @@ pub struct TableQuery {
     /// The columns shown, selected first and in this order; `SELECT *` when empty. A filter can
     /// only name a column listed here, and a sort one listed here or in the identity's key.
     pub columns: Vec<QueryColumn>,
-    /// What addresses a row. Its columns that are not among the ones shown are selected after
-    /// them, and [`RowIdentity::locate`] finds them by name.
+    /// What addresses a row. Its columns that are not among the ones shown, and those a row has to be
+    /// checked by, are selected after them, and [`RowIdentity::locate`] finds them by name.
     pub identity: Option<RowIdentity>,
     pub filters: Vec<Filter>,
     /// Whether a row has to pass every filter or any one of them.
@@ -177,8 +177,8 @@ impl TableQuery {
         if every_column {
             names.push("*".to_owned());
         }
-        if let Some(RowIdentity::Locator(locator)) = &self.identity {
-            names.extend(locator.columns.iter().map(|column| {
+        if let Some(RowIdentity::Locator { place, .. }) = &self.identity {
+            names.extend(place.columns.iter().map(|column| {
                 if column.sql == column.name {
                     column.sql.to_owned()
                 } else {
@@ -191,8 +191,8 @@ impl TableQuery {
 
     fn identity_key(&self) -> &[QueryColumn] {
         match &self.identity {
-            Some(RowIdentity::Key(columns)) => columns,
-            _ => &[],
+            Some(RowIdentity::Key(columns) | RowIdentity::Locator { checked: columns, .. }) => columns,
+            None => &[],
         }
     }
 

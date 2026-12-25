@@ -8,10 +8,12 @@ pub mod form;
 mod gallery;
 pub mod icons;
 pub mod theme;
+pub mod value;
 
-use rune::{Cx, El, el, row, text};
+use rune::{Color, Cx, El, Tx, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize};
 
+use crate::commands;
 use crate::state::AppState;
 
 pub use theme::Theme;
@@ -39,6 +41,18 @@ pub fn rule(t: &Theme) -> El {
     el().w_full().h(t.size.hairline).fill(t.kit.c.border_weak)
 }
 
+/// The button an empty state offers: it runs the command `id`.
+pub fn next_action(s: &AppState, id: &'static str, title: &str, t: &Theme) -> El {
+    Button::new(title)
+        .variant(ButtonVariant::Outline)
+        .disabled(!commands::is_enabled(s, id))
+        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+            commands::press(s, id, tx);
+        })
+        .build(&t.kit)
+        .key("next-action")
+}
+
 /// Something that went wrong out of sight, with a button that dismisses it. VoiceOver reads
 /// `dismiss_label` for the button, so that two notices in one window can be told apart.
 pub fn notice(
@@ -46,6 +60,28 @@ pub fn notice(
     message: &str,
     dismiss_label: &'static str,
     dismiss: fn(&mut AppState),
+    t: &Theme,
+) -> El {
+    dismissible(key, message, t.change.deleted.text, dismiss_label, dismiss, t)
+}
+
+/// Something the user should know that is not a failure, dismissed like a [`notice`].
+pub fn hint(
+    key: &'static str,
+    message: &str,
+    dismiss_label: &'static str,
+    dismiss: impl Fn(&mut AppState) + 'static,
+    t: &Theme,
+) -> El {
+    dismissible(key, message, t.kit.c.text_muted, dismiss_label, dismiss, t)
+}
+
+fn dismissible(
+    key: &'static str,
+    message: &str,
+    color: Color,
+    dismiss_label: &'static str,
+    dismiss: impl Fn(&mut AppState) + 'static,
     t: &Theme,
 ) -> El {
     row()
@@ -56,7 +92,7 @@ pub fn notice(
         .child(
             text(message.to_owned())
                 .font(t.ty.secondary)
-                .color(t.change.deleted.text)
+                .color(color)
                 .wrap()
                 .grow(1.0)
                 .shrink(),

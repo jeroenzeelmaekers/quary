@@ -30,6 +30,7 @@ fn column(name: &str, type_name: &str, type_class: TypeClass, comment: Option<&s
         type_name: type_name.to_owned(),
         type_class,
         orderable: true,
+        loses_type: false,
         nullable: false,
         default: None,
         identity: None,
@@ -86,7 +87,7 @@ fn trigger(name: &str, table: &str, timing: TriggerTiming, events: &[TriggerEven
         timing,
         events: events.to_vec(),
         for_each_row: timing == TriggerTiming::Before,
-        function: public(name),
+        function: Some(public(name)),
         enabled,
         definition: format!("CREATE TRIGGER {name} {when} UPDATE ON {table} EXECUTE FUNCTION {name}()"),
     }

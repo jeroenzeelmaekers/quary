@@ -1,5 +1,6 @@
 mod copy;
 mod cursor;
+mod duckdb;
 mod dumps;
 mod every_row;
 mod generic;
@@ -17,7 +18,13 @@ mod tokens;
 
 use super::{Flavor, Statement, split};
 
-const FLAVORS: [Flavor; 4] = [Flavor::Generic, Flavor::Postgres, Flavor::MySql, Flavor::Sqlite];
+const FLAVORS: [Flavor; 5] = [
+    Flavor::Generic,
+    Flavor::Postgres,
+    Flavor::MySql,
+    Flavor::Sqlite,
+    Flavor::DuckDb,
+];
 
 type Splits = [(&'static str, &'static [&'static str])];
 

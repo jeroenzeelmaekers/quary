@@ -53,7 +53,12 @@ pub enum RowIdentity {
     /// The columns of the primary key or of a unique key over `NOT NULL` columns, in key order.
     Key(Vec<QueryColumn>),
     /// The place the server keeps the row at.
-    Locator(RowLocator),
+    Locator {
+        place: RowLocator,
+        /// The columns to read along with the place, since the row there may be another one by the time
+        /// it is changed: all of the table's for a place that [stays](RowLocator::stays), else none.
+        checked: Vec<QueryColumn>,
+    },
 }
 
 /// Why the rows of a table, a view or a result cannot be edited.
@@ -66,6 +71,8 @@ pub enum ReadOnly {
     ForeignParts,
     /// No key, and the database has no row id for the relation.
     NoIdentity,
+    /// The server does not check the table's keys, so none of them surely names one row.
+    UncheckedKeys,
     /// The result leaves out these columns of the table's key.
     MissingColumns(Vec<String>),
     /// The table's rows are only addressed by their place, which the result leaves out.
@@ -105,12 +112,20 @@ impl RowIdentity {
             return Ok(RowIdentity::Key(key));
         }
         if let Some(locator) = page::row_locator(structure, kind, dialect) {
-            return Ok(RowIdentity::Locator(locator));
+            return Ok(RowIdentity::Locator {
+                place: locator,
+                checked: if locator.stays {
+                    page::query_columns(structure)
+                } else {
+                    Vec::new()
+                },
+            });
         }
         Err(match kind {
             ObjectKind::View => ReadOnly::View,
             ObjectKind::ForeignTable => ReadOnly::ForeignTable,
             _ if structure.has_foreign_parts => ReadOnly::ForeignParts,
+            _ if structure.has_unchecked_keys => ReadOnly::UncheckedKeys,
             _ => ReadOnly::NoIdentity,
         })
     }
@@ -119,7 +134,7 @@ impl RowIdentity {
     pub fn names(&self) -> Vec<&str> {
         match self {
             RowIdentity::Key(columns) => columns.iter().map(|column| column.name.as_str()).collect(),
-            RowIdentity::Locator(locator) => locator.columns.iter().map(|column| column.name).collect(),
+            RowIdentity::Locator { place, .. } => place.columns.iter().map(|column| column.name).collect(),
         }
     }
 
@@ -139,7 +154,7 @@ impl RowIdentity {
         }
         Err(match self {
             RowIdentity::Key(_) => ReadOnly::MissingColumns(missing),
-            RowIdentity::Locator(_) => ReadOnly::MissingLocator,
+            RowIdentity::Locator { .. } => ReadOnly::MissingLocator,
         })
     }
 
@@ -156,7 +171,7 @@ impl RowIdentity {
                     ))
                 })
                 .collect::<Result<_, QueryError>>()?,
-            RowIdentity::Locator(locator) => locator
+            RowIdentity::Locator { place, .. } => place
                 .columns
                 .iter()
                 .map(|column| (column.sql.to_owned(), TypeClass::Other, ""))
@@ -218,6 +233,9 @@ impl fmt::Display for ReadOnly {
             ReadOnly::NoIdentity => {
                 f.write_str("Read-only: the table has no primary key and no unique key without NULLs")
             }
+            ReadOnly::UncheckedKeys => {
+                f.write_str("Read-only: the server does not check this table's keys, so two rows can share one")
+            }
             ReadOnly::MissingLocator => f.write_str(
                 "Read-only: the table has no key for all its rows, and the result does not say which row is which",
             ),
@@ -239,7 +257,7 @@ mod tests {
     use crate::dialect::AnsiDialect;
     use crate::grid::SortDir;
     use crate::object::ObjectRef;
-    use crate::query::page::tests::{Located, column, key};
+    use crate::query::page::tests::{Located, Numbered, column, key};
     use crate::query::{Filter, FilterOp, FilterValue, Sort, TableQuery};
 
     fn structure() -> TableStructure {
@@ -397,6 +415,23 @@ mod tests {
             RowIdentity::resolve(&keyless, ObjectKind::Table, &AnsiDialect),
             Err(ReadOnly::NoIdentity)
         );
+        let unchecked = TableStructure {
+            has_unchecked_keys: true,
+            ..keyed(&["id"])
+        };
+        assert_eq!(
+            RowIdentity::resolve(&unchecked, ObjectKind::Table, &AnsiDialect),
+            Err(ReadOnly::UncheckedKeys)
+        );
+        let placeless = TableStructure {
+            has_no_locator: true,
+            ..structure()
+        };
+        assert_eq!(refused(&placeless, ObjectKind::Table), ReadOnly::NoIdentity);
+        assert_eq!(
+            page::stable_order(&placeless, ObjectKind::Table, &Located).tiebreak,
+            None
+        );
         assert_eq!(
             ReadOnly::NoIdentity.to_string(),
             "Read-only: the table has no primary key and no unique key without NULLs"
@@ -459,6 +494,21 @@ mod tests {
             Ok("SELECT *\nFROM \"t\"")
         );
         assert_eq!(listed.count_sql(&Located).as_deref(), Ok("SELECT COUNT(*)\nFROM \"t\""));
+    }
+
+    #[test]
+    fn a_place_a_new_row_can_take_is_read_with_every_column() {
+        let identity = RowIdentity::resolve(&structure(), ObjectKind::Table, &Numbered).expect("rows have a place");
+        let all: Vec<String> = match &identity {
+            RowIdentity::Locator { checked, .. } => checked.iter().map(|column| column.name.clone()).collect(),
+            RowIdentity::Key(_) => Vec::new(),
+        };
+        assert_eq!(all, ["tenant", "id", "email", "code"]);
+        let sql = selecting(&["email"], identity).to_sql(&Numbered);
+        let sql = sql.expect("the query is written");
+        for name in all {
+            assert!(sql.contains(&format!("\"{name}\"")), "{sql}");
+        }
     }
 
     #[test]

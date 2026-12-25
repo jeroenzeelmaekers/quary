@@ -7,7 +7,7 @@ use super::percent::{self, DecodeProblem};
 use crate::driver::DriverKind;
 
 const MAX_URL_BYTES: usize = 8192;
-const SCHEMES: &str = "postgres://, postgresql://, mysql://, mariadb:// or sqlite:";
+const SCHEMES: &str = "postgres://, postgresql://, mysql://, mariadb://, sqlite: or duckdb:";
 const STRAY_AT: &str =
     "'@' after the host must be written as %40; if the user or password contains '/' or '?', percent-encode those too";
 
@@ -129,11 +129,24 @@ fn starts_like_a_path(text: &str) -> bool {
     text == ":memory:" || ["/", "./", "../", "~"].iter().any(|prefix| text.starts_with(prefix))
 }
 
-fn has_database_file_extension(text: &str) -> bool {
+const SQLITE_EXTENSIONS: [&str; 4] = [".db", ".db3", ".sqlite", ".sqlite3"];
+const DUCKDB_EXTENSIONS: [&str; 5] = [".duckdb", ".ddb", ".parquet", ".csv", ".tsv"];
+
+fn has_extension(text: &str, extensions: &[&str]) -> bool {
     let lower = text.to_ascii_lowercase();
-    [".db", ".db3", ".sqlite", ".sqlite3"]
-        .iter()
-        .any(|extension| lower.ends_with(extension))
+    extensions.iter().any(|extension| lower.ends_with(extension))
+}
+
+impl DriverKind {
+    /// The database that reads the file at `path`, told from its name: DuckDB for its own files and
+    /// for the data files it can query, SQLite for every other.
+    pub fn of_file(path: &str) -> DriverKind {
+        if has_extension(path, &DUCKDB_EXTENSIONS) {
+            Self::DuckDb
+        } else {
+            Self::Sqlite
+        }
+    }
 }
 
 fn starts_with_ignoring_case(text: &str, prefix: &str) -> bool {
@@ -145,13 +158,14 @@ fn starts_with_ignoring_case(text: &str, prefix: &str) -> bool {
 /// not the rest is right.
 pub fn looks_like_connection_url(text: &str) -> bool {
     text.trim().split_once("://").is_some_and(|(scheme, rest)| {
-        let known = ["postgres", "postgresql", "mysql", "mariadb", "sqlite"];
+        let known = ["postgres", "postgresql", "mysql", "mariadb", "sqlite", "duckdb"];
         !rest.is_empty() && known.iter().any(|name| scheme.eq_ignore_ascii_case(name))
     })
 }
 
-/// Reads a `postgres://`, `postgresql://`, `mysql://` or `mariadb://` URL, a `sqlite:` URL or
-/// a plain SQLite file path. Secrets come back beside the config, never inside it.
+/// Reads a `postgres://`, `postgresql://`, `mysql://` or `mariadb://` URL, a `sqlite:` or
+/// `duckdb:` URL, or a plain path: of a DuckDB, Parquet, CSV or TSV file by its extension, and of
+/// a SQLite file otherwise. Secrets come back beside the config, never inside it.
 pub fn parse_connection_url(input: &str) -> Result<ParsedUrl, UrlError> {
     let base = input.len() - input.trim_start().len();
     let text = input.trim();
@@ -173,10 +187,13 @@ pub fn parse_connection_url(input: &str) -> Result<ParsedUrl, UrlError> {
         );
     }
     if starts_like_a_path(text) {
-        return Ok(sqlite(text.to_string()));
+        return Ok(file(DriverKind::of_file(text), text.to_string()));
     }
-    if starts_with_ignoring_case(text, "sqlite:") {
-        return sqlite_url(&text[7..], base + 7);
+    for kind in [DriverKind::Sqlite, DriverKind::DuckDb] {
+        let scheme = kind.scheme().len() + 1;
+        if starts_with_ignoring_case(text, kind.scheme()) && text[scheme - 1..].starts_with(':') {
+            return file_url(kind, &text[scheme..], base + scheme);
+        }
     }
     if let Some(split) = text.find("://") {
         let scheme = &text[..split];
@@ -201,8 +218,9 @@ pub fn parse_connection_url(input: &str) -> Result<ParsedUrl, UrlError> {
         };
         return network(driver, &text[split + 3..], base + split + 3);
     }
-    if has_database_file_extension(text) && !text.contains('@') {
-        return Ok(sqlite(text.to_string()));
+    let names_a_file = has_extension(text, &SQLITE_EXTENSIONS) || has_extension(text, &DUCKDB_EXTENSIONS);
+    if names_a_file && !text.contains('@') {
+        return Ok(file(DriverKind::of_file(text), text.to_string()));
     }
     for scheme in ["postgresql", "postgres", "mysql", "mariadb"] {
         if starts_with_ignoring_case(text, scheme) && text[scheme.len()..].starts_with(':') {
@@ -216,12 +234,12 @@ pub fn parse_connection_url(input: &str) -> Result<ParsedUrl, UrlError> {
     fail(
         UrlPart::Scheme,
         base,
-        format!("there is no scheme; start with {SCHEMES}, or give the path of a SQLite file"),
+        format!("there is no scheme; start with {SCHEMES}, or give the path of a SQLite or DuckDB file"),
     )
 }
 
-fn sqlite(path: String) -> ParsedUrl {
-    let mut config = ConnectionConfig::new(String::new(), DriverKind::Sqlite);
+fn file(kind: DriverKind, path: String) -> ParsedUrl {
+    let mut config = ConnectionConfig::new(String::new(), kind);
     config.name = Path::new(&path)
         .file_name()
         .map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned());
@@ -233,7 +251,7 @@ fn sqlite(path: String) -> ParsedUrl {
     }
 }
 
-fn sqlite_url(rest: &str, at: usize) -> Result<ParsedUrl, UrlError> {
+fn file_url(kind: DriverKind, rest: &str, at: usize) -> Result<ParsedUrl, UrlError> {
     let (raw_path, query) = match rest.split_once('?') {
         Some((path, query)) => (path, Some((query, at + path.len() + 1))),
         None => (rest, None),
@@ -247,13 +265,19 @@ fn sqlite_url(rest: &str, at: usize) -> Result<ParsedUrl, UrlError> {
         return fail(
             UrlPart::Path,
             path_at,
-            "the SQLite path is empty; write sqlite:///path/to/file.db or sqlite::memory:",
+            format!(
+                "the {} path is empty; write {scheme}:///path/to/file.{extension} or {scheme}::memory:",
+                kind.label(),
+                scheme = kind.scheme(),
+                extension = if kind == DriverKind::DuckDb { "duckdb" } else { "db" },
+            ),
         );
     }
-    let mut parsed = sqlite(match raw_path {
+    let path = match raw_path {
         "/:memory:" => ":memory:".to_string(),
         _ => path,
-    });
+    };
+    let mut parsed = file(kind, path);
     if let Some((query, query_at)) = query {
         apply_options(&mut parsed, query, query_at)?;
     }
@@ -434,7 +458,7 @@ fn option_label(key: &str) -> String {
 }
 
 fn apply_options(parsed: &mut ParsedUrl, query: &str, at: usize) -> Result<(), UrlError> {
-    let is_server = parsed.config.driver != DriverKind::Sqlite;
+    let is_server = parsed.config.driver.form().server.is_some();
     let is_postgres = parsed.config.driver == DriverKind::Postgres;
     let mut explicit_mode = None;
     let mut system_trust = false;
@@ -527,7 +551,9 @@ fn apply_options(parsed: &mut ParsedUrl, query: &str, at: usize) -> Result<(), U
 fn tls_option_names(driver: DriverKind) -> [&'static str; 4] {
     match driver {
         DriverKind::MySql | DriverKind::MariaDb => ["ssl-mode", "ssl-ca", "ssl-cert", "ssl-key"],
-        DriverKind::Postgres | DriverKind::Sqlite | DriverKind::Demo => ["sslmode", "sslrootcert", "sslcert", "sslkey"],
+        DriverKind::Postgres | DriverKind::Sqlite | DriverKind::DuckDb | DriverKind::Demo => {
+            ["sslmode", "sslrootcert", "sslcert", "sslkey"]
+        }
     }
 }
 
@@ -538,7 +564,7 @@ fn tls_mode_word(driver: DriverKind, mode: TlsMode) -> &'static str {
         (DriverKind::MySql | DriverKind::MariaDb, TlsMode::Require) => "REQUIRED",
         (DriverKind::MySql | DriverKind::MariaDb, TlsMode::VerifyCa) => "VERIFY_CA",
         (DriverKind::MySql | DriverKind::MariaDb, TlsMode::VerifyFull) => "VERIFY_IDENTITY",
-        (DriverKind::Postgres | DriverKind::Sqlite | DriverKind::Demo, mode) => mode.as_str(),
+        (DriverKind::Postgres | DriverKind::Sqlite | DriverKind::DuckDb | DriverKind::Demo, mode) => mode.as_str(),
     }
 }
 
@@ -557,7 +583,7 @@ pub fn format_connection_url(config: &ConnectionConfig, password: Option<&Passwo
     let driver = config.driver;
     let mut pairs: Vec<(String, String)> = Vec::new();
     let mut url = format!("{}:", driver.scheme());
-    if driver == DriverKind::Sqlite {
+    if driver.form().database.is_file() {
         let path = config.database.as_deref().unwrap_or_default();
         if path.starts_with('/') {
             url.push_str("//");

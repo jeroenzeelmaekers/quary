@@ -76,7 +76,7 @@ pub(super) fn every_claim_is_checked(bench: &mut Bench<'_>) {
         explain: _,
         column_origin,
         structure: _,
-    } = bench.fixture.driver.capabilities();
+    } = bench.capabilities();
     assert!(
         transactions || !transactional_ddl,
         "the driver claims transactional_ddl without transactions"

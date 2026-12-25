@@ -1,4 +1,6 @@
 use super::config::{ConnectionConfig, Environment, SshSettings};
+use super::{Password, format_connection_url};
+use crate::driver::{ConnectionTarget, TunnelEnd};
 use crate::ssh::TunnelEndpoint;
 
 /// How a saved connection reaches its database. A tunnelled connection only ever connects through
@@ -29,7 +31,22 @@ impl ConnectionConfig {
         self.destination() == other.destination()
     }
 
+    /// Whether `other` reaches the same database the same way, also as another user: what was read
+    /// or changed there means the same. Without a database a server opens the one named after the
+    /// user.
+    pub fn same_database(&self, other: &ConnectionConfig) -> bool {
+        let database = |config: &ConnectionConfig| match &config.database {
+            Some(database) => (Some(database.clone()), None),
+            None => (None, config.user.clone()),
+        };
+        self.way() == other.way() && database(self) == database(other)
+    }
+
     fn destination(&self) -> impl PartialEq + '_ {
+        (self.way(), &self.user, &self.database)
+    }
+
+    fn way(&self) -> impl PartialEq + '_ {
         let tunnel = self
             .ssh
             .as_ref()
@@ -39,8 +56,6 @@ impl ConnectionConfig {
             &self.host,
             self.options.get("hostaddr"),
             self.effective_port(),
-            &self.user,
-            &self.database,
             tunnel,
         )
     }
@@ -129,6 +144,19 @@ impl ConnectPlan {
             }
             (ConnectPlan::Tunnel { .. }, None) | (ConnectPlan::Refused { .. }, _) => None,
         }
+    }
+
+    /// What a driver connects to: the config of [`ConnectPlan::through`] with its password, which says
+    /// of a tunnelled one that it is.
+    pub fn target(&self, endpoint: Option<&TunnelEndpoint>, password: Option<&Password>) -> Option<ConnectionTarget> {
+        let target = ConnectionTarget::new(format_connection_url(&self.through(endpoint)?, password));
+        Some(match (self, endpoint) {
+            (ConnectPlan::Tunnel { remote_host, .. }, Some(endpoint)) => target.through(TunnelEnd {
+                socket: endpoint.socket_path.clone(),
+                host: remote_host.clone(),
+            }),
+            _ => target,
+        })
     }
 }
 
@@ -229,6 +257,31 @@ mod tests {
             edit(&mut edited);
             assert!(!tunnelled.same_destination(&edited), "{what}");
         }
+    }
+
+    #[test]
+    fn another_user_reaches_the_same_database_unless_the_user_names_it() {
+        let mut shop = shop();
+        shop.user = Some("app".into());
+        shop.database = Some("shop".into());
+        shop.ssh = Some(bastion());
+        let changed = |edit: fn(&mut ConnectionConfig)| {
+            let mut other = shop.clone();
+            edit(&mut other);
+            shop.same_database(&other)
+        };
+        assert!(changed(|c| c.user = Some("owner".into())));
+        assert!(changed(|c| c.name = "Orders".into()));
+        assert!(!changed(|c| c.host = "/var/run/postgresql".into()));
+        assert!(!changed(|c| c.port = Some(6432)));
+        assert!(!changed(|c| c.database = Some("orders".into())));
+        assert!(!changed(|c| c.database = None));
+        assert!(!changed(|c| c.ssh = None));
+        assert!(!changed(|c| edit_ssh(c, |ssh| ssh.host = "gateway".into())));
+        shop.database = None;
+        let mut other = shop.clone();
+        other.user = Some("owner".into());
+        assert!(!shop.same_database(&other), "each user has a database of its own");
     }
 
     fn edit_ssh(config: &mut ConnectionConfig, edit: impl FnOnce(&mut SshSettings)) {
@@ -362,6 +415,25 @@ mod tests {
     fn a_tunnelled_connection_without_its_tunnel_never_falls_back_to_the_host() {
         let mut config = shop();
         config.ssh = Some(bastion());
-        assert_eq!(ConnectPlan::of(&config).through(None), None);
+        let plan = ConnectPlan::of(&config);
+        assert_eq!(plan.through(None), None);
+        assert_eq!(plan.target(None, None), None);
+    }
+
+    #[test]
+    fn only_a_tunnelled_target_says_which_host_is_behind_its_socket() {
+        let mut config = shop();
+        let password = Password::new("generated");
+        let direct = ConnectPlan::of(&config).target(Some(&endpoint()), Some(&password));
+        let direct = direct.expect("a direct plan has a target");
+        assert_eq!(direct.tunnel(), None);
+        assert!(direct.as_str().contains("generated"));
+        config.ssh = Some(bastion());
+        let tunnelled = ConnectPlan::of(&config).target(Some(&endpoint()), None);
+        let expected = TunnelEnd {
+            socket: endpoint().socket_path,
+            host: "db.internal".into(),
+        };
+        assert_eq!(tunnelled.expect("an endpoint gives a target").tunnel(), Some(&expected));
     }
 }

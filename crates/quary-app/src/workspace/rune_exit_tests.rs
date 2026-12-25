@@ -46,7 +46,7 @@ fn rune_still_panics_when_a_scroll_viewport_fades_out_of_a_shrunken_layout() {
     }));
     assert!(
         outcome.is_err(),
-        "Rune no longer panics: remove this test, `child_exit_motion` in `workspace::view` and the \
-         instant commit in `Sidebar::close_menu`"
+        "Rune no longer panics: remove this test, `child_exit_motion` in `workspace::view` and \
+         `row_detail::view`, and the instant commit in `Sidebar::close_menu`"
     );
 }

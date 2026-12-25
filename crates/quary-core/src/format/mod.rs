@@ -228,7 +228,7 @@ impl Script<'_> {
     /// Reads past a statement that is not selected.
     fn pass(&mut self, statement: &Statement) {
         let text = statement.text(self.sql);
-        if self.syntax.flavor != Flavor::Postgres && text.contains('$') {
+        if !matches!(self.syntax.flavor, Flavor::Postgres | Flavor::DuckDb) && text.contains('$') {
             self.follow_body(&pieces(text, self.syntax));
         }
     }

@@ -235,7 +235,7 @@ fn a_key_whose_index_is_not_valid_is_not_used() {
          INSERT INTO {schema}.visits VALUES (1, 'north'), (1, 'north')",
     );
     let visits = open(session, scratch("visits"), ObjectKind::PartitionedTable);
-    assert!(matches!(visits.identity, RowIdentity::Locator(_)));
+    assert!(matches!(visits.identity, RowIdentity::Locator { .. }));
     assert_eq!(visits.update(session, "id = 2", &visits.key(0)), 1);
     rows(session, "ROLLBACK");
 }

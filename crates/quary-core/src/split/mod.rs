@@ -10,6 +10,7 @@
 
 mod delimiter;
 mod draft;
+pub(crate) mod pieces;
 mod reader;
 mod rows;
 mod rules;
@@ -26,6 +27,7 @@ use std::ops::Range;
 
 pub(crate) use reader::newlines;
 pub use reader::{CopyRows, Piece, ScriptStatement, StatementReader};
+pub(crate) use run::run_statements;
 pub use run::{RunScope, run_range};
 pub use token::{Token, TokenKind, Tokens, tokens};
 
@@ -39,13 +41,14 @@ pub enum Flavor {
     /// MySQL and MariaDB.
     MySql,
     Sqlite,
+    DuckDb,
 }
 
 /// How a script's text is read: its [`Flavor`], and the server settings that change what a quote
 /// or a backslash means. A plain [`Flavor`] converts into its defaults.
 ///
 /// A script that changes one of these settings itself is still read as given here;
-/// [`StatementReader::set_syntax`] changes it between two statements.
+/// [`StatementReader::set_syntax`] and [`split_in_turns`] change it between two statements.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Syntax {
     pub flavor: Flavor,
@@ -135,6 +138,12 @@ impl Statement {
 /// in the text, so the server refuses it.
 pub fn split(sql: &str, syntax: impl Into<Syntax>) -> Vec<Statement> {
     splitter::split(sql, syntax.into())
+}
+
+/// [`split`] for a script that changes how it is read on the way: `first` holds from its start, and each
+/// of `turns` from the statement with that index on, in order.
+pub fn split_in_turns(sql: &str, first: impl Into<Syntax>, turns: &[(usize, Syntax)]) -> Vec<Statement> {
+    splitter::split_in_turns(sql, first.into(), turns)
 }
 
 /// The statement a cursor at byte `offset` belongs to, or `None` when `sql` holds no statement.

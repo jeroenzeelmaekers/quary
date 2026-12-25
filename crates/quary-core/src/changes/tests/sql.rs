@@ -111,8 +111,12 @@ fn a_row_without_a_key_is_found_by_its_place_and_checked_whole_when_asked() {
     const PLACE: RowLocator = RowLocator {
         place: &["rowid"],
         columns: &[LocatorColumn::system("rowid")],
+        stays: false,
     };
-    let identity = RowIdentity::Locator(PLACE);
+    let identity = RowIdentity::Locator {
+        place: PLACE,
+        checked: Vec::new(),
+    };
     let key = key_of(&identity, &["17"]);
     let mut plain = ChangeSet::new(items(), &structure(), identity.clone());
     let mut whole = ChangeSet::checking_whole_rows(items(), &structure(), identity);
@@ -126,6 +130,18 @@ fn a_row_without_a_key_is_found_by_its_place_and_checked_whole_when_asked() {
     assert_eq!(
         written(&whole),
         [format!("{update}\n  AND \"id\" = 1\n  AND \"name\" = 'a'")]
+    );
+    let reused = RowIdentity::Locator {
+        place: RowLocator { stays: true, ..PLACE },
+        checked: query_columns(&structure()),
+    };
+    let key = key_of(&reused, &["17"]);
+    let mut numbered = ChangeSet::new(items(), &structure(), reused);
+    edit(&mut numbered, &read, "name", text("b"));
+    assert_eq!(written(&numbered), written(&whole), "a place a new row can take");
+    assert_eq!(
+        numbered.read_row(key, [("name", Some("a".into()))]).err(),
+        Some(ChangeError::NotRead("id".to_owned()))
     );
 }
 

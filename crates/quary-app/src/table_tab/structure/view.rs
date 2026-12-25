@@ -309,17 +309,17 @@ fn section_view(s: &AppState, tt: &TableTab, structure: &TableStructure, section
     if let Some(note) = section.note(structure, tt.kind) {
         body = body.child(quiet(note, t));
     }
-    body.child(grid(s, section, count, at, t))
+    body.child(grid(s, structure, section, at, t))
 }
 
 /// The grid of `section`, as tall as its rows, so that the page scrolls rather than the grid.
-fn grid(s: &AppState, section: Section, count: usize, at: TabAt, t: &Theme) -> El {
+fn grid(s: &AppState, shown: &TableStructure, section: Section, at: TabAt, t: &Theme) -> El {
     let style = TableStyle {
         row_height: t.row_height(Density::Compact),
         header_height: t.row_height(Density::Regular),
         ..TableStyle::from_kit(&t.kit)
     };
-    let height = style.header_height + style.row_height * count.min(MAX_ROWS) as f32;
+    let height = style.header_height + style.row_height * section.len(shown).min(MAX_ROWS) as f32;
     let rows = Rows {
         header: style.header_height,
         row: style.row_height,
@@ -345,7 +345,7 @@ fn grid(s: &AppState, section: Section, count: usize, at: TabAt, t: &Theme) -> E
             scroll::show(section.key(), index, rows, tx);
         }
     });
-    for column in section.columns() {
+    for column in section.columns(shown) {
         table = table.column(
             TableColumn::new(column.id, column.title)
                 .flex(column.flex)

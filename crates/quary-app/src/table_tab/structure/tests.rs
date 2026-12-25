@@ -324,6 +324,17 @@ fn a_foreign_key_and_a_trigger_read_as_words() {
 }
 
 #[test]
+fn triggers_without_a_function_leave_its_column_out() {
+    let mut structure = orders_details().structure;
+    let has_function = |s: &TableStructure| Section::Triggers.columns(s).any(|column| column.id == "function");
+    assert!(has_function(&structure));
+    for trigger in &mut structure.triggers {
+        trigger.function = None;
+    }
+    assert!(!has_function(&structure));
+}
+
+#[test]
 fn a_row_that_is_gone_is_blank() {
     assert_eq!(said(Section::Checks, 9, "name"), "");
     assert_eq!(Section::Checks.row_id(&TableStructure::default(), 9), "9");
@@ -345,4 +356,49 @@ fn the_header_counts_rows_size_and_columns() {
     ] {
         assert_eq!(bytes(size), text);
     }
+}
+
+#[test]
+fn a_view_replaced_by_a_materialized_view_shows_and_pages_as_one() {
+    let orders = ObjectRef::new(Some("public"), "orders");
+    let mut t = TableTab::new(ObjectKind::View, orders, &quary_pg::PgDialect, 2);
+    t.structure = Some(view_details().structure);
+    assert!(!t.order_is_stable(), "a view gives its rows no place");
+    let job = t.show_structure(HERE).expect("the first look reads the structure");
+    let mut now = view_details();
+    now.structure.kind = Some(ObjectKind::MaterializedView);
+    t.detailed(job.job, Ok(now.clone()));
+    assert_eq!(t.kind, ObjectKind::MaterializedView);
+    assert_eq!(t.structure.as_ref(), Some(&now.structure));
+    assert!(t.order_is_stable(), "a materialized view's rows have one");
+    assert!(t.pane.phase.error().is_none());
+}
+
+#[test]
+fn a_view_replaced_by_a_table_takes_edits_as_one() {
+    let mut t = tab(ObjectKind::View);
+    let view = view_details().structure;
+    t.prepare_edits(&view);
+    t.structure = Some(view);
+    assert!(t.query.identity.is_none() && t.edits.staged().is_none());
+    let job = t.show_structure(HERE).expect("the first look reads the structure");
+    let mut now = orders_details();
+    now.structure.kind = Some(ObjectKind::Table);
+    t.detailed(job.job, Ok(now));
+    assert!(t.query.identity.is_some() && t.edits.staged().is_some());
+}
+
+#[test]
+fn a_table_replaced_by_a_view_takes_no_edits_any_more() {
+    let mut t = tab(ObjectKind::Table);
+    let orders = orders_details();
+    t.prepare_edits(&orders.structure);
+    t.structure = Some(orders.structure);
+    assert!(t.edits.staged().is_some());
+    let job = t.show_structure(HERE).expect("the first look reads the structure");
+    let mut now = view_details();
+    now.structure.kind = Some(ObjectKind::View);
+    t.detailed(job.job, Ok(now));
+    assert!(t.query.identity.is_none() && t.edits.staged().is_none());
+    assert!(!t.is_editable());
 }

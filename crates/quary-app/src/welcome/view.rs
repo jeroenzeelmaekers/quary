@@ -1,7 +1,7 @@
 //! The welcome window's page: a search field over the saved connections, grouped, then the way
 //! into a new connection or the demo database.
 
-use quary_core::connection::{ConnectionConfig, ConnectionStore, GroupId, ListSection, Step, sections};
+use quary_core::connection::{ConnectionConfig, ConnectionStore, DriverKind, GroupId, ListSection, Step, sections};
 use rune::{Cx, El, Key, KeyEvent, ScrollSpec, Tx, col, row, text};
 use rune_kit::shell::{Page, Reorder, Sidebar, SidebarRow, SidebarSection};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, TextInput};
@@ -14,9 +14,12 @@ use crate::ui::connection::{environment_tag, mark};
 use crate::ui::{self, Theme};
 use crate::windows;
 
-use super::{CONNECT, DELETE, FIND, NEW, Saved, Welcome};
+use super::intro::{self, Start};
+use super::{CONNECT, DELETE, DEMO, FIND, NEW, Saved, Welcome};
 
 const TITLE: &str = "Welcome to Quary";
+const LOADING: &str = "Loading connections…";
+pub const TRY_DEMO: &str = "Try the Demo Database";
 
 /// Where a saved connection points: `host:port/database`, or for a file its path.
 fn address(config: &ConnectionConfig) -> String {
@@ -96,7 +99,10 @@ fn connection_row(config: &ConnectionConfig, selected: bool, place: Option<Place
         .selected(selected)
         .select_only();
     if !Source::supports(config) {
-        row = row.detail("Not supported yet");
+        row = row.detail(match config.driver {
+            DriverKind::DuckDb => "Not in this build",
+            _ => "Not supported yet",
+        });
     }
     let pick = id.clone();
     row = row.on_select(move |s: &mut AppState, tx| {
@@ -205,35 +211,29 @@ fn search(w: &Welcome, s: &AppState, t: &Theme) -> El {
         .key("welcome/search")
 }
 
-fn button(s: &AppState, id: &'static str, label: &str, t: &Theme) -> El {
+/// The key of the button for the command `id`.
+pub fn key(id: &str) -> String {
+    format!("welcome/{}", id.trim_start_matches("welcome."))
+}
+
+pub fn button(s: &AppState, id: &'static str, label: &str, variant: ButtonVariant, t: &Theme) -> El {
     Button::new(label)
-        .variant(ButtonVariant::Outline)
+        .variant(variant)
         .control_size(ControlSize::Regular)
         .disabled(!commands::is_enabled(s, id))
         .on_press(move |s: &mut AppState, tx: &mut Tx| {
             commands::press(s, id, tx);
         })
         .build(&t.kit)
-        .key(format!("welcome/{}", id.trim_start_matches("welcome.")))
-}
-
-fn demo(t: &Theme) -> El {
-    Button::new("Try the Demo Database")
-        .variant(ButtonVariant::Outline)
-        .control_size(ControlSize::Regular)
-        .on_press(|s: &mut AppState| {
-            windows::open_workspace(s, Source::demo());
-        })
-        .build(&t.kit)
-        .key("welcome/demo")
+        .key(key(id))
 }
 
 fn actions(s: &AppState, t: &Theme) -> El {
     row()
         .key("welcome/actions")
         .gap(t.space.md)
-        .child(button(s, NEW, "New Connection", t))
-        .child(demo(t))
+        .child(button(s, NEW, "New Connection", ButtonVariant::Outline, t))
+        .child(button(s, DEMO, TRY_DEMO, ButtonVariant::Outline, t))
 }
 
 fn list(s: &AppState, store: &ConnectionStore, t: &Theme) -> El {
@@ -257,14 +257,12 @@ fn list(s: &AppState, store: &ConnectionStore, t: &Theme) -> El {
     sidebar.footer(actions(s, t)).build(&t.kit).key("welcome/connections")
 }
 
-fn body(s: &AppState, t: &Theme) -> El {
-    match &s.welcome.saved {
-        Saved::Loading => message("Loading connections…", None, t),
-        Saved::Failed(err) => col()
-            .items_center()
-            .child(message("The saved connections could not be read", Some(err.clone()), t))
-            .child(demo(t)),
-        Saved::Loaded(store) if store.connections().is_empty() && store.groups().is_empty() => col()
+/// The window without a saved connection: the introduction on a first run, then the way to add one.
+fn empty(s: &AppState, t: &Theme) -> El {
+    match intro::start(s) {
+        Start::Waiting => message(LOADING, None, t),
+        Start::Intro => intro::view(s, t),
+        Start::Empty => col()
             .key("welcome/empty")
             .items_center()
             .gap(t.space.md)
@@ -274,6 +272,17 @@ fn body(s: &AppState, t: &Theme) -> El {
                 t,
             ))
             .child(actions(s, t)),
+    }
+}
+
+fn body(s: &AppState, t: &Theme) -> El {
+    match &s.welcome.saved {
+        Saved::Loading => message(LOADING, None, t),
+        Saved::Failed(err) => col()
+            .items_center()
+            .child(message("The saved connections could not be read", Some(err.clone()), t))
+            .child(button(s, DEMO, TRY_DEMO, ButtonVariant::Outline, t)),
+        Saved::Loaded(store) if store.connections().is_empty() && store.groups().is_empty() => empty(s, t),
         Saved::Loaded(store) => list(s, store, t),
     }
 }
@@ -387,7 +396,6 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 
 #[cfg(test)]
 mod tests {
-    use quary_core::connection::DriverKind;
     use rune::Mods;
 
     use super::*;
@@ -405,7 +413,7 @@ mod tests {
         assert_eq!(address(&file), "notes.db");
     }
 
-    fn key(key: Key, mods: Mods) -> KeyEvent {
+    fn press(key: Key, mods: Mods) -> KeyEvent {
         KeyEvent { key, mods }
     }
 
@@ -421,29 +429,29 @@ mod tests {
             ..Mods::default()
         };
         assert_eq!(
-            list_key(&key(Key::Up, none), false, false),
+            list_key(&press(Key::Up, none), false, false),
             Some(ListKey::Step(Step::Up))
         );
         assert_eq!(
-            list_key(&key(Key::Down, none), true, false),
+            list_key(&press(Key::Down, none), true, false),
             Some(ListKey::Step(Step::Down))
         );
-        assert_eq!(list_key(&key(Key::Up, cmd), false, false), None);
-        assert_eq!(list_key(&key(Key::Down, cmd), true, false), None);
-        assert_eq!(list_key(&key(Key::Enter, none), true, false), Some(ListKey::Connect));
-        assert_eq!(list_key(&key(Key::Enter, shift), false, false), None);
-        assert_eq!(list_key(&key(Key::Left, none), false, false), None);
+        assert_eq!(list_key(&press(Key::Up, cmd), false, false), None);
+        assert_eq!(list_key(&press(Key::Down, cmd), true, false), None);
+        assert_eq!(list_key(&press(Key::Enter, none), true, false), Some(ListKey::Connect));
+        assert_eq!(list_key(&press(Key::Enter, shift), false, false), None);
+        assert_eq!(list_key(&press(Key::Left, none), false, false), None);
     }
 
     #[test]
     fn escape_clears_a_search_and_the_delete_keys_wait_for_an_empty_field() {
         let none = Mods::default();
         assert_eq!(
-            list_key(&key(Key::Escape, none), true, false),
+            list_key(&press(Key::Escape, none), true, false),
             Some(ListKey::ClearSearch)
         );
-        assert_eq!(list_key(&key(Key::Escape, none), false, false), None);
-        let backspace = key(Key::Backspace, Mods::default());
+        assert_eq!(list_key(&press(Key::Escape, none), false, false), None);
+        let backspace = press(Key::Backspace, Mods::default());
         assert_eq!(list_key(&backspace, false, true), Some(ListKey::Delete));
         assert_eq!(list_key(&backspace, true, true), None);
         assert_eq!(list_key(&backspace, false, false), None);

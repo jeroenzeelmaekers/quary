@@ -33,6 +33,16 @@ impl<'a> From<Option<&'a str>> for CellValue<'a> {
     }
 }
 
+impl<'a> CellValue<'a> {
+    /// Its text. A default has none yet, and neither has `NULL`.
+    pub fn text(self) -> Option<&'a str> {
+        match self {
+            CellValue::Text(text) => Some(text),
+            CellValue::Null | CellValue::Default => None,
+        }
+    }
+}
+
 impl CellValue<'_> {
     /// All of the value that [`Shown::new`] depends on: its variant, its start and its length.
     /// Hashing it tells whether a drawn cell is still right, at the same cost for any length.
@@ -58,6 +68,16 @@ pub enum Kind {
 pub enum Face {
     Sans,
     Mono,
+}
+
+impl Face {
+    /// The face of the values of `class`: the ones read digit by digit line up.
+    pub fn of(class: TypeClass) -> Face {
+        match class {
+            TypeClass::Number | TypeClass::Uuid | TypeClass::Binary => Face::Mono,
+            _ => Face::Sans,
+        }
+    }
 }
 
 /// A value as a cell shows it.
@@ -97,10 +117,7 @@ impl Shown {
         Shown {
             text: line.text,
             kind: Kind::Value,
-            face: match class {
-                TypeClass::Number | TypeClass::Uuid | TypeClass::Binary => Face::Mono,
-                _ => Face::Sans,
-            },
+            face: Face::of(class),
             dimmed: line.dimmed,
             marked: line.marked,
         }
@@ -159,11 +176,12 @@ fn json(value: &str) -> Line {
     line
 }
 
-/// A binary value as its size and its first bytes. Only Postgres's hex form, `\x00ff`, says how
-/// many bytes there are; any other is shown as it was sent.
+/// A binary value as its size and its first bytes. Only hex, Postgres's `\x00ff` and SQLite's
+/// `X'00FF'`, says how many bytes there are; any other form is shown as it was sent.
 fn binary(value: &str) -> Line {
     let digits = value
         .strip_prefix("\\x")
+        .or_else(|| value.strip_prefix("X'")?.strip_suffix('\''))
         .filter(|hex| hex.bytes().take(BINARY_PREFIX * 2).all(|b| b.is_ascii_hexdigit()));
     let Some(digits) = digits else {
         return Line::of(value, MAX);
@@ -282,6 +300,9 @@ mod tests {
     fn binary_is_its_size_and_first_bytes() {
         assert_eq!(text("\\x89504e47", TypeClass::Binary), "4 bytes 89504e47");
         assert_eq!(text("\\xff", TypeClass::Binary), "1 byte ff");
+        assert_eq!(text("X'00FF'", TypeClass::Binary), "2 bytes 00FF");
+        assert_eq!(text("X''", TypeClass::Binary), "0 bytes");
+        assert_eq!(text("X'text", TypeClass::Binary), "X'text");
         assert_eq!(text("\\x", TypeClass::Binary), "0 bytes");
         assert_eq!(
             text("\\x0001020304050607", TypeClass::Binary),

@@ -10,9 +10,15 @@ publish.workspace = true
 name = "quary"
 path = "src/main.rs"
 
+[features]
+duckdb = ["dep:quary-duckdb", "quary-duckdb/engine"]
+
 [dependencies]
 quary-core.workspace = true
+quary-mysql.workspace = true
 quary-pg.workspace = true
+quary-sqlite.workspace = true
+quary-duckdb = { workspace = true, optional = true }
 rune = { workspace = true, features = ["native-file-dialog"] }
 rune-kit.workspace = true
 security-framework = { version = "3.7", default-features = false }

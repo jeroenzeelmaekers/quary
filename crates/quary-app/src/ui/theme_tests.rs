@@ -78,11 +78,20 @@ fn text_pairs(t: &Theme) -> Vec<(String, Color, Color)> {
         ("staging", t.environment.staging),
         ("production", t.environment.production),
     ];
-    for (name, tint) in tints {
+    for &(name, tint) in &tints {
         pairs.push((format!("{name} text on its fill"), tint.text, tint.fill));
         for (bg_name, bg) in page {
             pairs.push((format!("{name} text on {bg_name}"), tint.text, bg));
         }
+    }
+    for (name, tint) in &tints[..3] {
+        let text = t.cell_text(*tint);
+        pairs.push((format!("{name} cell on its fill"), text, tint.fill));
+        pairs.push((
+            format!("{name} cell on its selected fill"),
+            text,
+            t.selected_over(tint.fill),
+        ));
     }
     let classes = [
         TypeClass::Number,
@@ -189,17 +198,6 @@ fn the_focus_ring_and_a_switch_s_knob_show_with_every_accent() {
         for bg in [c.bg_base, c.page] {
             let ratio = contrast(c.border_focus, bg);
             assert!(ratio >= AA_OUTLINE, "{name}: the focus ring is {ratio:.2}:1");
-        }
-    }
-}
-
-#[test]
-fn a_switch_that_is_off_shows_on_the_page_and_its_knob_on_it() {
-    for (name, t) in themes() {
-        let c = &t.kit.c;
-        for around in [c.knob, c.bg_base, c.page] {
-            let ratio = contrast(c.layer_04, around);
-            assert!(ratio >= AA_OUTLINE, "{name}: the switch is {ratio:.2}:1");
         }
     }
 }

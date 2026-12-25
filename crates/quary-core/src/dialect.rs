@@ -1,7 +1,12 @@
 //! How one database spells SQL. Every identifier and literal that goes into generated SQL is
 //! written by a [`Dialect`], never by hand.
 
+use std::collections::HashMap;
+use std::fmt;
+
+use crate::alter::{self, AlterError, Caution, Rebuild, Setting, Step, TableEdits, Unsupported, Written};
 use crate::object::{ObjectKind, ObjectRef};
+use crate::schema::TableStructure;
 use crate::split::Flavor;
 use crate::type_class::TypeClass;
 
@@ -28,6 +33,52 @@ pub struct RowLocator {
     /// given to another row. Together they match the row as it was read or nothing, but for the case
     /// the docs of [`query::identity`](crate::query::identity) describe.
     pub columns: &'static [LocatorColumn],
+    /// Whether the place is a number the row carries, as SQLite's `rowid` is, instead of where it
+    /// lies. An update then leaves a row where it was, so the place alone puts the rows in order. It
+    /// is not the row's for good: the number of a deleted row can go to a new one, and SQLite's
+    /// `VACUUM` may number the rows of a table without an `INTEGER PRIMARY KEY` again. Nothing in the
+    /// place shows either, so a statement has to require every column of the row to be unchanged, and
+    /// a row can only be changed when all of them were read.
+    pub stays: bool,
+}
+
+/// How a transaction holds the rows of a query.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowLock {
+    /// What a `SELECT` ends with.
+    pub clause: &'static str,
+    /// The statement that keeps the transaction from waiting long for rows another one holds.
+    pub limit_wait: &'static str,
+    /// The SQLSTATE of a wait that took too long.
+    pub timed_out: &'static str,
+    /// The SQLSTATE of a role that may read the rows but not hold them.
+    pub denied: &'static str,
+}
+
+/// How long a name can be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NameLimit {
+    /// In UTF-8.
+    Bytes(usize),
+    Characters(usize),
+}
+
+impl NameLimit {
+    pub fn fits(self, name: &str) -> bool {
+        match self {
+            NameLimit::Bytes(most) => name.len() <= most,
+            NameLimit::Characters(most) => name.chars().count() <= most,
+        }
+    }
+}
+
+impl fmt::Display for NameLimit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NameLimit::Bytes(most) => write!(f, "{most} bytes"),
+            NameLimit::Characters(most) => write!(f, "{most} characters"),
+        }
+    }
 }
 
 pub trait Dialect: Send + Sync {
@@ -49,9 +100,25 @@ pub trait Dialect: Send + Sync {
         self.literal(Some(value), class)
     }
 
-    /// What an `UPDATE` sets a column to for its default.
-    fn default_value(&self) -> &'static str {
-        "DEFAULT"
+    /// What an `UPDATE` sets a column to, and an `INSERT` gives it, for its default. `None` when the
+    /// database has no word for it, as SQLite: an `UPDATE` then writes the column's own default
+    /// expression, and an `INSERT` leaves the column out.
+    fn default_value(&self) -> Option<&'static str> {
+        Some("DEFAULT")
+    }
+
+    /// [`stored`](Dialect::stored) for an `UPDATE` of `expr`, a column whose server type is `type_name`.
+    /// Where one column holds values of several kinds and `value` can be read as more than one, the cell
+    /// keeps the kind it has.
+    fn replacing(&self, _expr: &str, value: &str, class: TypeClass, _type_name: &str) -> String {
+        self.stored(value, class)
+    }
+
+    /// What follows `INSERT` or `UPDATE`, with a space before it, to make the statement fail rather than
+    /// replace or skip a row, on a table that
+    /// [`resolves_conflicts`](crate::schema::TableStructure::resolves_conflicts).
+    fn or_fail(&self) -> &'static str {
+        ""
     }
 
     /// The statement that adds a row of nothing but defaults to `table`, a name already written as SQL.
@@ -94,11 +161,109 @@ pub trait Dialect: Send + Sync {
         }
     }
 
+    /// Whether the server reads the text it prints for a value of the type `type_name`, so that the
+    /// text can be edited and written back.
+    fn reads_back(&self, _type_name: &str) -> bool {
+        true
+    }
+
+    /// Whether empty text is a value of the type `type_name`, which is of `class`. For a type the
+    /// dialect does not know the server decides.
+    fn takes_empty_text(&self, _type_name: &str, class: TypeClass) -> bool {
+        matches!(class, TypeClass::Text | TypeClass::Binary | TypeClass::Other)
+    }
+
+    /// How a transaction holds the rows it reads, when the database can: then a query waits for
+    /// another transaction that changed them, such as a commit the server is still busy with.
+    fn row_lock(&self) -> Option<RowLock> {
+        None
+    }
+
     /// Where the server keeps a row of a relation of `kind`, when the database can tell:
     /// Postgres's `tableoid, ctid`. A row that is updated gets a new place, so it can still move
     /// between two reads.
     fn row_locator(&self, _kind: ObjectKind) -> Option<RowLocator> {
         None
+    }
+
+    /// The statements that do `step` to `table`, or that the database has none for it: it never
+    /// writes one that does something else. A dialect that only knows the usual spelling calls
+    /// [`alter::common`].
+    fn alter(&self, _table: &ObjectRef, step: &Step) -> Result<Vec<Written>, Unsupported> {
+        Err(step.unsupported())
+    }
+
+    /// How the database makes the changes of `edits` that it has no statement for, by making the table
+    /// again. `None` when [`alter`](Dialect::alter) writes them all, or nothing does. An error stops every
+    /// change: a rebuild that is not certain to keep everything is refused.
+    fn rebuild(&self, _edits: &TableEdits) -> Result<Option<Rebuild>, AlterError> {
+        Ok(None)
+    }
+
+    /// The statement that keeps others from changing the structure of `table` until the transaction
+    /// ends, while they still read and write its rows. `read` is what the changes were staged on, which
+    /// tells whether other tables inherit from it and are changed along.
+    fn hold_structure(&self, _table: &ObjectRef, _read: &TableStructure) -> Option<String> {
+        None
+    }
+
+    /// The statement that limits how long the statements of a transaction wait for a lock. It runs
+    /// first in the transaction of a commit and ends with it. Others queue behind a change to a
+    /// structure that waits, so a database that waits without end needs one. It takes the place of a
+    /// limit the user set for the session, a shorter one too, until the transaction ends.
+    fn limit_lock_wait(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Whether adding or dropping a foreign key, or changing the type of a column in one, also locks
+    /// the table at the other end.
+    fn locks_linked_tables(&self) -> bool {
+        false
+    }
+
+    /// The longest name the database keeps whole.
+    fn longest_name(&self) -> Option<NameLimit> {
+        None
+    }
+
+    /// What the session is set to while the structure of a table is changed, on every database: a limit on
+    /// the wait for a lock where no transaction can hold one, or the mode that decides how the statements
+    /// are read. `types` are those of the columns that are written, for a setting that only some of them
+    /// need.
+    fn structure_settings(&self, _types: &[&str]) -> Vec<Setting> {
+        Vec::new()
+    }
+
+    /// What stands behind the name of each column in the statement that created the table, by that name.
+    /// Only for a database that repeats a whole column to change it: it goes along in
+    /// [`NewColumn::kept`](crate::alter::NewColumn::kept), so that what the structure has no field for is
+    /// repeated too.
+    fn written_columns(&self, _read: &TableStructure) -> HashMap<String, String> {
+        HashMap::new()
+    }
+
+    /// Whether a statement that changes a column repeats all of it, as MySQL's `MODIFY` does. Every change to
+    /// the columns then comes as one [`Step::RepeatColumns`].
+    fn repeats_columns(&self) -> bool {
+        false
+    }
+
+    /// What dropping, renaming, retyping and adding columns takes along or runs into, in the words of this
+    /// database, for each such change of `edits`. `None` where that is as in Postgres. An error stops every
+    /// change.
+    fn cautions(&self, _edits: &TableEdits) -> Result<Option<Vec<Caution>>, AlterError> {
+        Ok(None)
+    }
+
+    /// Whether a new column that needs a value and gets none is filled with an empty one, such as `0`,
+    /// instead of refused on a table with rows.
+    fn fills_new_columns(&self) -> bool {
+        false
+    }
+
+    /// Whether the server refuses to drop, or changes along, what a view uses.
+    fn keeps_views_working(&self) -> bool {
+        true
     }
 
     fn qualified(&self, object: &ObjectRef) -> String {
@@ -158,6 +323,10 @@ impl Dialect for AnsiDialect {
 
     fn like_ignoring_case(&self, text: &str, pattern: &str) -> String {
         format!("LOWER({text}) LIKE LOWER({pattern})")
+    }
+
+    fn alter(&self, table: &ObjectRef, step: &Step) -> Result<Vec<Written>, Unsupported> {
+        alter::common(self, table, step)
     }
 }
 

@@ -4,9 +4,11 @@ cd "$(dirname "$0")/.."
 profile="${QUARY_CHECK_PROFILE:-dev}"
 
 checkout="$(printf %s "$PWD" | cksum | cut -d ' ' -f 1)"
-export COMPOSE_PROJECT_NAME="quary-integration-$checkout" COMPOSE_PROFILES=tls
+export COMPOSE_PROJECT_NAME="quary-integration-$checkout" COMPOSE_PROFILES=tls,restart,family
 export QUARY_FIXTURE_POSTGRES_PORT='' QUARY_FIXTURE_POSTGRES_OLDEST_PORT='' QUARY_FIXTURE_POSTGRES_TLS_PORT=''
-export QUARY_FIXTURE_MYSQL_PORT='' QUARY_FIXTURE_MARIADB_PORT=''
+export QUARY_FIXTURE_POSTGRES_RESTART_PORT='' QUARY_FIXTURE_MYSQL_PORT='' QUARY_FIXTURE_MARIADB_PORT=''
+export QUARY_FIXTURE_COCKROACH_PORT='' QUARY_FIXTURE_TIMESCALE_PORT='' QUARY_FIXTURE_PGBOUNCER_PORT=''
+export QUARY_FIXTURE_MYSQL_TLS_PORT=''
 
 stop_servers() {
   local status=$?
@@ -19,7 +21,7 @@ stop_servers() {
 
 port_of() {
   local address port
-  address="$(docker compose port "$1" 5432)" || return
+  address="$(docker compose port "$1" "${2:-5432}")" || return
   port="${address##*:}"
   case "$port" in
     '' | 0 | *[!0-9]*) echo "$1 has no published port: '$address'" >&2; return 1 ;;
@@ -33,15 +35,40 @@ docker compose up -d --wait
 scripts/fixture-dumps
 
 tls="$(port_of postgres-tls)"
+restart="$(port_of postgres-restart)"
+mysql="$(port_of mysql 3306)"
+mariadb="$(port_of mariadb 3306)"
+mysql_tls="$(port_of mysql-tls 3306)"
 packages=(--workspace)
 [ "$(uname -s)" = Darwin ] || packages+=(--exclude quary-app)
 export QUARY_TEST_POSTGRES_TLS_URL="postgres://quary:quary@localhost:$tls/quary?hostaddr=127.0.0.1"
 export QUARY_TEST_POSTGRES_TLS_CERTS="$PWD/target/tls-fixture"
+export QUARY_TEST_POSTGRES_RESTART_URL="postgres://quary:quary@127.0.0.1:$restart/quary"
+export QUARY_TEST_MYSQL_URL="mysql://quary:quary@127.0.0.1:$mysql/quary"
+export QUARY_TEST_MARIADB_URL="mariadb://quary:quary@127.0.0.1:$mariadb/quary"
+export QUARY_TEST_MYSQL_TLS_URL="mysql://quary:quary@127.0.0.1:$mysql_tls/quary"
+export QUARY_TEST_MYSQL_TLS_CERTS="$PWD/target/tls-fixture"
 export QUARY_TEST_MYSQL_DUMPS="$PWD/target/fixture-dumps/mysql"
+args=(--ignored)
 for service in postgres postgres-oldest; do
-  port="$(port_of "$service")"
+  port="$(port_of "$service" 5432)"
   QUARY_TEST_POSTGRES_DUMPS="$PWD/target/fixture-dumps/$service" \
     QUARY_TEST_POSTGRES_URL="postgres://quary:quary@127.0.0.1:$port/quary" \
-    cargo test "${packages[@]}" --locked --profile "$profile" -- --ignored
+    cargo test "${packages[@]}" --locked --profile "$profile" -- "${args[@]}"
+  args=(--ignored --skip restart)
+  packages+=(--exclude quary-mysql)
 done
+
+login=postgres://quary:quary@127.0.0.1
+cockroach="$(port_of cockroach 26257)"
+timescale="$(port_of timescale)"
+pgbouncer="$(port_of pgbouncer)"
+started="$SECONDS"
+QUARY_TEST_NO_SKIP=1 \
+  QUARY_TEST_POSTGRES_URL="$login:$(port_of postgres)/quary" \
+  QUARY_TEST_COCKROACH_URL="$login:$cockroach/quary" \
+  QUARY_TEST_TIMESCALE_URL="$login:$timescale/quary" \
+  QUARY_TEST_PGBOUNCER_URL="$login:$pgbouncer/quary" \
+  cargo test -p quary-pg --test family --locked --profile "$profile" -- --ignored
+echo "the tests of Postgres's relatives took $((SECONDS - started)) seconds"
 scripts/fixture-dumps restore

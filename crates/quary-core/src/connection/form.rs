@@ -76,6 +76,14 @@ const SQLITE: FormDescriptor = FormDescriptor {
     url_example: "sqlite:~/data/notes.db",
 };
 
+const DUCKDB: FormDescriptor = FormDescriptor {
+    database: DatabaseField::File {
+        example: "~/data/shop.duckdb",
+    },
+    url_example: "duckdb:~/data/shop.duckdb",
+    ..SQLITE
+};
+
 impl DriverKind {
     /// What the connection form asks for a database of this kind.
     pub fn form(self) -> &'static FormDescriptor {
@@ -84,6 +92,7 @@ impl DriverKind {
             Self::MySql => &MYSQL,
             Self::MariaDb => &MARIADB,
             Self::Sqlite | Self::Demo => &SQLITE,
+            Self::DuckDb => &DUCKDB,
         }
     }
 

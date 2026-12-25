@@ -1,0 +1,21 @@
+[package]
+name = "quary-mysql"
+description = "Quary's MySQL and MariaDB driver"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+quary-core.workspace = true
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+mysql_common = { version = "0.38.2", default-features = false }
+rustls = "0.23"
+rustls-platform-verifier = "0.7"
+socket2 = "0.6"
+
+[dev-dependencies]
+quary-testkit.workspace = true
+
+[lints]
+workspace = true

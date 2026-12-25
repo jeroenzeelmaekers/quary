@@ -1,18 +1,21 @@
 //! Where a workspace's data comes from: a driver and the way its sessions reach the database,
 //! straight to a target or through the connection's SSH tunnel.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use quary_core::connection::{
-    ConnectPlan, ConnectionConfig, ConnectionDraft, DriverKind, Environment, Password, environment_after_edit,
-    format_connection_url, parse_connection_url,
+    ConnectPlan, ConnectionConfig, ConnectionDraft, ConnectionId, DriverKind, Environment, Password,
+    environment_after_edit, format_connection_url, parse_connection_url,
 };
 use quary_core::diagnostics::Redactor;
 use quary_core::driver::{ConnectionTarget, Driver, Session};
 use quary_core::error::DbError;
 use quary_core::ssh::{SharedTunnel, TunnelOptions};
+use quary_mysql::MySqlDriver;
 
 use crate::demo::DemoDriver;
+use crate::duckdb;
 use crate::unsaved::Unsaved;
 
 /// Its name, colour and environment are the one place to read what marks a window's connection:
@@ -55,8 +58,56 @@ struct Tunnelled {
 }
 
 /// The driver for each kind of database Quary can connect to.
-fn drivers() -> [Arc<dyn Driver>; 1] {
-    [Arc::new(quary_pg::PgDriver)]
+fn drivers() -> Vec<Arc<dyn Driver>> {
+    let postgres: Arc<dyn Driver> = Arc::new(quary_pg::PgDriver);
+    let shipped = vec![
+        postgres,
+        Arc::new(MySqlDriver::MySql),
+        Arc::new(MySqlDriver::MariaDb),
+        sqlite_driver(),
+    ];
+    shipped.into_iter().chain(duckdb::driver()).collect()
+}
+
+/// The URL or path `text`, with a path that names no folder of its own counted from `folder`.
+pub fn from_folder(text: &str, folder: &Path) -> String {
+    let mut draft = ConnectionDraft::new(DriverKind::Sqlite);
+    if !names_a_file(text) || draft.apply_url(text).is_err() || draft.database.starts_with([':', '~', '/']) {
+        return text.to_owned();
+    }
+    let whole = std::path::absolute(folder.join(&draft.database));
+    match whole.ok().and_then(|path| path.into_os_string().into_string().ok()) {
+        Some(whole) => {
+            draft.database = whole;
+            draft.url()
+        }
+        None => text.to_owned(),
+    }
+}
+
+fn sqlite_driver() -> Arc<dyn Driver> {
+    Arc::new(quary_sqlite::SqliteDriver)
+}
+
+/// Whether `text` names a database in a file: a `sqlite:` or `duckdb:` URL, a path, or a file with a
+/// name one has. A Postgres connection string can end in such a name too, and is told by its `=`.
+fn names_a_file(text: &str) -> bool {
+    let is_url = ["sqlite:", "duckdb:"].iter().any(|scheme| {
+        text.get(..scheme.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+    });
+    is_url
+        || text.starts_with(['/', '~', '.'])
+        || (!text.contains('=')
+            && parse_connection_url(text).is_ok_and(|parsed| parsed.config.driver.form().database.is_file()))
+}
+
+/// The kinds a new connection can have. One for DuckDB is only offered by a build that has it; the
+/// connection that is being edited keeps its kind.
+pub fn offered(current: DriverKind) -> impl Iterator<Item = DriverKind> {
+    DriverKind::SAVEABLE
+        .into_iter()
+        .filter(move |kind| *kind != DriverKind::DuckDb || *kind == current || driver_for(*kind).is_some())
 }
 
 fn driver_for(kind: DriverKind) -> Option<Arc<dyn Driver>> {
@@ -67,6 +118,7 @@ fn driver_for(kind: DriverKind) -> Option<Arc<dyn Driver>> {
 pub fn no_driver(kind: DriverKind) -> Option<String> {
     match driver_for(kind) {
         Some(_) => None,
+        None if kind == DriverKind::DuckDb => Some(duckdb::LEFT_OUT.to_owned()),
         None => Some(format!("Quary cannot connect to {} databases yet.", kind.label())),
     }
 }
@@ -91,29 +143,36 @@ impl Source {
         }
     }
 
-    /// The server a URL from outside the app names, as a temporary connection that can be saved.
+    /// The server or file a URL from outside the app names, as a temporary connection that can be saved.
     /// A `key=value` connection string opens as it is but can't be saved, and neither can a URL
     /// with an option that could send the connection elsewhere than its fields say. The error says
     /// what is wrong, also with an option the driver doesn't know, without repeating the URL.
     pub fn from_url(url: &Password) -> Result<Source, String> {
         let text = url.expose().trim();
+        if names_a_file(text) {
+            return Source::in_file(text);
+        }
         let sends_elsewhere = |url: &str| {
             parse_connection_url(url).is_ok_and(|parsed| {
                 parsed.config.driver == DriverKind::Postgres && parsed.config.overriding_option().is_some()
             })
         };
-        let check = || quary_pg::check(&ConnectionTarget::new(text)).map_err(|err| err.message);
+        let target = ConnectionTarget::new(text);
         if (!text.contains("://") && text.contains('=')) || sends_elsewhere(text) {
-            check()?;
+            quary_pg::check(&target).map_err(|err| err.message)?;
             return Ok(Source::postgres(text.to_owned()));
         }
         let mut draft = ConnectionDraft::new(DriverKind::Postgres);
         let password = draft.apply_url(text).map_err(|err| err.message)?;
-        if draft.driver != DriverKind::Postgres {
+        let Some(driver) = driver_for(draft.driver) else {
             return Err(format!("Quary cannot open {} databases yet", draft.driver.label()));
-        }
-        check()?;
-        let mut source = Source::postgres(text.to_owned());
+        };
+        let checked = match draft.driver {
+            DriverKind::MySql | DriverKind::MariaDb => quary_mysql::check(&target),
+            _ => quary_pg::check(&target),
+        };
+        checked.map_err(|err| err.message)?;
+        let mut source = Source::server(driver, text.to_owned());
         source.unsaved = Some(Unsaved {
             draft,
             password,
@@ -122,19 +181,64 @@ impl Source {
         Ok(source)
     }
 
-    /// The server at `url`, named after its database, else its host.
+    /// The database in the file at `path`, as a temporary connection that can be saved.
+    pub fn file(path: &Path) -> Result<Source, String> {
+        let text = path
+            .to_str()
+            .ok_or("its path is not UTF-8 text; rename the file or its folder")?;
+        let mut config = ConnectionConfig::new(String::new(), DriverKind::of_file(text));
+        config.database = Some(text.to_owned());
+        Source::in_file(&format_connection_url(&config, None))
+    }
+
+    /// The database a `sqlite:` or `duckdb:` URL or a path names. A path from the current folder is made
+    /// whole, since it would name another file once it is saved and Quary starts elsewhere.
+    fn in_file(text: &str) -> Result<Source, String> {
+        let mut draft = ConnectionDraft::new(DriverKind::Sqlite);
+        draft.apply_url(text).map_err(|err| err.message)?;
+        if let Some(reason) = no_driver(draft.driver) {
+            return Err(reason);
+        }
+        if !draft.database.starts_with([':', '~']) {
+            let whole = std::path::absolute(&draft.database).map_err(|err| err.to_string())?;
+            draft.database = whole
+                .into_os_string()
+                .into_string()
+                .map_err(|_| "the current folder's path is not UTF-8 text")?;
+        }
+        let target = ConnectionTarget::new(draft.url());
+        let (checked, driver) = match duckdb::driver().filter(|_| draft.driver == DriverKind::DuckDb) {
+            Some(driver) => (duckdb::check(&target), driver),
+            None => (quary_sqlite::check(&target), sqlite_driver()),
+        };
+        checked.map_err(|err| err.message)?;
+        let mut source = Source::direct(driver, target, &draft.name);
+        source.unsaved = Some(Unsaved {
+            draft,
+            password: None,
+            dismissed: false,
+        });
+        Ok(source)
+    }
+
+    /// The Postgres server at `url`.
     pub fn postgres(url: String) -> Source {
+        Source::server(Arc::new(quary_pg::PgDriver), url)
+    }
+
+    /// The server at `url`, named after its database, else its host, else what kind it is.
+    fn server(driver: Arc<dyn Driver>, url: String) -> Source {
         let config = parse_connection_url(&url).ok().map(|parsed| parsed.config);
         let server = config.as_ref().and_then(ConnectionConfig::server);
         let database = config.as_ref().and_then(|config| config.database.clone());
         let name = config
             .and_then(|config| config.database.or(Some(config.host)))
             .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| "Postgres".to_owned());
+            .unwrap_or_else(|| driver.kind().label().to_owned());
         Source {
             server,
             database,
-            ..Source::direct(Arc::new(quary_pg::PgDriver), ConnectionTarget::new(url), &name)
+            ..Source::direct(driver, ConnectionTarget::new(url), &name)
         }
     }
 
@@ -189,7 +293,8 @@ impl Source {
     /// Marks this as the saved connection it was opened from says after an edit from `before` to
     /// `after`; another connection changes nothing. The name and colour are taken over while the
     /// connection still reaches what was opened, and [`environment_after_edit`] decides on the
-    /// environment. Where the sessions connect never changes, a reconnect included.
+    /// environment. Where the sessions connect never changes, a reconnect included: only
+    /// Edit Connection in a window that is not connected gives it another source.
     pub fn follow(&mut self, before: &ConnectionConfig, after: &ConnectionConfig) {
         let Some(opened) = self.saved.as_ref().filter(|opened| opened.id == after.id) else {
             return;
@@ -219,24 +324,39 @@ impl Source {
         }
     }
 
+    /// Whether this is connected to the server and database of `draft`, the same way and as the same
+    /// user, whatever is saved since. `false` for the demo and what is no plain URL.
+    pub fn goes_where(&self, draft: &ConnectionDraft) -> bool {
+        match (&self.saved, &self.unsaved) {
+            (Some(opened), _) => ConnectionDraft::from_config(opened).goes_where(draft),
+            (None, Some(unsaved)) => unsaved.draft.goes_where(draft),
+            (None, None) => false,
+        }
+    }
+
     /// Whether Quary has a driver for a saved connection's database.
     pub fn supports(config: &ConnectionConfig) -> bool {
         driver_for(config.driver).is_some()
     }
 
-    /// Opens a session, through the tunnel when there is one, opening or restarting it first.
-    /// Blocks: call it off the UI thread.
+    /// [`Source::connect_noting`] with nothing to call.
     pub fn connect(&self) -> Result<Box<dyn Session>, DbError> {
+        self.connect_noting(&|| {})
+    }
+
+    /// Opens a session, through the tunnel when there is one, opening or restarting it first and
+    /// calling `tunnel_open` once it is. Blocks: call it off the UI thread.
+    pub fn connect_noting(&self, tunnel_open: &dyn Fn()) -> Result<Box<dyn Session>, DbError> {
         let session = match &self.route {
             Route::Direct(target) => self.driver.connect(target),
             Route::Tunnel(tunnelled) => tunnelled
                 .tunnel
                 .connect(|endpoint| {
-                    let config = tunnelled
+                    tunnel_open();
+                    let target = tunnelled
                         .plan
-                        .through(Some(endpoint))
+                        .target(Some(endpoint), tunnelled.password.as_ref())
                         .ok_or_else(|| DbError::new("the SSH tunnel has no socket to connect to"))?;
-                    let target = ConnectionTarget::new(format_connection_url(&config, tunnelled.password.as_ref()));
                     self.driver.connect(&target)
                 })
                 .map_err(|err| DbError::new(err.to_string()))?,
@@ -263,6 +383,42 @@ impl Source {
         }
     }
 
+    pub fn has_tunnel(&self) -> bool {
+        matches!(self.route, Route::Tunnel(_))
+    }
+
+    /// The saved connection it was opened from.
+    pub fn saved_id(&self) -> Option<&ConnectionId> {
+        self.saved.as_ref().map(|config| &config.id)
+    }
+
+    /// The saved connection as it was when this was opened from it.
+    pub fn saved_config(&self) -> Option<&ConnectionConfig> {
+        self.saved.as_ref()
+    }
+
+    /// Whether `other` goes through this source's own tunnel, or neither has one.
+    pub fn shares_tunnel(&self, other: &Source) -> bool {
+        match (&self.route, &other.route) {
+            (Route::Tunnel(own), Route::Tunnel(other)) => Arc::ptr_eq(own, other),
+            (own, other) => !matches!(own, Route::Tunnel(_)) && !matches!(other, Route::Tunnel(_)),
+        }
+    }
+
+    /// The same source with a tunnel not opened yet, for after [`Source::close`].
+    pub fn renewed(&self) -> Source {
+        let route = match &self.route {
+            Route::Direct(target) => Route::Direct(target.clone()),
+            Route::Refused(why) => Route::Refused(why.clone()),
+            Route::Tunnel(tunnelled) => Route::Tunnel(Arc::new(Tunnelled {
+                tunnel: tunnelled.tunnel.renewed(),
+                plan: tunnelled.plan.clone(),
+                password: tunnelled.password.clone(),
+            })),
+        };
+        Source { route, ..self.clone() }
+    }
+
     /// What takes this source's password, and any other credential, out of a message about it.
     pub fn redactor(&self) -> Redactor {
         match &self.route {
@@ -276,7 +432,6 @@ impl Source {
     }
 
     /// Why the saved password could not be read.
-    #[cfg(test)]
     pub fn password_unread(&self) -> Option<&str> {
         self.password_unread.as_deref()
     }

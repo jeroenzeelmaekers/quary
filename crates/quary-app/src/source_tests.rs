@@ -11,13 +11,13 @@ use std::time::{Duration, Instant};
 use quary_core::connection::{SshSettings, TlsMode};
 
 use super::*;
-use crate::workspace::{Conn, Workspace, WorkspaceId};
+use crate::workspace::{Again, Conn, Workspace, WorkspaceId};
 
 #[test]
 fn a_url_names_its_window_after_the_database_else_the_host() {
     assert_eq!(Source::postgres("postgres://localhost:5432/shop".into()).name, "shop");
     assert_eq!(Source::postgres("postgres://db.example/".into()).name, "db.example");
-    assert_eq!(Source::postgres("not a url".into()).name, "Postgres");
+    assert_eq!(Source::postgres("not a url".into()).name, "PostgreSQL");
 }
 
 fn shop() -> ConnectionConfig {
@@ -45,9 +45,32 @@ fn a_saved_connection_keeps_its_name_and_takes_the_password_it_is_given() {
     let with = Source::saved(&config, Some(&password)).expect("postgres has a driver");
     assert_eq!(target(&with), format_connection_url(&config, Some(&password)));
     assert!(target(&with).contains("generated-test-password"));
-    let sqlite = ConnectionConfig::new("Mail", DriverKind::Sqlite);
-    assert!(Source::saved(&sqlite, None).is_none());
-    assert!(!Source::supports(&sqlite) && Source::supports(&config));
+    let demo = ConnectionConfig::new("Demo", DriverKind::Demo);
+    assert!(Source::saved(&demo, None).is_none());
+    assert!(!Source::supports(&demo) && Source::supports(&config));
+}
+
+#[test]
+fn a_file_is_opened_by_its_path_or_its_url() {
+    let open = |text: &str| Source::from_url(&Password::new(text));
+    for (text, expected) in [
+        ("/data/shop.db", "sqlite:///data/shop.db"),
+        ("/data/a=b", "sqlite:///data/a%3Db"),
+        ("sqlite:///data/shop.db?mode=ro", "sqlite:///data/shop.db?mode=ro"),
+        ("sqlite::memory:", "sqlite::memory:"),
+        ("~/shop.db", "sqlite:~/shop.db"),
+    ] {
+        let source = open(text).unwrap_or_else(|err| panic!("{text}: {err}"));
+        assert_eq!(target(&source), expected, "{text}");
+        assert!(source.unsaved.is_some(), "{text}");
+    }
+    let relative = open("shop.db").expect("a file in the current folder");
+    assert_eq!(relative.name, "shop.db");
+    assert!(target(&relative).starts_with("sqlite:///"), "{}", target(&relative));
+    let postgres = open("host=localhost dbname=shop.db").expect("a connection string");
+    assert_eq!(postgres.driver.kind(), DriverKind::Postgres);
+    let refused = open("sqlite:shop.db?key=hunter2").err().expect("the option is refused");
+    assert!(!refused.contains("hunter2"), "{refused}");
 }
 
 #[test]
@@ -68,12 +91,41 @@ fn a_source_says_what_marks_its_connection_and_a_bare_url_claims_no_environment(
 }
 
 #[test]
+fn duckdb_opens_only_in_a_build_that_has_it() {
+    let open = |text: &str| Source::from_url(&Password::new(text));
+    for (text, expected) in [
+        ("duckdb:///data/shop.db?mode=ro", "duckdb:///data/shop.db?mode=ro"),
+        ("/data/shop.duckdb", "duckdb:///data/shop.duckdb"),
+        ("/data/sales.csv", "duckdb:///data/sales.csv"),
+        ("duckdb::memory:", "duckdb::memory:"),
+    ] {
+        match open(text) {
+            Ok(source) => {
+                assert!(duckdb::BUILT_IN, "{text}");
+                assert_eq!(target(&source), expected, "{text}");
+                assert_eq!(source.driver.kind(), DriverKind::DuckDb, "{text}");
+            }
+            Err(err) => {
+                assert!(!duckdb::BUILT_IN, "{text}: {err}");
+                assert_eq!(err, duckdb::LEFT_OUT, "{text}");
+            }
+        }
+    }
+    let kinds = |current| offered(current).any(|kind| kind == DriverKind::DuckDb);
+    assert_eq!(kinds(DriverKind::Postgres), duckdb::BUILT_IN);
+    assert!(kinds(DriverKind::DuckDb), "a saved connection keeps its kind");
+}
+
+#[test]
 fn only_a_kind_without_a_driver_gives_a_reason_it_cannot_connect() {
     for driver in drivers() {
         assert_eq!(no_driver(driver.kind()), None);
     }
-    let reason = no_driver(DriverKind::Sqlite);
-    assert_eq!(reason.as_deref(), Some("Quary cannot connect to SQLite databases yet."));
+    for kind in offered(DriverKind::Postgres) {
+        assert_eq!(no_driver(kind), None);
+    }
+    let reason = no_driver(DriverKind::Demo);
+    assert_eq!(reason.as_deref(), Some("Quary cannot connect to Demo databases yet."));
 }
 
 #[test]
@@ -224,7 +276,7 @@ fn a_workspace_whose_tunnel_fails_shows_why_without_connecting_directly() {
     let mut w = Workspace::new(WorkspaceId(0), source, None);
     w.connect();
     match &w.conn {
-        Conn::Failed(message) => assert!(message.contains("SSH server refused the login"), "{message}"),
+        Conn::Failed(err) => assert!(err.message.contains("SSH server refused the login"), "{err}"),
         other => panic!("the workspace shows the tunnel's failure, not {other:?}"),
     }
     never_reached(&listener);
@@ -264,6 +316,26 @@ fn every_session_shares_one_tunnel_that_restarts_and_stops_with_its_workspace() 
     assert!(!opened[0].exists(), "the socket directory outlived its workspace");
     let closed = source.connect().err().expect("a closed tunnel does not open again");
     assert_eq!(closed.message, "The SSH tunnel was closed.");
+    never_reached(&listener);
+}
+
+#[test]
+fn cancelling_the_connect_ends_its_tunnel_and_a_retry_opens_another() {
+    let dir = scratch();
+    let (listener, config) = watched_host();
+    let source = Source::saved_with(&config, None, listening(&dir.0)).expect("postgres has a driver");
+    let mut w = Workspace::new(WorkspaceId(0), source, None);
+    w.connect();
+    let first = w.source.tunnel_pid().expect("connecting opened the tunnel");
+    w.conn = Conn::starting(true);
+    w.cancel_connecting();
+    assert_eq!(w.conn, Conn::Cancelled);
+    assert!(gone(first), "ssh outlived the cancelled connect");
+    assert_eq!(w.source.tunnel_pid(), None);
+    w.connect_again(Again::Retry);
+    assert!(matches!(w.conn, Conn::Failed(_)), "nc is not a database: {:?}", w.conn);
+    let second = w.source.tunnel_pid().expect("the retry opened a tunnel");
+    assert!(second != first && alive(second));
     never_reached(&listener);
 }
 
@@ -333,10 +405,24 @@ fn a_url_from_outside_opens_a_temporary_connection_that_can_be_saved() {
 }
 
 #[test]
+fn a_url_opens_with_the_driver_its_scheme_names() {
+    for (text, kind) in [
+        ("mysql://app@localhost/shop?ssl-mode=REQUIRED", DriverKind::MySql),
+        ("mariadb://app@localhost/shop", DriverKind::MariaDb),
+        ("postgres://app@localhost/shop", DriverKind::Postgres),
+    ] {
+        let source = Source::from_url(&Password::new(text)).expect("the URL opens");
+        assert_eq!((source.driver.kind(), source.name.as_str()), (kind, "shop"));
+        assert_eq!(target(&source), text);
+        assert_eq!(source.unsaved.map(|unsaved| unsaved.draft.driver), Some(kind));
+    }
+}
+
+#[test]
 fn a_url_that_does_not_open_says_why_without_its_secrets() {
     for url in [
         "postgres://app:hunter2@localhost:port/shop",
-        "mysql://app:hunter2@localhost/shop",
+        "mysql://app:hunter2@localhost/shop?schema=public",
         "https://app:hunter2@localhost/shop",
         "postgres://app@localhost/shop?sslpassword=hunter2",
         "postgres://app:hunter2@localhost/shop?schema=public",
@@ -386,4 +472,15 @@ fn a_connection_string_is_checked_when_it_opens_and_cannot_be_saved() {
         let err = Source::from_url(&Password::new(text)).err().expect("it is refused");
         assert!(!err.contains("hunter2"), "{err}");
     }
+}
+
+#[test]
+fn a_source_knows_the_database_it_asks_for_before_it_connects() {
+    let asked = |config: &ConnectionConfig| Source::saved(config, None).and_then(|source| source.database);
+    let mut config = shop();
+    assert_eq!(asked(&config).as_deref(), Some("shop"));
+    config.database = None;
+    assert_eq!(asked(&config), None);
+    let url = Source::postgres("postgres://app@localhost/orders".to_owned());
+    assert_eq!(url.database.as_deref(), Some("orders"));
 }

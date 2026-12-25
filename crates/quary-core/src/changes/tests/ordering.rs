@@ -367,3 +367,30 @@ fn a_reference_only_a_part_of_the_table_holds_can_point_at_its_own_rows() {
     let elsewhere = held_by(&ObjectRef::new(Some("shop"), "links"));
     assert_eq!(touched(&elsewhere), updates(&["2", "5"]));
 }
+
+#[test]
+fn a_part_s_reference_over_a_column_of_its_own_is_refused_by_the_columns_known() {
+    let part = ObjectRef::new(Some("shop"), "some items");
+    let mut structure = structure();
+    let mut key = structure.foreign_keys.remove(0);
+    key.table = part.clone();
+    key.referenced_table = part.clone();
+    key.columns.push("region".to_owned());
+    key.referenced_columns.push("region".to_owned());
+    key.on_update = ReferentialAction::SetNull;
+    structure.referenced_by = vec![key];
+    structure.parts = vec![part];
+    let staged = |renames: bool, moves: bool| {
+        let mut changes = ChangeSet::new(items(), &structure, identity(&["id"]));
+        if moves {
+            edit(&mut changes, &child("2", Some("1")), "parent", text("5"));
+        }
+        if renames {
+            edit(&mut changes, &child("5", None), "id", text("50"));
+        }
+        changes
+    };
+    assert!(is_cleared(&staged(true, true), "2", "5"));
+    assert_eq!(touched(&staged(false, true)), updates(&["2"]));
+    assert_eq!(touched(&staged(true, false)), updates(&["5"]));
+}

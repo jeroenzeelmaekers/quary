@@ -1,13 +1,19 @@
 mod commands;
+mod commit;
 mod connection_form;
 mod demo;
 mod diagnostics;
+mod duckdb;
+mod files;
 mod grid;
 mod help;
+mod history;
+mod incoming;
 mod keychain;
 mod launch;
 mod prefs;
 mod query_tab;
+mod row_detail;
 mod session;
 mod settings;
 mod sidebar;
@@ -38,7 +44,7 @@ use session::RunUpdate;
 use source::Source;
 use state::AppState;
 use windows::{Host, MAIN, Role};
-use workspace::{Conn, Workspace};
+use workspace::{Workspace, connection_scenes};
 
 /// The run time the `demo` scene shows, so its snapshot does not change with the machine.
 const SCENE_RUN_TIME: Duration = Duration::from_millis(12);
@@ -62,7 +68,7 @@ fn main_workspace(s: &mut AppState) -> Option<&mut Workspace> {
     }
     match s.windows.role(MAIN)? {
         Role::Workspace(id) => s.workspace_mut(id),
-        Role::Welcome | Role::Settings => None,
+        Role::Welcome | Role::Settings | Role::Incoming => None,
     }
 }
 
@@ -260,6 +266,25 @@ fn query(s: &mut AppState) {
     freeze_run_time(w);
 }
 
+/// A new window on a database without tables.
+fn no_tables(s: &mut AppState) {
+    open_in_main(s, Source::demo());
+    if let Some(w) = main_workspace(s) {
+        w.connect();
+        sidebar::scenes::no_tables(w);
+    }
+}
+
+/// A query that returned no rows.
+fn query_no_rows(s: &mut AppState) {
+    let Some(w) = script(s) else { return };
+    if let Some(q) = w.active_query_mut() {
+        q.sql = TextEdit::new("SELECT * FROM products LIMIT 0");
+    }
+    w.run_active(RunScope::Current);
+    freeze_run_time(w);
+}
+
 /// The statement under the caret is running, marked in the editor.
 fn running(s: &mut AppState) {
     let Some(w) = script(s) else { return };
@@ -310,7 +335,7 @@ fn freeze_run_time(w: &mut Workspace) {
     }
 }
 
-/// The demo with what `scene` adds to it.
+/// The demo's workspace as `scene` leaves it.
 fn script_run(s: &mut AppState, scene: fn(&mut Workspace)) {
     demo(s);
     if let Some(w) = main_workspace(s) {
@@ -332,7 +357,22 @@ fn from_url(s: &mut AppState) {
 
 fn unreachable(s: &mut AppState) {
     if let Some(w) = main_workspace(s) {
-        w.conn = Conn::Failed("connection refused (os error 61)".into());
+        connection_scenes::failed(w);
+    }
+}
+
+/// A window whose connection is in the state `scene` sets, before it ever opened.
+fn opening(s: &mut AppState, scene: fn(&mut Workspace)) {
+    if let Some(w) = main_workspace(s) {
+        scene(w);
+    }
+}
+
+/// The demo, open with a table on screen, when its connection gets into the state `scene` sets.
+fn dropped(s: &mut AppState, scene: fn(&mut Workspace)) {
+    demo(s);
+    if let Some(w) = main_workspace(s) {
+        scene(w);
     }
 }
 
@@ -392,8 +432,9 @@ fn flush_all<T: Clone + Send + 'static>(s: &mut AppState, waiting: T) {
     }
     s.farewells.hold(waiting.clone());
     s.settings.commit(&s.prefs);
-    let prefs = waiting.clone();
+    let (prefs, histories) = (waiting.clone(), waiting.clone());
     s.prefs.flush_then(move || drop(prefs));
+    s.histories.flush(move || drop(histories));
     welcome::flush_then(s, move || drop(waiting));
 }
 
@@ -418,6 +459,9 @@ fn hooked(app: App<AppState>) -> App<AppState> {
     app.on_focus(windows::on_focus)
         .on_close(windows::on_close)
         .on_reopen(windows::on_reopen)
+        .on_open_url(incoming::on_open_url)
+        .on_open_files(incoming::on_open_files)
+        .on_open_args(incoming::on_open_args)
         .on_quit(on_session_end)
         .on_quit_cleanup(QUIT_WAIT, on_quit)
 }
@@ -425,35 +469,69 @@ fn hooked(app: App<AppState>) -> App<AppState> {
 /// The app as it starts, on what `opening` asks for, with its preferences in `files`.
 fn started(app: App<AppState>, host: Host, opening: launch::Opening, files: Option<Files>) -> App<AppState> {
     let (ready, saved) = (app.handle(), app.handle());
+    let launch::Opening {
+        source,
+        notice,
+        mut link,
+        ..
+    } = opening;
     hooked(app)
         .init(move || {
             let mut state = AppState::new(Some(host));
             state.prefs = open_prefs(saved, files);
-            state.welcome.notice = opening.notice;
-            match opening.source {
+            state.welcome.notice = notice;
+            match source {
                 Some(source) => open_in_main(&mut state, source),
                 None => state.windows.opened(MAIN, Role::Welcome),
             }
             state
         })
         .on_ready(move |_| {
-            ready.update(|s, tx| {
+            let link = link.take();
+            ready.update(move |s, tx| {
                 tx.instant();
                 diagnostics::look_for_crash(s);
+                history::start(s);
                 welcome::load(s);
                 if let Some(Role::Workspace(id)) = s.windows.role(MAIN)
                     && let Some(w) = s.workspace_mut(id)
                 {
                     w.connect();
                 }
+                if let Some(link) = link {
+                    incoming::open_link(s, link.expose());
+                }
             })
         })
 }
 
+/// What tells the running copies of a debug build from those of a release build.
+const INSTANCE: &str = match cfg!(debug_assertions) {
+    true => "dev.quary.app.debug",
+    false => "dev.quary.app",
+};
+
+/// Whether a copy of the app that already runs took this launch over, so this one ends. One with
+/// arguments for Rune, with files of its own or that draws no window never asks, and neither does one
+/// from an app bundle, which Rune leaves to macOS.
+fn is_handed_over(opening: &launch::Opening, args: &[String]) -> bool {
+    let plain = args.get(1..) == Some(rune::extra_args());
+    let own = !plain || prefs::is_isolated() || rune::is_headless() || ui::fonts::renders_scene(args);
+    if own || !opening.hands_over || rune::single_instance(INSTANCE) {
+        return false;
+    }
+    eprintln!("quary: handed over to the copy that is running");
+    true
+}
+
 fn main() {
+    rune::url_schemes(std::iter::empty::<&str>());
     let opening = opening();
-    rune::prewarm_gpu();
     let args: Vec<String> = std::env::args().collect();
+    if is_handed_over(&opening, &args) {
+        return;
+    }
+    rune::prewarm_gpu();
     diagnostics::start(&args);
     let faces = ui::fonts::for_args(&args);
     let spec = AppSpec::<AppState> {
@@ -489,6 +567,23 @@ fn main() {
             ("grid-rows", |s| selected(s, grid::scenes::rows)),
             ("grid-column", |s| selected(s, grid::scenes::column)),
             ("grid-menu", |s| selected(s, grid::scenes::menu)),
+            ("cell-editing", |s| selected(s, table_tab::edit::scenes::editing)),
+            ("cell-edited", |s| selected(s, table_tab::edit::scenes::edited)),
+            ("cell-read-only", |s| selected(s, table_tab::edit::scenes::read_only)),
+            ("commit-preview", |s| selected(s, table_tab::commit::scenes::preview)),
+            ("commit-discard", |s| selected(s, table_tab::commit::scenes::discard)),
+            ("commit-running", |s| selected(s, table_tab::commit::scenes::running)),
+            ("commit-refused", |s| selected(s, table_tab::commit::scenes::refused)),
+            ("commit-conflict", |s| selected(s, table_tab::commit::scenes::conflict)),
+            ("commit-unknown", |s| selected(s, table_tab::commit::scenes::unknown)),
+            ("commit-close", |s| selected(s, table_tab::commit::scenes::close)),
+            ("rows-added", |s| selected(s, table_tab::edit::scenes::rows_added)),
+            ("rows-deleted", |s| selected(s, table_tab::edit::scenes::rows_deleted)),
+            ("rows-mixed", |s| selected(s, table_tab::edit::scenes::rows_mixed)),
+            ("row-detail", |s| selected(s, row_detail::scenes::row)),
+            ("row-detail-json", |s| selected(s, row_detail::scenes::json)),
+            ("row-detail-rows", |s| selected(s, row_detail::scenes::rows)),
+            ("row-detail-none", |s| selected(s, row_detail::scenes::nothing)),
             ("tabs", tabs),
             ("tab-overflow", tab_overflow),
             ("close-tab", close_tab),
@@ -506,6 +601,7 @@ fn main() {
             ("disconnect-unconfirmed", |s| {
                 script_run(s, workspace::scenes::unconfirmed)
             }),
+            ("pooler", |s| script_run(s, workspace::scenes::pooled)),
             ("sidebar", sidebar),
             ("sidebar-loading", sidebar_loading),
             ("sidebar-filtered", sidebar_filtered),
@@ -518,11 +614,21 @@ fn main() {
                 connection(s, workspace::scenes::wide_sidebar)
             }),
             ("connection-info", |s| connection(s, workspace::scenes::info)),
+            ("no-tables", no_tables),
             ("connecting", connecting),
             ("from-url", from_url),
             ("unreachable", unreachable),
+            ("connecting-tunnel", |s| opening(s, connection_scenes::tunnel)),
+            ("connecting-schema", |s| opening(s, connection_scenes::schema)),
+            ("connecting-cancelled", |s| opening(s, connection_scenes::cancelled)),
+            ("unreachable-query", |s| {
+                opening(s, connection_scenes::failed_with_query)
+            }),
+            ("reconnecting", |s| dropped(s, connection_scenes::reconnecting)),
+            ("connection-lost", |s| dropped(s, connection_scenes::lost)),
             ("failed", failed),
             ("query", query),
+            ("query-no-rows", query_no_rows),
             ("running", running),
             ("capped", capped),
             ("save-failed", save_failed),
@@ -537,10 +643,15 @@ fn main() {
             ("sql-file-errors", |s| script_run(s, sql_file::scenes::errors)),
             ("sql-file-copy", |s| script_run(s, sql_file::scenes::copy_failed)),
             ("sql-file-stopped", |s| script_run(s, sql_file::scenes::stopped)),
+            ("history", |s| script_run(s, history::scenes::populated)),
+            ("history-search", |s| script_run(s, history::scenes::searching)),
+            ("history-empty", |s| script_run(s, history::scenes::empty)),
+            ("history-clear", |s| script_run(s, history::scenes::clearing)),
             ("gallery", |s| s.gallery = Some(ui::Gallery::Components)),
             ("cells", |s| s.gallery = Some(ui::Gallery::Cells)),
             ("welcome", welcome::scenes::welcome),
             ("welcome-empty", welcome::scenes::empty),
+            ("welcome-first-run", welcome::scenes::first_run),
             ("welcome-search", welcome::scenes::searching),
             ("crash-report", diagnostics::scene),
             ("connection-new", connection_form::scenes::new),
@@ -551,6 +662,7 @@ fn main() {
             ("connection-passed", connection_form::scenes::passed),
             ("connection-failed", connection_form::scenes::failed),
             ("connection-ssh", connection_form::scenes::ssh),
+            ("connection-tls", connection_form::scenes::tls),
             ("connection-url", connection_form::scenes::from_url),
             ("transfer-export", transfer::scenes::export),
             ("transfer-conflict", transfer::scenes::conflict),
@@ -560,6 +672,13 @@ fn main() {
             ("settings-appearance", settings::scenes::appearance),
             ("settings-editor", settings::scenes::editor),
             ("settings-data", settings::scenes::data),
+            ("incoming-url", incoming::scenes::url),
+            ("incoming-weaker", incoming::scenes::weaker),
+            ("incoming-small", incoming::scenes::small),
+            ("incoming-waiting", incoming::scenes::waiting),
+            ("incoming-saved", incoming::scenes::saved),
+            ("incoming-files", incoming::scenes::files),
+            ("incoming-refused", incoming::scenes::refused),
         ],
         ..AppSpec::new(
             "Quary",
@@ -576,8 +695,8 @@ fn main() {
         .on_close_request(windows::on_close_request)
         .on_quit_request(windows::on_quit_request);
     let host = Host::new(app.handle());
-    let native = host.clone();
-    let app = app.on_frame_drawn(move |rt| native.sync(&rt.state));
+    let menus = host.clone();
+    let app = app.on_frame_drawn(move |rt| menus.frame_drawn(rt));
     started(app, host, opening, saved_files()).run();
 }
 

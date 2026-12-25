@@ -1,4 +1,23 @@
-use crate::split::{Flavor, Statement, Syntax, TokenKind, split, statement_at, tokens};
+use crate::split::{Flavor, Statement, Syntax, TokenKind, split, split_in_turns, statement_at, tokens};
+
+#[test]
+fn a_script_is_read_in_another_way_from_a_statement_on() {
+    let escapes_off = Syntax {
+        backslash_escapes: false,
+        ..Syntax::from(Flavor::MySql)
+    };
+    let sql = "DELIMITER $$\nSET a$$ SELECT 'C:\\'$$ SELECT 'b;$$'$$ SELECT 3$$";
+    let texts = |turns: &[(usize, Syntax)]| -> Vec<&str> {
+        let statements = split_in_turns(sql, Flavor::MySql, turns);
+        statements.iter().map(|statement| statement.text(sql)).collect()
+    };
+    assert_eq!(
+        texts(&[(1, escapes_off)]),
+        ["SET a", "SELECT 'C:\\'", "SELECT 'b;$$'", "SELECT 3"]
+    );
+    assert_eq!(texts(&[]).len(), split(sql, Flavor::MySql).len());
+    assert_ne!(texts(&[]), texts(&[(1, escapes_off)]));
+}
 
 fn texts(sql: &str, syntax: Syntax) -> Vec<&str> {
     split(sql, syntax).iter().map(|statement| statement.text(sql)).collect()

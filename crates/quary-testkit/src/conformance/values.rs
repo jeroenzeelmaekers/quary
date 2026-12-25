@@ -37,7 +37,7 @@ pub(super) fn type_classes(bench: &mut Bench<'_>) {
             bench.leave_out(format!("the database has no type of class {class:?}"));
         }
     }
-    if !fixture.driver.capabilities().transactions {
+    if !bench.capabilities().transactions {
         bench.leave_out(NO_EDITS);
     }
     for case in fixture.types {
@@ -62,7 +62,7 @@ fn round_trip(bench: &mut Bench<'_>, case: &TypeCase) {
     let described = structure.column("v").map(|column| column.type_class);
     assert_eq!(described, Some(class), "the class table_structure gives {ty}");
     assert_eq!(read(bench, &table, class, ty), expected, "{ty} reads back as written");
-    if !bench.fixture.driver.capabilities().transactions {
+    if !bench.capabilities().transactions {
         return;
     }
 
@@ -129,7 +129,7 @@ pub(super) fn null_and_empty_text(bench: &mut Bench<'_>) {
     bench.insert(&table, &[(TypeClass::Number, Some("2")), (TypeClass::Text, None)]);
     let mut expected = [text(""), None];
     let mut ids = ["1", "2"];
-    let edits = bench.fixture.driver.capabilities().transactions;
+    let edits = bench.capabilities().transactions;
     for edited in [false, true] {
         if edited {
             if !edits {

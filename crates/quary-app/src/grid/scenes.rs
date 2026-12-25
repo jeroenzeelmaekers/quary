@@ -15,6 +15,10 @@ fn on_grid(s: &mut AppState, change: impl FnOnce(&mut GridUi)) {
     }
 }
 
+pub fn select(s: &mut AppState, selection: Selection) {
+    on_grid(s, |ui| ui.select(selection));
+}
+
 /// A rectangle of cells, dragged up and to the left from its active cell.
 pub fn range(s: &mut AppState) {
     on_grid(s, |ui| {

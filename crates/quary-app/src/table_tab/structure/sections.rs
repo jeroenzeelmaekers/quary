@@ -141,15 +141,20 @@ impl Section {
         }
     }
 
-    pub fn columns(self) -> &'static [Column] {
-        match self {
+    /// The columns of the grid for `s`, without the one for a trigger's function when no trigger has one.
+    pub fn columns(self, s: &TableStructure) -> impl Iterator<Item = &'static Column> {
+        let columns = match self {
             Section::Columns => COLUMNS,
             Section::Indexes => INDEXES,
             Section::ForeignKeys => FOREIGN_KEYS,
             Section::ReferencedBy => REFERENCED_BY,
             Section::Checks => CHECKS,
             Section::Triggers => TRIGGERS,
-        }
+        };
+        let has_function = s.triggers.iter().any(|trigger| trigger.function.is_some());
+        columns
+            .iter()
+            .filter(move |column| has_function || column.id != "function")
     }
 
     pub fn len(self, s: &TableStructure) -> usize {
@@ -343,7 +348,7 @@ fn trigger_cell(t: &Trigger, id: &str) -> Text {
     match id {
         "fires" => plain(&fires(t)),
         "for-each" => plain(if t.for_each_row { "row" } else { "statement" }),
-        "function" => plain(&qualified(&t.function)),
+        "function" => plain(&t.function.as_ref().map(qualified).unwrap_or_default()),
         "enabled" => yes_or_no(t.enabled),
         "definition" => code(&t.definition),
         _ => plain(&t.name),

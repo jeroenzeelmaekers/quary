@@ -29,12 +29,14 @@ in a workflow, so it runs the same locally and in CI.
 | --- | --- |
 | `fmt` | `cargo fmt --all -- --check`, following `rustfmt.toml` |
 | `size` | `scripts/file-size.sh`: warns when a Rust file under `src` or `crates/*/src` passes 800 non-test lines and fails past 1,500 |
-| `paths` | `scripts/changed-code-test`: checks that `scripts/changed-code`, which decides whether CI can skip a change, calls renames, deletions and odd file names code |
+| `paths` | `scripts/changed-code-test`: checks that `scripts/changed-code`, which decides what CI can skip for a change, calls renames, deletions and odd file names code, and knows the paths the DuckDB driver uses |
 | `clippy` | `cargo clippy --workspace --all-targets` with warnings as errors, then the same for the snapshot test, which `--all-targets` leaves out because it has `test = false` |
 | `test` | `cargo test --workspace` |
 | `snapshots` | `cargo test -p quary-app --test snapshots`: renders every headless scene and compares it with its reference PNG (see [Snapshots](#snapshots)) |
 | `audit` | `cargo audit`; outside the Nix shell it is skipped when `cargo-audit` isn't installed (`cargo install cargo-audit`) |
-| `integration` | Not run by default. `scripts/integration`: starts the fixture servers on free ports, writes their dumps with `scripts/fixture-dumps`, runs `cargo test --workspace -- --ignored` once against each Postgres fixture, runs `scripts/fixture-dumps restore` and stops the servers; off macOS it leaves out `quary-app`, which needs the Keychain |
+| `integration` | Not run by default. `scripts/integration`: starts the fixture servers on free ports, writes their dumps with `scripts/fixture-dumps`, runs `cargo test --workspace -- --ignored` once against each Postgres fixture and the `family` test once against the servers of that profile, runs `scripts/fixture-dumps restore` and stops the servers; off macOS it leaves out `quary-app`, which needs the Keychain |
+| `duckdb` | Not run by default. clippy and the tests of `quary-duckdb` with DuckDB itself, among them the conformance suite. The first run compiles DuckDB |
+| `duckdb-app` | Not run by default. clippy of `quary-app` with the feature `duckdb`, and its tests of which file opens with which driver |
 | `bundle` | Not run by default. `scripts/bundle`, then `scripts/bundle-check --launch`, which opens the built app (see [App bundle](#app-bundle)) |
 
 `.github/workflows/ci.yml` runs the same steps on every pull request and push to `main`, as
@@ -48,6 +50,7 @@ parallel jobs:
 | `test` | macOS, Apple silicon | `test` |
 | `snapshots` | macOS, Apple silicon | `snapshots`; on failure it uploads `target/snapshots/` as the `snapshots` artifact |
 | `driver integration tests` | Linux | `integration` |
+| `duckdb driver` | Linux | `duckdb`, on every push to `main` and on a pull request that touches what the driver uses |
 
 A first job, `changed paths`, runs `scripts/changed-code` on what the change touches. The other
 jobs are skipped only when it answers that every path is documentation: `docs/`, `LICENSE`, the
@@ -55,6 +58,13 @@ issue templates, or Markdown outside `crates/`. A rename counts as a deletion an
 moving a source file into `docs/` is still code. A skipped job counts as passed for a required
 status check, so the skip fails open: when `changed paths` fails, times out or gives no answer,
 every check runs.
+
+The job `duckdb driver` asks `scripts/changed-code` a second question: whether a path is one of the driver,
+`quary-core`, `quary-testkit`, `fixtures/duckdb/`, the cargo manifest and lock file, the toolchain, or CI
+itself. It fails open in the same way. `.github/workflows/duckdb-app.yml` runs `duckdb-app` on macOS every
+Monday, when it is started by hand, and on a pull request that changes the driver trait, how the app opens a
+source or a file, the features of `quary-app`, or what it calls in `quary-duckdb`. Both compile DuckDB, whose cache is large, so only a run on
+`main` saves it.
 
 A newer push to a pull request cancels its running checks; every push to `main` runs to the end.
 CI sets `QUARY_CHECK_PROFILE=ci`, which builds with `[profile.ci]` from `Cargo.toml`: no
@@ -93,21 +103,48 @@ Gatekeeper stops a copy downloaded elsewhere, and the Keychain asks again after 
 | --- | --- |
 | Bundle id | `dev.quary.app` |
 | Minimum macOS | 13.0, the oldest Rune's Metal backend runs on |
-| URL schemes | `quary`; `postgres`, `postgresql` and `mysql` as an alternate handler, so another client that claims them by default comes first |
+| URL schemes | `quary`; `postgres`, `postgresql`, `mysql` and `mariadb` as an alternate handler, so another client that claims them by default comes first |
 | File types | `.sql` (`org.iso.sql`); `.sqlite`, `.sqlite3`, `.db`, `.db3` (`org.sqlite.sqlite`), both as an alternate handler, so Quary shows under Open With without becoming the default |
 
-The app is listed for those links and files but does not act on them yet: opening one only brings
-Quary up ([#88](https://github.com/jeroenzeelmaekers/quary/issues/88)).
+`crates/quary-app/src/incoming/` handles them, and a test there reads `Info.plist`: a scheme or an
+extension added to the bundle has to be handled too. No link connects before the user agrees. A
+database file opens a window on it at once (`crates/quary-app/src/files.rs`).
+
+A build outside a bundle, such as `cargo run`, hands its arguments to a copy of the same kind of build
+that runs already, prints `quary: handed over to the copy that is running` and ends with status 0. To
+get a copy of its own, quit the other one or set `RUNE_DIRS_ROOT` to a folder for its files.
 
 The icon is drawn in `packaging/macos/AppIcon.svg`, and without the rows in `AppIcon-small.svg` for
 16 and 32 pt. After changing either, run `scripts/app-icon`, which renders every size into
 `AppIcon.icns`, and commit all of them.
 
+### DuckDB is left out
+
+The app is built without the feature `duckdb`, so its size and build time stay as they were. DuckDB 2.0.1
+for Apple silicon is a library of 65 MB (19 MB compressed), and it is compiled from C++. A build with it:
+
+```sh
+cargo run --release -p quary-app --features duckdb
+```
+
+`libduckdb-sys` with its feature `bundled` unpacks the sources that are in the crate and compiles them. It
+downloads no library and no extension; JSON, Parquet and ICU are compiled in. The feature adds 13
+packages: `duckdb-neo`, `duckdb-loadable-macros`, `libduckdb-sys`, `darling`, `darling_core`,
+`darling_macro` and `strsim` (MIT), and `fnv`, `ident_case`, `paste`, `tar`, `filetime` and `xattr` (MIT or
+Apache-2.0). `cargo audit` warns that `paste` is no longer maintained.
+
+Without the feature, `cargo clippy --workspace` and `cargo test --workspace` compile the dialect, the
+targets and the reading of the schema, but not the engine. The job `duckdb driver` compiles the engine on
+Linux, away from the macOS runners the other jobs wait for. Before the shipped app gets DuckDB, its file
+types go into `Info.plist` and `scripts/bundle-check`, and the licence notices of the libraries that DuckDB
+bundles go into the app: about 25 of them, compiled in from its sources.
+
 ## Snapshots
 
 Every headless scene (`cargo run -- --list-scenes`) has a reference PNG per appearance in
 `crates/quary-app/snapshots/<scene>-<theme>.png`, rendered at the window's default size (1180 × 720
-points) and scale 2. `crates/quary-app/tests/snapshots.rs` runs the debug `quary` binary with
+points) and scale 2, or at the size `SIZES` in the test gives it.
+`crates/quary-app/tests/snapshots.rs` runs the debug `quary` binary with
 `--scene <scene> --theme light|dark --settle --snap … --tree …` for each, then compares the PNG with
 its reference:
 
@@ -154,8 +191,8 @@ sidebar and pages forward and back with ⌘], the next-page button and ⌘[. The
 them with ⌃⌘] and ⌃⌘[; the three `structure-cursor-*` scripts check that the page follows the cursor.
 
 Rune at the pinned `rev` panics when a scroll viewport fades out after its commit shrank the layout,
-so the workspace's `main` column drops a removed tab at once (`child_exit_motion`) and the sidebar's
-context menu closes in an instant commit. `crates/quary-app/src/workspace/rune_exit_tests.rs` is the
+so the workspace's `main` column drops a removed tab at once (`child_exit_motion`), the row detail
+panel drops its list the same way, and the sidebar's context menu closes in an instant commit. `crates/quary-app/src/workspace/rune_exit_tests.rs` is the
 smallest reproduction; it fails once a newer Rune no longer panics, and names what to remove.
 
 ## Fixture servers
@@ -174,14 +211,20 @@ doesn't use, each with user, password and database `quary`:
 | `postgres-oldest` | oldest supported Postgres | 55433 | `QUARY_TEST_POSTGRES_URL` |
 | `mysql` | MySQL LTS | 53306 | `QUARY_TEST_MYSQL_URL` |
 | `mariadb` | MariaDB LTS | 53307 | `QUARY_TEST_MARIADB_URL` |
+| `cockroach` | CockroachDB, under the `family` profile | 55438 | `QUARY_TEST_COCKROACH_URL` |
+| `timescale` | Postgres 17 with TimescaleDB, under the `family` profile | 55436 | `QUARY_TEST_TIMESCALE_URL` |
+| `pgbouncer` | PgBouncer in transaction mode in front of `postgres`, under the `family` profile | 55437 | `QUARY_TEST_PGBOUNCER_URL` |
 | `postgres-tls` | Postgres 17 with TLS, under the `tls` profile | 55434 | `QUARY_TEST_POSTGRES_TLS_URL`, `QUARY_TEST_POSTGRES_TLS_CERTS` |
+| `mysql-tls` | MySQL LTS with the same certificates, under the `tls` profile | 53316 | `QUARY_TEST_MYSQL_TLS_URL`, `QUARY_TEST_MYSQL_TLS_CERTS` |
+| `postgres-restart` | Postgres 17 that tests may stop, under the `restart` profile | 55435 | `QUARY_TEST_POSTGRES_RESTART_URL` |
 
 The ports are the defaults of `QUARY_FIXTURE_POSTGRES_PORT`, `QUARY_FIXTURE_POSTGRES_OLDEST_PORT`,
-`QUARY_FIXTURE_POSTGRES_TLS_PORT`, `QUARY_FIXTURE_MYSQL_PORT` and `QUARY_FIXTURE_MARIADB_PORT`; an
-empty value takes any free port. `scripts/check integration` sets them all empty and names its
-compose project after the checkout's path, so two worktrees can run it side by side and next to
-servers started by hand. It removes its servers when it ends, and on CI prints their logs first
-when it failed.
+`QUARY_FIXTURE_POSTGRES_TLS_PORT`, `QUARY_FIXTURE_POSTGRES_RESTART_PORT`, `QUARY_FIXTURE_COCKROACH_PORT`,
+`QUARY_FIXTURE_TIMESCALE_PORT`, `QUARY_FIXTURE_PGBOUNCER_PORT`, `QUARY_FIXTURE_MYSQL_PORT`,
+`QUARY_FIXTURE_MARIADB_PORT` and `QUARY_FIXTURE_MYSQL_TLS_PORT`; an empty value takes any free port.
+`scripts/check integration` sets them all empty and names its compose project after the checkout's path,
+so two worktrees can run it side by side and next to servers started by hand. It removes its servers when
+it ends, and on CI prints their logs first when it failed.
 
 Each loads `fixtures/<dialect>/` on start and keeps its data in memory, so a restart starts from
 the fixture again. A fixture that fails to load stops its server, and `docker compose up --wait`
@@ -193,39 +236,70 @@ rule of two statements), the `order_totals` materialized view, the
 names, and `big_table`, whose 100,000 rows the server generates. MySQL and MariaDB have no
 materialized views, so theirs is the table `order_totals_materialized`, filled by the
 `refresh_order_totals` procedure. Postgres also has the partitioned tables `regions` and
-`region_visits`, each with partitions, the second referencing the first.
+`region_visits`, each with partitions, the second referencing the first. `timescale` loads the Postgres
+schema and `pgbouncer` lends out sessions of `postgres`; CockroachDB has a schema of its own without
+what it lacks (domains, ranges, `money`, `xml`, `point`, rules, partitions) and with three tables
+whose keys need care: the hash-sharded `sharded`, `partly_unique` and `unique_by_expression`.
 
 `scripts/fixture-dumps` writes real `pg_dump`, `mysqldump` and `mariadb-dump` output of these
 schemas to `target/fixture-dumps/`. `crates/quary-pg/tests/dump.rs` splits the Postgres dumps in
 `QUARY_TEST_POSTGRES_DUMPS` and runs every statement into an empty database.
-`crates/quary-core/tests/mysql_dumps.rs` splits those in `QUARY_TEST_MYSQL_DUMPS`; there is no
-MySQL driver yet, so `scripts/fixture-dumps restore` then has the servers' own clients run the
-split statements and compares a dump of the result with one of the fixture.
+`crates/quary-core/tests/mysql_dumps.rs` splits those in `QUARY_TEST_MYSQL_DUMPS`, and
+`scripts/fixture-dumps restore` then has the servers' own clients run the split statements and compares a
+dump of the result with one of the fixture.
 
 Tests get a session from `quary-testkit`: `quary_testkit::pg()` connects to the server in
 `QUARY_TEST_POSTGRES_URL`, or to the compose server when it is unset. When the compose server is
 absent it prints how to start it and returns `None`, and the test returns early; `pg_url()` does the
 same for a test that opens its own sessions, and `ssh::ssh_server()` for an sshd. A server named in
 the variable that refuses fails the test, so CI can't pass by skipping. `scripts/check integration`
-starts the servers and runs the ignored tests once against each Postgres major; the CI job
-`driver integration tests` runs that step on Linux, where `quary-app` doesn't build (it uses the
-macOS Keychain), so its server tests run only locally on a Mac. Stop servers you started by hand with
-`docker compose --profile tls down`; without the profile, `postgres-tls` keeps running.
+starts the servers and runs the ignored tests once against each Postgres major, those of `quary-mysql`
+only the first time; the CI job `driver integration tests` runs that step on Linux, where `quary-app`
+doesn't build (it uses the macOS Keychain), so its server tests run only locally on a Mac. Stop servers you
+started by hand with `docker compose --profile tls --profile restart --profile family down`; without the
+profiles, their servers keep running.
 
 `crates/quary-pg/tests/conformance.rs` runs the conformance suite every driver has to pass and prints which
 cases it skipped, also when it passes. [Adding a driver](drivers.md) describes the suite. A check that
-any database should pass belongs there; the other files in `crates/quary-pg/tests/` are for Postgres alone.
+any database should pass belongs there; the other files in `crates/quary-pg/tests/` are for Postgres alone,
+but for `family.rs`. That one runs the suite against CockroachDB, TimescaleDB and PgBouncer, and two
+clients of one pooler against each other. They start only with `--profile family`:
+
+```sh
+docker compose --profile family up -d --wait
+cargo test -p quary-pg --test family -- --ignored
+```
+
+`scripts/check integration` runs it once, after the Postgres majors, and prints how long it took. That run
+sets `QUARY_TEST_NO_SKIP`, with which a test that misses its server fails instead of skipping.
+
+`crates/quary-mysql/tests/conformance.rs` runs the suite against MySQL and MariaDB, and `session.rs` beside
+it holds what only they do. The user `quary` may create databases whose names start with
+`quary_conformance` there.
 
 The TLS tests in `crates/quary-pg/tests/tls.rs` use `postgres-tls`. It starts only with
 `--profile tls`, after `scripts/tls-fixture` has written a throwaway CA's `ca.pem`, a `server.pem`
 for `localhost` and `127.0.0.1` and a `client.pem` and `client.key` for the role `quary_cert` into
 `target/tls-fixture`; the CA's key is deleted and every certificate expires in a week. Its
 `pg_hba.conf` and roles are in `fixtures/postgres-tls/`: `quary_cert` logs in only with the
-client certificate, and `quary` with its password, with or without TLS. `quary_testkit::tls::pg_tls()`
+client certificate, `quary_tls` only over TLS, and `quary` with its password, with or without TLS. `quary_testkit::tls::pg_tls()`
 finds the server and the files through `QUARY_TEST_POSTGRES_TLS_URL` and
 `QUARY_TEST_POSTGRES_TLS_CERTS`, or the compose defaults, which connect to `localhost` through
 `hostaddr=127.0.0.1` so the certificate's name matches while the port stays on IPv4 loopback.
 `scripts/check integration` names both, so a TLS fixture that fails to start fails CI.
+
+Those in `crates/quary-mysql/tests/tls.rs` use `mysql-tls` with the same files, through
+`quary_testkit::tls::mysql_tls()`. MySQL's own certificates name no host, so the plain `mysql`
+fixture only serves the modes that check nothing.
+
+The restart tests stop `postgres-restart`, which ends every session on it; its container starts the
+server again after a second, on the same port and with the same data, and it holds no fixture schema.
+`docker compose --profile restart up -d --wait` starts it, and `quary_testkit::restart::pg_restart()`
+finds it. `crates/quary-pg/tests/restart.rs` checks the driver and the reconnect waits and runs in
+CI, once: `scripts/integration` skips the restart tests for the second Postgres version. The test that restarts it under an open window is in
+`crates/quary-app/src/workspace/connection/tests.rs`, so it runs only on a Mac, with
+`scripts/check integration`. The same rules run in CI against the fake server in
+`crates/quary-app/src/session/restarting.rs`, which restarts, refuses and drops when a test says so.
 
 The SSH tunnel tests need an sshd that can reach a Postgres fixture; neither compose nor CI starts
 one. Name it with `QUARY_TEST_SSH_CONFIG` (an ssh config with the key, user, port and a throwaway

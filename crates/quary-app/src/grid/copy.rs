@@ -8,11 +8,12 @@ use quary_core::dialect::Dialect;
 use quary_core::grid::Snapshot;
 use quary_core::object::ObjectRef;
 use quary_core::row_format::{self, Delimited, Format, INSERT_BATCH, Insert, Json, JsonShape, Markdown};
-use quary_core::selection::Area;
+use quary_core::selection::{Area, CellAt};
 use rune::machine::{Attempt, Seq};
 use rune::{Tx, clipboard};
 
 use crate::state::AppState;
+use crate::workspace::TabAt;
 
 use super::{active, shown};
 
@@ -168,14 +169,22 @@ pub(super) fn job(s: &AppState, what: Copied) -> Option<Job> {
         _ => area,
     };
     Some(Job {
-        rows: shown.grid.snapshot(&area),
+        rows: snapshot(s, at, &area)?,
         format,
-        dialect: s.workspace(at.workspace)?.source.driver.dialect(),
+        dialect: s.workspace(at.workspace)?.dialect(),
     })
 }
 
-/// Puts the selection on the clipboard as `what`, at once when it is small and else as soon as
-/// a worker thread has written it, unless something else was copied by then.
+/// The cells of `area` in the grid at `at` as they are shown, with the edits that are not committed.
+fn snapshot(s: &AppState, at: TabAt, area: &Area) -> Option<Snapshot> {
+    let mut rows = shown(s, at)?.grid.snapshot(area);
+    if let Some(table) = s.tab(at)?.as_table() {
+        table.put_edits(area, &mut rows);
+    }
+    Some(rows)
+}
+
+/// Puts the selection on the clipboard as `what`.
 pub(super) fn copy(s: &mut AppState, what: Copied, tx: &mut Tx) {
     if what == Copied::ColumnName {
         if let Some(names) = column_names(s) {
@@ -184,7 +193,34 @@ pub(super) fn copy(s: &mut AppState, what: Copied, tx: &mut Tx) {
         }
         return;
     }
-    let Some(job) = job(s, what) else { return };
+    if let Some(job) = job(s, what) {
+        write(s, job, tx);
+    }
+}
+
+/// What writing the value of the cell at `cell` takes, whatever is selected: the one it shows.
+pub(super) fn value_job(s: &AppState, at: TabAt, cell: CellAt) -> Option<Job> {
+    let area = Area {
+        rows: cell.row..cell.row + 1,
+        columns: cell.column..cell.column + 1,
+    };
+    Some(Job {
+        rows: snapshot(s, at, &area)?,
+        format: None,
+        dialect: s.workspace(at.workspace)?.dialect(),
+    })
+}
+
+/// Puts the value of the cell at `cell` on the clipboard as it is.
+pub fn copy_value(s: &mut AppState, at: TabAt, cell: CellAt, tx: &mut Tx) {
+    if let Some(job) = value_job(s, at, cell) {
+        write(s, job, tx);
+    }
+}
+
+/// Puts what `job` writes on the clipboard, at once when it is small and else as soon as a worker
+/// thread has written it, unless something else was copied by then.
+fn write(s: &mut AppState, job: Job, tx: &mut Tx) {
     let app = s.host.as_ref().map(|host| host.app.clone());
     let Some(app) = app.filter(|_| !job.is_small()) else {
         s.copying.writing = None;

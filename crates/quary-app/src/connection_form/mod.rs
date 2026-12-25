@@ -119,13 +119,22 @@ pub struct Spare {
 /// Connects as a saved connection would and answers the server's version or why not.
 pub type Probe = fn(&ConnectionConfig, Option<&Password>) -> Result<String, String>;
 
+/// The window a form was opened from, and what saving does for it.
+#[derive(Clone, Copy)]
+enum Window {
+    /// It waits for this saved connection, which saving connects again.
+    Reconnects(WorkspaceId),
+    /// Its temporary connection is what this saves.
+    Saves(WorkspaceId),
+}
+
 pub struct ConnectionForm {
     pub draft: ConnectionDraft,
     original: ConnectionDraft,
     /// Whether the draft is a saved connection, else a new one.
     pub editing: bool,
-    /// The window whose temporary connection this saves.
-    workspace: Option<WorkspaceId>,
+    /// The window it was opened from, if any.
+    window: Option<Window>,
     pub fields: BTreeMap<TextField, TextEdit>,
     pub url: TextEdit,
     /// Why the URL typed does not fill the fields; it never repeats the password.
@@ -161,7 +170,7 @@ impl ConnectionForm {
             original: draft.clone(),
             draft,
             editing,
-            workspace: None,
+            window: None,
             fields: BTreeMap::new(),
             url: TextEdit::default(),
             url_error: None,
@@ -310,8 +319,10 @@ impl ConnectionForm {
         }
     }
 
-    /// A field or a choice changed: the URL follows it and an earlier test result goes.
+    /// A field or a choice changed: the URL follows it, and an earlier test result goes with why the
+    /// last save was refused.
     pub fn changed(&mut self) {
+        self.notice = None;
         self.set_url(self.draft.url());
         self.url_error = None;
         self.edited();
@@ -504,12 +515,21 @@ pub fn open_on_url(s: &mut AppState, url: Option<String>) {
 pub fn open_unsaved(s: &mut AppState, unsaved: &Unsaved, workspace: WorkspaceId) {
     show(s, unsaved.draft.clone(), false, false);
     with_form(s, |form| {
-        form.workspace = Some(workspace);
+        form.window = Some(Window::Saves(workspace));
         if let Some(password) = &unsaved.password {
             form.password.replace_text(password.expose());
             form.password_touched = true;
         }
     });
+}
+
+/// Opens the form on the connection `editing` for the window of `workspace`, which connects again
+/// once it is saved.
+pub fn open_for(s: &mut AppState, editing: &ConnectionId, workspace: WorkspaceId) {
+    open(s, Some(editing));
+    if let Some(form) = form_mut(s) {
+        form.window = Some(Window::Reconnects(workspace));
+    }
 }
 
 /// Closes the form and drops its edits.
@@ -615,14 +635,19 @@ pub fn stop_test(s: &mut AppState) {
 }
 
 /// Saves the form to the store and its password to the Keychain, then closes it; with
-/// `connect`, opens a window on the connection once its password is stored. A password that
-/// only moves between the Keychain and the session moves first, and a refused move keeps the
-/// form open with nothing changed.
+/// `connect`, opens a window on the connection once its password is stored. A form opened to edit a
+/// window's connection connects that window either way. A password that only moves between the
+/// Keychain and the session moves first, and a refused move keeps the form open with nothing
+/// changed. So does a window whose edits were made somewhere else than the form says now.
 pub fn save(s: &mut AppState, connect: bool) {
     let Some(form) = form_mut(s) else { return };
     if !form.check() {
         return;
     }
+    if let Some(why) = edits_elsewhere(s) {
+        return with_form(s, |form| form.notice = Some(why));
+    }
+    let Some(form) = form_mut(s) else { return };
     let SecretChange::Move(to) = form.secret_change() else {
         return store(s, connect);
     };
@@ -660,15 +685,32 @@ pub fn save(s: &mut AppState, connect: bool) {
     );
 }
 
+/// Why the window that saving connects again cannot go where the form says.
+fn edits_elsewhere(s: &AppState) -> Option<String> {
+    let form = form(s)?;
+    let Some(Window::Reconnects(window)) = form.window else {
+        return None;
+    };
+    s.workspace(window)?.edits_elsewhere(&form.draft.to_config().ok()?)
+}
+
 fn store(s: &mut AppState, connect: bool) {
     let Some(form) = form_mut(s) else { return };
-    let Ok(config) = form.draft.to_config() else { return };
+    let Ok(mut config) = form.draft.to_config() else { return };
     let (editing, change, persistence) = (form.editing, form.secret_change(), form.persistence());
     let password = Password::new(form.password.text.clone());
-    let (workspace, saved) = (form.workspace, form.draft.clone());
+    let (window, saved) = (form.window, form.draft.clone());
+    let is_unrecorded = match window {
+        Some(Window::Saves(at)) => s.workspace(at).is_some_and(|w| !w.history.journal.is_recording()),
+        _ => false,
+    };
     let Some(store) = s.welcome.store_mut() else { return };
     let id = config.id.clone();
     let before = store.connection(&id).cloned();
+    config.no_history = match &before {
+        Some(saved) => saved.no_history,
+        None => is_unrecorded,
+    };
     let after = config.clone();
     let stored = match editing {
         true => store.update(config),
@@ -684,7 +726,9 @@ fn store(s: &mut AppState, connect: bool) {
     if let Some(before) = before {
         s.connection_edited(&before, &after);
     }
-    if let Some(w) = workspace.and_then(|id| s.workspace_mut(id)) {
+    if let Some(Window::Saves(at)) = window
+        && let Some(w) = s.workspace_mut(at)
+    {
         unsaved::saved_as(&mut w.source, &saved, &after);
     }
     s.welcome.select(&id);
@@ -704,8 +748,10 @@ fn store(s: &mut AppState, connect: bool) {
             if let Err(err) = stored {
                 s.welcome.notice = Some(format!("The connection was saved, but not its password: {err}"));
             }
-            if connect {
-                welcome::connect(s, &id);
+            match window {
+                Some(Window::Reconnects(at)) => welcome::reconnect(s, &id, at, connect),
+                _ if connect => welcome::connect(s, &id),
+                _ => {}
             }
         },
     );

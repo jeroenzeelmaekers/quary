@@ -52,6 +52,13 @@ const fn server(
     }
 }
 
+const fn duckdb(path: &'static str, name: &'static str) -> Expected {
+    Expected {
+        driver: DriverKind::DuckDb,
+        ..file(path, name)
+    }
+}
+
 const fn file(path: &'static str, name: &'static str) -> Expected {
     Expected {
         driver: DriverKind::Sqlite,
@@ -229,6 +236,23 @@ fn parses_each_driver_scheme_and_its_parts() {
         ("app.DB3", file("app.DB3", "app.DB3")),
         (":memory:", file(":memory:", ":memory:")),
         (
+            "duckdb:///var/data/shop.duckdb",
+            duckdb("/var/data/shop.duckdb", "shop.duckdb"),
+        ),
+        ("DuckDB:shop.db", duckdb("shop.db", "shop.db")),
+        ("duckdb::memory:", duckdb(":memory:", ":memory:")),
+        ("duckdb:///:memory:", duckdb(":memory:", ":memory:")),
+        (
+            "duckdb:///var/my%20data/a%3Fb.csv",
+            duckdb("/var/my data/a?b.csv", "a?b.csv"),
+        ),
+        ("sqlite:shop.duckdb", file("shop.duckdb", "shop.duckdb")),
+        ("/var/data/shop.duckdb", duckdb("/var/data/shop.duckdb", "shop.duckdb")),
+        ("shop.DDB", duckdb("shop.DDB", "shop.DDB")),
+        ("~/data/sales.parquet", duckdb("~/data/sales.parquet", "sales.parquet")),
+        ("sales.csv", duckdb("sales.csv", "sales.csv")),
+        ("./sales.tsv", duckdb("./sales.tsv", "sales.tsv")),
+        (
             "/odd/postgres://not-a-url.db",
             file("/odd/postgres://not-a-url.db", "not-a-url.db"),
         ),
@@ -399,11 +423,13 @@ fn round_trip_configs() -> Vec<(ConnectionConfig, &'static str)> {
         "/:memory:",
         "/données/été.db",
     ] {
-        let mut config = ConnectionConfig::new("file", DriverKind::Sqlite);
-        config.database = Some(path.into());
-        cases.push((config.clone(), ""));
-        config.options = options(&[("mode", "ro"), ("vfs", "unix-none")]);
-        cases.push((config, ""));
+        for driver in [DriverKind::Sqlite, DriverKind::DuckDb] {
+            let mut config = ConnectionConfig::new("file", driver);
+            config.database = Some(path.into());
+            cases.push((config.clone(), ""));
+            config.options = options(&[("mode", "ro"), ("vfs", "unix-none")]);
+            cases.push((config, ""));
+        }
     }
     cases
 }
@@ -417,7 +443,7 @@ fn format_and_parse_round_trip_for_every_driver() {
     ];
     for (config, _) in round_trip_configs() {
         for password in &passwords {
-            if config.driver == DriverKind::Sqlite && password.is_some() {
+            if config.driver.form().server.is_none() && password.is_some() {
                 continue;
             }
             let url = format_connection_url(&config, password.as_ref());
@@ -476,6 +502,14 @@ fn formats_exactly() {
     lite.database = Some(":memory:".into());
     lite.options.clear();
     assert_eq!(format_connection_url(&lite, None), "sqlite::memory:");
+
+    let mut duck = ConnectionConfig::new("duck", DriverKind::DuckDb);
+    duck.database = Some("/var/my data/shop.duckdb".into());
+    duck.options = options(&[("mode", "ro")]);
+    assert_eq!(
+        format_connection_url(&duck, None),
+        "duckdb:///var/my%20data/shop.duckdb?mode=ro"
+    );
 }
 
 #[test]
@@ -495,11 +529,11 @@ fn malformed_urls_say_what_is_wrong_and_where() {
         ),
         (
             "localhost:5432/shop",
-            "invalid connection URL: there is no scheme; start with postgres://, postgresql://, mysql://, mariadb:// or sqlite:, or give the path of a SQLite file (in the scheme, at byte 0)",
+            "invalid connection URL: there is no scheme; start with postgres://, postgresql://, mysql://, mariadb://, sqlite: or duckdb:, or give the path of a SQLite or DuckDB file (in the scheme, at byte 0)",
         ),
         (
             "shop",
-            "invalid connection URL: there is no scheme; start with postgres://, postgresql://, mysql://, mariadb:// or sqlite:, or give the path of a SQLite file (in the scheme, at byte 0)",
+            "invalid connection URL: there is no scheme; start with postgres://, postgresql://, mysql://, mariadb://, sqlite: or duckdb:, or give the path of a SQLite or DuckDB file (in the scheme, at byte 0)",
         ),
         (
             "postgres:localhost/shop",
@@ -511,19 +545,19 @@ fn malformed_urls_say_what_is_wrong_and_where() {
         ),
         (
             "mongodb://localhost/shop",
-            "invalid connection URL: the scheme 'mongodb' is not supported; use postgres://, postgresql://, mysql://, mariadb:// or sqlite: (in the scheme, at byte 0)",
+            "invalid connection URL: the scheme 'mongodb' is not supported; use postgres://, postgresql://, mysql://, mariadb://, sqlite: or duckdb: (in the scheme, at byte 0)",
         ),
         (
             "  http://localhost",
-            "invalid connection URL: the scheme 'http' is not supported; use postgres://, postgresql://, mysql://, mariadb:// or sqlite: (in the scheme, at byte 2)",
+            "invalid connection URL: the scheme 'http' is not supported; use postgres://, postgresql://, mysql://, mariadb://, sqlite: or duckdb: (in the scheme, at byte 2)",
         ),
         (
             "://localhost",
-            "invalid connection URL: the text before '://' is not a scheme; use postgres://, postgresql://, mysql://, mariadb:// or sqlite: (in the scheme, at byte 0)",
+            "invalid connection URL: the text before '://' is not a scheme; use postgres://, postgresql://, mysql://, mariadb://, sqlite: or duckdb: (in the scheme, at byte 0)",
         ),
         (
             "post gres://localhost",
-            "invalid connection URL: the text before '://' is not a scheme; use postgres://, postgresql://, mysql://, mariadb:// or sqlite: (in the scheme, at byte 0)",
+            "invalid connection URL: the text before '://' is not a scheme; use postgres://, postgresql://, mysql://, mariadb://, sqlite: or duckdb: (in the scheme, at byte 0)",
         ),
         (
             "postgres://a.example,b.example/shop",
@@ -722,11 +756,11 @@ fn malformed_urls_say_what_is_wrong_and_where() {
         ),
         (
             "u:hunter2@localhost/app.db",
-            "invalid connection URL: there is no scheme; start with postgres://, postgresql://, mysql://, mariadb:// or sqlite:, or give the path of a SQLite file (in the scheme, at byte 0)",
+            "invalid connection URL: there is no scheme; start with postgres://, postgresql://, mysql://, mariadb://, sqlite: or duckdb:, or give the path of a SQLite or DuckDB file (in the scheme, at byte 0)",
         ),
         (
             "hunter2@app.db",
-            "invalid connection URL: there is no scheme; start with postgres://, postgresql://, mysql://, mariadb:// or sqlite:, or give the path of a SQLite file (in the scheme, at byte 0)",
+            "invalid connection URL: there is no scheme; start with postgres://, postgresql://, mysql://, mariadb://, sqlite: or duckdb:, or give the path of a SQLite or DuckDB file (in the scheme, at byte 0)",
         ),
         (
             "sqlite:app.db?key=hunter2",

@@ -3,7 +3,7 @@ use std::fmt;
 use super::url::Password;
 
 /// How the command line is used, for an error to end with.
-pub const LAUNCH_USAGE: &str = "usage: quary [--demo | <url> | --url <url>]";
+pub const LAUNCH_USAGE: &str = "usage: quary [--demo | <url or SQLite file> | --url <url or SQLite file>]";
 /// Prefixes of the `-Name value` arguments macOS reads as preferences.
 const SYSTEM_OPTIONS: [&str; 2] = ["-NS", "-Apple"];
 

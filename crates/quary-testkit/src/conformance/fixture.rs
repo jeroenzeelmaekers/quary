@@ -1,6 +1,6 @@
 //! What a driver hands the suite.
 
-use quary_core::capabilities::{ExplainFormat, StructureChange};
+use quary_core::capabilities::ExplainFormat;
 use quary_core::driver::{ConnectionTarget, Driver};
 use quary_core::type_class::TypeClass;
 
@@ -55,9 +55,10 @@ pub struct Fixture<'a> {
     pub triggers: bool,
     /// Scripts with what the dialect's splitter has to read right, at least one.
     pub scripts: &'a [ScriptCase],
-    /// How the database spells a structure change its driver claims; [`standard_change`] has the
-    /// usual spelling. Empty when it cannot make the change.
-    pub change: fn(StructureChange) -> &'static [&'static str],
+    /// The statements that create a trigger called `conformance_touch` on `{table}`; empty when the
+    /// driver does not claim triggers. The suite makes the other changes through
+    /// [`Dialect::alter`](quary_core::dialect::Dialect::alter).
+    pub create_trigger: &'a [&'a str],
     /// The statement that explains `SELECT 1` in each format the driver claims.
     pub explain: &'a [(ExplainFormat, &'a str)],
 }
@@ -96,31 +97,4 @@ pub struct ScriptCase {
     pub sql: &'static str,
     /// For each statement the first value of its first row, `None` for one that returns no rows.
     pub results: &'static [Option<&'static str>],
-}
-
-/// The statements that make `change` in the spelling most databases share, empty when there is none.
-///
-/// They act on `{table}`, whose columns are `id integer NOT NULL`, `parent_id integer`, `code
-/// varchar(20) NOT NULL`, `label varchar(20)`, `amount integer` and `note varchar(20)`, without any
-/// key. `{parent}` is a table with the primary key `id`, and `{renamed}` a free name without its
-/// schema. `{table_name}` and `{parent_name}` are the two tables without theirs, for a database that
-/// refuses it there. The names in the statements are what the suite looks for afterwards; a trigger has to be
-/// called `conformance_touch`.
-pub fn standard_change(change: StructureChange) -> &'static [&'static str] {
-    match change {
-        StructureChange::RenameTable => &["ALTER TABLE {table} RENAME TO {renamed}"],
-        StructureChange::AddColumn => &["ALTER TABLE {table} ADD COLUMN added integer"],
-        StructureChange::DropColumn => &["ALTER TABLE {table} DROP COLUMN note"],
-        StructureChange::RenameColumn => &["ALTER TABLE {table} RENAME COLUMN label TO title"],
-        StructureChange::ColumnType => &["ALTER TABLE {table} ALTER COLUMN amount TYPE varchar(40)"],
-        StructureChange::ColumnNullability => &["ALTER TABLE {table} ALTER COLUMN note SET NOT NULL"],
-        StructureChange::ColumnDefault => &["ALTER TABLE {table} ALTER COLUMN label SET DEFAULT 'new'"],
-        StructureChange::PrimaryKey => &["ALTER TABLE {table} ADD PRIMARY KEY (id)"],
-        StructureChange::UniqueKey => &["ALTER TABLE {table} ADD UNIQUE (code)"],
-        StructureChange::ForeignKey => &["ALTER TABLE {table} ADD FOREIGN KEY (parent_id) REFERENCES {parent} (id)"],
-        StructureChange::Check => &["ALTER TABLE {table} ADD CHECK (amount > 0)"],
-        StructureChange::Index => &["CREATE INDEX conformance_label ON {table} (label)"],
-        StructureChange::Trigger => &[],
-        StructureChange::Comment => &["COMMENT ON TABLE {table} IS 'a note'"],
-    }
 }

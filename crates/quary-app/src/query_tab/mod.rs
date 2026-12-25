@@ -18,10 +18,11 @@ use quary_core::driver::{Disconnected, Event, Transaction};
 use quary_core::error::DbError;
 use quary_core::format::{self, Rewrite};
 use quary_core::grid::{self, Grid, SortDir, Status};
+use quary_core::history::LEFT_OUT;
 use quary_core::prefs::Settings;
-use quary_core::script::OnError;
+use quary_core::script::{Cut, OnError};
 use quary_core::session::Stop;
-use quary_core::split::{Flavor, RunScope, run_range, split};
+use quary_core::split::{RunScope, Statement, Syntax, split};
 use quary_core::sql::{TransactionEnd, transaction_end};
 use rune::TextEdit;
 use rune::machine::Seq;
@@ -35,6 +36,7 @@ pub use commands::{FORMAT, MINIFY, RUN_ALL, RUN_SELECTION};
 pub use output::{Outcome, Output, ResultSet, Shown};
 pub use view::view;
 
+use output::Failure;
 use run::{Effect, Phase};
 
 /// What a query tab is called until it opens a table.
@@ -57,12 +59,18 @@ pub struct QueryTab {
     pub transaction: Transaction,
     /// What became of the last commit the app sent for the tab, until the next run.
     commit: Option<Result<(), ApplyError>>,
+    /// How the tab's session said it reads quotes and backslashes, when that is not the usual way.
+    syntax: Option<Syntax>,
     /// The statements of the last run that commit its transaction.
     saving: Vec<usize>,
     /// The last job of a session that was let go, whose late reports say nothing of the
     /// session after it.
     gone: u64,
     parting: Parting,
+    /// The connection that held its transaction was found gone since its last run.
+    lost_transaction: Option<&'static str>,
+    /// The number of the last loss its session told it of, which its next run gives back.
+    heard: u64,
 }
 
 /// What is known of the last connection the tab dropped with a transaction open on it.
@@ -110,9 +118,12 @@ impl Default for QueryTab {
             on_error: OnError::default(),
             transaction: Transaction::Idle,
             commit: None,
+            syntax: None,
             saving: Vec::new(),
             gone: 0,
             parting: Parting::Over,
+            lost_transaction: None,
+            heard: 0,
         }
     }
 }
@@ -265,11 +276,21 @@ impl QueryTab {
         };
     }
 
+    /// The connection that held the open transaction is gone, maybe after the server saved it.
+    pub fn lose_transaction(&mut self, may_be_saved: bool) {
+        self.transaction = Transaction::Idle;
+        self.lost_transaction = Some(if may_be_saved {
+            "COMMIT cut off: saved or not, look first"
+        } else {
+            "Transaction lost with its connection"
+        });
+    }
+
     /// What the status line says of a transaction the runs left open, until it ends.
     pub fn transaction_label(&self) -> Option<&'static str> {
         match self.transaction {
             Transaction::Idle => match self.parting {
-                Parting::Over => None,
+                Parting::Over => self.lost_transaction,
                 Parting::Asked { .. } => Some("Ending the connection…"),
                 Parting::Unconfirmed => Some("Transaction may still be open"),
             },
@@ -287,17 +308,19 @@ impl QueryTab {
         from < to
     }
 
-    /// Lays out the selection, or all of the SQL when nothing is selected, as one undo step.
-    pub fn rewrite(&mut self, flavor: Flavor, how: Rewrite) {
+    /// Lays out the selection, or all of the SQL when nothing is selected, as one undo step. It is read as
+    /// the tab's session does, or as `usual` until that said otherwise.
+    pub fn rewrite(&mut self, usual: impl Into<Syntax>, how: Rewrite) {
+        let syntax = self.syntax.unwrap_or(usual.into());
         let (from, to) = self.sql.range();
         let part = if from < to { from..to } else { 0..self.sql.text.len() };
-        let Some(new) = format::rewrite(&self.sql.text, flavor, part.clone(), how) else {
+        let Some(new) = format::rewrite(&self.sql.text, syntax, part.clone(), how) else {
             return;
         };
         let (start, end) = if from < to {
             (from, from + new.len())
         } else {
-            let caret = format::caret_after(&self.sql.text, &new, flavor, from);
+            let caret = format::caret_after(&self.sql.text, &new, syntax, from);
             (caret, caret)
         };
         self.sql.undo_group(|sql| {
@@ -307,18 +330,24 @@ impl QueryTab {
         });
     }
 
-    /// Starts a run of what `scope` takes from the editor, read as `flavor`, one statement at a
-    /// time, replacing the result sets that are not pinned, and returns the job for the tab
-    /// `tab`'s session; `None` when there is nothing to run or it [may not start](Self::can_start).
-    pub fn start(&mut self, tab: TabId, scope: RunScope, flavor: Flavor) -> Option<RunJob> {
+    /// Starts a run of what `scope` takes from the editor, one statement at a time, replacing the
+    /// result sets that are not pinned, and returns the job for the tab `tab`'s session; `None` when
+    /// there is nothing to run, it [may not start](Self::can_start), or the history left a password out
+    /// of it: then the messages say so, and the run in flight goes on. The editor is read as the session
+    /// said it reads, or as `usual`; the session checks that before anything runs.
+    pub fn start(&mut self, tab: TabId, scope: RunScope, usual: impl Into<Syntax>) -> Option<RunJob> {
         if !self.can_start() {
             return None;
         }
         let (from, to) = self.sql.range();
-        let ran = run_range(&self.sql.text, flavor, scope, from..to)?;
-        let sql = self.sql.text.get(ran.clone())?.to_owned();
-        let statements = split(&sql, flavor);
+        let syntax = self.syntax.unwrap_or(usual.into());
+        let cut = Cut::new(&self.sql.text, syntax, scope, from..to)?;
+        let ran = cut.range();
+        let sql = cut.sql().to_owned();
         let base = ran.start;
+        if self.refuse_left_out(&sql, base, cut.statements()) {
+            return None;
+        }
         let mut job = None;
         for effect in run::step(&mut self.seq, &mut self.phase, run::Event::Start { ran }) {
             match effect {
@@ -328,27 +357,45 @@ impl QueryTab {
                     if self.parting == Parting::Unconfirmed {
                         self.parting = Parting::Over;
                     }
-                    let ends = statements.iter().map(|s| transaction_end(s.text(&sql), flavor));
-                    self.saving = ends
-                        .enumerate()
-                        .filter_map(|(at, end)| (end == Some(TransactionEnd::Saves)).then_some(at))
-                        .collect();
-                    let marked = statements.iter().map(|s| (s.range.clone(), s.modifies_data));
+                    let statements: Vec<_> = cut.statements().iter().map(|s| s.range.clone()).collect();
+                    self.saving = saving(&sql, &statements, syntax);
+                    self.lost_transaction = None;
+                    let marked = cut.statements().iter().map(|s| (s.range.clone(), s.modifies_data));
                     self.output.start(sql.clone(), base, marked.collect());
                     job = Some(RunJob {
                         tab,
                         job: u64::from(attempt.0),
                         sql: sql.clone(),
-                        statements: statements.iter().map(|s| s.range.clone()).collect(),
+                        flavor: syntax.flavor,
+                        statements,
+                        cut: Some(cut.clone()),
                         on_error: self.on_error,
                         stop: self.stop.clone(),
                         row_cap: Some(self.row_cap),
+                        heard: Some(self.heard),
                     });
                 }
                 other => self.interrupt(&other),
             }
         }
         job
+    }
+
+    /// Shows the first of `statements` that holds what the history put in the place of a password,
+    /// if one does, and leaves the run in flight and its results alone.
+    fn refuse_left_out(&mut self, sql: &str, base: usize, statements: &[Statement]) -> bool {
+        let found = statements.iter().enumerate().find_map(|(index, statement)| {
+            let text = sql.get(statement.range.clone())?;
+            Some((index, text, base + statement.range.start, text.find(LEFT_OUT)?))
+        });
+        let Some((index, text, start, at)) = found else {
+            return false;
+        };
+        let error = DbError::new(format!(
+            "Not run: the history left something out here, usually a password. Replace {LEFT_OUT} with what stood there and run it again."
+        ));
+        self.output.refuse(index, text, start, Failure { error, at: Some(at) });
+        true
     }
 
     /// Asks the tab's session to commit the transaction its runs left open, and returns the job
@@ -389,6 +436,7 @@ impl QueryTab {
         }
         self.gone = u64::from(self.seq.current().0);
         self.transaction = Transaction::Idle;
+        self.syntax = None;
         self.step(run::Event::LetGo);
     }
 
@@ -450,14 +498,16 @@ impl QueryTab {
         self.commit = Some(result);
     }
 
-    /// Takes where `update` leaves the transaction, also from a run whose other reports are
-    /// ignored: a session runs its jobs in order, so the last word is always the latest.
-    fn follow_transaction(&mut self, job: u64, update: &mut RunUpdate) {
+    /// Takes where `update` leaves the session's transaction and how it reads quotes, also from a run
+    /// whose other reports are ignored: a session runs its jobs in order, so the last word is always
+    /// the latest.
+    fn follow_session(&mut self, job: u64, update: &mut RunUpdate) {
         if job <= self.gone {
             return;
         }
         match update {
             RunUpdate::Event(Event::Transaction(transaction)) => self.transaction = *transaction,
+            RunUpdate::Event(Event::Recut { syntax, .. }) => self.syntax = Some(*syntax),
             RunUpdate::Ended(Err(err)) if self.transaction != Transaction::Idle => {
                 let lost = if self.is_saving() {
                     "The server did not answer the commit, so it is unknown whether the transaction was saved"
@@ -472,7 +522,7 @@ impl QueryTab {
     }
 
     pub fn apply(&mut self, job: u64, mut update: RunUpdate) {
-        self.follow_transaction(job, &mut update);
+        self.follow_session(job, &mut update);
         let Some(attempt) = self.phase.running().filter(|a| u64::from(a.0) == job) else {
             return;
         };
@@ -481,12 +531,26 @@ impl QueryTab {
                 run::step(&mut self.seq, &mut self.phase, run::Event::Statement { attempt, index });
                 self.output.statement(index);
             }
+            RunUpdate::Event(Event::Recut { syntax, statements }) => {
+                let sql = self.output.sent();
+                self.saving = saving(sql, &statements, syntax);
+                let modifies = |range: &Range<usize>| {
+                    let text = sql.get(range.clone()).unwrap_or_default();
+                    split(text, syntax).first().is_some_and(|s| s.modifies_data)
+                };
+                let marked = statements
+                    .iter()
+                    .map(|range| (range.clone(), modifies(range)))
+                    .collect();
+                self.output.recut(marked);
+            }
             RunUpdate::Event(Event::Begin(columns)) => self.output.begin(columns),
             RunUpdate::Event(Event::Rows(rows)) => self.output.rows(rows),
             RunUpdate::Event(Event::Notice(notice)) => self.output.notice(notice),
             RunUpdate::Event(Event::Finished(finish)) => self.output.finished(finish),
             RunUpdate::Event(Event::Failed(err)) => self.output.failed(err),
             RunUpdate::Event(Event::Transaction(_)) => {}
+            RunUpdate::Lost(number) => self.heard = number,
             RunUpdate::Ended(ended) => {
                 run::step(&mut self.seq, &mut self.phase, run::Event::Returned { attempt });
                 self.output.ended(ended);
@@ -532,7 +596,7 @@ impl QueryTab {
     }
 
     fn messages_line(&self) -> String {
-        if let Some((_, failure)) = self.output.failures().next() {
+        if let Some(failure) = self.output.first_failure() {
             return failure.error.message.clone();
         }
         if self.is_running() {
@@ -554,6 +618,16 @@ impl QueryTab {
     }
 }
 
+/// Which of the `statements` of `sql` commit a transaction.
+fn saving(sql: &str, statements: &[Range<usize>], syntax: Syntax) -> Vec<usize> {
+    let saves = |range: &Range<usize>| {
+        let text = sql.get(range.clone()).unwrap_or_default();
+        transaction_end(text, syntax) == Some(TransactionEnd::Saves)
+    };
+    let numbered = statements.iter().enumerate();
+    numbered.filter_map(|(at, range)| saves(range).then_some(at)).collect()
+}
+
 fn grid_line(grid: &Grid) -> String {
     let rows = grid::thousands(grid.len() as u64);
     let columns = grid.columns.len();
@@ -568,7 +642,8 @@ fn grid_line(grid: &Grid) -> String {
     }
 }
 
-fn duration(d: Duration) -> String {
+/// A run time as the interface shows it: `12 ms`, `1.25 s`.
+pub fn duration(d: Duration) -> String {
     match d.as_secs_f64() {
         s if s < 1.0 => format!("{:.0} ms", s * 1000.0),
         s => format!("{s:.2} s"),

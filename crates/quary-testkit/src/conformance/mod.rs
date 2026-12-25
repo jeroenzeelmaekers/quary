@@ -2,9 +2,10 @@
 //! `fixtures/`. `docs/drivers.md` says how a driver runs it.
 //!
 //! [`run`] goes through [`CASES`] and returns a [`Report`]. What a database cannot do is read from the
-//! driver's [`Capabilities`], never from its kind: a case for something the driver does not claim is
-//! skipped and the report says so, and one for something it claims has to pass. A [`Fixture`] holds
-//! what only the driver's own SQL can say, such as a query that runs long.
+//! [`Capabilities`] of its server, or of its driver when the server gives none, never from its kind: a
+//! case for something they do not claim is skipped and the report says so, and one for something they
+//! claim has to pass. A [`Fixture`] holds what only the driver's own SQL can say, such as a query that
+//! runs long.
 //!
 //! A case panics to fail, on a session of its own, and the cases after it still run.
 
@@ -26,10 +27,11 @@ use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use quary_core::capabilities::Capabilities;
+use quary_core::driver::ServerInfo;
 
 use bench::Bench;
 
-pub use fixture::{Fixture, HOSTILE_TEXT, Refused, Running, SECRET, ScriptCase, TypeCase, standard_change};
+pub use fixture::{Fixture, HOSTILE_TEXT, Refused, Running, SECRET, ScriptCase, TypeCase};
 pub use report::{Report, Reported, Verdict};
 
 /// What a case needs the driver to claim.
@@ -85,6 +87,7 @@ const CASES: &[Case] = &[
     case("quoted names", Needs::Nothing, introspection::quoted_names),
     case("objects", Needs::Nothing, introspection::objects),
     case("table structure", Needs::Nothing, introspection::table_structure),
+    case("replaced objects", Needs::Nothing, introspection::replaced_objects),
     case("definitions", Needs::Nothing, introspection::definitions),
     case("statement results", Needs::Nothing, queries::statement_results),
     case("large results", Needs::Nothing, queries::large_results),
@@ -156,27 +159,29 @@ pub fn run_only(fixture: &Fixture<'_>, names: &[&str]) -> Report {
 
 fn run_where(fixture: &Fixture<'_>, wanted: impl Fn(&str) -> bool) -> Report {
     let mut cases: Vec<Reported> = Vec::new();
+    let server = server_info(fixture);
     cases.extend(set_up("prepare", fixture, &fixture.prepare));
     if cases.is_empty() {
         cases.extend(
             CASES
                 .iter()
                 .filter(|case| wanted(case.name))
-                .map(|case| check(case, fixture)),
+                .map(|case| check(case, fixture, &server)),
         );
     }
     cases.extend(set_up("cleanup", fixture, &fixture.cleanup));
     Report {
         driver: format!("{:?}", fixture.driver.kind()),
-        server: server_version(fixture),
+        server: server.version,
         cases,
     }
 }
 
-fn server_version(fixture: &Fixture<'_>) -> String {
+fn server_info(fixture: &Fixture<'_>) -> ServerInfo {
     let session = fixture.driver.connect(&fixture.target);
-    let info = session.and_then(|mut session| session.server_info());
-    info.map(|info| info.version).unwrap_or_default()
+    session
+        .and_then(|mut session| session.server_info())
+        .unwrap_or_default()
 }
 
 /// Runs the fixture's own statements, and reports them only when one fails.
@@ -194,23 +199,23 @@ fn set_up(name: &'static str, fixture: &Fixture<'_>, statements: &[String]) -> O
     })
 }
 
-fn check(case: &Case, fixture: &Fixture<'_>) -> Reported {
+fn check(case: &Case, fixture: &Fixture<'_>, server: &ServerInfo) -> Reported {
     let reported = |verdict, notes| Reported {
         name: case.name,
         verdict,
         notes,
     };
-    if let Some(capability) = case.needs.missing(&fixture.driver.capabilities()) {
+    if let Some(capability) = case.needs.missing(&server.capabilities(fixture.driver)) {
         let why = format!("the driver does not claim {capability}");
         return reported(Verdict::Skipped(why), Vec::new());
     }
-    let mut bench = match attempt(|| Bench::open(fixture)) {
+    let mut bench = match attempt(|| Bench::open(fixture, server)) {
         Ok(bench) => bench,
         Err(why) => return reported(Verdict::Failed(why), Vec::new()),
     };
     let checked = attempt(|| (case.check)(&mut bench));
     let (notes, made) = bench.close();
-    let cleaned = attempt(|| bench::drop_made(fixture, &made));
+    let cleaned = attempt(|| bench::drop_made(fixture, server, &made));
     let verdict = match (checked, cleaned) {
         (Err(why), _) => Verdict::Failed(why),
         (Ok(()), Err(why)) => Verdict::Failed(format!("its tables could not be dropped: {why}")),

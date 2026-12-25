@@ -110,6 +110,13 @@ impl SchemaCache {
         self.structures.clear();
     }
 
+    /// Forgets what could not be read, so it loads again when next asked for.
+    pub fn forget_failures(&mut self) {
+        self.schemas = self.schemas.take().filter(is_kept);
+        self.objects.retain(|_, load| is_kept(load));
+        self.structures.retain(|_, load| is_kept(load));
+    }
+
     /// Forgets the objects of one schema and the structures of its tables. Loads in flight
     /// elsewhere are forgotten too, since their tickets no longer count, and start again when
     /// next asked for.

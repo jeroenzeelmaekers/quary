@@ -289,7 +289,7 @@ fn address(config: &ConnectionConfig) -> String {
 /// The address with its host and port in full, however long what stands around them is.
 fn shown_address(config: &ConnectionConfig) -> String {
     let database = match config.driver {
-        DriverKind::Sqlite => PATH_LENGTH,
+        DriverKind::Sqlite | DriverKind::DuckDb => PATH_LENGTH,
         DriverKind::Postgres | DriverKind::MySql | DriverKind::MariaDb | DriverKind::Demo => BESIDE_HOST_LENGTH,
     };
     let mut shown = config.clone();
@@ -390,12 +390,14 @@ impl Review {
     }
 }
 
-/// The file's settings in place of the saved ones, keeping what is not a setting: when it was
-/// made and last used, and the fields a newer version saved.
+/// The file's settings in place of the saved ones, keeping what is not a setting of the connection:
+/// when it was made and last used, whether its history is recorded, and the fields a newer version
+/// saved.
 fn replacing(saved: &ConnectionConfig, file: &ConnectionConfig) -> ConnectionConfig {
     let mut config = file.clone();
     config.created_at = saved.created_at;
     config.last_used_at = saved.last_used_at;
+    config.no_history = saved.no_history;
     config.unknown = saved.unknown.clone();
     config.tls.unknown = saved.tls.unknown.clone();
     if let (Some(ssh), Some(saved)) = (&mut config.ssh, &saved.ssh) {

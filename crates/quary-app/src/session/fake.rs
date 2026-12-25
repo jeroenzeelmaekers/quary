@@ -11,10 +11,40 @@ use quary_core::driver::{
     Session, Transaction,
 };
 use quary_core::error::DbError;
-use quary_core::object::DbObject;
+use quary_core::grid::{Column, Row};
+use quary_core::object::{DbObject, ObjectRef};
+use quary_core::schema::{ColumnInfo, Key, TableStructure};
+use quary_core::type_class::TypeClass;
 
-use crate::demo::DemoDriver;
+use crate::demo::{DemoDriver, clause};
 use crate::source::Source;
+
+/// A table of numbered rows with a name, for [`State::structure`].
+pub fn items() -> TableStructure {
+    let columns = [("id", "int4", TypeClass::Number), ("name", "text", TypeClass::Text)];
+    let described = |(name, type_name, type_class): (&str, &str, TypeClass)| ColumnInfo {
+        name: name.to_owned(),
+        number: None,
+        type_name: type_name.to_owned(),
+        type_class,
+        orderable: true,
+        loses_type: false,
+        nullable: name != "id",
+        default: None,
+        identity: None,
+        generated: None,
+        comment: None,
+        enum_values: Vec::new(),
+    };
+    TableStructure {
+        columns: columns.into_iter().map(described).collect(),
+        primary_key: Some(Key {
+            name: "items_pkey".to_owned(),
+            columns: vec!["id".to_owned()],
+        }),
+        ..TableStructure::default()
+    }
+}
 
 #[derive(Default)]
 pub struct Server {
@@ -22,8 +52,41 @@ pub struct Server {
     changed: Condvar,
 }
 
+/// How a statement goes wrong.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// The server refuses it, which fails the transaction.
+    Refused,
+    /// The driver panics.
+    Panic,
+    /// The connection says it failed without being closed, and the transaction is still open.
+    Unanswered,
+    /// As [`Fault::Unanswered`], and the transaction is over.
+    Idle,
+    /// The connection is lost.
+    Closed,
+    /// It touches no row.
+    Missed,
+    /// It waits as `WAIT` does until it is stopped.
+    Held,
+}
+
 #[derive(Default)]
 pub struct State {
+    /// What every table looks like. With it a `SELECT` returns the rows its `LIMIT` and `OFFSET` ask
+    /// for, numbered from 1, and is refused inside a transaction, where only the rows an unconfirmed
+    /// commit would have changed can be counted.
+    pub structure: Option<TableStructure>,
+    /// The statements that start so go wrong.
+    pub fault: Option<(&'static str, Fault)>,
+    /// A `ROLLBACK` is cancelled, so the transaction stays.
+    pub keeps_transactions: bool,
+    /// What someone else named every row meanwhile.
+    pub renamed: Option<&'static str>,
+    /// How many statements were to run read-only.
+    pub read_only: usize,
+    /// The updates that were committed.
+    pub saved: Vec<String>,
     pub ran: Vec<String>,
     pub connects: usize,
     pub cancels: usize,
@@ -115,6 +178,7 @@ impl Driver for FakeDriver {
             server: self.0.clone(),
             transaction: Transaction::Idle,
             closed: false,
+            pending: Vec::new(),
         }))
     }
 }
@@ -123,9 +187,69 @@ struct FakeSession {
     server: Arc<Server>,
     transaction: Transaction,
     closed: bool,
+    /// The updates of the open transaction.
+    pending: Vec<String>,
 }
 
 impl FakeSession {
+    /// Answers a `SELECT` on a table of `structure`.
+    fn select(&self, structure: &TableStructure, sql: &str, sink: &mut dyn FnMut(Event)) -> Result<(), DbError> {
+        if sql.starts_with("SELECT COUNT(") {
+            let count = match self.transaction {
+                Transaction::Idle => 100_000,
+                _ => usize::from(self.server.state().saved.is_empty()),
+            };
+            sink(Event::Rows(vec![Box::from([Some(count.to_string().into())])]));
+            sink(Event::Finished(Finish::Done(Duration::ZERO)));
+            return Ok(());
+        }
+        if self.transaction != Transaction::Idle {
+            return Err(DbError::new("a query cannot run read-only inside an open transaction"));
+        }
+        let columns = structure.columns.iter().enumerate();
+        let columns = columns.map(|(i, c)| Column::new(i, &c.name, &c.type_name, c.type_class));
+        sink(Event::Begin(columns.collect()));
+        let (limit, offset) = (clause(sql, "LIMIT").unwrap_or(1), clause(sql, "OFFSET").unwrap_or(0));
+        let renamed = self.server.state().renamed;
+        let value = |column: &ColumnInfo, n: u64| match renamed {
+            Some(name) if column.name == "name" => name.into(),
+            _ => n.to_string().into(),
+        };
+        let row = |n: u64| -> Row { structure.columns.iter().map(|c| Some(value(c, n))).collect() };
+        sink(Event::Rows((offset + 1..=offset + limit).map(row).collect()));
+        sink(Event::Finished(Finish::Done(Duration::ZERO)));
+        Ok(())
+    }
+
+    fn go_wrong(&mut self, fault: Fault, sink: &mut dyn FnMut(Event)) -> Result<(), DbError> {
+        let finish = match fault {
+            Fault::Panic => panic!("the driver failed"),
+            Fault::Closed => return self.lost("connection closed"),
+            Fault::Refused => {
+                self.transaction = Transaction::Failed;
+                return Err(DbError::new("refused"));
+            }
+            Fault::Unanswered | Fault::Idle => {
+                if fault == Fault::Idle {
+                    self.pending.clear();
+                    self.transaction = Transaction::Idle;
+                }
+                return Err(DbError {
+                    sqlstate: Some("08006".to_owned()),
+                    ..DbError::new("connection failure")
+                });
+            }
+            Fault::Missed => Finish::Changed(0, Duration::ZERO),
+            Fault::Held if self.server.hold(true) => return self.lost("terminated by administrator command"),
+            Fault::Held => {
+                self.transaction = Transaction::Failed;
+                Finish::Cancelled
+            }
+        };
+        sink(Event::Finished(finish));
+        Ok(())
+    }
+
     fn lost(&mut self, message: &str) -> Result<(), DbError> {
         self.closed = true;
         Err(DbError::new(message))
@@ -145,11 +269,29 @@ impl Session for FakeSession {
         Ok(Vec::new())
     }
 
-    fn run(&mut self, sql: &str, _options: &RunOptions, sink: &mut dyn FnMut(Event)) -> Result<(), DbError> {
+    fn table_structure(&mut self, _table: &ObjectRef) -> Result<TableStructure, DbError> {
+        let structure = self.server.state().structure.clone();
+        structure.ok_or_else(|| DbError::new("no such table"))
+    }
+
+    fn run(&mut self, sql: &str, options: &RunOptions, sink: &mut dyn FnMut(Event)) -> Result<(), DbError> {
         if self.closed {
             return self.lost("connection closed");
         }
-        self.server.change(|state| state.ran.push(sql.to_owned()));
+        self.server.change(|state| {
+            state.ran.push(sql.to_owned());
+            state.read_only += usize::from(options.read_only);
+        });
+        let (structure, fault) = {
+            let state = self.server.state();
+            (state.structure.clone(), state.fault)
+        };
+        if let Some((_, fault)) = fault.filter(|(start, _)| sql.starts_with(start)) {
+            return self.go_wrong(fault, sink);
+        }
+        if let Some(structure) = structure.filter(|_| sql.starts_with("SELECT")) {
+            return self.select(&structure, sql, sink);
+        }
         let (holds_commits, fails_when_stopped, last_answer) = {
             let state = self.server.state();
             (state.holds_commits, state.fails_when_stopped, state.last_answer)
@@ -157,13 +299,20 @@ impl Session for FakeSession {
         let mut finish = Finish::Changed(1, Duration::ZERO);
         match sql {
             "BEGIN" => self.transaction = Transaction::Open,
-            "ROLLBACK" => self.transaction = Transaction::Idle,
+            "ROLLBACK" if self.server.state().keeps_transactions => finish = Finish::Cancelled,
+            "ROLLBACK" => {
+                self.pending.clear();
+                self.transaction = Transaction::Idle;
+            }
             "COMMIT" => {
                 if holds_commits && self.server.hold(false) {
                     return self.lost("terminated by administrator command");
                 }
                 self.transaction = Transaction::Idle;
+                let saved = std::mem::take(&mut self.pending);
+                self.server.change(|state| state.saved.extend(saved));
             }
+            _ if sql.starts_with("UPDATE") => self.pending.push(sql.to_owned()),
             "WAIT" => {
                 if self.server.hold(true) {
                     return self.lost("terminated by administrator command");

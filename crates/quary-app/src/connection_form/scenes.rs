@@ -1,7 +1,8 @@
 //! The connection form's headless scenes: generated connections on `localhost` and
 //! `example.com`, secrets in memory, nothing real.
 
-use quary_core::connection::{ConnectionStore, SafeMode, TextField};
+use quary_core::connection::{ConnectionStore, SafeMode, TextField, TlsMode};
+use quary_core::driver::DriverKind;
 use rune::machine::Attempt;
 
 use crate::state::AppState;
@@ -95,6 +96,21 @@ pub fn ssh(s: &mut AppState) {
         form.set_field(field, text.to_owned());
     }
     form.pane = Pane::Ssh;
+}
+
+/// The TLS page of a MySQL connection that checks the server's certificate and shows its own.
+pub fn tls(s: &mut AppState) {
+    filled(s);
+    let Some(form) = form(s) else { return };
+    form.set_driver(DriverKind::MySql);
+    form.draft.tls_mode = TlsMode::VerifyFull;
+    for (field, text) in [
+        (TextField::ClientCert, "~/certificates/app.pem"),
+        (TextField::ClientKey, "~/certificates/app-key.pem"),
+    ] {
+        form.set_field(field, text.to_owned());
+    }
+    form.pane = Pane::Tls;
 }
 
 /// The form filled from a pasted URL, its password in the password field.

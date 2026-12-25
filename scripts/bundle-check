@@ -40,6 +40,7 @@ expect "the list of links and file types" "$claims" "quary: Default
 postgres: Alternate
 postgresql: Alternate
 mysql: Alternate
+mariadb: Alternate
 .sql Alternate
 .sqlite Alternate
 .sqlite3 Alternate
@@ -110,7 +111,7 @@ expect "name in the Dock" "$(script "$running.localizedName.js")" Quary
 expect "running bundle" "$(script "$running.bundleIdentifier.js")" dev.quary.app
 expect "activation policy" "$(script "$running.activationPolicy")" 0
 
-for scheme in quary postgres postgresql mysql; do
+for scheme in quary postgres postgresql mysql mariadb; do
   found=$(script "const u = \$.NSWorkspace.sharedWorkspace.URLsForApplicationsToOpenURL(\$.NSURL.URLWithString('$scheme://x'));
     ObjC.unwrap(u).map(a => \$.NSBundle.bundleWithURL(a).bundleIdentifier.js).includes('dev.quary.app')")
   expect "Quary opens $scheme links" "$found" true

@@ -2,7 +2,13 @@ use super::{FORMAT, assert_format, assert_minified, assert_rewrites, whole};
 use crate::format::{KeywordCase, Rewrite, rewrite};
 use crate::split::{Flavor, TokenKind, split, tokens};
 
-const FLAVORS: [Flavor; 4] = [Flavor::Generic, Flavor::Postgres, Flavor::MySql, Flavor::Sqlite];
+const FLAVORS: [Flavor; 5] = [
+    Flavor::Generic,
+    Flavor::Postgres,
+    Flavor::MySql,
+    Flavor::Sqlite,
+    Flavor::DuckDb,
+];
 const REWRITES: [Rewrite; 4] = [
     FORMAT,
     Rewrite::Format(KeywordCase::Lower),

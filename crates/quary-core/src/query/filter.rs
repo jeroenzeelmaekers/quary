@@ -1,6 +1,6 @@
 //! One condition on a table's rows, and how it is written as a predicate.
 
-use crate::dialect::Dialect;
+use crate::dialect::{Dialect, is_plain_number};
 use crate::query::error::QueryError;
 use crate::query::value;
 use crate::query::{QueryColumn, checked_name};
@@ -312,7 +312,18 @@ fn typed_literal(column: &QueryColumn, entered: &str, dialect: &dyn Dialect) -> 
             value: entered.to_owned(),
         });
     };
+    if column.ty.is_empty() && column.class == TypeClass::Other && is_number_as_typed(&written) {
+        return Ok(written);
+    }
     Ok(dialect.literal(Some(&written), column.class))
+}
+
+/// Whether `entered` is a number however many zeros end it, as in `10.00`. One that zeros lead, as in
+/// `007`, is a code.
+fn is_number_as_typed(entered: &str) -> bool {
+    let digits = entered.strip_prefix('-').unwrap_or(entered);
+    let is_code = digits.starts_with('0') && digits[1..].starts_with(|c: char| c.is_ascii_digit());
+    is_plain_number(entered) && !is_code
 }
 
 fn text_literal(column: &QueryColumn, text: &str, dialect: &dyn Dialect) -> Result<String, QueryError> {
@@ -332,6 +343,7 @@ fn without_nul(column: &QueryColumn, value: &str) -> Result<(), QueryError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dialect::AnsiDialect;
 
     #[test]
     fn the_characters_a_pattern_reads_specially_are_marked_plain() {
@@ -343,6 +355,21 @@ mod tests {
         assert_eq!(like_escaped("back\\slash"), "back\\slash");
         assert_eq!(like_escaped("％＿"), "％＿");
         assert_eq!(like_escaped(""), "");
+    }
+
+    #[test]
+    fn a_number_is_compared_as_one_with_a_column_of_no_known_type() {
+        let literal = |entered: &str, ty: &str| {
+            let column = QueryColumn::new("total", ty, TypeClass::Other);
+            typed_literal(&column, entered, &AnsiDialect)
+        };
+        for (entered, sql) in [("10.00", "10.00"), ("-1.50", "-1.50"), ("0.5", "0.5"), ("0", "0")] {
+            assert_eq!(literal(entered, ""), Ok(sql.to_owned()));
+        }
+        for (entered, sql) in [("007", "'007'"), ("1 OR 1", "'1 OR 1'"), ("", "''")] {
+            assert_eq!(literal(entered, ""), Ok(sql.to_owned()));
+        }
+        assert_eq!(literal("10.00", "point"), Ok("'10.00'".to_owned()));
     }
 
     #[test]

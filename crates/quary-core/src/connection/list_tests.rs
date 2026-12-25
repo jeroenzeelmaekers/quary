@@ -183,4 +183,5 @@ fn environments_and_drivers_have_labels() {
     assert_eq!(labels, ["Local", "Development", "Staging", "Production"]);
     assert_eq!(DriverKind::Postgres.label(), "PostgreSQL");
     assert_eq!(DriverKind::Sqlite.label(), "SQLite");
+    assert_eq!(DriverKind::DuckDb.label(), "DuckDB");
 }

@@ -128,6 +128,12 @@ pub struct Size {
     pub sidebar_min: f32,
     pub sidebar_max: f32,
     pub sidebar_row: f32,
+    /// The row detail panel's width, and its range.
+    pub detail: f32,
+    pub detail_min: f32,
+    pub detail_max: f32,
+    /// The least room a grid keeps beside the row detail panel.
+    pub grid_min: f32,
     pub editor: f32,
     /// The widest a centred message runs before it wraps.
     pub message: f32,
@@ -150,6 +156,10 @@ pub const SIZE: Size = Size {
     sidebar_min: 160.0,
     sidebar_max: 480.0,
     sidebar_row: 28.0,
+    detail: 360.0,
+    detail_min: 240.0,
+    detail_max: 640.0,
+    grid_min: 320.0,
     editor: 132.0,
     message: 520.0,
     column_min: 48.0,
@@ -209,6 +219,7 @@ pub fn is_dark(appearance: Appearance, system_dark: bool) -> bool {
 }
 
 /// Everything a view styles with. Build one per frame with [`Theme::of`].
+#[derive(Clone)]
 pub struct Theme {
     pub kit: Kit,
     pub dark: bool,
@@ -248,7 +259,6 @@ impl Theme {
         let page = [kit.c.bg_base, kit.c.page];
         let accent_text = legible_on_all(accent, &page, AA);
         kit.c.bg_accent = legible_on_all(accent, &[kit.c.knob_on], AA_OUTLINE);
-        kit.c.layer_04 = legible_on_all(kit.c.layer_04, &[kit.c.knob, page[0], page[1]], AA_OUTLINE);
         kit.c.icon_accent = accent;
         kit.c.border_active = accent;
         kit.c.text_accent = accent_text;
@@ -326,6 +336,16 @@ impl Theme {
             ty,
             kit,
         }
+    }
+
+    /// The opaque `fill` under the tint of a grid's selection.
+    pub fn selected_over(&self, fill: Color) -> Color {
+        over_srgb(TableStyle::from_kit(&self.kit).selected, fill)
+    }
+
+    /// The text of `tint` in a grid's cell, which has to read on its fill when that is selected too.
+    pub fn cell_text(&self, tint: Tint) -> Color {
+        legible_on_all(tint.text, &[tint.fill, self.selected_over(tint.fill)], AA)
     }
 
     /// The height of a grid row at `density`.

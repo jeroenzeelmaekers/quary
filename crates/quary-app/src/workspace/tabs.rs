@@ -48,6 +48,29 @@ impl Workspace {
         id
     }
 
+    /// Opens a query tab whose editor holds `sql`.
+    pub fn open_query_with(&mut self, sql: String) {
+        self.open_query_tab();
+        if let Some(query) = self.active_query_mut() {
+            query.sql = rune::TextEdit::new(sql);
+        }
+    }
+
+    /// Shows `sql` in a tab called `title`, as saved text that nothing ran: in the active tab while
+    /// that is an untouched empty one, else in a new tab.
+    pub fn open_text(&mut self, title: String, sql: String) -> TabId {
+        let blank = self.active_tab.filter(|&id| self.is_blank(id));
+        let id = blank.unwrap_or_else(|| self.open_query_tab());
+        let mut query = QueryTab::restored(sql.clone(), sql);
+        query.sql.set_caret(0);
+        query.sql.focused = true;
+        if let Some(tab) = self.tab_mut(id) {
+            tab.title = title;
+            tab.kind = TabKind::Query(Box::new(query));
+        }
+        id
+    }
+
     pub(super) fn next_id(&mut self) -> TabId {
         let id = TabId(self.next_tab);
         self.next_tab += 1;
@@ -141,6 +164,7 @@ impl Workspace {
     /// Closes the tab `id` without asking, stopping its run in flight and letting its session
     /// go without waiting for either. The tab after it shows, else the one before.
     pub fn close_tab(&mut self, id: TabId) -> Closing {
+        self.note_stopped(id);
         if let Some(index) = self.index_of(id) {
             let tab = self.tabs.remove(index);
             if tab.ends_with_the_tab() {
@@ -202,7 +226,7 @@ impl Workspace {
                 let table = TableTab::new(
                     kind,
                     object,
-                    self.source.driver.dialect(),
+                    self.dialect(),
                     u64::from(self.prefs.get().table_page_size),
                 );
                 (TabKind::Table(Box::new(table)), true)

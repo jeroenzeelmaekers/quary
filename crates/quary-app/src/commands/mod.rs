@@ -8,8 +8,8 @@ use rune::{KeyEvent, Tx};
 
 use crate::state::AppState;
 use crate::{
-    connection_form, diagnostics, grid, help, query_tab, settings, sidebar, sql_file, table_tab, transfer, unsaved,
-    welcome, windows, workspace,
+    connection_form, diagnostics, grid, help, history, query_tab, row_detail, settings, sidebar, sql_file, table_tab,
+    transfer, unsaved, welcome, windows, workspace,
 };
 
 pub use keymap::Keymap;
@@ -36,6 +36,7 @@ const REGISTRY: &[&[Command]] = &[
     settings::COMMANDS,
     windows::COMMANDS,
     workspace::COMMANDS,
+    workspace::CONNECTION_COMMANDS,
     welcome::COMMANDS,
     transfer::COMMANDS,
     connection_form::COMMANDS,
@@ -43,10 +44,14 @@ const REGISTRY: &[&[Command]] = &[
     sidebar::COMMANDS,
     query_tab::COMMANDS,
     table_tab::COMMANDS,
+    table_tab::commit::COMMANDS,
+    table_tab::edit::COMMANDS,
     table_tab::structure::COMMANDS,
     grid::COMMANDS,
     sql_file::COMMANDS,
     sql_file::SHEET_COMMANDS,
+    history::COMMANDS,
+    row_detail::COMMANDS,
     help::COMMANDS,
     diagnostics::COMMANDS,
 ];
@@ -70,6 +75,7 @@ pub fn is_enabled(s: &AppState, id: &str) -> bool {
 /// the command is enabled now.
 pub fn missing(s: &AppState, id: &str) -> Option<String> {
     connection_form::missing(s, id)
+        .or_else(|| workspace::missing(s, id))
         .or_else(|| query_tab::missing(s, id))
         .or_else(|| table_tab::missing(s, id))
 }
@@ -83,15 +89,20 @@ pub fn checked(s: &AppState, id: &str) -> Option<bool> {
 /// back. The others act on the windows themselves, or on the dialog.
 const HELD_BACK: &[&[Command]] = &[
     workspace::COMMANDS,
+    workspace::CONNECTION_COMMANDS,
     welcome::COMMANDS,
     transfer::COMMANDS,
     unsaved::COMMANDS,
     sidebar::COMMANDS,
     query_tab::COMMANDS,
     table_tab::COMMANDS,
+    table_tab::commit::COMMANDS,
+    table_tab::edit::COMMANDS,
     table_tab::structure::COMMANDS,
     grid::COMMANDS,
     sql_file::COMMANDS,
+    history::COMMANDS,
+    row_detail::COMMANDS,
 ];
 
 /// Whether a dialog or a menu open over the focused window holds the command `id` back.
@@ -116,6 +127,7 @@ pub fn invoke(s: &mut AppState, id: &str, tx: &mut Tx) -> bool {
         Some(command) if can_run(s, id) => {
             grid::dismiss_menu(s, tx);
             (command.run)(s, tx);
+            table_tab::edit::after_edits(s, tx);
             true
         }
         _ => false,
@@ -151,7 +163,7 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     match chosen {
         Some(id) if is_held_back(s, id) => true,
         Some(id) => press(s, id, tx),
-        None => false,
+        None => workspace::connection_key(s, ev, tx),
     }
 }
 
@@ -373,12 +385,15 @@ mod tests {
             "tab.close",
             table_tab::REFRESH,
             table_tab::structure::SHOW,
+            history::TOGGLE,
+            history::CLEAR,
             unsaved::SAVE,
             "transfer.export",
             "transfer.import",
         ];
-        let overlays: [fn(&mut Workspace); 3] = [
+        let overlays: [fn(&mut Workspace); 4] = [
             |w| w.ask(workspace::Question::Window),
+            |w| w.history.ask_to_clear(),
             |w| w.sidebar.menu = Some(("schema/public".into(), rune::PointerPress { x: 0.0, y: 0.0 })),
             |w| {
                 w.open_table(0);

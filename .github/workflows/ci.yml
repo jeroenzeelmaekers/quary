@@ -25,6 +25,7 @@ jobs:
       contents: read
     outputs:
       code: ${{ steps.paths.outputs.code }}
+      duckdb: ${{ steps.paths.outputs.duckdb }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -42,6 +43,7 @@ jobs:
           esac
           if [ -n "$base" ]; then git diff --no-renames --name-status "$base" HEAD || true; fi
           echo "code=$(scripts/changed-code "$base")" | tee -a "$GITHUB_OUTPUT"
+          echo "duckdb=$(scripts/changed-code "$base" duckdb)" | tee -a "$GITHUB_OUTPUT"
 
   lint:
     name: fmt, file size
@@ -149,3 +151,22 @@ jobs:
         with:
           cache-on-failure: true
       - run: scripts/check integration
+
+  duckdb:
+    name: duckdb driver
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.duckdb != 'false') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: scripts/check duckdb

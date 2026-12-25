@@ -7,8 +7,8 @@ use std::ops::Range;
 
 use quary_core::driver::{Event, Finish, RunOptions, Session, Transaction};
 use quary_core::error::DbError;
-use quary_core::script::{OnError, run_script, script_error_offset};
-use quary_core::split::{Flavor, split};
+use quary_core::script::{Cut, OnError, Script, run_script, script_error_offset};
+use quary_core::split::{Flavor, RunScope, split};
 
 /// What one statement of a script sent back.
 #[derive(Debug, Default)]
@@ -26,29 +26,30 @@ fn statements(sql: &str) -> Vec<Range<usize>> {
 
 fn run(session: &mut dyn Session, sql: &str, on_error: OnError, options: &RunOptions) -> Vec<Ran> {
     let mut ran: Vec<Ran> = Vec::new();
-    let result = run_script(
-        session,
-        sql,
-        &statements(sql),
-        options,
-        on_error,
-        &|| false,
-        &mut |event| {
-            if let Event::Statement(_) = event {
-                ran.push(Ran::default());
-                return;
-            }
-            let Some(last) = ran.last_mut() else { return };
-            match event {
-                Event::Rows(rows) => last.rows += rows.len(),
-                Event::Finished(finish) => last.finish = Some(finish),
-                Event::Notice(notice) => last.notices.push(notice),
-                Event::Failed(err) => last.failure = Some(err),
-                Event::Transaction(transaction) => last.transaction = Some(transaction),
-                Event::Begin(_) | Event::Statement(_) => {}
-            }
-        },
-    );
+    let Some(cut) = Cut::new(sql, Flavor::Postgres, RunScope::All, 0..0) else {
+        panic!("there is no statement in {sql:?}");
+    };
+    let ranges: Vec<_> = cut.statements().iter().map(|s| s.range.clone()).collect();
+    let script = Script {
+        sql: cut.sql(),
+        statements: &ranges,
+        cut: Some(&cut),
+    };
+    let result = run_script(session, &script, options, on_error, &|| false, &mut |event| {
+        if let Event::Statement(_) = event {
+            ran.push(Ran::default());
+            return;
+        }
+        let Some(last) = ran.last_mut() else { return };
+        match event {
+            Event::Rows(rows) => last.rows += rows.len(),
+            Event::Finished(finish) => last.finish = Some(finish),
+            Event::Notice(notice) => last.notices.push(notice),
+            Event::Failed(err) => last.failure = Some(err),
+            Event::Transaction(transaction) => last.transaction = Some(transaction),
+            Event::Begin(_) | Event::Statement(_) | Event::Recut { .. } => {}
+        }
+    });
     if let Err(err) = result {
         panic!("the connection was lost: {err}");
     }
@@ -149,6 +150,48 @@ SELECT 1;";
 fn a_mixed_script_reports_each_statement_and_where_it_failed() {
     let Some(mut session) = quary_testkit::pg() else { return };
     mixed_script_runs_statement_by_statement(&mut *session);
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_script_is_cut_as_its_session_reads_quotes() {
+    let Some(mut session) = quary_testkit::pg() else { return };
+    let session = &mut *session;
+    if quary_testkit::pg_string_settings(session).len() == 1 {
+        return;
+    }
+    let options = RunOptions::default();
+    for begin in ["", "BEGIN;\n"] {
+        let sql = format!(
+            r"{begin}SET standard_conforming_strings = off;
+SELECT 'a\'; SELECT 1; ' AS one;
+SET standard_conforming_strings = on;
+SELECT 'C:\'; SELECT 2;"
+        );
+        let ran = run(session, &sql, OnError::Stop, &options);
+        assert!(ran.iter().all(|ran| ran.failure.is_none()), "{ran:?}");
+        let rows: usize = ran.iter().map(|ran| ran.rows).sum();
+        assert_eq!(rows, 3, "one text, then two queries: {ran:?}");
+        run(session, "ROLLBACK", OnError::Stop, &options);
+    }
+
+    let stale = r"SELECT 'a\'; SELECT 1; '";
+    run(
+        session,
+        "SET standard_conforming_strings = off",
+        OnError::Stop,
+        &options,
+    );
+    let ran = run(session, stale, OnError::Continue, &options);
+    let [refused] = ran.as_slice() else {
+        panic!("only the first statement is told of: {ran:?}");
+    };
+    let why = refused
+        .failure
+        .as_ref()
+        .map(|err| err.message.as_str())
+        .unwrap_or_default();
+    assert!(why.starts_with("Nothing ran"), "{why}");
 }
 
 #[test]

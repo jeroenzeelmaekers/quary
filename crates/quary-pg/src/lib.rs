@@ -1,20 +1,26 @@
 //! Quary's Postgres driver: [`PgDriver`] opens sessions that speak the traits in `quary-core`.
 
 mod cancel;
-mod copy_end;
+mod connect;
+mod ddl;
 mod dialect;
+mod hint;
 mod introspect;
+mod notices;
+mod pooler;
+mod server;
 mod session;
 mod target;
 mod tls;
 mod types;
 
-use quary_core::capabilities::{Capabilities, ExplainFormat, StructureChange};
+use quary_core::capabilities::Capabilities;
 use quary_core::dialect::Dialect;
 use quary_core::driver::{ConnectionTarget, Driver, DriverKind, Session};
 use quary_core::error::DbError;
 
 pub use crate::dialect::PgDialect;
+pub use crate::pooler::{POOLER_NOTE, POOLER_NOTE_PREPARED};
 pub use crate::session::PgSession;
 pub use crate::types::{oid_class, type_class};
 
@@ -35,17 +41,9 @@ impl Driver for PgDriver {
         &PgDialect
     }
 
+    /// Every structure change but another order of the columns, which Postgres has no statement for.
     fn capabilities(&self) -> Capabilities {
-        Capabilities {
-            schemas: true,
-            databases: true,
-            cancel: true,
-            transactions: true,
-            transactional_ddl: true,
-            explain: &[ExplainFormat::Text, ExplainFormat::Json],
-            column_origin: false,
-            structure: &StructureChange::ALL,
-        }
+        server::POSTGRES
     }
 
     /// The target is a connection URL or a `key=value` connection string. TLS follows libpq's

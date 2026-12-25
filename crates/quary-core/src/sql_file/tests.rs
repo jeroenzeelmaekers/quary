@@ -25,6 +25,8 @@ struct Scripted {
     /// Refuses everything after a statement that failed until a `COMMIT`.
     fails_transactions: bool,
     has_failed: bool,
+    /// It can no longer say how it reads quotes, after a statement with `mute`.
+    is_mute: bool,
 }
 
 impl Scripted {
@@ -32,6 +34,7 @@ impl Scripted {
         if !self.forgets {
             self.ran.push(sql.to_owned());
         }
+        self.is_mute |= sql.contains("mute");
         if sql.contains("standard_conforming_strings") {
             self.has_escapes = sql.contains("off");
         }
@@ -123,6 +126,15 @@ impl Session for Scripted {
     }
 
     fn syntax(&mut self, known: Syntax) -> Result<Syntax, DbError> {
+        if self.is_mute {
+            return Err(DbError::new("no answer"));
+        }
+        if self.has_failed {
+            return Err(DbError {
+                sqlstate: Some(IN_FAILED_TRANSACTION.into()),
+                ..DbError::new("current transaction is aborted")
+            });
+        }
         Ok(Syntax {
             backslash_escapes: self.has_escapes,
             ..known
@@ -580,6 +592,59 @@ fn a_setting_that_changes_quotes_is_followed() {
     assert_eq!(session.ran[0], r"one 'a\'");
     assert_eq!(session.ran[2..], [r"two 'a\'; b'", "three"]);
     assert_eq!(report.end, End::Completed);
+}
+
+#[test]
+fn a_file_ends_once_the_session_cannot_say_how_it_reads() {
+    let sql = "one; set standard_conforming_strings = mute; three";
+    for mode in [Mode::StopOnError, Mode::ContinueOnError] {
+        let (session, report) = run(sql, mode);
+        assert_eq!(session.ran.len(), 2, "{:?}", session.ran);
+        let fault = fault(&report);
+        assert_eq!((fault.statement, report.statements), (2, 2));
+        assert!(fault.error.message.ends_with("no answer"), "{}", fault.error.message);
+    }
+}
+
+#[test]
+fn a_failed_transaction_leaves_the_reading_until_it_ends() {
+    let mut session = Scripted {
+        fails_transactions: true,
+        restores_at_commit: true,
+        ..Scripted::default()
+    };
+    let sql = r"begin; set standard_conforming_strings = off; fail; savepoint x; commit; one 'a\'; two";
+    let report = run_file(
+        &mut session,
+        sql.as_bytes(),
+        Flavor::Postgres.into(),
+        Mode::ContinueOnError,
+        &|| false,
+        &|| Ok(()),
+        &mut |_| {},
+    );
+    assert_eq!(session.ran[3..], ["savepoint x", "commit", r"one 'a\'", "two"]);
+    assert_eq!(report.end, End::Completed);
+    assert_eq!((report.statements, report.failed), (4, 3));
+}
+
+#[test]
+fn a_mysql_session_is_asked_after_every_statement() {
+    let mut session = Scripted {
+        has_escapes: true,
+        ..Scripted::default()
+    };
+    let report = run_file(
+        &mut session,
+        "execute mute; two".as_bytes(),
+        Flavor::MySql.into(),
+        Mode::StopOnError,
+        &|| false,
+        &|| Ok(()),
+        &mut |_| {},
+    );
+    assert_eq!(session.ran, ["execute mute"]);
+    assert_eq!(report.statements, 1);
 }
 
 #[test]

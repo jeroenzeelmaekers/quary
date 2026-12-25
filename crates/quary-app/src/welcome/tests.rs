@@ -6,6 +6,7 @@ use quary_core::secrets::{MemorySecrets, SecretOp, SecretsError};
 use quary_core::storage::StorageError;
 use rune::Tx;
 
+use super::intro::Start;
 use super::*;
 use crate::commands as registry;
 use crate::windows::{MAIN, Role};
@@ -136,6 +137,17 @@ fn connecting_reads_the_password_from_the_vault_and_opens_a_window() {
 }
 
 #[test]
+fn a_connection_deleted_while_the_keychain_was_asked_opens_no_window() {
+    let mut f = fixture();
+    let config = f.s.welcome.store().unwrap().connection(&f.ids[1]).cloned().unwrap();
+    delete(&mut f.s, &f.ids[1]);
+    open_saved(&mut f.s, &config, None, |s, source| {
+        windows::open_workspace(s, source);
+    });
+    assert!(f.s.workspaces.is_empty());
+}
+
+#[test]
 fn a_connection_without_a_saved_password_opens_without_one() {
     let mut f = fixture();
     assert!(registry::invoke(&mut f.s, CONNECT, &mut tx()));
@@ -145,17 +157,16 @@ fn a_connection_without_a_saved_password_opens_without_one() {
 }
 
 #[test]
-fn a_database_without_a_driver_cannot_be_connected() {
+#[cfg(not(feature = "duckdb"))]
+fn a_saved_duckdb_connection_says_that_this_build_leaves_duckdb_out() {
     let mut f = fixture();
-    let mut sqlite = ConnectionConfig::new("Mail", DriverKind::Sqlite);
-    sqlite.database = Some("mail.db".into());
-    let id = sqlite.id.clone();
-    f.s.welcome.store_mut().unwrap().create(sqlite).unwrap();
-    f.s.welcome.select(&id);
-    assert!(!registry::is_enabled(&f.s, CONNECT));
+    let mut saved = ConnectionConfig::new("Shop", DriverKind::DuckDb);
+    saved.database = Some("/data/shop.duckdb".into());
+    let id = saved.id.clone();
+    f.s.welcome.store_mut().unwrap().create(saved).unwrap();
     connect(&mut f.s, &id);
     assert!(f.s.workspaces.is_empty());
-    assert!(f.s.welcome.notice.as_deref().unwrap().contains("SQLite"));
+    assert_eq!(f.s.welcome.notice.as_deref(), Some(crate::duckdb::LEFT_OUT));
 }
 
 #[test]
@@ -447,4 +458,157 @@ fn a_connection_from_a_url_starts_from_any_window() {
     assert!(f.s.windows.welcome_active());
     assert!(f.s.welcome.form.as_ref().is_some_and(|form| form.url.focused));
     assert!(!registry::is_enabled(&f.s, NEW_FROM_URL), "a form is open");
+}
+
+/// An app that starts without a file of connections.
+fn first_run() -> Fixture {
+    let mut f = fixture();
+    f.s.welcome.saved = Saved::Loaded(ConnectionStore::new());
+    f.s.welcome.first_run = true;
+    f
+}
+
+#[test]
+fn a_first_run_is_introduced_until_that_is_dismissed() {
+    let mut f = first_run();
+    assert_eq!(intro::start(&f.s), Start::Intro);
+    f.s.prefs.dismiss_intro();
+    assert_eq!(intro::start(&f.s), Start::Empty);
+    f.s.welcome.first_run = false;
+    f.s.prefs = crate::prefs::Prefs::memory();
+    assert_eq!(
+        intro::start(&f.s),
+        Start::Empty,
+        "a file of connections means Quary was used before"
+    );
+}
+
+#[test]
+fn a_saved_connection_ends_the_first_run_also_once_it_is_deleted() {
+    let mut f = first_run();
+    let config = ConnectionConfig::new("Local", DriverKind::Postgres);
+    let id = config.id.clone();
+    f.s.welcome.store_mut().unwrap().create(config).unwrap();
+    persist(&mut f.s);
+    delete(&mut f.s, &id);
+    assert_eq!(f.storage.stored().connections().len(), 0);
+    assert_eq!(intro::start(&f.s), Start::Empty);
+}
+
+/// A Keychain that nothing may ask.
+struct Untouched;
+
+impl Secrets for Untouched {
+    fn get(&self, _: &ConnectionId, _: SecretKind) -> Result<Option<Password>, SecretsError> {
+        panic!("a secret was read")
+    }
+
+    fn set(&self, _: &ConnectionId, _: SecretKind, _: &Password) -> Result<(), SecretsError> {
+        panic!("a secret was stored")
+    }
+
+    fn delete(&self, _: &ConnectionId, _: SecretKind) -> Result<(), SecretsError> {
+        panic!("a secret was deleted")
+    }
+}
+
+/// The welcome window on a first run at the smallest size, under a message about the preferences.
+fn cramped() -> rune::Runtime<AppState> {
+    cramped_to(windows::MIN_SIZE.1)
+}
+
+fn cramped_to(height: f32) -> rune::Runtime<AppState> {
+    let mut f = first_run();
+    let long = "settings.json could not be written: no space left on device. ".repeat(4);
+    f.s.prefs_problems
+        .push(crate::prefs::Problem::saving("settings.json", &long));
+    let mut rt = rune::Runtime::new(
+        f.s,
+        crate::view::view,
+        (windows::MIN_SIZE.0, height),
+        rune::Env::new(false, 2.0),
+    );
+    draw(&mut rt);
+    rt
+}
+
+fn draw(rt: &mut rune::Runtime<AppState>) {
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+fn found(rt: &rune::Runtime<AppState>, key: &str) -> Option<rune::ElementInfo> {
+    rt.elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+}
+
+/// How much of the introduction does not fit in what the messages above it leave.
+fn hidden(rt: &rune::Runtime<AppState>) -> f32 {
+    let height = |key| found(rt, key).expect("the introduction is drawn").rect[3];
+    height("welcome/intro") - height("welcome/intro-scroll")
+}
+
+fn assert_every_answer_can_be_reached(rt: &mut rune::Runtime<AppState>) {
+    for key in ["welcome/demo", "welcome/new", "welcome/dismiss-intro"] {
+        rt.update(move |_, tx| tx.scroll_into_view(key));
+        draw(rt);
+        let button = found(rt, key).expect("the answer is drawn");
+        assert!(button.rect[3] > 16.0, "{key} is {:?}", button.rect);
+        let cut = button.rect.iter().zip(button.visible).any(|(a, b)| (a - b).abs() > 0.5);
+        assert!(!cut, "{key} at {:?} shows only {:?}", button.rect, button.visible);
+    }
+}
+
+#[test]
+fn every_answer_to_the_introduction_can_be_reached_in_the_smallest_window() {
+    assert_every_answer_can_be_reached(&mut cramped());
+}
+
+#[test]
+fn every_answer_to_the_introduction_can_be_reached_where_it_does_not_fit() {
+    let below_the_buttons = 100.0;
+    let mut height = windows::MIN_SIZE.1;
+    let mut rt = cramped_to(height);
+    while hidden(&rt) < below_the_buttons {
+        height -= 20.0;
+        assert!(height > 160.0, "the introduction always fits");
+        rt = cramped_to(height);
+    }
+    assert_every_answer_can_be_reached(&mut rt);
+}
+
+#[test]
+fn dismissing_the_introduction_moves_the_focus_to_the_first_action_left() {
+    let mut rt = cramped();
+    rt.update(|_, tx| tx.scroll_into_view("welcome/dismiss-intro"));
+    draw(&mut rt);
+    rt.click("welcome/dismiss-intro");
+    draw(&mut rt);
+    assert!(found(&rt, "welcome/dismiss-intro").is_none());
+    assert!(found(&rt, "welcome/new").is_some_and(|button| button.focused));
+}
+
+#[test]
+fn the_demo_opens_without_saving_a_connection_or_reaching_for_a_secret() {
+    let mut f = first_run();
+    let storage = f.storage.clone();
+    f.s.welcome = Welcome::with_secrets(Arc::new(Untouched));
+    f.s.welcome.storage = Some(storage);
+    f.s.welcome.loaded(Saved::Loaded(ConnectionStore::new()));
+    f.s.welcome.first_run = true;
+    assert!(registry::invoke(&mut f.s, DEMO, &mut tx()));
+    let w = f.s.workspaces.last().expect("a workspace opened");
+    assert_eq!(w.source.name, "Demo");
+    assert!(f.storage.0.lock().unwrap().is_none());
+    assert_eq!(
+        intro::start(&f.s),
+        Start::Empty,
+        "opening the demo answers the introduction"
+    );
+    assert!(
+        registry::is_enabled(&f.s, DEMO),
+        "the menu bar opens it from a workspace too"
+    );
 }

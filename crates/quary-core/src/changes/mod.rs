@@ -4,7 +4,8 @@
 //! server. It keeps every edited row's values as they were read, so a cell set back to its value is
 //! no change, and the history of its steps, for undo and redo. [`Staged`], which it dereferences to,
 //! answers what the grid paints and writes the statements ([`Staged::to_statements`]); [`apply`]
-//! runs them in one transaction.
+//! runs them in one transaction. Changes to the table's structure are kept apart from it, in
+//! [`alter`](crate::alter).
 //!
 //! # Someone else's changes
 //!
@@ -33,9 +34,9 @@
 //! server refuses the delete. The move has to be committed first. What a trigger does to other rows
 //! is not known here, nor is a key that changes by way of another table.
 //!
-//! All this follows the foreign keys of the [`TableStructure`] the change set was made with. Read it
-//! again before a commit, since a key may have been altered after the table was opened, and make the
-//! change set anew when its foreign keys differ.
+//! All this follows the foreign keys of the [`TableStructure`] the change set was made with. [`commit`]
+//! reads it again first, since a key may have been altered after the table was opened, and sends
+//! nothing when it differs.
 //!
 //! What has no such order is written as well as it can be, and the server decides:
 //!
@@ -51,7 +52,9 @@
 //!   any changed key together with any new reference is refused with
 //!   [`ChangeError::ReferenceCleared`], also within one row. Where one column is part of both, such as
 //!   `tenant` in `(tenant, parent)` referencing `(tenant, id)`, changing it is both by itself: clear
-//!   `parent` and commit that first, then change the key, then set `parent` again.
+//!   `parent` and commit that first, then change the key, then set `parent` again. A key that an
+//!   inheriting table holds over columns this table does not have is judged by the others, so it can
+//!   refuse a commit that would have lost nothing.
 //!
 //! # Changed keys
 //!
@@ -64,11 +67,18 @@
 //! and `SET DEFAULT` on either), since an earlier statement may have done that, and so are generated
 //! ones. What remains is a renamed row that equals the missing one in every column checked.
 
-mod apply;
+pub(crate) mod apply;
+mod blame;
+mod clash;
+mod commit;
 mod error;
 mod order;
+mod read;
+mod rows;
+mod spread;
 mod staged;
 mod statements;
+mod table;
 #[cfg(test)]
 mod tests;
 
@@ -82,9 +92,14 @@ use crate::schema::TableStructure;
 use staged::Touched;
 
 pub use apply::{ApplyError, apply, commit_open};
+pub use clash::{Clash, read_again};
+pub use commit::{Check, Checks, Commit, CommitError, Standing, altered, commit, compare};
 pub use error::ChangeError;
-pub use staged::{Counts, InsertId, NewValue, Place, ReadRow, RowRef, RowState, Staged};
-pub use statements::{Change, Statement};
+pub use read::{ReadColumns, ReadRow};
+pub use rows::{AnyRow, CopyPlan};
+pub use spread::Spread;
+pub use staged::{Counts, InsertId, NewValue, Place, RowRef, RowState, Staged};
+pub use statements::{Change, Statement, script};
 
 /// The most steps the undo history keeps.
 const MAX_STEPS: usize = 1_000;
@@ -103,10 +118,14 @@ pub struct ChangeSet {
 /// One entry of the undo history.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Step {
-    /// What the menu calls it: `Edit Cell`, `Delete 3 Rows`.
+    /// What the menu calls it: `Edit of "total"`, `Delete 3 Rows`.
     pub name: String,
     /// The first cell or row the step changed.
     pub place: Option<Place>,
+    /// How many rows it changed.
+    pub rows: usize,
+    /// Whether `place` is a cell and nothing else was changed.
+    pub is_one_cell: bool,
 }
 
 /// A step and the rows it touched, as they are on its other side.
@@ -117,9 +136,12 @@ struct Snapshot {
 }
 
 impl ChangeSet {
-    /// No edits yet on `table`, whose rows are addressed by `identity`.
+    /// No edits yet on `table`, whose rows are addressed by `identity`. When that is a place a new row
+    /// can take unnoticed ([`RowLocator::stays`](crate::dialect::RowLocator::stays)), this is
+    /// [`ChangeSet::checking_whole_rows`].
     pub fn new(table: ObjectRef, structure: &TableStructure, identity: RowIdentity) -> ChangeSet {
-        ChangeSet::of(Staged::new(table, structure, identity, false))
+        let reused = matches!(&identity, RowIdentity::Locator { place, .. } if place.stays);
+        ChangeSet::of(Staged::new(table, structure, identity, reused))
     }
 
     /// [`ChangeSet::new`], but an update requires every column that was read to be unchanged, not
@@ -156,6 +178,9 @@ impl ChangeSet {
                 step: Step {
                     name: name.into(),
                     place: touched.place.clone(),
+                    rows: touched.len(),
+                    is_one_cell: touched.places == 1
+                        && touched.place.as_ref().is_some_and(|place| place.column.is_some()),
                 },
                 touched,
             });
@@ -182,6 +207,16 @@ impl ChangeSet {
     /// The step [`redo`](ChangeSet::redo) brings back next.
     pub fn next_redo(&self) -> Option<&Step> {
         self.future.last().map(|snapshot| &snapshot.step)
+    }
+
+    /// Whether [`undo`](ChangeSet::undo) changes `row` next.
+    pub fn undo_changes(&self, row: &RowRef) -> bool {
+        self.past.back().is_some_and(|snapshot| snapshot.touched.has(row))
+    }
+
+    /// Whether [`redo`](ChangeSet::redo) changes `row` next.
+    pub fn redo_changes(&self, row: &RowRef) -> bool {
+        self.future.last().is_some_and(|snapshot| snapshot.touched.has(row))
     }
 
     /// Takes back the last step and returns it, `None` when there is none.

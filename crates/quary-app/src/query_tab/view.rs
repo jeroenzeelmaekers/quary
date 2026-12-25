@@ -9,21 +9,26 @@ use rune::{Color, Cx, El, KeyEvent, LineFill, TextHighlight, Tx, col, row, text}
 use rune_kit::{Badge, BadgeVariant, CodeEditor};
 
 use crate::commands;
+use crate::sidebar;
 use crate::state::AppState;
-use crate::ui::{Theme, rule};
+use crate::ui::{Theme, next_action, rule};
 use crate::workspace::{Conn, TabAt, Workspace};
 
 use super::commands::is_query_command;
 use super::{QueryTab, Shown, messages, results};
 
 /// What stands in for results before a run returns any.
-fn placeholder(w: &Workspace, q: &QueryTab, t: &Theme) -> El {
-    let (message, detail) = match &w.conn {
-        Conn::Connecting => ("Connecting…", None),
-        Conn::Failed(err) => ("Not connected", Some(err.clone())),
-        _ if q.is_running() => ("Running…", None),
-        _ if w.tables.is_empty() => ("This database has no tables yet", None),
-        _ => ("Pick a table, or write a query and press ⌘↩", None),
+fn placeholder(s: &AppState, w: &Workspace, q: &QueryTab, t: &Theme) -> El {
+    let (message, detail, next) = match &w.conn {
+        Conn::Ready(_) if q.is_running() => ("Running…", None, None),
+        Conn::Ready(_) if w.has_no_tables() => (
+            "This database has no tables yet",
+            Some("Create one with SQL above, then refresh."),
+            Some(next_action(s, sidebar::REFRESH_ALL, "Refresh", t)),
+        ),
+        Conn::Ready(_) => ("Pick a table, or write a query and press ⌘↩", None, None),
+        Conn::Reconnecting { .. } if q.is_running() => ("Waiting for the connection…", None, None),
+        conn => (conn.label(), None, None),
     };
     let mut body = col()
         .items_center()
@@ -40,6 +45,7 @@ fn placeholder(w: &Workspace, q: &QueryTab, t: &Theme) -> El {
                 .selectable(true),
         );
     }
+    let body = body.children(next);
     col()
         .key("results-empty")
         .w_full()
@@ -68,6 +74,22 @@ fn capped(q: &QueryTab, t: &Theme) -> El {
             .color(info.fg)
             .truncate(),
         )
+}
+
+/// Whether the result set on screen came back whole and holds no rows.
+fn has_no_rows(q: &QueryTab) -> bool {
+    q.grid()
+        .is_some_and(|grid| grid.is_empty() && matches!(grid.status, grid::Status::Done(_)))
+}
+
+/// Says that an empty grid is the answer.
+fn no_rows(t: &Theme) -> El {
+    row().key("no-rows").w_full().px(t.space.lg).py(t.space.xs).child(
+        text("The query returned no rows.")
+            .font(t.ty.secondary)
+            .color(t.kit.c.text_muted)
+            .truncate(),
+    )
 }
 
 /// The running statement's mark in the editor: the accent, faint behind the text and solid at
@@ -143,11 +165,6 @@ fn status_bar(w: &Workspace, q: &QueryTab, t: &Theme) -> El {
         Some(grid) => matches!(grid.status, grid::Status::Failed(_)),
         None => q.output.has_failure(),
     };
-    let connection = match &w.conn {
-        Conn::Connecting => "Connecting…".to_owned(),
-        Conn::Ready(name) => name.clone(),
-        Conn::Failed(_) => "Not connected".to_owned(),
-    };
     row()
         .key("status")
         .w_full()
@@ -173,7 +190,7 @@ fn status_bar(w: &Workspace, q: &QueryTab, t: &Theme) -> El {
                 .center_y()
                 .children(transaction_badge(q, t))
                 .child(
-                    text(connection)
+                    text(w.conn.label())
                         .key("connection")
                         .font(t.ty.secondary)
                         .color(t.faint_text),
@@ -236,12 +253,15 @@ pub fn view(
     if q.is_capped() {
         pane = pane.child(capped(q, t)).child(rule(t));
     }
+    if has_no_rows(q) {
+        pane = pane.child(no_rows(t)).child(rule(t));
+    }
     let body = match q.output.shown() {
         Shown::Messages => Some(messages::view(q, t)),
         Shown::Result(_) => results::grid(s, q, at, t),
         Shown::Nothing => None,
     };
-    pane.child(body.unwrap_or_else(|| placeholder(w, q, t)))
+    pane.child(body.unwrap_or_else(|| placeholder(s, w, q, t)))
         .child(rule(t))
         .child(status_bar(w, q, t))
         .child(crate::grid::menu(s, at, t, layer))

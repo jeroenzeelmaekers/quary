@@ -3,10 +3,12 @@
 //! asked, off the UI thread. New and Edit open the connection form over the list.
 
 mod commands;
+mod intro;
 pub mod scenes;
 mod view;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use quary_core::connection::{
@@ -23,16 +25,17 @@ use crate::connection_form::{ConnectionForm, Spare};
 use crate::diagnostics;
 use crate::keychain::Keychain;
 use crate::prefs;
-use crate::source::Source;
+use crate::source::{Source, no_driver};
 use crate::state::AppState;
 use crate::transfer::Transfer;
 use crate::windows;
+use crate::workspace::{Again, WorkspaceId};
 
 #[cfg(test)]
 pub(crate) use commands::EDIT;
-pub use commands::{COMMANDS, CONNECT, DELETE, FIND, NEW, context_menu};
+pub use commands::{COMMANDS, CONNECT, DELETE, DEMO, DUPLICATE, FIND, NEW, context_menu};
 #[cfg(test)]
-use commands::{COPY_URL, DUPLICATE, NEW_FROM_URL};
+use commands::{COPY_URL, NEW_FROM_URL};
 pub use view::view;
 
 /// The connection store's file, in the app's folder beside the preferences.
@@ -79,6 +82,8 @@ pub struct Welcome {
     /// What a form control's handler edits once the form has closed under it.
     pub form_spare: Spare,
     pub transfer: Transfer,
+    /// Whether there was no file of connections, and none has been written since.
+    pub first_run: bool,
     issued: u64,
     written: Arc<Mutex<u64>>,
 }
@@ -106,6 +111,7 @@ impl Welcome {
             forms_opened: 0,
             form_spare: Spare::default(),
             transfer: Transfer::default(),
+            first_run: false,
             issued: 0,
             written: Arc::default(),
         }
@@ -195,6 +201,11 @@ impl Welcome {
 /// window's copy is the one that counts: it is written back after each change, so it is not read
 /// again.
 pub fn load(s: &mut AppState) {
+    load_from(s, prefs::folder());
+}
+
+/// [`load`], from the file in `folder`; without one there is nothing to read.
+pub(crate) fn load_from(s: &mut AppState, folder: Option<PathBuf>) {
     if matches!(s.welcome.saved, Saved::Loaded(_)) {
         s.welcome.search.focused = true;
         return;
@@ -202,7 +213,7 @@ pub fn load(s: &mut AppState) {
     if s.host.is_none() {
         return;
     }
-    let Some(folder) = prefs::folder() else {
+    let Some(folder) = folder else {
         s.welcome.loaded(Saved::Loaded(ConnectionStore::new()));
         return;
     };
@@ -212,8 +223,9 @@ pub fn load(s: &mut AppState) {
     off_ui(
         s,
         "quary.welcome.load",
-        move || read(reader.as_ref()),
-        move |s, saved| {
+        move || (matches!(reader.read(), Ok(None)), read(reader.as_ref())),
+        move |s, (first_run, saved)| {
+            s.welcome.first_run = first_run;
             if matches!(saved, Saved::Loaded(_)) {
                 s.welcome.storage = Some(storage);
             }
@@ -281,6 +293,7 @@ pub(crate) fn persist(s: &mut AppState) {
     let (Some(storage), Some(store)) = (w.storage.clone(), w.store().cloned()) else {
         return;
     };
+    w.first_run = false;
     w.issued += 1;
     let (change, written) = (w.issued, Arc::clone(&w.written));
     off_ui(
@@ -330,13 +343,59 @@ pub fn flush_then(s: &AppState, done: impl FnOnce() + Send + 'static) {
     });
 }
 
-/// Opens a window on a saved connection, with its password read from the Keychain on the way.
+/// Opens a window on a saved connection.
 pub fn connect(s: &mut AppState, id: &ConnectionId) {
+    connect_then(s, id, |_, _| {});
+}
+
+/// [`connect`], then `then` with the workspace that opened.
+pub fn connect_then(
+    s: &mut AppState,
+    id: &ConnectionId,
+    then: impl FnOnce(&mut AppState, WorkspaceId) + Send + 'static,
+) {
+    with_source(s, id, move |s, source| {
+        let opened = windows::open_workspace(s, source);
+        then(s, opened);
+    });
+}
+
+/// Connects the window of `workspace` again as the saved connection `id` now says, under the tabs
+/// it has. When it closed, came back or holds a transaction meanwhile, it is left alone, and
+/// `or_open` says whether a window of its own opens instead.
+pub fn reconnect(s: &mut AppState, id: &ConnectionId, workspace: WorkspaceId, or_open: bool) {
+    with_source(s, id, move |s, source| {
+        let taken = s.workspace(workspace).map(|w| w.takes(&source));
+        if let Some(w) = s.workspace_mut(workspace).filter(|_| taken == Some(true)) {
+            w.connect_again(Again::With(Box::new(source)));
+            windows::show_workspace(s, workspace);
+            return;
+        }
+        let name = source.name.clone();
+        if or_open {
+            windows::open_workspace(s, source);
+        }
+        if taken == Some(false) {
+            let instead = if or_open {
+                "The changed connection opened in a window of its own."
+            } else {
+                "Connect again to use what changed."
+            };
+            s.welcome.notice = Some(format!(
+                "{name} was saved, but the window it was edited from is in use and kept its connection. {instead}"
+            ));
+        }
+    });
+}
+
+/// Hands `then` what a saved connection connects through, with its password read from the
+/// Keychain on the way.
+fn with_source(s: &mut AppState, id: &ConnectionId, then: impl FnOnce(&mut AppState, Source) + Send + 'static) {
     let Some(config) = s.welcome.store().and_then(|store| store.connection(id)).cloned() else {
         return;
     };
-    if !Source::supports(&config) {
-        s.welcome.notice = Some(format!("Quary cannot open {} databases yet.", config.driver.label()));
+    if let Some(reason) = no_driver(config.driver) {
+        s.welcome.notice = Some(reason);
         return;
     }
     if let Some(store) = s.welcome.store_mut()
@@ -358,15 +417,31 @@ pub fn connect(s: &mut AppState, id: &ConnectionId) {
                     (None, Some(err.reason))
                 }
             };
-            if let Some(source) = source_after_wait(&config, password.as_ref(), s.welcome.store()) {
+            open_saved(s, &config, password.as_ref(), |s, source| {
                 let source = match unread {
                     Some(reason) => source.with_unread_password(reason),
                     None => source,
                 };
-                windows::open_workspace(s, source);
-            }
+                then(s, source);
+            });
         },
     );
+}
+
+/// Hands `then` the source for `config`, unless the connection was deleted while the Keychain was
+/// asked: its history would get a file that nothing deletes.
+fn open_saved(
+    s: &mut AppState,
+    config: &ConnectionConfig,
+    password: Option<&Password>,
+    then: impl FnOnce(&mut AppState, Source),
+) {
+    let store = s.welcome.store().filter(|store| store.connection(&config.id).is_some());
+    if store.is_some()
+        && let Some(source) = source_after_wait(config, password, store)
+    {
+        then(s, source);
+    }
 }
 
 /// Deletes a connection's secrets off the UI thread, then the connection itself. When the
@@ -404,6 +479,7 @@ fn remove(s: &mut AppState, id: &ConnectionId) {
         w.selected = after_removing(&before, id);
     }
     w.reselect();
+    s.histories.forget(id);
     persist(s);
     s.prefs.forget_connection(id);
 }

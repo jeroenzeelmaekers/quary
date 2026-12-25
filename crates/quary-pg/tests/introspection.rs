@@ -260,7 +260,7 @@ fn indexes_and_triggers() {
         ),
         (TriggerTiming::Before, vec![TriggerEvent::Update], true, true)
     );
-    assert_eq!(trigger.function, public("touch_updated_at"));
+    assert_eq!(trigger.function, Some(public("touch_updated_at")));
     assert!(
         trigger
             .definition
@@ -1038,4 +1038,32 @@ fn a_schema_with_five_thousand_tables_lists_in_one_query() {
     assert!(objects.iter().all(|o| o.kind == ObjectKind::Table));
     assert_eq!(names(&one.columns), ["id", "n"]);
     assert!(listed.as_secs() < 5, "listing took {listed:?}");
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_view_replaced_by_a_materialized_view_is_read_as_one() {
+    let Some(mut session) = session() else { return };
+    let session = &mut *session;
+    let schema = "quary_replaced_view";
+    exec(session, &format!("DROP SCHEMA IF EXISTS {schema} CASCADE"));
+    exec(
+        session,
+        &format!("CREATE SCHEMA {schema}; CREATE VIEW {schema}.v AS SELECT 1 AS a"),
+    );
+    let view = ObjectRef::new(Some(schema), "v");
+    let objects = session.schema_objects(Some(schema)).expect("objects");
+    let listed = find(&objects, "v").clone();
+    let before = (structure(session, &view).kind, session.definition(&listed));
+    exec(
+        session,
+        &format!("DROP VIEW {schema}.v; CREATE MATERIALIZED VIEW {schema}.v AS SELECT 1 AS a"),
+    );
+    let after = (structure(session, &view).kind, session.definition(&listed));
+    exec(session, &format!("DROP SCHEMA {schema} CASCADE"));
+    assert_eq!(before.0, Some(ObjectKind::View));
+    assert_eq!(after.0, Some(ObjectKind::MaterializedView));
+    let (before, after) = (before.1.expect("a view"), after.1.expect("a materialized view"));
+    assert!(before.starts_with("CREATE VIEW "), "{before}");
+    assert!(after.starts_with("CREATE MATERIALIZED VIEW "), "{after}");
 }

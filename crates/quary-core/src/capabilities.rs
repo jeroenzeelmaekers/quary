@@ -48,6 +48,8 @@ pub enum StructureChange {
     ColumnType,
     ColumnNullability,
     ColumnDefault,
+    /// Another place for a column among the others.
+    ColumnOrder,
     PrimaryKey,
     UniqueKey,
     ForeignKey,
@@ -58,7 +60,7 @@ pub enum StructureChange {
 }
 
 impl StructureChange {
-    pub const ALL: [StructureChange; 14] = [
+    pub const ALL: [StructureChange; 15] = [
         Self::RenameTable,
         Self::AddColumn,
         Self::DropColumn,
@@ -66,6 +68,7 @@ impl StructureChange {
         Self::ColumnType,
         Self::ColumnNullability,
         Self::ColumnDefault,
+        Self::ColumnOrder,
         Self::PrimaryKey,
         Self::UniqueKey,
         Self::ForeignKey,

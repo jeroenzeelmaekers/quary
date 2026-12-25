@@ -1,20 +1,27 @@
 //! The keys of a focused grid: arrows and their ⇧ and ⌘ forms, Home, End, Page Up, Page Down,
-//! Tab, ⇧Space and ⌃Space, ⌘A, ⌘C and Escape.
+//! Tab, ⇧Space and ⌃Space, ⌘A, ⌘C and Escape. In a table tab ⌘Z and ⇧⌘Z undo and redo, Return,
+//! F2 and typing open the editor on the active cell, and ⌫ deletes the selected rows, once for each
+//! press.
 
 use quary_core::selection::{CellAt, GridSize, Move, Selection};
-use rune::{Key, KeyEvent, Tx};
+use rune::{Key, KeyEvent, LiveRegion, Mods, Tx};
 
 use crate::commands;
 use crate::state::AppState;
+use crate::table_tab::edit::{self, Begin};
 use crate::workspace::TabAt;
 
 use super::commands::COPY;
 use super::layout::Layout;
 use super::{GridUi, shown_mut, speech};
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum Press {
     Copy,
+    /// Edits the active cell, in a grid whose cells can be.
+    Edit(Begin),
+    /// Deletes the selected rows, in a grid whose rows can be.
+    Delete,
     /// The selection is now this one; its lead scrolls into view when `reveal` says so.
     Select {
         selection: Selection,
@@ -29,6 +36,19 @@ pub(super) fn on_key(s: &mut AppState, at: TabAt, layout: &Layout, ev: &KeyEvent
     if tx.text_focused() {
         return false;
     }
+    if ev.key == Key::Escape && edit::cancel(s, at) {
+        return true;
+    }
+    if let Some(command) = walked(ev)
+        && s.tab(at).is_some_and(|tab| tab.as_table().is_some())
+    {
+        if !commands::press(s, command, tx)
+            && let Some(why) = edit::missing(s, command)
+        {
+            tx.announce(why, LiveRegion::Polite);
+        }
+        return true;
+    }
     let Some((grid, ui)) = shown_mut(s, at) else {
         return false;
     };
@@ -38,27 +58,29 @@ pub(super) fn on_key(s: &mut AppState, at: TabAt, layout: &Layout, ev: &KeyEvent
             commands::press(s, COPY, tx);
             true
         }
+        Some(Press::Edit(begin)) => edit::begin(s, at, begin, tx),
+        Some(Press::Delete) => {
+            let is_used = edit::delete(s, at, tx);
+            edit::after_edits(s, tx);
+            is_used
+        }
         Some(Press::Select { selection, reveal }) => {
             let changed = ui.selection.replace(selection) != Some(selection);
             if changed {
                 speech::announce(grid, ui, tx);
             }
             if reveal {
-                let (found, lead) = (layout.clone(), selection.lead());
-                layout.placed(tx, move |_, placed, tx| {
-                    tx.live_only();
-                    let [x, y] = found.reveal(placed, lead);
-                    if let Some(x) = x {
-                        tx.scroll_to_x(found.viewport_key(), x);
-                    }
-                    if let Some(y) = y {
-                        tx.scroll_to_y(found.viewport_key(), y);
-                    }
-                });
+                layout.scroll_to(selection.lead(), tx);
             }
             true
         }
     }
+}
+
+/// The command that goes through the history of a table's edits as `ev` asks.
+fn walked(ev: &KeyEvent) -> Option<&'static str> {
+    let is_ours = ev.is_command('z') && !ev.mods.alt;
+    is_ours.then_some(if ev.mods.shift { edit::REDO } else { edit::UNDO })
 }
 
 /// What `ev` does to a grid of `size` whose pages are `page` rows; `None` when it is not the
@@ -97,6 +119,15 @@ pub(super) fn pressed(ui: &GridUi, size: GridSize, page: usize, ev: &KeyEvent) -
                 _ => None,
             };
         }
+        Key::Enter | Key::Function(2) if mods == Mods::NONE => {
+            return current.map(|_| Press::Edit(Begin::Value));
+        }
+        Key::Backspace | Key::Delete if mods == Mods::NONE => {
+            return current.map(|_| Press::Delete);
+        }
+        Key::Text(typed) if is_typing(typed, mods) => {
+            return current.map(|_| Press::Edit(Begin::Typed(typed.clone())));
+        }
         Key::Escape => {
             let one = current.map(|s| Selection::cell(s.active()));
             return marked(one.filter(|&one| Some(one) != current));
@@ -116,6 +147,12 @@ pub(super) fn pressed(ui: &GridUi, size: GridSize, page: usize, ev: &KeyEvent) -
     } else {
         current.moved(to, size)
     })
+}
+
+/// Whether a key that writes `typed` starts an edit. Space alone does not: it is pressed to pick
+/// something, and would leave a blank in place of the value.
+fn is_typing(typed: &str, mods: Mods) -> bool {
+    !mods.cmd && !mods.ctrl && !mods.logo && !typed.is_empty() && !typed.chars().any(|c| c.is_control() || c == ' ')
 }
 
 fn is_motion(key: &Key) -> bool {

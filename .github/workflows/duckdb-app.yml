@@ -1,0 +1,44 @@
+name: App with DuckDB
+
+on:
+  schedule:
+    - cron: "47 6 * * 1"
+  pull_request:
+    paths:
+      - crates/quary-core/src/driver.rs
+      - crates/quary-app/src/source.rs
+      - crates/quary-app/src/files.rs
+      - crates/quary-app/src/duckdb.rs
+      - crates/quary-app/Cargo.toml
+      - crates/quary-duckdb/src/lib.rs
+      - crates/quary-duckdb/src/target.rs
+      - .github/workflows/duckdb-app.yml
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: duckdb-app-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  QUARY_CHECK_PROFILE: ci
+  CARGO_TERM_COLOR: always
+
+jobs:
+  duckdb-app:
+    name: app with duckdb
+    runs-on: macos-26
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: scripts/check duckdb-app

@@ -1,0 +1,17 @@
+[package]
+name = "quary-sqlite"
+description = "Quary's SQLite driver"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+quary-core.workspace = true
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "column_decltype", "hooks"] }
+
+[dev-dependencies]
+quary-testkit.workspace = true
+
+[lints]
+workspace = true

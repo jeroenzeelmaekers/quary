@@ -56,7 +56,7 @@ impl Workspace {
         let mut table = TableTab::new(
             kind,
             object.clone(),
-            self.source.driver.dialect(),
+            self.dialect(),
             u64::from(self.prefs.get().table_page_size),
         );
         table.preview = preview;
@@ -107,12 +107,30 @@ impl Workspace {
         }
     }
 
+    /// Reads again the tables that changed on the server and have no edits left to lose.
+    pub fn read_outdated_tables(&mut self) {
+        let is_due = |tab: &&Tab| tab.as_table().is_some_and(TableTab::is_due_again);
+        let due: Vec<TabId> = self.tabs.iter().filter(is_due).map(|tab| tab.id).collect();
+        for id in due {
+            self.table_do(id, TableTab::read_outdated);
+        }
+    }
+
     /// Hands `jobs` to the session of the tab `id`, in order.
     pub(super) fn submit(&mut self, id: TabId, jobs: Vec<TabJob>) {
         for job in jobs {
+            let is_commit = matches!(job, TabJob::Apply(_));
+            let is_count = matches!(job, TabJob::Count(_));
             if let Err(err) = self.sessions.submit(job)
                 && let Some(table) = self.tab_mut(id).and_then(Tab::as_table_mut)
             {
+                if is_commit {
+                    table.commit_not_sent(id, &err);
+                    return;
+                }
+                if !is_count {
+                    table.let_commit_go();
+                }
                 table.worker_failed(err);
                 return;
             }
@@ -124,9 +142,6 @@ impl Workspace {
         let Some(sql) = self.active_table().and_then(TableTab::sql) else {
             return;
         };
-        self.open_query_tab();
-        if let Some(query) = self.active_query_mut() {
-            query.sql = rune::TextEdit::new(sql);
-        }
+        self.open_query_with(sql);
     }
 }

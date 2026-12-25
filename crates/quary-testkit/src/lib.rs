@@ -9,6 +9,7 @@
 pub mod browsing;
 pub mod conformance;
 pub mod editing;
+pub mod restart;
 pub mod ssh;
 pub mod tls;
 
@@ -27,16 +28,31 @@ pub enum Server {
     Postgres,
     MySql,
     MariaDb,
+    Cockroach,
+    /// Postgres with TimescaleDB.
+    Timescale,
+    /// PgBouncer in transaction mode in front of the newest Postgres.
+    PgBouncer,
 }
 
 impl Server {
-    pub const ALL: [Server; 3] = [Server::Postgres, Server::MySql, Server::MariaDb];
+    pub const ALL: [Server; 6] = [
+        Server::Postgres,
+        Server::MySql,
+        Server::MariaDb,
+        Server::Cockroach,
+        Server::Timescale,
+        Server::PgBouncer,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Server::Postgres => "Postgres",
             Server::MySql => "MySQL",
             Server::MariaDb => "MariaDB",
+            Server::Cockroach => "CockroachDB",
+            Server::Timescale => "TimescaleDB",
+            Server::PgBouncer => "PgBouncer",
         }
     }
 
@@ -46,6 +62,9 @@ impl Server {
             Server::Postgres => "QUARY_TEST_POSTGRES_URL",
             Server::MySql => "QUARY_TEST_MYSQL_URL",
             Server::MariaDb => "QUARY_TEST_MARIADB_URL",
+            Server::Cockroach => "QUARY_TEST_COCKROACH_URL",
+            Server::Timescale => "QUARY_TEST_TIMESCALE_URL",
+            Server::PgBouncer => "QUARY_TEST_PGBOUNCER_URL",
         }
     }
 
@@ -55,14 +74,29 @@ impl Server {
             Server::Postgres => "postgres://quary:quary@127.0.0.1:55432/quary",
             Server::MySql => "mysql://quary:quary@127.0.0.1:53306/quary",
             Server::MariaDb => "mariadb://quary:quary@127.0.0.1:53307/quary",
+            Server::Cockroach => "postgres://quary:quary@127.0.0.1:55438/quary",
+            Server::Timescale => "postgres://quary:quary@127.0.0.1:55436/quary",
+            Server::PgBouncer => "postgres://quary:quary@127.0.0.1:55437/quary",
         }
     }
 
-    /// The server's URL and whether the environment named it.
+    /// The command that starts the compose server.
+    fn start(self) -> &'static str {
+        match self {
+            Server::Postgres | Server::MySql | Server::MariaDb => "docker compose up -d --wait",
+            Server::Cockroach | Server::Timescale | Server::PgBouncer => "docker compose --profile family up -d --wait",
+        }
+    }
+
+    /// The server's URL and whether it has to be there: the environment named it, or [`NO_SKIP`] is set.
     pub fn target(self) -> (String, bool) {
-        resolve(self, std::env::var(self.env_var()).ok())
+        let (url, named) = resolve(self, std::env::var(self.env_var()).ok());
+        (url, named || std::env::var_os(NO_SKIP).is_some())
     }
 }
+
+/// Set for a run that has every server, so a test which would skip fails instead.
+const NO_SKIP: &str = "QUARY_TEST_NO_SKIP";
 
 fn resolve(server: Server, named: Option<String>) -> (String, bool) {
     match named {
@@ -81,15 +115,15 @@ pub enum Refusal {
 pub fn refusal(server: Server, named: bool, error: &str) -> Refusal {
     if named {
         return Refusal::Fail(format!(
-            "the {} server named by {} refused the connection: {error}",
+            "the {} server, which this run has to have in {}, refused the connection: {error}",
             server.name(),
             server.env_var()
         ));
     }
     Refusal::Skip(format!(
-        "skipped: no {} fixture server ({error}); start one with `docker compose up -d --wait` \
-         or name one in {}",
+        "skipped: no {} fixture server ({error}); start one with `{}` or name one in {}",
         server.name(),
+        server.start(),
         server.env_var()
     ))
 }
@@ -120,7 +154,12 @@ pub fn pg() -> Option<Box<dyn Session>> {
 /// The URL of the Postgres fixture once it answered, for a test that opens its own sessions, or
 /// `None` when the server is absent.
 pub fn pg_url() -> Option<String> {
-    pg().map(|_| Server::Postgres.target().0)
+    pg_family_url(Server::Postgres)
+}
+
+/// [`pg_url`] for a server that speaks Postgres's protocol.
+pub fn pg_family_url(server: Server) -> Option<String> {
+    connect(server, &PgDriver).map(|_| server.target().0)
 }
 
 /// Every row of the last result set `sql` returns.
@@ -132,7 +171,12 @@ pub fn rows(session: &mut dyn Session, sql: &str) -> Vec<Row> {
     let outcome = session.run(sql, &RunOptions::default(), &mut |event| match event {
         Event::Begin(_) => rows.clear(),
         Event::Rows(batch) => rows.extend(batch),
-        Event::Notice(_) | Event::Finished(_) | Event::Statement(_) | Event::Failed(_) | Event::Transaction(_) => {}
+        Event::Notice(_)
+        | Event::Finished(_)
+        | Event::Statement(_)
+        | Event::Recut { .. }
+        | Event::Failed(_)
+        | Event::Transaction(_) => {}
     });
     if let Err(err) = outcome {
         panic!("{sql} failed: {err}");

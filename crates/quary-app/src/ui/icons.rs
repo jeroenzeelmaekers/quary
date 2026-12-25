@@ -162,6 +162,8 @@ icon_set! {
         r#"<circle cx="8" cy="8" r="4.25"/><circle cx="8" cy="8" r="1.75"/><path d="M8 1.75V3.75M8 12.25V14.25M1.75 8H3.75M12.25 8H14.25M3.58 3.58L5 5M11 11L12.42 12.42M3.58 12.42L5 11M11 5L12.42 3.58"/>"#;
     Sidebar Actions "Sidebar" "sidebar.left" stroked
         r#"<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M6 3V13"/>"#;
+    RowDetail Actions "Row detail" "sidebar.right" stroked
+        r#"<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M10 3V13"/>"#;
     Panel Actions "Panel" "rectangle.bottomthird.inset.filled" stroked
         r#"<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M2 9.5H14"/>"#;
     Console Actions "Console" "terminal" stroked

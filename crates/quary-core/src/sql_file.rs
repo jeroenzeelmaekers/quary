@@ -12,8 +12,8 @@ use std::io::{self, Read, Write};
 
 use crate::driver::{Finish, Session};
 use crate::error::DbError;
-use crate::script::error_offset;
-use crate::split::{Piece, StatementReader, Syntax, newlines};
+use crate::script::{IN_FAILED_TRANSACTION, error_offset, names_quoting};
+use crate::split::{Flavor, Piece, StatementReader, Syntax, newlines};
 
 use control::{Control, Transaction};
 
@@ -39,7 +39,8 @@ const ERROR_CHARS: usize = 2_000;
 /// A statement that changes nothing, sent to hear whether the transaction takes any.
 const HARMLESS: &str = "SELECT 1";
 
-const IN_FAILED_TRANSACTION: &str = "25P02";
+const NOT_READ: &str = "The file ended here, because Quary could not ask how this session's settings read quotes and \
+    backslashes";
 
 /// What a failing statement does to the rest of the file. Going on is not offered inside a single
 /// transaction: it would take a savepoint per statement, which the server keeps until the end, and
@@ -230,7 +231,9 @@ struct FileRun<'a, R> {
 
 impl<R: Read> FileRun<'_, R> {
     fn run(&mut self) -> (End, Changes) {
-        self.read_syntax();
+        if let Some(fault) = self.read_syntax(1, "") {
+            return (self.over(fault), Changes::Kept);
+        }
         if self.mode != Mode::SingleTransaction {
             let end = self.statements();
             let changes = match &end {
@@ -382,10 +385,16 @@ impl<R: Read> FileRun<'_, R> {
                 self.transaction.after(taken.control, self.syntax.flavor, true);
                 self.is_committing = false;
                 self.done.statements += 1;
-                let sets_syntax = changes_syntax(&taken.text);
+                let sets_syntax = self.can_change_syntax(&taken.text);
                 self.has_set_syntax |= sets_syntax;
                 if sets_syntax || (self.has_set_syntax && taken.control.is_some()) {
-                    self.read_syntax();
+                    let read = self.read_syntax(taken.line, &taken.text);
+                    return read.map(|fault| {
+                        self.over(FileError {
+                            statement: fault.statement - 1,
+                            ..fault
+                        })
+                    });
                 }
                 return None;
             }
@@ -415,8 +424,11 @@ impl<R: Read> FileRun<'_, R> {
         if self.mode != Mode::ContinueOnError {
             return Some(End::Stopped(Box::new(fault)));
         }
-        if self.has_set_syntax && taken.control.is_some() {
-            self.read_syntax();
+        if self.has_set_syntax
+            && taken.control.is_some()
+            && let Some(fault) = self.read_syntax(taken.line, &taken.text)
+        {
+            return Some(self.over(fault));
         }
         self.done.failed += 1;
         let refused = fault.error.sqlstate.as_deref() == Some(IN_FAILED_TRANSACTION);
@@ -489,16 +501,31 @@ impl<R: Read> FileRun<'_, R> {
         sent.map_err(Unsent::failed)
     }
 
-    /// Reads the file on as the session's settings now say. A session that cannot tell leaves it as
-    /// it was: a failed transaction refuses the question, and a dropped connection the statement
-    /// after it.
-    fn read_syntax(&mut self) {
-        if let Ok(syntax) = self.session.syntax(self.syntax)
-            && syntax != self.syntax
-        {
-            self.syntax = syntax;
-            self.reader.set_syntax(syntax);
+    /// Reads the file on as the session's settings now say. `Some` when it cannot tell, after the
+    /// statement `text` on `line`: that ends the run, since the rest could be cut in the wrong place. When
+    /// its connection dropped, the statement after it says so. A transaction that failed refuses the
+    /// question too, so the reading stays until the statement that ends it.
+    fn read_syntax(&mut self, line: u64, text: &str) -> Option<FileError> {
+        if self.session.is_closed() {
+            return None;
         }
+        match self.session.syntax(self.syntax) {
+            Ok(syntax) if syntax != self.syntax => {
+                self.syntax = syntax;
+                self.reader.set_syntax(syntax);
+                None
+            }
+            Ok(_) => None,
+            Err(_) if self.session.is_closed() => None,
+            Err(err) if err.sqlstate.as_deref() == Some(IN_FAILED_TRANSACTION) => None,
+            Err(err) => Some(self.fault(line, text, DbError::new(format!("{NOT_READ}: {}", err.message)))),
+        }
+    }
+
+    /// Whether the statement `text` can change how the text after it is quoted. A driver of MySQL asks its
+    /// server only when it has to, so there that is every statement: an `EXECUTE` does not say what it sets.
+    fn can_change_syntax(&self, text: &str) -> bool {
+        self.syntax.flavor == Flavor::MySql || changes_syntax(text)
     }
 }
 
@@ -597,10 +624,7 @@ fn changes_syntax(text: &str) -> bool {
         return false;
     }
     let text = text.to_ascii_lowercase();
-    ["reset", "discard"].iter().any(|verb| text.starts_with(verb))
-        || ["standard_conforming_strings", "sql_mode"]
-            .iter()
-            .any(|setting| text.contains(setting))
+    ["reset", "discard"].iter().any(|verb| text.starts_with(verb)) || names_quoting(&text)
 }
 
 #[cfg(test)]

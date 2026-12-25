@@ -211,6 +211,31 @@ pub(super) fn table_structure(bench: &mut Bench<'_>) {
     );
 }
 
+/// A tab keeps the kind an object was listed with, so the structure has to say what it is now.
+pub(super) fn replaced_objects(bench: &mut Bench<'_>) {
+    let object = bench.free_name("TABLE", "replaced");
+    let name = bench.dialect().qualified(&object);
+    bench.run(&format!("CREATE VIEW {name} AS SELECT 1 AS id"));
+    let before = bench.session.table_structure(&object);
+    bench.run(&format!("DROP VIEW {name}"));
+    bench.run(&format!("CREATE TABLE {name} (id integer)"));
+    let after = bench.structure(&object).kind;
+    let before = match before {
+        Ok(structure) => structure.kind,
+        Err(err) => panic!("the structure of the view could not be read: {err}"),
+    };
+    if before.is_none() && after.is_none() {
+        bench.leave_out("the driver does not tell the kind of an object with its structure");
+        return;
+    }
+    let expected = (Some(ObjectKind::View), Some(ObjectKind::Table));
+    assert_eq!(
+        (before, after),
+        expected,
+        "the kinds of a view and the table that replaced it"
+    );
+}
+
 /// A database without functions lists no `order_total`.
 pub(super) fn definitions(bench: &mut Bench<'_>) {
     let schema = bench.fixture.schema;

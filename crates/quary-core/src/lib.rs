@@ -1,8 +1,10 @@
 //! Quary's domain, with no UI and no drivers: result sets and SQL helpers.
 
+pub mod alter;
 pub mod capabilities;
 pub mod changes;
 pub mod connection;
+pub mod detail;
 pub mod diagnostics;
 pub mod dialect;
 pub mod display;
@@ -10,6 +12,7 @@ pub mod driver;
 pub mod error;
 pub mod format;
 pub mod grid;
+pub mod history;
 mod marks;
 pub mod object;
 pub mod prefs;

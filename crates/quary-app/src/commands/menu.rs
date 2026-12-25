@@ -1,14 +1,16 @@
 //! The menu bar: every command under its category, grouped as [`MENUS`] says, with the title,
 //! checkmark, keys and enabled state it has now. The rest of the app menu, Undo to Select All in Edit and
 //! Minimize, Zoom and Close in Window are the system's own items, which Rune adds
-//! (`App::standard_menus`).
+//! (`App::standard_menus`). Undo and Redo send their keys to what has the focus, so while that is the
+//! grid of a table they are named after the change it would take back.
 
 use rune::{AppHandle, MenuItem, Shortcut, Tx};
 
 use quary_core::script::OnError;
 
 use crate::state::AppState;
-use crate::{query_tab, sidebar, sql_file};
+use crate::table_tab::{GRID, TableTab, commit, edit};
+use crate::{history, query_tab, row_detail, sidebar, sql_file};
 
 use super::{Command, Keymap};
 
@@ -19,7 +21,7 @@ const MENUS: &[(&str, &[&[&str]])] = &[
     (
         "File",
         &[
-            &["window.welcome", "welcome.new", "welcome.new_from_url"],
+            &["window.welcome", "welcome.new", "welcome.new_from_url", "welcome.demo"],
             &["tab.new", "sidebar.open", "tab.reopen"],
             &["sql_file.run", "sql_file.cancel"],
             &["table.keep_open", "tab.close"],
@@ -28,16 +30,29 @@ const MENUS: &[(&str, &[&[&str]])] = &[
     ),
     (
         "Edit",
-        &[&[
-            "sidebar.copy_name",
-            "sidebar.copy_qualified_name",
-            "sidebar.copy_select",
-        ]],
+        &[
+            &[
+                "cell.edit",
+                "cell.set_null",
+                "cell.set_empty",
+                "cell.set_default",
+                "cell.revert",
+                "row.revert",
+            ],
+            &["row.add", "row.duplicate", "row.delete"],
+            &[
+                "sidebar.copy_name",
+                "sidebar.copy_qualified_name",
+                "sidebar.copy_select",
+            ],
+        ],
     ),
     (
         "View",
         &[
             &["sidebar.toggle", "sidebar.search"],
+            &["history.toggle"],
+            &["row_detail.toggle", "row_detail.search"],
             &["sidebar.refresh", "sidebar.refresh_all"],
         ],
     ),
@@ -48,6 +63,8 @@ const MENUS: &[(&str, &[&[&str]])] = &[
             &["query.continue_on_error", "query.jump_to_error"],
             &["query.pin_result"],
             &["query.format", "query.uppercase_keywords", "query.minify"],
+            &["history.insert", "history.open", "history.delete"],
+            &["history.record", "history.clear"],
         ],
     ),
     (
@@ -59,6 +76,14 @@ const MENUS: &[(&str, &[&[&str]])] = &[
                 "table.refresh",
                 "structure.refresh",
             ],
+            &["table.commit", "table.preview", "table.discard"],
+            &[
+                "table.stop_commit",
+                "table.compare",
+                "table.show_refused",
+                "table.keep_mine",
+                "table.use_theirs",
+            ],
             &["table.count", "table.stop_count"],
             &["structure.show", "structure.show_data"],
             &["table.copy_sql", "structure.copy_create", "table.open_sql"],
@@ -68,6 +93,7 @@ const MENUS: &[(&str, &[&[&str]])] = &[
         "Connection",
         &[
             &["connection.info"],
+            &["connection.retry", "connection.cancel", "connection.edit"],
             &["welcome.find", "welcome.connect"],
             &["welcome.edit", "welcome.duplicate", "welcome.copy_url"],
             &["welcome.delete"],
@@ -115,6 +141,14 @@ const STANDARD: [&str; 3] = [APP_MENU, "Edit", "Window"];
 /// open windows at the end of the menu.
 const WINDOW_CLOSE: &str = "performClose:";
 
+/// The commands the system's Undo and Redo items stand for.
+const OF_SYSTEM: [&str; 2] = [edit::UNDO, edit::REDO];
+
+/// The commands with an item of their own.
+fn with_item() -> impl Iterator<Item = &'static Command> {
+    super::all().filter(|c| !OF_SYSTEM.contains(&c.id))
+}
+
 /// How a command reads in its menu now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Shown {
@@ -144,6 +178,14 @@ fn title(s: &AppState, command: &Command) -> &'static str {
         sidebar::TOGGLE if w.sidebar.pane.is_open() => "Hide Sidebar",
         sidebar::TOGGLE => "Show Sidebar",
         sql_file::RUN if w.sql_file.is_put_away() => "Show SQL File",
+        commit::USE_THEIRS => w
+            .active_table()
+            .filter(|table| table.can_use_theirs())
+            .map_or(command.title, TableTab::theirs_title),
+        history::TOGGLE if w.history.pane.is_open() => "Hide Query History",
+        history::TOGGLE => "Show Query History",
+        row_detail::TOGGLE if row_detail::is_shown(w) => "Hide Row Detail",
+        row_detail::TOGGLE => "Show Row Detail",
         query_tab::PIN_RESULT
             if w.active_query()
                 .and_then(|q| q.output.shown_set())
@@ -151,17 +193,22 @@ fn title(s: &AppState, command: &Command) -> &'static str {
         {
             "Unpin Result"
         }
+        edit::DELETE if edit::restores(s) => "Restore Row",
         _ => command.title,
     }
 }
 
 /// Whether the command `id` shows a checkmark, for a command that switches a setting.
 fn checked(s: &AppState, id: &str) -> Option<bool> {
-    if id != query_tab::CONTINUE_ON_ERROR {
-        return super::checked(s, id);
+    match id {
+        query_tab::CONTINUE_ON_ERROR => Some(
+            s.current()
+                .and_then(|w| w.active_query())
+                .is_some_and(|q| q.on_error == OnError::Continue),
+        ),
+        history::RECORD => Some(s.current().is_some_and(|w| w.history.journal.is_recording())),
+        _ => super::checked(s, id),
     }
-    let query = s.current().and_then(|w| w.active_query());
-    Some(query.is_some_and(|q| q.on_error == OnError::Continue))
 }
 
 /// The category of the commands macOS lists in the app's own menu, after About.
@@ -175,7 +222,7 @@ fn key_equivalent(keymap: &Keymap, id: &str) -> Option<Shortcut> {
 /// The commands of `menu` in the groups it shows, without the empty ones.
 fn grouped(menu: &str, groups: &[&[&str]]) -> Vec<Vec<&'static Command>> {
     let listed = |id: &str| groups.iter().any(|group| group.contains(&id));
-    let of_menu = || super::all().filter(move |c| c.category == menu);
+    let of_menu = || with_item().filter(move |c| c.category == menu);
     let mut shown: Vec<Vec<&'static Command>> = groups
         .iter()
         .map(|group| group.iter().filter_map(|id| of_menu().find(|c| c.id == *id)).collect())
@@ -234,21 +281,44 @@ pub fn items(s: &AppState) -> Vec<MenuItem<AppState>> {
 #[derive(Default)]
 pub struct MenuSync {
     shown: Option<Vec<Shown>>,
+    /// What the system's Undo and Redo items are called, `None` for just that.
+    history: [Option<String>; 2],
+    /// Whether the focused window has the focus in the grid of a table, as of its last frame.
+    is_in_grid: bool,
 }
 
 impl MenuSync {
     #[cfg(test)]
     pub fn enables(&self, id: &str) -> Option<bool> {
-        let at = super::all().position(|c| c.id == id)?;
+        let at = with_item().position(|c| c.id == id)?;
         Some(self.shown.as_ref()?.get(at)?.enabled)
     }
 
+    /// Hears that the focused window drew a frame with the focus on the element `focus`.
+    pub fn focused(&mut self, focus: Option<&str>) {
+        self.is_in_grid = focus == Some(GRID);
+    }
+
+    fn history(&self, s: &AppState) -> [Option<String>; 2] {
+        OF_SYSTEM.map(|id| edit::title(s, id).filter(|_| self.is_in_grid))
+    }
+
     pub fn sync(&mut self, s: &AppState, handle: &AppHandle<AppState>) {
-        let shown: Vec<Shown> = super::all().map(|c| Shown::new(s, c)).collect();
-        if self.shown.as_ref() == Some(&shown) {
+        let shown: Vec<Shown> = with_item().map(|c| Shown::new(s, c)).collect();
+        let history = self.history(s);
+        if self.shown.as_ref() == Some(&shown) && self.history == history {
             return;
         }
         self.shown = Some(shown);
+        if self.history != history {
+            self.history = history.clone();
+            let [undo, redo] = history;
+            rune::set_labels(move |label| match label {
+                rune::Label::Undo => undo.clone(),
+                rune::Label::Redo => redo.clone(),
+                _ => None,
+            });
+        }
         if let Err(err) = handle.set_menu(items(s)) {
             eprintln!("quary: the menu bar could not be set: {err}");
         }
@@ -262,6 +332,7 @@ mod tests {
     use super::*;
     use crate::settings;
     use crate::source::Source;
+    use quary_core::object::{ObjectKind, ObjectRef};
     use rune::{App, AppSpec, Env, MenuLocation};
 
     fn demo() -> AppState {
@@ -288,7 +359,7 @@ mod tests {
     #[test]
     fn every_registered_command_is_in_the_menu_bar_once_under_its_category() {
         let items = items(&demo());
-        for command in super::super::all() {
+        for command in with_item() {
             let places: Vec<&str> = items
                 .iter()
                 .filter(|i| i.item_id() == command.id)
@@ -297,7 +368,8 @@ mod tests {
             assert_eq!(places, [command.category], "{}", command.id);
         }
         let commands = items.iter().filter(|i| !i.is_separator()).count();
-        assert_eq!(commands, super::super::all().count());
+        assert_eq!(commands, with_item().count());
+        assert_eq!(commands + OF_SYSTEM.len(), super::super::all().count());
     }
 
     #[test]
@@ -388,6 +460,36 @@ mod tests {
     }
 
     #[test]
+    fn the_system_s_undo_and_redo_say_what_they_do_while_the_grid_has_the_focus() {
+        use crate::table_tab::edit::{Begin, Then, UNDO};
+        use quary_core::object::{ObjectKind, ObjectRef};
+        use quary_core::selection::CellAt;
+
+        let mut s = demo();
+        let mut menu = MenuSync::default();
+        menu.focused(Some(GRID));
+        assert_eq!(menu.history(&s), [None, None]);
+        let w = s.current_mut().expect("the workspace is open");
+        w.open_object_in_new_tab(ObjectKind::Table, &ObjectRef::new(Some("public"), "order_lines"));
+        let table = w.active_table_mut().expect("a table is shown");
+        let typed = Begin::Typed("desk".to_owned());
+        table
+            .edit_cell(CellAt::new(2, 3), typed)
+            .expect("the cell can be edited");
+        table.finish_edit(Then::Stay).expect("the text is staged");
+        let undo = Some("Undo Edit of \"product\"".to_owned());
+        assert_eq!(menu.history(&s), [undo, None]);
+        for elsewhere in [Some("sidebar/search"), None] {
+            menu.focused(elsewhere);
+            assert_eq!(menu.history(&s), [None, None], "that text has a history of its own");
+        }
+        menu.focused(Some(GRID));
+        assert!(super::super::invoke(&mut s, UNDO, &mut Tx::default()));
+        let redo = Some("Redo Edit of \"product\"".to_owned());
+        assert_eq!(menu.history(&s), [None, redo]);
+    }
+
+    #[test]
     fn continue_on_error_has_a_checkmark_while_it_is_on() {
         let mut s = demo();
         let item = find(&s, query_tab::CONTINUE_ON_ERROR);
@@ -395,6 +497,19 @@ mod tests {
         assert!(item.invoke(&mut s, &mut Tx::default()));
         assert_eq!(find(&s, query_tab::CONTINUE_ON_ERROR).checked_state(), Some(true));
         assert_eq!(find(&s, query_tab::RUN).checked_state(), None);
+    }
+
+    #[test]
+    fn the_history_items_say_whether_the_panel_shows_and_recording_is_on() {
+        let mut s = demo();
+        let toggle = find(&s, history::TOGGLE);
+        assert_eq!(toggle.title(), "Show Query History");
+        assert!(toggle.invoke(&mut s, &mut Tx::default()));
+        assert_eq!(find(&s, history::TOGGLE).title(), "Hide Query History");
+        let record = find(&s, history::RECORD);
+        assert_eq!(record.checked_state(), Some(true));
+        assert!(record.invoke(&mut s, &mut Tx::default()));
+        assert_eq!(find(&s, history::RECORD).checked_state(), Some(false));
     }
 
     #[test]
@@ -407,6 +522,17 @@ mod tests {
         assert!(super::super::invoke(&mut s, query_tab::RUN, &mut Tx::default()));
         assert!(find(&s, query_tab::PIN_RESULT).invoke(&mut s, &mut Tx::default()));
         assert_eq!(find(&s, query_tab::PIN_RESULT).title(), "Unpin Result");
+    }
+
+    #[test]
+    fn deleting_rows_that_are_all_deleted_already_turns_the_item_into_restore() {
+        let mut s = demo();
+        let w = s.current_mut().expect("the demo is open");
+        w.open_object_in_new_tab(ObjectKind::Table, &ObjectRef::new(Some("public"), "order_lines"));
+        edit::scenes::rows_deleted(&mut s);
+        assert_eq!(find(&s, edit::DELETE).title(), "Restore Row");
+        assert!(super::super::invoke(&mut s, edit::DELETE, &mut Tx::default()));
+        assert_eq!(find(&s, edit::DELETE).title(), "Delete Row");
     }
 
     #[test]

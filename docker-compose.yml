@@ -69,6 +69,94 @@ services:
       timeout: 5s
       retries: 90
 
+  postgres-restart:
+    image: postgres:17-alpine
+    profiles: [restart]
+    environment:
+      POSTGRES_USER: quary
+      POSTGRES_PASSWORD: quary
+      POSTGRES_DB: quary
+    ports:
+      - "127.0.0.1:${QUARY_FIXTURE_POSTGRES_RESTART_PORT-55435}:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    entrypoint:
+      - sh
+      - -c
+      - |
+        trap 'kill $$!; exit 0' TERM INT
+        while true; do
+          docker-entrypoint.sh postgres &
+          wait $$!
+          sleep 1
+        done
+    healthcheck:
+      test: ["CMD", "pg_isready", "--host=127.0.0.1", "--username=quary", "--dbname=quary"]
+      interval: 2s
+      timeout: 5s
+      retries: 90
+
+  cockroach:
+    image: cockroachdb/cockroach:v26.2.15
+    profiles: [family]
+    command: ["start-single-node", "--accept-sql-without-tls", "--store=type=mem,size=640MiB"]
+    environment:
+      COCKROACH_USER: quary
+      COCKROACH_PASSWORD: quary
+      COCKROACH_DATABASE: quary
+      COCKROACH_SKIP_ENABLING_DIAGNOSTIC_REPORTING: "true"
+    ports:
+      - "127.0.0.1:${QUARY_FIXTURE_COCKROACH_PORT-55438}:26257"
+    volumes:
+      - ./fixtures/cockroachdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /cockroach/init_success"]
+      interval: 2s
+      timeout: 5s
+      retries: 90
+
+  timescale:
+    image: timescale/timescaledb:2.32.3-pg17
+    profiles: [family]
+    environment:
+      POSTGRES_USER: quary
+      POSTGRES_PASSWORD: quary
+      POSTGRES_DB: quary
+      TIMESCALEDB_TELEMETRY: "off"
+    ports:
+      - "127.0.0.1:${QUARY_FIXTURE_TIMESCALE_PORT-55436}:5432"
+    volumes:
+      - ./fixtures/postgres/01-schema.sql:/docker-entrypoint-initdb.d/quary-schema.sql:ro
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "--host=127.0.0.1", "--username=quary", "--dbname=quary"]
+      interval: 2s
+      timeout: 5s
+      retries: 90
+
+  pgbouncer:
+    image: edoburu/pgbouncer:v1.26.2-p0
+    profiles: [family]
+    environment:
+      DB_HOST: postgres
+      DB_USER: quary
+      DB_PASSWORD: quary
+      DB_NAME: quary
+      AUTH_TYPE: scram-sha-256
+      POOL_MODE: transaction
+      DEFAULT_POOL_SIZE: "10"
+    ports:
+      - "127.0.0.1:${QUARY_FIXTURE_PGBOUNCER_PORT-55437}:5432"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "pg_isready", "--host=127.0.0.1", "--port=5432"]
+      interval: 2s
+      timeout: 5s
+      retries: 90
+
   mysql:
     image: mysql:8.4
     command: ["--log-bin-trust-function-creators=1"]
@@ -89,8 +177,34 @@ services:
       timeout: 5s
       retries: 90
 
+  mysql-tls:
+    image: mysql:8.4
+    profiles: [tls]
+    command:
+      - --ssl-ca=/certs/ca.pem
+      - --ssl-cert=/certs/server.pem
+      - --ssl-key=/certs/server.key
+    environment:
+      MYSQL_ROOT_PASSWORD: quary
+      MYSQL_USER: quary
+      MYSQL_PASSWORD: quary
+      MYSQL_DATABASE: quary
+    ports:
+      - "127.0.0.1:${QUARY_FIXTURE_MYSQL_TLS_PORT-53316}:3306"
+    volumes:
+      - ./target/tls-fixture:/certs:ro
+      - ./fixtures/mysql-tls:/docker-entrypoint-initdb.d:ro
+    tmpfs:
+      - /var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "--host=127.0.0.1", "--user=quary", "--password=quary"]
+      interval: 2s
+      timeout: 5s
+      retries: 90
+
   mariadb:
     image: mariadb:11.8
+    command: ["--max-allowed-packet=64M"]
     environment:
       MARIADB_ROOT_PASSWORD: quary
       MARIADB_USER: quary

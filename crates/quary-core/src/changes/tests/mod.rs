@@ -1,6 +1,9 @@
 mod applying;
+mod clashing;
+mod committing;
 mod history;
 mod ordering;
+mod rows;
 mod speed;
 mod sql;
 mod staging;
@@ -15,9 +18,11 @@ use crate::type_class::TypeClass;
 fn column(name: &str, class: TypeClass) -> ColumnInfo {
     ColumnInfo {
         name: name.to_owned(),
+        number: None,
         type_name: String::new(),
         type_class: class,
         orderable: true,
+        loses_type: false,
         nullable: true,
         default: None,
         identity: None,

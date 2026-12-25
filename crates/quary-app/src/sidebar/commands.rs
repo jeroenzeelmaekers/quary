@@ -5,7 +5,7 @@ use rune::{Chord, KeyEvent, Tx};
 
 use crate::commands::{self, Command};
 use crate::state::AppState;
-use crate::workspace::{Conn, Workspace};
+use crate::workspace::Workspace;
 use quary_core::schema::SchemaObject;
 
 use super::Node;
@@ -64,6 +64,7 @@ pub const COMMANDS: &[Command] = &[
             if let Some(w) = s.current_mut() {
                 w.sidebar.pane.set_open(true);
                 w.sidebar.filter.focused = true;
+                w.row_detail.unfocus();
                 if let Some(q) = w.active_query_mut() {
                     q.sql.focused = false;
                 }
@@ -112,7 +113,7 @@ pub const COMMANDS: &[Command] = &[
             if let Some(w) = s.current()
                 && let Some(object) = w.sidebar.target().and_then(Node::object)
             {
-                tx.copy(w.source.driver.dialect().qualified(&object.object));
+                tx.copy(w.dialect().qualified(&object.object));
             }
         },
     },
@@ -127,7 +128,7 @@ pub const COMMANDS: &[Command] = &[
                 && let Some(object) = w.sidebar.target().and_then(Node::object)
                 && object.kind.has_rows()
             {
-                tx.copy(w.source.driver.dialect().select_all(&object.object));
+                tx.copy(w.dialect().select_all(&object.object));
             }
         },
     },
@@ -173,8 +174,7 @@ fn openable(s: &AppState) -> Option<&SchemaObject> {
 }
 
 fn connected(s: &AppState) -> bool {
-    s.current()
-        .is_some_and(|w: &Workspace| matches!(w.conn, Conn::Ready(_)))
+    s.current().is_some_and(|w: &Workspace| w.conn.is_ready())
 }
 
 /// The sidebar's commands for a row, in the order its context menu lists them; `None` stands for

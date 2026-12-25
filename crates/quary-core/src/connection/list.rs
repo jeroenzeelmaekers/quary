@@ -25,6 +25,7 @@ impl DriverKind {
             Self::MySql => "MySQL",
             Self::MariaDb => "MariaDB",
             Self::Sqlite => "SQLite",
+            Self::DuckDb => "DuckDB",
             Self::Demo => "Demo",
         }
     }

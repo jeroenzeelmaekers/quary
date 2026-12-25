@@ -19,9 +19,9 @@ use rune_kit::shell::PaneState;
 
 use crate::state::AppState;
 use crate::ui::theme::SIZE;
-use crate::workspace::WorkspaceId;
+use crate::workspace::{Workspace, WorkspaceId};
 
-pub use commands::{COMMANDS, TOGGLE, menu_key};
+pub use commands::{COMMANDS, REFRESH_ALL, TOGGLE, menu_key};
 pub use outline::Node;
 pub use view::view;
 
@@ -189,6 +189,12 @@ impl Sidebar {
             self.tree.select(&id);
         }
     }
+}
+
+/// Closes the sidebar of `w`, for another panel that takes its room.
+pub fn hide(w: &mut Workspace) {
+    w.sidebar.pane.set_open(false);
+    w.sidebar.filter.focused = false;
 }
 
 /// The lens the split view resizes and collapses the sidebar through.

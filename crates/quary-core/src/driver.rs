@@ -4,17 +4,20 @@
 
 use std::fmt;
 use std::io::{self, Write};
+use std::ops::Range;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use crate::capabilities::Capabilities;
-use crate::dialect::Dialect;
+use crate::dialect::{Dialect, RowLocator};
 use crate::error::DbError;
 use crate::grid::{Column, Row};
-use crate::object::{DbObject, ObjectRef};
+use crate::object::{DbObject, ObjectKind, ObjectRef};
 use crate::schema::{SchemaInfo, SchemaObject, TableStructure};
-use crate::split::Syntax;
+use crate::split::{Flavor, Syntax};
+use crate::type_class::TypeClass;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -23,6 +26,7 @@ pub enum DriverKind {
     MySql,
     MariaDb,
     Sqlite,
+    DuckDb,
     /// Generated data, no server. It has no serialised form, so it is never saved.
     #[serde(skip)]
     Demo,
@@ -30,15 +34,44 @@ pub enum DriverKind {
 
 /// Where a driver connects to: a connection URL or a file path, in the driver's own form.
 #[derive(Clone, Default, PartialEq, Eq)]
-pub struct ConnectionTarget(String);
+pub struct ConnectionTarget {
+    text: String,
+    tunnel: Option<TunnelEnd>,
+}
+
+/// The near end of the SSH tunnel a target is reached through.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TunnelEnd {
+    /// The socket on this Mac that leads into the tunnel. SSH protects what goes in only as far as the
+    /// SSH server, so a driver treats it like a connection to `host`, not like a server's own socket.
+    pub socket: PathBuf,
+    /// The database's host as the SSH server knows it, which a certificate has to name.
+    pub host: String,
+}
 
 impl ConnectionTarget {
     pub fn new(target: impl Into<String>) -> ConnectionTarget {
-        ConnectionTarget(target.into())
+        ConnectionTarget {
+            text: target.into(),
+            tunnel: None,
+        }
+    }
+
+    /// The same target, whose host and port are those of `tunnel`.
+    pub fn through(self, tunnel: TunnelEnd) -> ConnectionTarget {
+        ConnectionTarget {
+            tunnel: Some(tunnel),
+            ..self
+        }
     }
 
     pub fn as_str(&self) -> &str {
-        &self.0
+        &self.text
+    }
+
+    /// The tunnel it is reached through, `None` when it is reached directly.
+    pub fn tunnel(&self) -> Option<&TunnelEnd> {
+        self.tunnel.as_ref()
     }
 }
 
@@ -53,7 +86,8 @@ impl fmt::Debug for ConnectionTarget {
 pub trait Driver: Send + Sync {
     fn kind(&self) -> DriverKind;
     fn dialect(&self) -> &'static dyn Dialect;
-    /// What the database supports, which the interface reads instead of matching on the kind.
+    /// What the database supports, which the interface reads instead of matching on the kind. A
+    /// connected server can answer for itself: [`ServerInfo::capabilities`].
     fn capabilities(&self) -> Capabilities;
     fn connect(&self, target: &ConnectionTarget) -> Result<Box<dyn Session>, DbError>;
     /// Whether every call answers at once from memory, so its sessions can run on the calling
@@ -110,8 +144,8 @@ pub trait Session: Send {
     /// [`Event::Rows`], [`Event::Transaction`] from a driver that knows, and [`Event::Finished`]
     /// last. An [`Event::Notice`] can come anywhere before that. A statement that fails sends no
     /// [`Event::Finished`]: its error is what this returns, after its [`Event::Transaction`].
-    /// [`Event::Statement`] and [`Event::Failed`] are [`run_script`](crate::script::run_script)'s,
-    /// never the driver's.
+    /// [`Event::Statement`], [`Event::Recut`] and [`Event::Failed`] are
+    /// [`run_script`](crate::script::run_script)'s, never the driver's.
     fn run(&mut self, sql: &str, options: &RunOptions, sink: &mut dyn FnMut(Event)) -> Result<(), DbError>;
     /// Runs one statement and drops the rows it returns as they arrive, for a script whose results
     /// nobody looks at, so that a large result takes no memory. It never opens a new connection, and
@@ -132,7 +166,8 @@ pub trait Session: Send {
         Err(DbError::new("this database does not take rows with COPY"))
     }
     /// `known` with what the connection's settings now say of quotes and backslashes, for a script
-    /// that can have changed them.
+    /// that can have changed them. The server is what says so, never the text of a statement. Like
+    /// [`Session::run`], it opens a connection when there is none.
     fn syntax(&mut self, known: Syntax) -> Result<Syntax, DbError> {
         Ok(known)
     }
@@ -148,6 +183,19 @@ pub trait Session: Send {
     /// Whether the connection is gone, so the session can never answer again.
     fn is_closed(&self) -> bool {
         false
+    }
+    /// Whether the server has ended the connection, looked up without sending it anything, so it
+    /// is safe inside a transaction. A server that went away without a word goes unnoticed.
+    fn was_ended(&mut self) -> bool {
+        self.is_closed()
+    }
+    /// Asks the server for a sign of life and waits for it no longer than `limit`; afterwards the
+    /// connection counts as closed. Only for a session that holds no transaction.
+    fn check(&mut self, _limit: Duration) -> Result<(), DbError> {
+        if self.was_ended() {
+            return Err(DbError::new("the connection closed"));
+        }
+        Ok(())
     }
 }
 
@@ -215,9 +263,73 @@ impl Drop for OnDisconnected {
 pub struct ServerInfo {
     /// The database this session is connected to.
     pub database: String,
-    /// The server's version as it reports it, empty when unknown.
+    /// The server's version as it reports it, empty when unknown. It starts with the number, and a
+    /// server that is not the driver's own database names its product after it.
     pub version: String,
+    /// What the session learned of a server that differs from what its driver expects.
+    pub profile: Option<ServerProfile>,
 }
+
+impl ServerInfo {
+    /// What the server supports: what `driver` says, unless the session knows better.
+    pub fn capabilities(&self, driver: &dyn Driver) -> Capabilities {
+        match &self.profile {
+            Some(profile) => profile.capabilities,
+            None => driver.capabilities(),
+        }
+    }
+
+    /// How the server spells SQL: as `driver` says, unless the session knows better.
+    pub fn dialect(&self, driver: &dyn Driver) -> &'static dyn Dialect {
+        match &self.profile {
+            Some(profile) => profile.dialect,
+            None => driver.dialect(),
+        }
+    }
+
+    /// What the user has to know of the connection, in plain words.
+    pub fn note(&self) -> Option<&'static str> {
+        self.profile.as_ref()?.note
+    }
+}
+
+/// One server's own answers in place of its driver's: a database that speaks another's protocol, or
+/// something between the two that changes what works.
+#[derive(Clone)]
+pub struct ServerProfile {
+    pub capabilities: Capabilities,
+    pub dialect: &'static dyn Dialect,
+    /// What does not work on this connection, for the user.
+    pub note: Option<&'static str>,
+}
+
+impl ServerProfile {
+    /// What a dialect says that no other field does: how it splits, where it finds a row, and how it
+    /// writes and compares a value.
+    fn told_apart_by(&self) -> (Capabilities, Option<&'static str>, Flavor, Option<RowLocator>, String) {
+        let locator = self.dialect.row_locator(ObjectKind::Table);
+        let value = self.dialect.unchanged("a", Some("\\1"), TypeClass::Number, "real");
+        let spelled = value + &self.dialect.literal(Some("\\"), TypeClass::Text);
+        (self.capabilities, self.note, self.dialect.flavor(), locator, spelled)
+    }
+}
+
+impl fmt::Debug for ServerProfile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ServerProfile")
+            .field("capabilities", &self.capabilities)
+            .field("note", &self.note)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for ServerProfile {
+    fn eq(&self, other: &ServerProfile) -> bool {
+        self.told_apart_by() == other.told_apart_by()
+    }
+}
+
+impl Eq for ServerProfile {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunOptions {
@@ -254,6 +366,14 @@ pub enum Event {
     /// A statement of a script starts: its index among the statements the run was given. Every
     /// event up to the next one belongs to it.
     Statement(usize),
+    /// From here on the session reads quotes and backslashes as `syntax`, by what the server says of its
+    /// settings, and the statements of the script are at these bytes of it: the ones that have run stay
+    /// as they were. It comes before a script's first statement when the session reads otherwise than the
+    /// script was cut, and after one that changed a setting.
+    Recut {
+        syntax: Syntax,
+        statements: Vec<Range<usize>>,
+    },
     /// The statement in flight failed, and the script goes on or stops as the run asked.
     Failed(DbError),
     /// Where the session's transaction stands after the statement, for a driver that knows. It

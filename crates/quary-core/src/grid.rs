@@ -2,9 +2,11 @@
 //! rows are displayed in.
 
 use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::display::CellValue;
 use crate::driver::Finish;
 use crate::selection::{Area, GridSize};
 use crate::type_class::TypeClass;
@@ -151,6 +153,53 @@ impl Grid {
         self.rows[self.order[i] as usize].get(column)?.as_deref()
     }
 
+    /// Every value of the row shown at position `i`, those of columns that are not shown too.
+    pub fn row(&self, i: usize) -> Option<&[Value]> {
+        let row = self.rows.get(*self.order.get(i)? as usize)?;
+        Some(row)
+    }
+
+    /// [`Grid::row`] without a copy of its values, for what keeps the row when the page goes.
+    pub fn shared_row(&self, i: usize) -> Option<Arc<Row>> {
+        self.rows.get(*self.order.get(i)? as usize).cloned()
+    }
+
+    /// Keeps the rows shown at the first `rows` positions and puts `blank` rows without values after
+    /// them, for rows that were not read. Each blank row is as long as the others, columns that are not
+    /// shown included, and shared with no other. The columns keep their widths.
+    pub fn end_with_blank(&mut self, rows: usize, blank: usize) {
+        let kept: Vec<Arc<Row>> = (0..rows).map_while(|i| self.shared_row(i)).collect();
+        let width = kept.first().map_or(self.columns.len(), |row| row.len());
+        self.rows = kept;
+        self.rows.extend((0..blank).map(|_| Arc::new(vec![None; width].into())));
+        self.order = (0..self.rows.len() as u32).collect();
+    }
+
+    /// The grid without the rows shown at the positions `gone`, which are in order.
+    pub fn without(&self, gone: &[usize]) -> Grid {
+        let kept = (0..self.len()).filter(|i| gone.binary_search(i).is_err());
+        let rows: Vec<Arc<Row>> = kept.filter_map(|i| self.shared_row(i)).collect();
+        Grid {
+            columns: self.columns.clone(),
+            order: (0..rows.len() as u32).collect(),
+            rows,
+            status: self.status.clone(),
+        }
+    }
+
+    /// Shows only the first `shown` columns. The rows keep the values of the others.
+    pub fn show_first(&mut self, shown: usize) {
+        self.columns.truncate(shown);
+    }
+
+    /// Replaces the value in the column `column` of the row shown at position `i`.
+    pub fn set(&mut self, i: usize, column: usize, value: Value) {
+        let row = self.order.get(i).and_then(|&row| self.rows.get_mut(row as usize));
+        if let Some(cell) = row.and_then(|row| Arc::make_mut(row).get_mut(column)) {
+            *cell = value;
+        }
+    }
+
     pub fn size(&self) -> GridSize {
         GridSize::new(self.len(), self.columns.len())
     }
@@ -167,6 +216,7 @@ impl Grid {
                 .iter()
                 .map(|&i| Arc::clone(&self.rows[i as usize]))
                 .collect(),
+            defaults: HashSet::new(),
         }
     }
 
@@ -199,6 +249,8 @@ pub struct Snapshot {
     pub columns: Vec<Column>,
     first_column: usize,
     rows: Vec<Arc<Row>>,
+    /// The cells left to their column's default, by the row here and the column of the grid.
+    defaults: HashSet<(usize, usize)>,
 }
 
 impl Snapshot {
@@ -210,7 +262,41 @@ impl Snapshot {
         self.rows.is_empty()
     }
 
-    /// The rows, each as one value per column of [`Snapshot::columns`].
+    /// Holds `value` for the snapshot's row `row` and the grid's column `column`, as when the cell
+    /// shows an edit that is not saved. The grid keeps its own.
+    pub fn set(&mut self, row: usize, column: usize, value: Value) {
+        let cell = self
+            .rows
+            .get_mut(row)
+            .and_then(|row| Arc::make_mut(row).get_mut(column));
+        if let Some(cell) = cell {
+            *cell = value;
+        }
+        self.defaults.remove(&(row, column));
+    }
+
+    /// [`Snapshot::set`] for a cell left to the column's default, which only the server knows.
+    pub fn set_default(&mut self, row: usize, column: usize) {
+        self.set(row, column, None);
+        self.defaults.insert((row, column));
+    }
+
+    /// [`Snapshot::rows`] with a default told apart from `NULL`.
+    pub fn cells(&self) -> impl Iterator<Item = impl Iterator<Item = CellValue<'_>>> {
+        let columns = self.first_column..self.first_column + self.columns.len();
+        let defaults = &self.defaults;
+        self.rows.iter().enumerate().map(move |(i, row)| {
+            columns.clone().map(move |c| {
+                if defaults.contains(&(i, c)) {
+                    CellValue::Default
+                } else {
+                    row.get(c).and_then(|value| value.as_deref()).into()
+                }
+            })
+        })
+    }
+
+    /// The rows, each as one value per column of [`Snapshot::columns`]. A default is `None`.
     pub fn rows(&self) -> impl Iterator<Item = impl Iterator<Item = Option<&str>>> {
         let columns = self.first_column..self.first_column + self.columns.len();
         self.rows
@@ -378,6 +464,65 @@ mod tests {
             columns: 0..9,
         });
         assert_eq!((beyond.len(), beyond.columns.len()), (1, 2));
+    }
+
+    #[test]
+    fn a_value_set_in_a_snapshot_leaves_the_grid_as_it_is() {
+        let mut g = grid();
+        g.unsort();
+        let before = g.value(1, 1).map(str::to_owned);
+        let mut snapshot = g.snapshot(&Area {
+            rows: 1..2,
+            columns: 1..2,
+        });
+        snapshot.set(0, 1, Some("edited".into()));
+        snapshot.set(7, 1, None);
+        snapshot.set(0, 9, None);
+        let cells: Vec<Vec<Option<&str>>> = snapshot.rows().map(Iterator::collect).collect();
+        assert_eq!(cells, [[Some("edited")]]);
+        assert_eq!(g.value(1, 1).map(str::to_owned), before);
+    }
+
+    #[test]
+    fn blank_rows_come_after_the_rows_kept_in_the_order_they_are_shown() {
+        let mut g = grid();
+        g.sort(0, SortDir::Ascending);
+        g.end_with_blank(3, 2);
+        assert_eq!(column(&g, 0), [Some("9"), Some("10"), Some("100"), None, None]);
+        assert_eq!(column(&g, 1), [None, Some("b"), Some("c"), None, None]);
+        g.end_with_blank(3, 0);
+        assert_eq!(column(&g, 0), [Some("9"), Some("10"), Some("100")]);
+    }
+
+    #[test]
+    fn each_blank_row_is_one_of_its_own_with_the_columns_that_are_not_shown() {
+        let mut g = grid();
+        g.show_first(1);
+        let read = g.len();
+        g.end_with_blank(read, 2);
+        assert_eq!(g.row(read).map(<[Value]>::len), Some(2));
+        let (one, other) = (g.shared_row(read), g.shared_row(read + 1));
+        let (one, other) = (one.expect("the first is there"), other.expect("the second is there"));
+        assert!(!Arc::ptr_eq(&one, &other));
+    }
+
+    #[test]
+    fn rows_are_taken_out_by_the_place_they_are_shown_at() {
+        let mut g = grid();
+        g.sort(0, SortDir::Ascending);
+        let kept = g.without(&[1, 9]);
+        assert_eq!(kept.len(), g.len() - 1);
+        assert_eq!(column(&kept, 0)[..2], [Some("9"), Some("100")]);
+        assert_eq!(kept.columns, g.columns);
+    }
+
+    #[test]
+    fn a_hidden_column_keeps_its_values_in_the_rows() {
+        let mut g = grid();
+        g.show_first(1);
+        assert_eq!(g.size().columns, 1);
+        assert_eq!(g.row(0).map(<[Value]>::len), Some(2));
+        assert_eq!(g.row(g.len()), None);
     }
 
     #[test]

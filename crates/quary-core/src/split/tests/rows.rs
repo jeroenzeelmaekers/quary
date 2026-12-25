@@ -249,6 +249,7 @@ fn data_modifying_verbs_and_with_queries_are_marked_as_changing_data() {
         (Flavor::Postgres, false),
         (Flavor::MySql, true),
         (Flavor::Sqlite, true),
+        (Flavor::DuckDb, false),
     ] {
         let sql = "replace into t values (1)";
         assert_eq!(only(sql, flavor).modifies_data, replaces, "{flavor:?}: {sql:?}");

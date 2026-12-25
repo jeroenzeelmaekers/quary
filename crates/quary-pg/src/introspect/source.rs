@@ -1,8 +1,9 @@
 //! What it takes to create a table or view again, read the way `pg_dump` reads it: under
-//! [`PORTABLE`], so that the server qualifies every name outside `pg_catalog` in the text it
+//! [`portable`], so that the server qualifies every name outside `pg_catalog` in the text it
 //! writes and writes values the same whatever the session's formats are.
 
 use postgres::Client;
+use postgres::types::Type;
 
 use quary_core::dialect::Dialect;
 use quary_core::error::DbError;
@@ -13,17 +14,32 @@ use quary_core::schema::{
 };
 
 use crate::dialect::PgDialect;
+use crate::server::Family;
 use crate::session::describe;
 
-use super::{decode, find_table, get};
+use super::{HAS_TIMESCALE, decode, find_table, get, is_hypertable};
 
 /// The settings the text is read under, for the transaction or savepoint they are set in: those that
 /// change how the server writes a name or a constant. `TimeZone` and `lc_monetary` are left out on
 /// purpose: a `timestamptz` is written with its offset, whatever the zone, and `pg_dump` leaves the
 /// locale alone too, so a `money` constant can read differently on a server with another one.
-pub const PORTABLE: &str = "SET LOCAL search_path = ''; SET LOCAL datestyle = 'ISO'; \
+const PORTABLE: &str = "SET LOCAL search_path = ''; SET LOCAL datestyle = 'ISO'; \
     SET LOCAL intervalstyle = 'postgres'; SET LOCAL extra_float_digits = 3; SET LOCAL bytea_output = 'hex'; \
     SET LOCAL standard_conforming_strings = on; SET LOCAL quote_all_identifiers = off";
+
+/// CockroachDB does not know the setting that quotes every name, and never does it.
+const COCKROACH_PORTABLE: &str = "SET LOCAL search_path = ''; SET LOCAL datestyle = 'ISO'; \
+    SET LOCAL intervalstyle = 'postgres'; SET LOCAL extra_float_digits = 3; SET LOCAL bytea_output = 'hex'";
+
+/// The statements that set [`PORTABLE`], as far as the server has it. Redshift writes its own names
+/// in full.
+pub fn portable(family: Family) -> &'static str {
+    match family {
+        Family::Cockroach => COCKROACH_PORTABLE,
+        Family::Redshift => "",
+        Family::Postgres | Family::Spread => PORTABLE,
+    }
+}
 
 const RELATION: &str = "\
 SELECT c.relpersistence = 'u', c.relispopulated,
@@ -272,9 +288,9 @@ WHERE c.oid = $1 AND note.words IS NOT NULL
 ORDER BY note.place";
 
 /// The statements that create the table or view called `object` again, as the kind it has now: it
-/// can have been replaced since it was listed. The caller has set [`PORTABLE`].
-pub fn create_statement(client: &mut Client, object: &ObjectRef) -> Result<String, DbError> {
-    let found = find_table(client, object)?;
+/// can have been replaced since it was listed. The caller has set [`portable`].
+pub fn create_statement(client: &mut Client, family: Family, object: &ObjectRef) -> Result<String, DbError> {
+    let found = find_table(client, family, object)?;
     let kind = match get::<String>(&found, 1)?.as_str() {
         "r" => ObjectKind::Table,
         "v" => ObjectKind::View,
@@ -282,7 +298,12 @@ pub fn create_statement(client: &mut Client, object: &ObjectRef) -> Result<Strin
         "p" => return Err(not_written(object, "a partitioned table")),
         _ => return Err(not_written(object, "a foreign table")),
     };
-    let source = source(client, get(&found, 0)?)?;
+    let mut source = source(client, get(&found, 0)?)?;
+    if get(&found, HAS_TIMESCALE)? && is_hypertable(client, object)? {
+        source
+            .left_out
+            .push("that TimescaleDB keeps it in chunks, as a hypertable".to_owned());
+    }
     Ok(create_sql(object, kind, &source, &PgDialect))
 }
 
@@ -294,7 +315,9 @@ fn not_written(object: &ObjectRef, what: &str) -> DbError {
 }
 
 fn source(client: &mut Client, oid: u32) -> Result<CreateSource, DbError> {
-    let relation = client.query_one(RELATION, &[&oid]).map_err(describe)?;
+    let relation = client
+        .query_typed_one(RELATION, &[(&oid, Type::OID)])
+        .map_err(describe)?;
     let (sequences, identities) = sequences(client, oid)?;
     Ok(CreateSource {
         unlogged: get(&relation, 0)?,
@@ -335,7 +358,7 @@ fn read<T>(
     decode: impl Fn(&postgres::Row) -> Result<T, DbError>,
 ) -> Result<Vec<T>, DbError> {
     client
-        .query(query, &[&oid])
+        .query_typed(query, &[(&oid, Type::OID)])
         .map_err(describe)?
         .iter()
         .map(decode)

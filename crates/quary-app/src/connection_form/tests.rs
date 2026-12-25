@@ -3,12 +3,16 @@ use std::sync::{Arc, Mutex};
 
 use quary_core::connection::{ConnectionStore, Environment, TlsMode};
 use quary_core::secrets::{MemorySecrets, SecretOp, Secrets, SecretsError};
+use quary_core::selection::CellAt;
 use quary_core::storage::{Storage, StorageError};
 use rune::Tx;
 
 use super::commands::{CANCEL, SAVE, SAVE_AND_CONNECT, STOP_TEST, TEST};
 use super::*;
 use crate::commands as registry;
+use crate::source::Source;
+use crate::table_tab::TableTab;
+use crate::table_tab::edit::{Begin, Then};
 use crate::welcome::{EDIT, NEW, Saved, Welcome};
 use crate::windows::{MAIN, Role};
 
@@ -325,6 +329,42 @@ fn editing_leaves_the_saved_password_unless_it_is_typed_over_or_cleared() {
 }
 
 #[test]
+fn saving_keeps_the_history_switch_as_it_was_turned_while_the_form_was_open() {
+    let mut f = fixture();
+    let id = f.saved.clone();
+    open(&mut f.s, Some(&id));
+    type_in(&mut f.s, Edit::Field(TextField::Name), "Orders replica");
+    let store = f.s.welcome.store_mut().expect("the store is loaded");
+    let mut config = store.connection(&id).cloned().expect("it is stored");
+    config.no_history = true;
+    store.update(config).unwrap();
+    save(&mut f.s, false);
+    let stored = f.s.welcome.store().and_then(|store| store.connection(&id));
+    assert_eq!(
+        stored.map(|config| (config.name.as_str(), config.no_history)),
+        Some(("Orders replica", true))
+    );
+}
+
+#[test]
+fn saving_the_connection_of_a_window_takes_its_history_switch_along() {
+    for is_recording in [true, false] {
+        let mut f = fixture();
+        let url = Password::new("postgres://app@localhost/shop".to_owned());
+        let window = f.s.open(Source::from_url(&url).expect("the URL is right"));
+        let w = f.s.workspace(window).expect("it was just opened");
+        w.history.journal.set_recording(is_recording);
+        let unsaved = w.source.unsaved.clone().expect("it can be saved");
+        open_unsaved(&mut f.s, &unsaved, window);
+        with_form(&mut f.s, |form| form.set_field(TextField::Name, "Shop".into()));
+        let id = form(&f.s).draft.id().clone();
+        save(&mut f.s, false);
+        let stored = f.s.welcome.store().and_then(|store| store.connection(&id));
+        assert_eq!(stored.map(|config| config.no_history), Some(!is_recording));
+    }
+}
+
+#[test]
 fn a_form_with_problems_stays_open_and_shows_the_page_that_has_them() {
     let mut f = fixture();
     open(&mut f.s, None);
@@ -396,8 +436,12 @@ fn a_form_with_problems_is_not_tested_and_stop_waits_for_a_test() {
     test(&mut f.s);
     assert_eq!(form(&f.s).test, Test::Idle);
     assert!(form(&f.s).checked);
+    with_form(&mut f.s, |form| form.set_driver(DriverKind::Demo));
+    assert!(!registry::is_enabled(&f.s, TEST), "no connection is of this kind");
+    with_form(&mut f.s, |form| form.set_driver(DriverKind::MySql));
+    assert!(registry::is_enabled(&f.s, TEST));
     with_form(&mut f.s, |form| form.set_driver(DriverKind::Sqlite));
-    assert!(!registry::is_enabled(&f.s, TEST), "Quary has no SQLite driver yet");
+    assert!(registry::is_enabled(&f.s, TEST));
     assert_eq!(form(&f.s).panes(), [Pane::Connection, Pane::Details]);
 }
 
@@ -420,11 +464,11 @@ fn a_kind_without_a_driver_says_why_it_cannot_be_tested_or_opened() {
     let mut f = fixture();
     open(&mut f.s, None);
     assert_eq!(registry::missing(&f.s, TEST), None);
-    with_form(&mut f.s, |form| form.set_driver(DriverKind::MySql));
+    with_form(&mut f.s, |form| form.set_driver(DriverKind::Demo));
     for id in [TEST, SAVE_AND_CONNECT] {
         assert!(!registry::is_enabled(&f.s, id), "{id}");
         let reason = registry::missing(&f.s, id);
-        assert_eq!(reason.as_deref(), Some("Quary cannot connect to MySQL databases yet."));
+        assert_eq!(reason.as_deref(), Some("Quary cannot connect to Demo databases yet."));
     }
     assert!(registry::is_enabled(&f.s, SAVE));
     assert_eq!(registry::missing(&f.s, SAVE), None);
@@ -437,7 +481,7 @@ fn a_kind_without_a_driver_says_why_it_cannot_be_tested_or_opened() {
         assert!(button.disabled, "{key}");
         assert_eq!(
             button.help.as_deref(),
-            Some("Quary cannot connect to MySQL databases yet."),
+            Some("Quary cannot connect to Demo databases yet."),
             "{key}"
         );
     }
@@ -773,5 +817,141 @@ fn without_a_url_or_with_a_broken_one_the_url_field_has_focus() {
         let form = form(&f.s);
         assert!(form.url.focused && !form.fields[&TextField::Name].focused);
         assert_eq!(form.url_error.is_some(), problem);
+    }
+}
+
+/// The fixture with a window on its saved connection, which nothing listens for.
+fn failed_window(f: &mut Fixture) -> WorkspaceId {
+    let store = f.s.welcome.store_mut().unwrap();
+    let mut config = store.connection(&f.saved).unwrap().clone();
+    config.host = "127.0.0.1".into();
+    config.port = Some(1);
+    store.update(config).unwrap();
+    welcome::connect(&mut f.s, &f.saved);
+    let w = f.s.workspaces.last_mut().expect("a window opened");
+    w.active_query_mut().expect("it opens with a query tab").sql = TextEdit::new("SELECT 1");
+    w.id
+}
+
+#[test]
+fn a_window_edits_its_connection_and_saving_connects_it_again_under_its_tabs() {
+    for save in [SAVE, SAVE_AND_CONNECT] {
+        let mut f = fixture();
+        let window = failed_window(&mut f);
+        assert!(registry::invoke(&mut f.s, "connection.edit", &mut tx()));
+        assert!(f.s.windows.welcome_active());
+        assert_eq!(form(&f.s).draft.id(), &f.saved);
+        with_form(&mut f.s, |form| form.set_field(TextField::Name, "Orders 2".into()));
+        assert!(registry::invoke(&mut f.s, save, &mut tx()));
+        assert_eq!(f.s.workspaces.len(), 1, "no second window opened");
+        let w = f.s.current().expect("its window came forward");
+        assert_eq!((w.id, w.source.name.as_str()), (window, "Orders 2"));
+        assert_eq!(w.active_query().map(|q| q.sql.text.as_str()), Some("SELECT 1"));
+    }
+}
+
+#[test]
+fn a_window_closed_while_its_connection_was_edited_opens_anew_only_when_asked() {
+    for (save, windows) in [(SAVE, 0), (SAVE_AND_CONNECT, 1)] {
+        let mut f = fixture();
+        let window = failed_window(&mut f);
+        assert!(registry::invoke(&mut f.s, "connection.edit", &mut tx()));
+        f.s.close_workspace(window);
+        assert!(registry::invoke(&mut f.s, save, &mut tx()));
+        assert_eq!(f.s.workspaces.len(), windows);
+    }
+}
+
+#[test]
+fn a_window_in_use_again_keeps_its_connection_and_the_welcome_window_says_so() {
+    for (save, windows) in [(SAVE, 1), (SAVE_AND_CONNECT, 2)] {
+        let mut f = fixture();
+        let window = failed_window(&mut f);
+        assert!(registry::invoke(&mut f.s, "connection.edit", &mut tx()));
+        f.s.workspace_mut(window).expect("the window is open").conn = crate::workspace::Conn::Ready("orders".into());
+        assert!(registry::invoke(&mut f.s, save, &mut tx()));
+        assert_eq!(f.s.workspaces.len(), windows);
+        let notice = f.s.welcome.notice.clone().expect("it says what happened");
+        assert!(notice.contains("kept its connection"), "{notice}");
+    }
+}
+
+/// [`failed_window`] with a table tab behind its query, which has one staged edit.
+fn edited_window(f: &mut Fixture) -> WorkspaceId {
+    let window = failed_window(f);
+    let demo = f.s.open(Source::demo());
+    let w = f.s.workspace_mut(demo).expect("it was just opened");
+    w.connect();
+    let lines = w.tables.iter().position(|table| table.object.name == "order_lines");
+    w.open_table(lines.expect("the demo has order lines"));
+    let table = w.active_table_mut().expect("the table is shown");
+    let typed = Begin::Typed("Standing desk".into());
+    table
+        .edit_cell(CellAt::new(2, 3), typed)
+        .expect("the cell can be edited");
+    table.finish_edit(Then::Stay).expect("the column takes a text");
+    let tab = w.tabs.pop().expect("the table's tab is the last");
+    f.s.close_workspace(demo);
+    f.s.workspace_mut(window).expect("it is open").tabs.push(tab);
+    assert_eq!(edited_rows(&f.s, window), 1);
+    window
+}
+
+fn edited_rows(s: &AppState, window: WorkspaceId) -> usize {
+    let w = s.workspace(window).expect("the window is open");
+    let tables = w.tabs.iter().filter_map(crate::workspace::Tab::as_table);
+    tables.map(TableTab::edited_rows).sum()
+}
+
+#[test]
+fn a_window_with_edits_connects_again_with_another_password_and_keeps_them() {
+    let mut f = fixture();
+    let window = edited_window(&mut f);
+    assert!(registry::invoke(&mut f.s, "connection.edit", &mut tx()));
+    type_in(&mut f.s, Edit::Password, SECRET);
+    assert!(registry::invoke(&mut f.s, SAVE, &mut tx()));
+    assert!(f.s.welcome.form.is_none() && f.s.welcome.notice.is_none());
+    assert!(
+        target(&f.s, window).contains(SECRET),
+        "it connects with the new password"
+    );
+    assert_eq!(edited_rows(&f.s, window), 1);
+}
+
+#[test]
+fn a_window_with_edits_never_takes_another_server_or_database() {
+    let changes = [
+        (TextField::Host, "localhost"),
+        (TextField::Host, "/var/run/postgresql"),
+        (TextField::Port, "2"),
+        (TextField::Database, "archive"),
+    ];
+    for ((field, text), save) in changes.into_iter().zip([SAVE, SAVE_AND_CONNECT].into_iter().cycle()) {
+        let mut f = fixture();
+        let window = edited_window(&mut f);
+        let before = target(&f.s, window);
+        assert!(registry::invoke(&mut f.s, "connection.edit", &mut tx()));
+        with_form(&mut f.s, |form| form.set_field(field, text.into()));
+        assert!(registry::invoke(&mut f.s, save, &mut tx()));
+        assert_eq!(
+            form(&f.s).notice.as_deref(),
+            Some(
+                "This window has edits made on 127.0.0.1:1. Commit or discard them first, or open the connection in \
+                 a new window."
+            ),
+            "{text}"
+        );
+        assert_eq!((target(&f.s, window), edited_rows(&f.s, window)), (before, 1), "{text}");
+        let elsewhere = form(&f.s).draft.to_config().expect("the form is right");
+        let source = Source::saved(&elsewhere, None).expect("there is a driver for it");
+        let w = f.s.workspace_mut(window).expect("the window is open");
+        assert!(
+            !w.takes(&source),
+            "an edit made while the password was stored counts too"
+        );
+        w.tabs.pop();
+        assert!(w.takes(&source));
+        assert!(registry::invoke(&mut f.s, save, &mut tx()));
+        assert!(f.s.welcome.form.is_none(), "nothing is left that could go elsewhere");
     }
 }

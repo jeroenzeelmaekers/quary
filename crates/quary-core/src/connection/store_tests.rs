@@ -688,8 +688,8 @@ fn a_well_formed_file_this_build_does_not_understand_is_refused_and_left_in_plac
     let group = r#"{"id": "11111111-1111-4111-8111-111111111111", "name": "g"}"#;
     let cases = [
         (
-            one_connection(r#""driver": "duckdb""#),
-            "unknown variant `duckdb`, expected one of `postgres`, `mysql`, `mariadb`, `sqlite`",
+            one_connection(r#""driver": "oracle""#),
+            "unknown variant `oracle`, expected one of `postgres`, `mysql`, `mariadb`, `sqlite`, `duckdb`",
         ),
         (
             one_connection(r#""driver": "sqlite", "environment": "qa""#),
@@ -744,8 +744,8 @@ fn a_well_formed_file_this_build_does_not_understand_is_refused_and_left_in_plac
     let error = ConnectionStore::load(&storage).unwrap_err();
     assert_eq!(
         error.to_string(),
-        "the connections file holds something this build does not understand: unknown variant `duckdb`, expected \
-         one of `postgres`, `mysql`, `mariadb`, `sqlite`; it was left untouched"
+        "the connections file holds something this build does not understand: unknown variant `oracle`, expected \
+         one of `postgres`, `mysql`, `mariadb`, `sqlite`, `duckdb`; it was left untouched"
     );
     assert_eq!(std::fs::read_to_string(storage.path()).unwrap(), cases[0].0);
     assert_eq!(dir.names(), ["connections.json"]);

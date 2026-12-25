@@ -73,6 +73,7 @@
 				<string>postgres</string>
 				<string>postgresql</string>
 				<string>mysql</string>
+				<string>mariadb</string>
 			</array>
 			<key>LSHandlerRank</key>
 			<string>Alternate</string>

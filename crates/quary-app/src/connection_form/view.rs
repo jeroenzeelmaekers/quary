@@ -9,6 +9,7 @@ use rune_kit::{
 };
 
 use crate::commands;
+use crate::source;
 use crate::state::AppState;
 use crate::ui::Theme;
 
@@ -298,8 +299,7 @@ fn connection(form: &ConnectionForm, t: &Theme, popups: &mut Vec<El>) -> El {
     let driver = Picker {
         part: "driver",
         label: "Kind",
-        options: DriverKind::SAVEABLE
-            .iter()
+        options: source::offered(draft.driver)
             .map(|d| SelectOption::new(d.scheme(), d.label()))
             .collect(),
         current: draft.driver.scheme().to_owned(),
@@ -379,7 +379,8 @@ fn password(form: &ConnectionForm, t: &Theme) -> El {
 pub(super) fn ca_placeholder(mode: TlsMode) -> &'static str {
     match mode {
         TlsMode::Disable => "Not used without TLS",
-        TlsMode::Prefer | TlsMode::Require => "None: the certificate is not checked",
+        TlsMode::Prefer => "None: the server is not verified",
+        TlsMode::Require => "None: encrypted, but the server is not verified",
         TlsMode::VerifyCa => "Required",
         TlsMode::VerifyFull => "The system's trusted roots",
     }

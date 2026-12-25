@@ -3,6 +3,7 @@ use quary_core::driver::Finish;
 use quary_core::error::DbError;
 use quary_core::format::KeywordCase;
 use quary_core::grid::{Column, Row};
+use quary_core::split::Flavor;
 use quary_core::type_class::TypeClass;
 
 const TAB: TabId = TabId(4);
@@ -451,6 +452,61 @@ fn notices_belong_to_the_statement_that_raised_them() {
     assert_eq!(t.output.statements[1].notices, ["WARNING: late"]);
 }
 
+fn escaping() -> Syntax {
+    Syntax {
+        backslash_escapes: true,
+        ..Flavor::Postgres.into()
+    }
+}
+
+#[test]
+fn a_tab_reads_its_sql_as_its_session_said_it_does() {
+    let text = r"SELECT 'a\'; COMMIT; '";
+    let whole = 0..text.len();
+    let mut t = holding(text);
+    let job = start(&mut t, RunScope::All);
+    assert_eq!(job.statements.len(), 3);
+    assert_eq!(t.saving, [1]);
+    let recut = event(Event::Recut {
+        syntax: escaping(),
+        statements: vec![whole.clone()],
+    });
+    t.apply(job.job, recut);
+    assert_eq!(t.output.statements.len(), 1);
+    assert!(t.saving.is_empty(), "the COMMIT is part of a text");
+    t.apply(job.job, statement(0));
+    t.apply(job.job, failed(DbError::new("cut otherwise")));
+    t.apply(job.job, ended());
+
+    let again = start(&mut t, RunScope::All);
+    assert_eq!(again.statements, [whole]);
+    assert_eq!(again.cut.map(|cut| cut.syntax()), Some(escaping()));
+    t.let_go();
+    assert_eq!(
+        start(&mut t, RunScope::All).statements.len(),
+        3,
+        "the next session starts anew"
+    );
+}
+
+#[test]
+fn what_ran_stays_when_the_rest_is_cut_again() {
+    let text = r"SET x; SELECT 'a\'; COMMIT; '";
+    let mut t = holding(text);
+    let job = start(&mut t, RunScope::All).job;
+    t.apply(job, statement(0));
+    t.apply(job, finished(Finish::Changed(0, Duration::ZERO)));
+    let recut = event(Event::Recut {
+        syntax: escaping(),
+        statements: vec![0..5, 7..text.len()],
+    });
+    t.apply(job, recut);
+    let ranges: Vec<_> = t.output.statements.iter().map(|s| s.range.clone()).collect();
+    assert_eq!(ranges, [0..5, 7..text.len()]);
+    assert_ne!(t.output.statements[0].outcome, Outcome::Waiting);
+    assert_eq!(t.output.statements[1].outcome, Outcome::Waiting);
+}
+
 #[test]
 fn a_result_set_the_row_cap_stopped_says_it_shows_only_the_first_rows() {
     let (mut t, job) = running();
@@ -539,6 +595,18 @@ fn an_error_mark_goes_once_the_editor_no_longer_holds_the_statement() {
 }
 
 #[test]
+fn a_lost_transaction_is_not_called_rolled_back_when_it_may_be_saved() {
+    let mut t = QueryTab::default();
+    t.lose_transaction(false);
+    assert_eq!(t.transaction_label(), Some("Transaction lost with its connection"));
+    t.lose_transaction(true);
+    assert!(
+        t.transaction_label()
+            .is_some_and(|label| label.contains("saved or not"))
+    );
+}
+
+#[test]
 fn a_lost_connection_fails_the_statement_in_flight_and_skips_the_rest() {
     let mut t = holding("SELECT 1;\nSELECT 2;");
     let job = start(&mut t, RunScope::All).job;
@@ -611,6 +679,53 @@ fn a_worker_that_could_not_start_ends_the_run_as_failed() {
     t.worker_failed("no threads");
     assert!(!t.is_running());
     assert_eq!(t.status_line(), "could not start a worker thread: no threads");
+}
+
+#[test]
+fn sql_the_history_left_a_password_out_of_is_refused_where_it_was() {
+    let script = format!("SELECT 1;\nALTER ROLE app PASSWORD '{LEFT_OUT}';\nSELECT 2");
+    let mut t = holding(&script);
+    t.transaction = Transaction::Open;
+    assert!(t.start(TAB, RunScope::All, Flavor::Postgres).is_none());
+    assert!(!t.is_running());
+    assert!(t.status_line().starts_with("Not run"), "{}", t.status_line());
+    assert_eq!(t.output.shown(), Shown::Messages);
+    assert!(t.output.has_messages() && t.output.has_failure());
+    assert_eq!(t.transaction, Transaction::Open);
+    assert!(t.output.take_ran().is_empty());
+    assert_eq!(t.output.refused.as_ref().map(|refused| refused.index), Some(1));
+
+    let mark = script.find(LEFT_OUT).expect("the mark is in the script");
+    let (range, at) = t.error_mark().expect("the statement is marked");
+    assert!(script[range].starts_with("ALTER ROLE"));
+    assert_eq!(at, Some(mark));
+    assert!(t.jump_to_error());
+    assert_eq!(t.sql.range(), (mark, mark));
+
+    t.sql = TextEdit::new("ALTER ROLE app PASSWORD 'typed again'");
+    assert_eq!(t.error_mark(), None);
+    assert!(t.start(TAB, RunScope::All, Flavor::Postgres).is_some());
+    assert!(t.output.refused.is_none());
+}
+
+#[test]
+fn a_refused_run_leaves_the_one_in_flight_and_its_rows_alone() {
+    let (mut t, job) = running();
+    t.apply(job, statement(0));
+    t.apply(job, begin());
+    t.apply(job, rows("a"));
+    t.sql = TextEdit::new(format!("ALTER ROLE app PASSWORD '{LEFT_OUT}'"));
+    assert!(t.start(TAB, RunScope::All, Flavor::Postgres).is_none());
+    assert!(t.is_running());
+    assert_eq!(t.output.sets.len(), 1);
+
+    t.apply(job, rows("b"));
+    t.apply(job, finished(Finish::Done(Duration::ZERO)));
+    t.apply(job, ended());
+    assert!(!t.is_running());
+    assert_eq!(t.output.sets[0].grid.len(), 2);
+    assert!(matches!(outcomes(&t)[..], [Outcome::Rows { rows: 2, .. }]));
+    assert!(t.output.refused.is_some());
 }
 
 #[test]

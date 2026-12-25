@@ -31,17 +31,19 @@ impl Rules {
         let generic = flavor == Flavor::Generic;
         let postgres = flavor == Flavor::Postgres;
         let mysql = flavor == Flavor::MySql;
+        let duckdb = flavor == Flavor::DuckDb;
+        let postgres_strings = postgres || duckdb;
         Rules {
             flavor,
             backslash_escapes: syntax.backslash_escapes,
             double_quoted_strings: !syntax.ansi_quotes,
-            escape_prefix: postgres,
-            backticks: !postgres,
+            escape_prefix: postgres_strings,
+            backticks: !postgres_strings,
             brackets: flavor == Flavor::Sqlite,
-            dollar_quotes: postgres,
-            nested_comments: postgres,
+            dollar_quotes: postgres_strings,
+            nested_comments: postgres_strings,
             hash_comments: mysql,
-            comments_end_at_return: postgres,
+            comments_end_at_return: postgres_strings,
             dashes_need_space: mysql,
             executable_comments: mysql,
             delimiter_directive: mysql,
@@ -57,6 +59,7 @@ impl Rules {
                 Flavor::Postgres => &[Word::Function, Word::Procedure],
                 Flavor::MySql => &[Word::Function, Word::Procedure, Word::Trigger, Word::Event],
                 Flavor::Sqlite => &[Word::Trigger],
+                Flavor::DuckDb => &[],
             },
         }
     }

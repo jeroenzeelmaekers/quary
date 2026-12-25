@@ -295,12 +295,12 @@ pub fn object_key(kind: ObjectKind, object: &ObjectRef, arguments: Option<&str>)
     }
 }
 
-/// The nodes open when a connection is first shown: the `public` schema, or the only one, with
-/// its tables.
+/// The nodes open when a connection is first shown: the only schema, or else the one a database puts
+/// its tables in by default (`public`, or SQLite's `main`), with its tables.
 pub fn first_expanded(schemas: &[SchemaInfo]) -> Vec<String> {
     let chosen = match schemas {
         [only] => Some(only),
-        _ => schemas.iter().find(|s| s.name == "public"),
+        _ => schemas.iter().find(|s| s.name == "public" || s.name == "main"),
     };
     let Some(schema) = chosen else { return Vec::new() };
     let tables = group_id(Some(&schema.name), Group::Tables);

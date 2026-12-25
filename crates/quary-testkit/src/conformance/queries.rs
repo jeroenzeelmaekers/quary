@@ -7,8 +7,8 @@ use quary_core::capabilities::ExplainFormat;
 use quary_core::driver::{Event, Finish, RunOptions, Session};
 use quary_core::error::DbError;
 use quary_core::grid::{Row, Value};
-use quary_core::script::{OnError, error_offset, run_script, script_error_offset};
-use quary_core::split::split;
+use quary_core::script::{Cut, OnError, Script, error_offset, run_script, script_error_offset};
+use quary_core::split::RunScope;
 use quary_core::type_class::TypeClass;
 
 use super::Running;
@@ -163,48 +163,53 @@ struct Played {
     failure: Option<DbError>,
 }
 
-fn play(session: &mut dyn Session, script: &str, statements: &[Range<usize>], on_error: OnError) -> Vec<Played> {
+fn play(session: &mut dyn Session, cut: &Cut, on_error: OnError) -> Vec<Played> {
+    let statements = ranges(cut);
+    let script = Script {
+        sql: cut.sql(),
+        statements: &statements,
+        cut: Some(cut),
+    };
     let mut played: Vec<Played> = Vec::new();
     let options = RunOptions::default();
-    let ended = run_script(
-        session,
-        script,
-        statements,
-        &options,
-        on_error,
-        &|| false,
-        &mut |event| {
-            if let Event::Statement(index) = event {
-                assert_eq!(index, played.len(), "the statements run in order");
-                played.push(Played::default());
-                return;
-            }
-            let Some(last) = played.last_mut() else {
-                panic!("{event:?} belongs to no statement");
-            };
-            match event {
-                Event::Rows(rows) => {
-                    if last.first.is_none() {
-                        last.first = rows.first().map(|row| row.first().cloned().flatten());
-                    }
-                    last.rows += rows.len();
+    let ended = run_script(session, &script, &options, on_error, &|| false, &mut |event| {
+        if let Event::Statement(index) = event {
+            assert_eq!(index, played.len(), "the statements run in order");
+            played.push(Played::default());
+            return;
+        }
+        let Some(last) = played.last_mut() else {
+            panic!("{event:?} belongs to no statement");
+        };
+        match event {
+            Event::Rows(rows) => {
+                if last.first.is_none() {
+                    last.first = rows.first().map(|row| row.first().cloned().flatten());
                 }
-                Event::Finished(finish) => last.finish = Some(finish),
-                Event::Failed(err) => last.failure = Some(err),
-                _ => {}
+                last.rows += rows.len();
             }
-        },
-    );
+            Event::Finished(finish) => last.finish = Some(finish),
+            Event::Failed(err) => last.failure = Some(err),
+            _ => {}
+        }
+    });
     if let Err(err) = ended {
         panic!("the script lost its connection: {err}");
     }
     played
 }
 
-fn ranges(bench: &Bench<'_>, script: &str) -> Vec<Range<usize>> {
-    split(script, bench.dialect().flavor())
-        .into_iter()
-        .map(|statement| statement.range)
+fn cut(bench: &Bench<'_>, script: &str) -> Cut {
+    match Cut::new(script, bench.dialect().flavor(), RunScope::All, 0..0) {
+        Some(cut) => cut,
+        None => panic!("there is no statement in {script:?}"),
+    }
+}
+
+fn ranges(cut: &Cut) -> Vec<Range<usize>> {
+    cut.statements()
+        .iter()
+        .map(|statement| statement.range.clone())
         .collect()
 }
 
@@ -218,9 +223,10 @@ pub(super) fn scripts(bench: &mut Bench<'_>) {
          SELECT 'ü', nope FROM {name};\n\
          SELECT COUNT(*) FROM {name};"
     );
-    let statements = ranges(bench, &script);
+    let cut = cut(bench, &script);
+    let statements = ranges(&cut);
     assert_eq!(statements.len(), 5);
-    let played = play(&mut *bench.session, &script, &statements, OnError::Stop);
+    let played = play(&mut *bench.session, &cut, OnError::Stop);
     assert_eq!(played.len(), 4, "the script stops at the failure: {played:?}");
     assert!(matches!(played[0].finish, Some(Finish::Changed(..))), "{played:?}");
     assert!(matches!(played[1].finish, Some(Finish::Changed(2, _))), "{played:?}");
@@ -229,12 +235,12 @@ pub(super) fn scripts(bench: &mut Bench<'_>) {
         panic!("the fourth statement fails: {played:?}");
     };
     if bench.fixture.error_positions {
-        let at = script_error_offset(&script, statements[3].clone(), failure);
-        let points_at = at.and_then(|at| script.get(at..)).unwrap_or_default();
+        let at = script_error_offset(cut.sql(), statements[3].clone(), failure);
+        let points_at = at.and_then(|at| cut.sql().get(at..)).unwrap_or_default();
         assert!(points_at.starts_with("nope"), "the error points at {points_at:?}");
     }
 
-    let played = play(&mut *bench.session, &script, &statements, OnError::Continue);
+    let played = play(&mut *bench.session, &cut, OnError::Continue);
     let failed: Vec<bool> = played.iter().map(|statement| statement.failure.is_some()).collect();
     assert_eq!(failed, [true, false, false, true, false], "{played:?}");
     assert_eq!(played[4].first, Some(text("4")), "the script goes on after a failure");
@@ -247,10 +253,14 @@ pub(super) fn script_quirks(bench: &mut Bench<'_>) {
     );
     for quirk in bench.fixture.scripts {
         let script = bench.written(quirk.sql);
-        let statements = ranges(bench, &script);
-        let read: Vec<&str> = statements.iter().map(|range| &script[range.clone()]).collect();
+        let cut = cut(bench, &script);
+        let read: Vec<&str> = cut
+            .statements()
+            .iter()
+            .map(|statement| statement.text(cut.sql()))
+            .collect();
         assert_eq!(read.len(), quirk.results.len(), "{}: {read:#?}", quirk.name);
-        let played = play(&mut *bench.session, &script, &statements, OnError::Stop);
+        let played = play(&mut *bench.session, &cut, OnError::Stop);
         for ((statement, expected), sql) in played.iter().zip(quirk.results).zip(&read) {
             if let Some(err) = &statement.failure {
                 panic!("{}: {sql} failed: {err}", quirk.name);
@@ -263,7 +273,7 @@ pub(super) fn script_quirks(bench: &mut Bench<'_>) {
 }
 
 pub(super) fn explain(bench: &mut Bench<'_>) {
-    let claimed = bench.fixture.driver.capabilities().explain;
+    let claimed = bench.capabilities().explain;
     for format in claimed {
         let spelled = bench.fixture.explain.iter().find(|(known, _)| known == format);
         let Some((_, sql)) = spelled else {

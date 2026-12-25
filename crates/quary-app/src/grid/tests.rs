@@ -5,12 +5,13 @@ use quary_core::type_class::TypeClass;
 use rune::{Key, KeyEvent, Mods, Tx};
 
 use super::commands::{COPY, COPY_HEADERS, SELECT_COLUMN, SELECT_ROW};
-use super::copy::{Copied, column_names, job};
+use super::copy::{Copied, column_names, job, value_job};
 use super::keys::{self, Press};
 use super::layout::Hit;
 use super::*;
 use crate::commands as registry;
 use crate::source::Source;
+use crate::table_tab::edit::{Begin, Then};
 use crate::windows;
 
 const SIZE: GridSize = GridSize { rows: 100, columns: 5 };
@@ -123,6 +124,48 @@ fn space_widens_to_rows_and_columns_and_escape_narrows_to_the_active_cell() {
     assert_eq!(press(Some(range), space(), Mods::NONE), None);
     assert_eq!(selected(range, Key::Escape, Mods::NONE), Some(cell(3, 1)));
     assert_eq!(press(Some(cell(3, 1)), Key::Escape, Mods::NONE), None);
+}
+
+#[test]
+fn return_f2_and_typing_edit_the_active_cell() {
+    let on_cell = |key, mods| press(Some(cell(3, 1)), key, mods);
+    let typed = |text: &str| Key::Text(text.into());
+    for key in [Key::Enter, Key::Function(2)] {
+        assert_eq!(on_cell(key, Mods::NONE), Some(Press::Edit(Begin::Value)));
+    }
+    for (text, mods) in [("a", Mods::NONE), ("A", SHIFT), ("é", Mods::NONE), ("-", Mods::NONE)] {
+        assert_eq!(on_cell(typed(text), mods), Some(Press::Edit(Begin::Typed(text.into()))));
+    }
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::NONE
+    };
+    assert_eq!(on_cell(typed("a"), ctrl), None);
+    assert_eq!(on_cell(typed("a"), CMD), None);
+    assert_eq!(on_cell(Key::Enter, CMD), None);
+    assert_eq!(press(None, typed("a"), Mods::NONE), None);
+}
+
+#[test]
+fn backspace_and_forward_delete_delete_the_selected_rows() {
+    for key in [Key::Backspace, Key::Delete] {
+        assert_eq!(press(Some(cell(3, 1)), key.clone(), Mods::NONE), Some(Press::Delete));
+        assert_eq!(press(Some(cell(3, 1)), key.clone(), CMD), None);
+        assert_eq!(press(None, key, Mods::NONE), None);
+    }
+}
+
+#[test]
+fn copying_a_cell_with_a_staged_edit_gives_the_edit() {
+    let mut s = demo(cell(0, 3));
+    let table = s.current_mut().and_then(|w| w.active_table_mut());
+    let table = table.expect("a table is shown");
+    let typed = Begin::Typed("Standing desk".into());
+    table
+        .edit_cell(CellAt::new(0, 3), typed)
+        .expect("the cell can be edited");
+    assert_eq!(table.finish_edit(Then::Stay), Ok(true));
+    assert_eq!(text(&s, Copied::Cells), "Standing desk");
 }
 
 #[test]
@@ -384,4 +427,15 @@ fn a_new_run_closes_the_menu_of_the_pinned_result_it_leaves() {
     assert!(q.start(at.tab, RunScope::All, Flavor::Postgres).is_some());
     q.output.show(pinned);
     assert!(!s.current().is_some_and(has_menu));
+}
+
+#[test]
+fn a_value_is_copied_as_it_is_whatever_is_selected() {
+    let s = demo(cell(0, 0));
+    let at = active(&s).expect("the table's tab is active");
+    let grid = shown(&s, at).expect("a page is shown").grid;
+    let last = grid.columns.len() - 1;
+    let copied = value_job(&s, at, CellAt::new(3, last)).expect("a grid is shown").text();
+    assert!(copied.starts_with("{\"channel\": "));
+    assert_eq!(Some(copied.as_str()), grid.value(3, last));
 }

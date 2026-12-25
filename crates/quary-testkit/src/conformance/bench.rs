@@ -5,9 +5,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
+use quary_core::capabilities::Capabilities;
 use quary_core::changes::{ApplyError, ChangeSet};
 use quary_core::dialect::Dialect;
-use quary_core::driver::{Event, Finish, RunOptions, Session, Transaction};
+use quary_core::driver::{Event, Finish, RunOptions, ServerInfo, Session, Transaction};
 use quary_core::error::DbError;
 use quary_core::grid::{Column, Row, Value};
 use quary_core::object::ObjectRef;
@@ -48,7 +49,9 @@ impl Ran {
             Event::Finished(finish) => self.finish = Some(finish),
             Event::Transaction(transaction) => self.transaction = Some(transaction),
             Event::Notice(_) => {}
-            Event::Statement(_) | Event::Failed(_) => panic!("{sql} sent {event:?}, which only a script does"),
+            Event::Statement(_) | Event::Recut { .. } | Event::Failed(_) => {
+                panic!("{sql} sent {event:?}, which only a script does")
+            }
         }
     }
 
@@ -112,13 +115,13 @@ impl Made {
 }
 
 /// Drops what a case made, the last first, on a new connection: the case may have left its own broken.
-pub(super) fn drop_made(fixture: &Fixture<'_>, made: &[Made]) {
+pub(super) fn drop_made(fixture: &Fixture<'_>, server: &ServerInfo, made: &[Made]) {
     if made.is_empty() {
         return;
     }
     let mut session = connect(fixture);
     for made in made.iter().rev() {
-        run(&mut *session, &made.drop_sql(fixture.driver.dialect()));
+        run(&mut *session, &made.drop_sql(server.dialect(fixture.driver)));
     }
 }
 
@@ -126,15 +129,18 @@ static NEXT: AtomicUsize = AtomicUsize::new(1);
 
 pub(super) struct Bench<'a> {
     pub fixture: &'a Fixture<'a>,
+    /// What the server said of itself, which can differ from what the driver says.
+    server: &'a ServerInfo,
     pub session: Box<dyn Session>,
     notes: Vec<String>,
     made: Vec<Made>,
 }
 
 impl<'a> Bench<'a> {
-    pub fn open(fixture: &'a Fixture<'a>) -> Bench<'a> {
+    pub fn open(fixture: &'a Fixture<'a>, server: &'a ServerInfo) -> Bench<'a> {
         Bench {
             fixture,
+            server,
             session: connect(fixture),
             notes: Vec::new(),
             made: Vec::new(),
@@ -147,7 +153,11 @@ impl<'a> Bench<'a> {
     }
 
     pub fn dialect(&self) -> &'static dyn Dialect {
-        self.fixture.driver.dialect()
+        self.server.dialect(self.fixture.driver)
+    }
+
+    pub fn capabilities(&self) -> Capabilities {
+        self.server.capabilities(self.fixture.driver)
     }
 
     /// Says in the report that a part of the case did not run, and why.

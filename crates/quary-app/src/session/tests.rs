@@ -8,7 +8,7 @@ use quary_core::dialect::{AnsiDialect, Dialect};
 use quary_core::driver::{Cancel, ConnectionTarget, Driver, DriverKind, Finish, RunOptions, Session, Transaction};
 use quary_core::grid::Column;
 use quary_core::object::{ObjectKind, ObjectRef};
-use quary_core::query::RowIdentity;
+use quary_core::query::{Lookup, RowIdentity};
 use quary_core::script::OnError;
 use quary_core::type_class::TypeClass;
 
@@ -527,6 +527,86 @@ fn comparing_leaves_a_session_without_a_transaction_also_when_it_fails() {
         sessions.run(job(1, 1, "SELECT 1")).expect("runs in place");
         assert_eq!(ends(&sessions.drain(), 1), [Ok(())], "{fault:?}");
     }
+}
+
+fn lookup(tab: u64) -> TabJob {
+    let table = ObjectRef::new(None, "items");
+    let lookup = Lookup::new(table.clone(), &items(), "id").expect("the items have an id");
+    TabJob::Lookup(LookupJob {
+        tab: TabId(tab),
+        job: tab,
+        table,
+        column: "id".to_owned(),
+        lookup: Some(Arc::new(lookup)),
+        typed: "1".to_owned(),
+        limit: 20,
+        stop: Arc::default(),
+    })
+}
+
+/// The first value of every row each search found.
+fn looked_up(reports: Vec<Report>) -> Vec<Result<Vec<String>, String>> {
+    let found = reports.into_iter().filter_map(|report| match report {
+        Report::Lookup { result, .. } => Some(result),
+        _ => None,
+    });
+    let first = |row: Row| row.first().cloned().flatten().map(String::from).unwrap_or_default();
+    found
+        .map(|result| {
+            let found = result.map_err(|err| err.message)?;
+            Ok(found.rows.into_iter().map(first).collect())
+        })
+        .collect()
+}
+
+#[test]
+fn foreign_keys_are_searched_read_only_on_one_session_of_their_own() {
+    let driver = Arc::new(Flaky::default());
+    let mut sessions = in_place(&driver);
+    sessions.run(job(1, 1, "SELECT 1")).expect("runs in place");
+    sessions.drain();
+    for tab in [1, 2] {
+        sessions.submit(lookup(tab)).expect("runs in place");
+    }
+    let found = || Ok(vec!["2 read-only".to_owned()]);
+    assert_eq!(looked_up(sessions.drain()), [found(), found()]);
+    assert_eq!(sessions.tab_count(), 1);
+}
+
+#[test]
+fn a_search_without_a_connection_is_told_to_the_box_and_not_to_the_window() {
+    let driver = Arc::new(Flaky::default());
+    let mut sessions = in_place(&driver);
+    sessions.run(job(1, 1, "SELECT 1")).expect("runs in place");
+    sessions.drain();
+    driver.refuse.store(true, Ordering::Relaxed);
+    sessions.submit(lookup(1)).expect("runs in place");
+    let reports = sessions.drain();
+    assert!(healths(&reports).is_empty(), "{reports:?}");
+    assert_eq!(looked_up(reports), [Err("connection refused".to_owned())]);
+}
+
+#[test]
+fn a_search_that_was_stopped_says_nothing() {
+    let driver = Arc::new(Flaky::default());
+    let mut sessions = in_place(&driver);
+    let stopped = lookup(1);
+    stopped.stop().request();
+    sessions.submit(stopped).expect("runs in place");
+    assert!(looked_up(sessions.drain()).is_empty());
+}
+
+#[test]
+fn a_table_without_the_key_cannot_be_searched() {
+    let driver = Arc::new(Flaky::default());
+    let mut sessions = in_place(&driver);
+    let TabJob::Lookup(mut search) = lookup(1) else {
+        panic!("it is a search");
+    };
+    search.lookup = None;
+    sessions.submit(TabJob::Lookup(search)).expect("runs in place");
+    let told = looked_up(sessions.drain());
+    assert_eq!(told, [Err("the table it points at has no such column".to_owned())]);
 }
 
 #[test]

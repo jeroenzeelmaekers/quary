@@ -498,6 +498,7 @@ pub fn view(s: &AppState, w: &Workspace, tt: &TableTab, at: TabAt, t: &Theme, la
     commit::sheet(tt, at, t, layer);
     edit::sheet(tt, at, t, layer);
     edit::choices(tt, at, t, layer);
+    edit::large(tt, at, t, layer);
     pane.child(rule(t))
         .child(if on_structure {
             structure::bar(s, tt, t)

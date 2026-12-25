@@ -326,23 +326,17 @@ fn keys_typed_after_the_row_or_the_page_is_gone_start_no_edit() {
 }
 
 #[test]
-fn return_with_option_or_shift_starts_a_new_line() {
-    let option = Mods {
-        alt: true,
-        ..Mods::NONE
-    };
+fn return_with_shift_starts_a_new_line() {
+    let mut screen = Screen::open();
+    screen.key(Key::Text("a".into()));
     let shift = Mods {
         shift: true,
         ..Mods::NONE
     };
-    for mods in [option, shift] {
-        let mut screen = Screen::open();
-        screen.key(Key::Text("a".into()));
-        screen.key_with(Key::Enter, mods);
-        screen.key(Key::Text("b".into()));
-        assert_eq!(screen.typed(), Some("a\nb"));
-        assert_eq!(screen.staged(), None);
-    }
+    screen.key_with(Key::Enter, shift);
+    screen.key(Key::Text("b".into()));
+    assert_eq!(screen.typed(), Some("a\nb"));
+    assert_eq!(screen.staged(), None);
 }
 
 #[test]

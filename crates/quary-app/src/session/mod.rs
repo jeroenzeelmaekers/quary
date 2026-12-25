@@ -38,8 +38,8 @@ use crate::workspace::{self, TabId, WorkspaceId, announce_return};
 pub use farewell::{Farewell, Farewells};
 pub use guard::{Concern, DefinitionUpdate, Guard, Guarded, Held};
 pub use runner::{
-    ApplyJob, CommitJob, CompareJob, DefinitionJob, Describe, Details, DetailsJob, Job, LookJob, RunJob, StructureJob,
-    TabJob,
+    ApplyJob, CommitJob, CompareJob, DefinitionJob, Describe, Details, DetailsJob, Found, Job, LookJob, LookupJob,
+    RunJob, StructureJob, TabJob,
 };
 
 use drops::{Drops, Link};
@@ -106,6 +106,12 @@ pub enum Report {
         tab: TabId,
         job: u64,
         result: Result<TableStructure, DbError>,
+    },
+    /// The rows a foreign key can point at.
+    Lookup {
+        tab: TabId,
+        job: u64,
+        result: Result<Found, DbError>,
     },
     /// What the structure side of a table tab shows, read on the metadata session.
     Details {
@@ -185,6 +191,9 @@ pub struct Sessions {
     tabs: HashMap<TabId, Lane>,
     /// The second session a table tab counts its rows on, opened for its first count.
     counts: HashMap<TabId, Lane>,
+    /// The session foreign keys are searched on, opened for the first search and used by every tab:
+    /// only one cell is edited at a time.
+    lookups: Option<Lane>,
     /// The tabs whose session in an earlier set held settings they were not told are gone.
     forgotten: HashSet<TabId>,
     drops: Drops,
@@ -293,6 +302,7 @@ impl Sessions {
             idle: IDLE,
             tabs: HashMap::new(),
             counts: HashMap::new(),
+            lookups: None,
             forgotten: HashSet::new(),
             drops: Drops::default(),
             #[cfg(test)]
@@ -358,8 +368,12 @@ impl Sessions {
     }
 
     /// Hands `job` to its tab's own session, after whatever that session was given before,
-    /// opening the session for the tab's first job. A count goes to the tab's second session.
+    /// opening the session for the tab's first job. A count goes to the tab's second session, and a
+    /// search for a foreign key to the one all tabs share.
     pub fn submit(&mut self, job: TabJob) -> std::io::Result<()> {
+        if matches!(job, TabJob::Lookup(_)) {
+            return self.look_up(job);
+        }
         let tab = job.tab();
         let counting = matches!(job, TabJob::Count(_));
         let existing = match counting {
@@ -383,6 +397,17 @@ impl Sessions {
             lanes.remove(&tab);
         }
         submitted
+    }
+
+    fn look_up(&mut self, job: TabJob) -> std::io::Result<()> {
+        let mut lane = match self.lookups.take() {
+            Some(lane) => lane,
+            None => self.quiet_lane("quary.session.lookup", Some(self.spare.clone()))?,
+        };
+        lane.remember(job.stop());
+        submit(&mut lane, job.into_job())?;
+        self.lookups = Some(lane);
+        Ok(())
     }
 
     /// Stops the tab's jobs, in flight or waiting, and lets its sessions go, without waiting for either.
@@ -455,6 +480,7 @@ impl Sessions {
     pub fn lose_workers(&mut self, lost: bool) {
         self.metadata = None;
         self.structures = None;
+        self.lookups = None;
         self.tabs.clear();
         self.counts.clear();
         self.has_no_workers = lost;
@@ -512,9 +538,19 @@ impl Sessions {
         })
     }
 
-    /// The session for the editor's suggestions. It keeps its health to itself, and a drop of its own
-    /// says nothing to the others, which then would wait for it.
+    /// The session for the editor's suggestions, which gives its connection up for the others.
     fn spare_lane(&self) -> std::io::Result<Lane> {
+        let lane = self.quiet_lane("quary.session.structures", None)?;
+        if let LaneKind::Worker(tasks) = &lane.kind {
+            self.spare.opened(tasks.clone());
+        }
+        Ok(lane)
+    }
+
+    /// A session the window can do without, which closes after a while without a job. It keeps its
+    /// health to itself, and a drop of its own says nothing to the others, which then would wait for it.
+    /// Without room for it, `spare` gives up its connection.
+    fn quiet_lane(&self, name: &str, spare: Option<Arc<Spare>>) -> std::io::Result<Lane> {
         #[cfg(test)]
         if self.has_no_workers {
             return Err(worker_stopped());
@@ -527,15 +563,14 @@ impl Sessions {
         });
         let link = Arc::<Link>::default();
         let drops = Drops::default();
-        let runner = Runner::new(self.source.clone(), quiet, self.generation, drops, link.clone(), None);
+        let runner = Runner::new(self.source.clone(), quiet, self.generation, drops, link.clone(), spare);
         let kind = match &self.mode {
             Mode::Workers(_) => {
                 let (tasks, queue) = mpsc::channel();
                 let idle = self.idle;
                 std::thread::Builder::new()
-                    .name("quary.session.structures".into())
+                    .name(name.to_owned())
                     .spawn(move || serve_until_idle(runner, &queue, idle))?;
-                self.spare.opened(tasks.clone());
                 LaneKind::Worker(tasks)
             }
             Mode::InPlace(_) => LaneKind::InPlace(Box::new(runner)),

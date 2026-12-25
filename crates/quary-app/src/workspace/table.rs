@@ -121,9 +121,17 @@ impl Workspace {
         for job in jobs {
             let is_commit = matches!(job, TabJob::Apply(_));
             let is_count = matches!(job, TabJob::Count(_));
+            let lookup = match &job {
+                TabJob::Lookup(lookup) => Some(lookup.job),
+                _ => None,
+            };
             if let Err(err) = self.sessions.submit(job)
                 && let Some(table) = self.tab_mut(id).and_then(Tab::as_table_mut)
             {
+                if let Some(lookup) = lookup {
+                    table.looked_up(lookup, Err(err.to_string()));
+                    return;
+                }
                 if is_commit {
                     table.commit_not_sent(id, &err);
                     return;

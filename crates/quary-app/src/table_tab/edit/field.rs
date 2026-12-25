@@ -13,6 +13,8 @@ use crate::grid::Growth;
 use crate::table_tab::TableTab;
 
 use super::choices::Choices;
+use super::large::{self, Apart};
+use super::reference::Reference;
 use super::typed::{Outcome, typed};
 use super::{CellState, NOT_LOADED, Then};
 
@@ -33,8 +35,15 @@ pub struct Field {
     pub(super) never_empty: Option<String>,
     /// How the column's values are written, which its text is checked against.
     pub(super) form: Form,
+    pub(super) class: TypeClass,
     /// The values the column can have, when they are few enough to list.
     pub(super) choices: Option<Choices>,
+    /// The rows the column can point at, when it is a foreign key.
+    pub(super) reference: Option<Reference>,
+    /// Whether it is the larger editor, and not the one in the cell.
+    pub(super) large: bool,
+    /// What became of the page under a larger editor that stayed open with its text.
+    pub(super) apart: Option<Apart>,
     pub(super) row: AnyRow,
     pub(super) column: String,
     /// The text the cell had, empty when it had none. Leaving it so is no edit, which keeps a
@@ -65,6 +74,8 @@ pub enum Begin {
     Value,
     /// This text in its place, which was typed on the grid.
     Typed(String),
+    /// The value of the cell, or what its editor holds, in the larger editor.
+    Large,
 }
 
 /// Why a value of `class` and `type_name` cannot be empty text, and the way out of an editor that
@@ -114,12 +125,6 @@ impl TableTab {
             CellValue::Default => ("", "DEFAULT"),
             CellValue::Text(text) => (text, "EMPTY"),
         };
-        if before.len() > MAX_BYTES {
-            return Err(format!(
-                "The value is too large to edit in a cell: {} KB",
-                before.len().div_ceil(1024)
-            ));
-        }
         let form = self.form(column);
         let labels = info.map(|c| c.enum_values.as_slice()).unwrap_or_default();
         let mut choices = Choices::new(form, labels, nullable);
@@ -128,9 +133,29 @@ impl TableTab {
             CellValue::Null => choices.hold(None).map(str::to_owned),
             CellValue::Default => None,
         });
+        let reference = match (&choices, &self.structure) {
+            (None, Some(structure)) => Reference::of(structure, &column.name),
+            _ => None,
+        };
+        let can_be_large = choices.is_none() && reference.is_none() && large::is_long(column.class);
+        let shown = match &begin {
+            Begin::Typed(typed) => typed.len(),
+            Begin::Value | Begin::Large => before.len(),
+        };
+        let large = begin == Begin::Large || (can_be_large && shown > MAX_BYTES);
+        if large && !can_be_large {
+            return Err(large::NONE.to_owned());
+        }
+        let limit = if can_be_large { large::MAX_BYTES } else { MAX_BYTES };
+        if before.len() > limit {
+            return Err(format!(
+                "The value is too large to edit here: {} KB",
+                before.len().div_ceil(1024)
+            ));
+        }
         let before = listed.unwrap_or_else(|| before.to_owned());
         let mut text = TextEdit::new(match begin {
-            Begin::Value => before.clone(),
+            Begin::Value | Begin::Large => before.clone(),
             Begin::Typed(typed) => typed,
         });
         if choices.is_some() && text.text == before {
@@ -144,7 +169,11 @@ impl TableTab {
             fitted: None,
             never_empty: (!takes_empty).then(|| never_empty(column.class, type_name, nullable)),
             form,
+            class: column.class,
             choices,
+            reference,
+            large,
+            apart: None,
             row,
             column: column.name.clone(),
             before,
@@ -153,13 +182,18 @@ impl TableTab {
         })
     }
 
-    /// Closes the editor with the choice at `at` of those it lists, for a click on it.
-    pub fn choose(&mut self, at: usize) -> Result<bool, String> {
+    /// Closes the editor with the value `id` of its list, for a click on it: the place of a choice, or
+    /// the key of a row.
+    pub fn choose(&mut self, id: &str) -> Result<bool, String> {
         if let Some(field) = &mut self.edits.field {
             field.text.finish_composition();
             let typed = typed(&field.text, &field.before);
             if let Some(choices) = &mut field.choices {
-                choices.go_to(at, typed);
+                if let Ok(at) = id.parse() {
+                    choices.go_to(at, typed);
+                }
+            } else if let Some(reference) = &mut field.reference {
+                reference.choose(id);
             }
         }
         self.finish_edit(Then::Stay)
@@ -171,10 +205,13 @@ impl TableTab {
             return false;
         };
         let typed = typed(&field.text, &field.before);
-        let Some(choices) = &mut field.choices else {
+        if let Some(choices) = &mut field.choices {
+            choices.step(down, typed);
+        } else if let Some(reference) = &mut field.reference {
+            reference.step(down, typed, field.form);
+        } else {
             return false;
-        };
-        choices.step(down, typed);
+        }
         true
     }
 }

@@ -193,7 +193,7 @@ const NOW: Moment = Moment {
     offset: 7_200,
 };
 
-fn accounts_structure() -> TableStructure {
+pub(super) fn accounts_structure() -> TableStructure {
     let columns = ACCOUNTS.map(|(name, ty, class)| ColumnInfo {
         name: name.to_owned(),
         type_name: ty.to_owned(),
@@ -256,24 +256,31 @@ fn accounts_rows() -> Vec<Row> {
     ]
 }
 
-/// The tab `tab` on a table with a column of every type that has an editor of its own, and its three
-/// rows; `None` when it asks for anything but its structure and a page.
-pub(super) fn accounts(tab: TabId, dialect: &'static dyn Dialect) -> Option<TableTab> {
-    let object = ObjectRef::new(Some("public"), "accounts");
+/// The tab `tab` on the table `name`, read whole: its structure, then `rows`. `None` when it asks for
+/// anything else.
+pub(super) fn read_whole(
+    tab: TabId,
+    dialect: &'static dyn Dialect,
+    name: &str,
+    structure: TableStructure,
+    rows: Vec<Row>,
+) -> Option<TableTab> {
+    let object = ObjectRef::new(Some("public"), name);
     let mut table = TableTab::new(ObjectKind::Table, object, dialect, 1_000);
+    let columns = structure.columns.iter().enumerate();
+    let columns = columns.map(|(i, c)| Column::new(i, &c.name, &c.type_name, c.type_class));
+    let columns = columns.collect();
     let jobs = table.open(tab);
     let Some(TabJob::Structure(asked)) = jobs.first() else {
         return None;
     };
-    let jobs = table.described(tab, asked.job, Ok(accounts_structure()));
+    let jobs = table.described(tab, asked.job, Ok(structure));
     let Some(TabJob::Run(page)) = jobs.first() else {
         return None;
     };
-    let columns = ACCOUNTS.iter().enumerate();
-    let columns = columns.map(|(i, &(name, ty, class))| Column::new(i, name, ty, class));
     for event in [
-        Event::Begin(columns.collect()),
-        Event::Rows(accounts_rows()),
+        Event::Begin(columns),
+        Event::Rows(rows),
         Event::Finished(Finish::Done(Duration::ZERO)),
     ] {
         table.apply(tab, page.job, RunUpdate::Event(event));
@@ -282,17 +289,34 @@ pub(super) fn accounts(tab: TabId, dialect: &'static dyn Dialect) -> Option<Tabl
     Some(table)
 }
 
-fn on_accounts(s: &mut AppState, change: impl FnOnce(&mut TableTab)) {
+/// The tab `tab` on a table with a column of every type that has an editor of its own, and its three
+/// rows.
+pub(super) fn accounts(tab: TabId, dialect: &'static dyn Dialect) -> Option<TableTab> {
+    read_whole(tab, dialect, "accounts", accounts_structure(), accounts_rows())
+}
+
+/// Shows the table `make` reads in a tab called `title`, changed by `change`.
+pub(super) fn on_table_of(
+    s: &mut AppState,
+    title: &str,
+    make: fn(TabId, &'static dyn Dialect) -> Option<TableTab>,
+    change: impl FnOnce(&mut TableTab, TabId),
+) {
     let Some(w) = s.current_mut() else { return };
     w.open_object_in_new_tab(ObjectKind::Table, &ObjectRef::new(Some("public"), "customers"));
-    let accounts = w.active_tab.and_then(|tab| accounts(tab, &AnsiDialect));
+    let Some(tab) = w.active_tab else { return };
+    let made = make(tab, &AnsiDialect);
     if let Some(tab) = w.active_mut() {
-        "accounts".clone_into(&mut tab.title);
+        title.clone_into(&mut tab.title);
     }
-    if let (Some(table), Some(accounts)) = (w.active_table_mut(), accounts) {
-        *table = accounts;
-        change(table);
+    if let (Some(table), Some(made)) = (w.active_table_mut(), made) {
+        *table = made;
+        change(table, tab);
     }
+}
+
+fn on_accounts(s: &mut AppState, change: impl FnOnce(&mut TableTab)) {
+    on_table_of(s, "accounts", accounts, |table, _| change(table));
 }
 
 /// The editor of a boolean, with the values it can have.

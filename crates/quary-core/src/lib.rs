@@ -13,6 +13,7 @@ pub mod form;
 pub mod format;
 pub mod grid;
 pub mod history;
+pub mod json;
 mod marks;
 pub mod object;
 pub mod pasted;

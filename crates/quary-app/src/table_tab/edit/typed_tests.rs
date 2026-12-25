@@ -7,7 +7,7 @@ use quary_core::form::{Form, Moment};
 use quary_pg::PgDialect;
 use rune::{Env, Key, KeyEvent, Mods, Runtime, Tx};
 
-use super::commands::{GENERATE_UUID, SET_NOW};
+use super::commands::{EDIT_LARGE, GENERATE_UUID, SET_NOW};
 use super::scenes::{self, ACTIVE, BALANCE, OPENED_ON, PLAN, SEEN_AT, TOKEN};
 use super::view::EDITOR;
 use super::*;
@@ -50,7 +50,7 @@ fn enter(t: &mut TableTab, cell: CellAt, text: &str) -> Result<bool, String> {
     t.finish_edit(Then::Stay)
 }
 
-fn value(t: &TableTab, cell: CellAt) -> Option<CellValue<'_>> {
+pub(super) fn value(t: &TableTab, cell: CellAt) -> Option<CellValue<'_>> {
     t.changed(cell.row, cell.column).map(|changed| changed.value)
 }
 
@@ -177,7 +177,7 @@ fn an_emptied_choice_is_refused_and_not_taken_for_null() {
 fn a_chosen_value_replaces_what_was_typed() {
     let mut t = accounts();
     open(&mut t, at(0, PLAN), "e");
-    assert_eq!(t.choose(0), Ok(true));
+    assert_eq!(t.choose("0"), Ok(true));
     assert_eq!(value(&t, at(0, PLAN)), text("free"));
     assert!(t.editing().is_none());
 }
@@ -276,35 +276,35 @@ fn shown_in_a_window(scene: fn(&mut AppState)) -> AppState {
 }
 
 /// That window, drawn.
-fn drawn(scene: fn(&mut AppState)) -> Runtime<AppState> {
+pub(super) fn drawn(scene: fn(&mut AppState)) -> Runtime<AppState> {
     let s = shown_in_a_window(scene);
     let mut rt = Runtime::new(s, crate::view::view, (1200.0, 800.0), Env::new(false, 2.0));
     draw(&mut rt);
     rt
 }
 
-fn draw(rt: &mut Runtime<AppState>) {
+pub(super) fn draw(rt: &mut Runtime<AppState>) {
     for _ in 0..3 {
         rt.frame(FRAME);
     }
 }
 
-fn press(rt: &mut Runtime<AppState>, key: Key) {
+pub(super) fn press(rt: &mut Runtime<AppState>, key: Key) {
     rt.key(KeyEvent { key, mods: Mods::NONE });
     draw(rt);
 }
 
-fn focus(rt: &mut Runtime<AppState>, key: &'static str) {
+pub(super) fn focus(rt: &mut Runtime<AppState>, key: &'static str) {
     rt.update(move |_, tx| tx.focus(key, false));
     draw(rt);
 }
 
-fn shown(rt: &Runtime<AppState>) -> &TableTab {
+pub(super) fn shown(rt: &Runtime<AppState>) -> &TableTab {
     let table = rt.state.current().and_then(|w| w.active_table());
     table.expect("a table is shown")
 }
 
-fn is_focused(rt: &Runtime<AppState>, key: &str) -> bool {
+pub(super) fn is_focused(rt: &Runtime<AppState>, key: &str) -> bool {
     let elements = rt.elements();
     elements.iter().any(|e| e.key.as_deref() == Some(key) && e.focused)
 }
@@ -449,4 +449,6 @@ fn a_command_that_needs_a_type_says_so_on_another() {
         assert!(registry::invoke(&mut s, id, &mut Tx::default()), "{id}");
     }
     assert!(is_offered(&s, EDIT));
+    assert!(!is_offered(&s, EDIT_LARGE), "a date has no larger editor");
+    assert!(registry::missing(&s, EDIT_LARGE).is_some());
 }

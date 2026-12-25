@@ -10,9 +10,12 @@ use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use quary_core::changes::{self, ApplyError, Checks, CommitError, commit_open};
+use quary_core::dialect::Dialect;
 use quary_core::driver::{Cancel, Event as DriverEvent, Finish, OnDisconnected, RunOptions, Session, Transaction};
 use quary_core::error::DbError;
+use quary_core::grid::Row;
 use quary_core::object::ObjectRef;
+use quary_core::query::Lookup;
 use quary_core::schema::{DefinitionTarget, SchemaObject, TableStructure, Ticket, changes_schema};
 use quary_core::script::{OnError, run_script};
 use quary_core::session::{Health, Stop, only_reads};
@@ -56,6 +59,8 @@ pub enum Job {
     Describe(Describe, Arc<Stop>),
     /// Read one table's structure for a table tab.
     Structure(StructureJob),
+    /// Search the rows a foreign key can point at.
+    Lookup(LookupJob),
     /// Read what the structure side of a table tab shows.
     Details(DetailsJob),
     /// Look whether the connection that holds this tab's transaction is still there.
@@ -76,6 +81,7 @@ impl Job {
             Job::Compare(compare) => Some(&compare.stop),
             Job::Look(look) => Some(&look.stop),
             Job::Structure(structure) => Some(&structure.stop),
+            Job::Lookup(lookup) => Some(&lookup.stop),
         }
     }
 }
@@ -194,6 +200,64 @@ pub struct StructureJob {
     pub stop: Arc<Stop>,
 }
 
+/// A search of the rows of `table` that a key in one of the tab's cells can point at.
+pub struct LookupJob {
+    pub tab: TabId,
+    /// The tab's count of jobs, so it can drop what a replaced one still sends.
+    pub job: u64,
+    pub table: ObjectRef,
+    /// The column of `table` the key points at.
+    pub column: String,
+    /// How the table is searched, when an earlier search found that out.
+    pub lookup: Option<Arc<Lookup>>,
+    pub typed: String,
+    /// The most rows to find.
+    pub limit: u64,
+    pub stop: Arc<Stop>,
+}
+
+/// What a search found: each row's key, and its first text where the table has one.
+#[derive(Debug)]
+pub struct Found {
+    pub lookup: Arc<Lookup>,
+    pub rows: Vec<Row>,
+}
+
+impl LookupJob {
+    fn search(&self, session: &mut dyn Session, dialect: &dyn Dialect) -> Result<Found, DbError> {
+        self.stop.arm(session.canceller());
+        let found = self.search_armed(session, dialect);
+        self.stop.disarm();
+        found
+    }
+
+    fn search_armed(&self, session: &mut dyn Session, dialect: &dyn Dialect) -> Result<Found, DbError> {
+        let lookup = match &self.lookup {
+            Some(lookup) => lookup.clone(),
+            None => {
+                let structure = session.table_structure(&self.table)?;
+                let lookup = Lookup::new(self.table.clone(), &structure, &self.column);
+                Arc::new(lookup.ok_or_else(|| DbError::new("the table it points at has no such column"))?)
+            }
+        };
+        let sql = lookup.sql(&self.typed, self.limit, dialect);
+        let sql = sql.map_err(|err| DbError::new(err.to_string()))?;
+        let options = RunOptions {
+            read_only: true,
+            ..RunOptions::default()
+        };
+        let mut rows = Vec::new();
+        if !self.stop.is_requested() {
+            session.run(&sql, &options, &mut |event| {
+                if let DriverEvent::Rows(batch) = event {
+                    rows.extend(batch);
+                }
+            })?;
+        }
+        Ok(Found { lookup, rows })
+    }
+}
+
 pub struct DetailsJob {
     pub tab: TabId,
     /// The structure side's count of reads, so it can drop what a replaced one still sends.
@@ -257,6 +321,8 @@ pub enum TabJob {
     Apply(Box<ApplyJob>),
     Compare(CompareJob),
     Look(LookJob),
+    /// A search for the editor of a foreign key, on a session of its own.
+    Lookup(LookupJob),
 }
 
 impl TabJob {
@@ -268,6 +334,7 @@ impl TabJob {
             TabJob::Apply(apply) => apply.tab,
             TabJob::Compare(compare) => compare.tab,
             TabJob::Look(look) => look.tab,
+            TabJob::Lookup(lookup) => lookup.tab,
         }
     }
 
@@ -279,6 +346,7 @@ impl TabJob {
             TabJob::Apply(apply) => &apply.stop,
             TabJob::Compare(compare) => &compare.stop,
             TabJob::Look(look) => &look.stop,
+            TabJob::Lookup(lookup) => &lookup.stop,
         }
     }
 
@@ -290,6 +358,7 @@ impl TabJob {
             TabJob::Apply(apply) => Job::Apply(apply),
             TabJob::Compare(compare) => Job::Compare(compare),
             TabJob::Look(look) => Job::Look(look),
+            TabJob::Lookup(lookup) => Job::Lookup(lookup),
         }
     }
 }
@@ -400,6 +469,11 @@ impl Runner {
             && stop.is_requested()
         {
             return self.unread(describe);
+        }
+        if let Job::Lookup(lookup) = job
+            && lookup.stop.is_requested()
+        {
+            return;
         }
         self.repeating = false;
         self.answered = false;
@@ -598,6 +672,7 @@ impl Runner {
             | Job::Structure(_)
             | Job::Details(_)
             | Job::Definition(_)
+            | Job::Lookup(_)
             | Job::Check(_) => true,
             Job::Compare(_) | Job::Look(_) => !self.touched && self.loss.is_none(),
             Job::Commit(_) => false,
@@ -691,7 +766,7 @@ impl Runner {
             Job::Structure(_) | Job::Commit(_) | Job::Apply(_) | Job::Compare(_) | Job::Look(_) | Job::Check(_) => {
                 Event::Dropped { err, then: Then::Ended }
             }
-            Job::Open | Job::Describe(..) | Job::Details(_) | Job::Definition(_) => Event::Dropped {
+            Job::Open | Job::Describe(..) | Job::Details(_) | Job::Definition(_) | Job::Lookup(_) => Event::Dropped {
                 then: Then::Fail(err.clone()),
                 err,
             },
@@ -794,6 +869,24 @@ impl Runner {
                     Event::Returned
                 }
             },
+            Job::Lookup(lookup) if lookup.stop.is_requested() => Event::Returned,
+            Job::Lookup(lookup) => {
+                let result = lookup.search(session, self.source.driver.dialect());
+                if lookup.stop.is_requested() {
+                    return Event::Returned;
+                }
+                match result {
+                    Err(err) if session.is_closed() => self.dropped(job, err, |err| err, !again),
+                    result => {
+                        deliver(Report::Lookup {
+                            tab: lookup.tab,
+                            job: lookup.job,
+                            result,
+                        });
+                        Event::Returned
+                    }
+                }
+            }
             Job::Structure(structure) if structure.stop.is_requested() => Event::Returned,
             Job::Structure(structure) => {
                 structure.stop.arm(session.canceller());
@@ -1193,6 +1286,11 @@ impl Runner {
             Job::Structure(structure) => Report::Structure {
                 tab: structure.tab,
                 job: structure.job,
+                result: Err(err),
+            },
+            Job::Lookup(lookup) => Report::Lookup {
+                tab: lookup.tab,
+                job: lookup.job,
                 result: Err(err),
             },
             Job::Details(details) => Report::Details {

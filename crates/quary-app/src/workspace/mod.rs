@@ -194,7 +194,7 @@ impl Workspace {
             || self.sidebar.menu.is_some()
             || self
                 .active_table()
-                .is_some_and(|table| table.page_sizes.is_open() || table.has_sheet())
+                .is_some_and(|table| table.page_sizes.is_open() || table.has_sheet() || table.is_editing_large())
             || crate::grid::has_menu(self)
     }
 
@@ -297,6 +297,11 @@ impl Workspace {
                 if let Some(table) = self.tab_mut(tab).and_then(Tab::as_table_mut) {
                     let jobs = table.described(tab, job, result);
                     self.submit(tab, jobs);
+                }
+            }
+            Report::Lookup { tab, job, result } => {
+                if let Some(table) = self.tab_mut(tab).and_then(Tab::as_table_mut) {
+                    table.looked_up(job, result.map_err(|err| err.message));
                 }
             }
             Report::Details { tab, job, result } => {

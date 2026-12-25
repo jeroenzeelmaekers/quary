@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use support::image::{Image, compare};
 use support::tree::{Node, Tree};
 
-const SCENES: [&str; 120] = [
+const SCENES: [&str; 122] = [
     "demo",
     "table",
     "table-loading",
@@ -52,6 +52,8 @@ const SCENES: [&str; 120] = [
     "cell-boolean",
     "cell-choosing",
     "cell-refused",
+    "cell-reference",
+    "cell-large",
     "sidebar",
     "sidebar-loading",
     "sidebar-filtered",
@@ -623,6 +625,40 @@ fn the_scenes_of_typed_cells_list_the_values_or_say_why_a_text_is_none() {
     assert!(tree.by_key("cell-input").is_some(), "the editor stays open");
     let edited = tree.by_key("edited").expect("the bottom bar counts the edits");
     assert_eq!(tree.text_within(edited), "3 rows changed, not committed");
+    let json = tree_json("cell-reference", "light");
+    let tree = Tree::parse(&json);
+    for (key, name) in [(1, "Ada"), (2, "Grace"), (3, "Alan")] {
+        let option = tree.by_key(&format!("cell-choices-option-{key}"));
+        assert!(option.is_some(), "the account {key} is listed");
+        assert!(
+            json.contains(&format!("\"{name}\"")),
+            "the account {key} is named {name}"
+        );
+    }
+    let tree = scene_tree("cell-large", "light");
+    let problem = tree.by_key("large-cell-problem").expect("the footer says why");
+    assert!(tree.text_within(problem).contains("Not JSON at line 4"));
+}
+
+#[test]
+fn the_larger_editor_and_the_box_of_a_foreign_key_fit_the_smallest_window() {
+    let window = [0.0, 0.0, 720.0, 420.0];
+    let dialog: &[&str] = &[
+        "large-cell-input",
+        "large-cell-problem",
+        "large-cell/cancel",
+        "large-cell/done",
+    ];
+    let list: &[&str] = &["cell-input", "cell-choices-option-1"];
+    for (scene, keys) in [("cell-large", dialog), ("cell-reference", list)] {
+        let args = ["--scene", scene, "--size", "720x420", "--settle"].map(OsStr::new);
+        let json = capture_tree("trees", &format!("{scene}-small"), &args);
+        for key in keys {
+            let rect = rect(&json, key);
+            let is_inside = within(rect, window) && rect[1] >= 0.0 && rect[1] + rect[3] <= window[3];
+            assert!(is_inside, "{scene}: {key} leaves the window: {rect:?}");
+        }
+    }
 }
 
 #[test]

@@ -4,6 +4,7 @@
 
 use std::fmt;
 
+use crate::json;
 use crate::type_class::TypeClass;
 
 /// How the text of a type's values is written.
@@ -19,6 +20,7 @@ pub enum Form {
         max: i64,
     },
     Decimal,
+    Json,
     Uuid,
     Date,
     Time {
@@ -34,8 +36,17 @@ pub enum Form {
 pub enum Misfit {
     NotABoolean,
     NotWhole,
-    OutOfRange { min: i64, max: i64 },
+    OutOfRange {
+        min: i64,
+        max: i64,
+    },
     NotANumber,
+    /// What is wrong at a line and a character of it, both counted from 1.
+    NotJson {
+        line: usize,
+        character: usize,
+        why: &'static str,
+    },
     NotAUuid,
     NotADate,
     NotATime,
@@ -50,6 +61,9 @@ impl fmt::Display for Misfit {
             Misfit::NotWhole => f.write_str("This is not a whole number"),
             Misfit::OutOfRange { min, max } => write!(f, "This column holds whole numbers from {min} to {max}"),
             Misfit::NotANumber => f.write_str("This is not a number"),
+            Misfit::NotJson { line, character, why } => {
+                write!(f, "Not JSON at line {line}, character {character}: {why}")
+            }
             Misfit::NotAUuid => f.write_str("A UUID is 32 hexadecimal digits, with or without hyphens"),
             Misfit::NotADate => f.write_str("This is not a date"),
             Misfit::NotATime => f.write_str("This is not a time"),
@@ -111,6 +125,7 @@ impl Form {
             "int8" => whole(i64::MIN, i64::MAX),
             "oid" => whole(i32::MIN.into(), u32::MAX.into()),
             "numeric" | "float4" | "float8" => Form::Decimal,
+            "json" | "jsonb" => Form::Json,
             "uuid" => Form::Uuid,
             "date" => Form::Date,
             "time" => Form::Time { zoned: false },
@@ -130,6 +145,7 @@ impl Form {
             Form::Bool => TypeClass::Bool,
             Form::Whole { .. } | Form::Decimal => TypeClass::Number,
             Form::Uuid => TypeClass::Uuid,
+            Form::Json => TypeClass::Json,
             Form::Date | Form::Time { .. } | Form::Timestamp { .. } => TypeClass::DateTime,
         };
         if class == expected { form } else { Form::Any }
@@ -143,6 +159,11 @@ impl Form {
             Form::Whole { min, max } => whole(text.trim(), min, max),
             Form::Decimal if is_decimal(text.trim()) => Ok(()),
             Form::Decimal => Err(Misfit::NotANumber),
+            Form::Json => json::fault(text).map_or(Ok(()), |fault| {
+                let (line, character) = fault.place(text);
+                let why = fault.why;
+                Err(Misfit::NotJson { line, character, why })
+            }),
             Form::Uuid if is_uuid(text) => Ok(()),
             Form::Uuid => Err(Misfit::NotAUuid),
             Form::Date | Form::Timestamp { .. } => date_or_time(text, Misfit::NotADate),

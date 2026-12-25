@@ -8,7 +8,7 @@ use quary_core::selection::{Area, GridSize};
 use quary_core::type_class::TypeClass;
 use quary_pg::PgDialect;
 
-use super::field::MAX_BYTES;
+use super::large::MAX_BYTES as LARGEST;
 use super::*;
 use crate::session::{RunUpdate, TabJob};
 use crate::workspace::TabId;
@@ -414,12 +414,12 @@ fn what_cannot_be_edited_says_why_until_another_cell_is_chosen() {
 }
 
 #[test]
-fn a_value_too_large_for_a_cell_is_not_opened() {
+fn a_value_too_large_for_the_larger_editor_is_not_opened() {
     let (mut t, jobs) = described(ObjectKind::Table, &PgDialect, true);
-    let large = "x".repeat(MAX_BYTES + 1);
+    let large = "x".repeat(LARGEST + 1);
     page(&mut t, run_of(&jobs).0, vec![row("1", Some(&large))]);
     let why = t.edit_cell(at(0, 1), Begin::Value).expect_err("the value is too large");
-    assert_eq!(why, "The value is too large to edit in a cell: 33 KB");
+    assert_eq!(why, "The value is too large to edit here: 257 KB");
 }
 
 #[test]

@@ -34,6 +34,7 @@ const MENUS: &[(&str, &[&[&str]])] = &[
         &[
             &[
                 "cell.edit",
+                "cell.edit_large",
                 "cell.paste",
                 "cell.set_null",
                 "cell.set_empty",

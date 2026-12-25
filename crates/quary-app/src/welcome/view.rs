@@ -355,7 +355,7 @@ fn messages(s: &AppState, t: &Theme) -> Option<El> {
 }
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
-    let t = Theme::of(cx);
+    let t = Theme::of(cx, &s.prefs.get());
     let content = col()
         .key("welcome")
         .w_full()

@@ -68,7 +68,7 @@ fn compact_button(s: &AppState, id: &'static str, icon: Icon, k: &rune_kit::Kit)
 }
 
 pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
-    let t = Theme::of(cx);
+    let t = Theme::of(cx, &s.prefs.get());
     let k = &t.kit;
     let id = w.id;
     let tab = w.active();

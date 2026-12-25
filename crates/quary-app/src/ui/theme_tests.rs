@@ -14,17 +14,6 @@ pub fn contrast(fg: Color, bg: Color) -> f32 {
     (hi + 0.05) / (lo + 0.05)
 }
 
-const MAC_ACCENTS: [[&str; 2]; 8] = [
-    ["#007aff", "#0a84ff"],
-    ["#953d96", "#a550a7"],
-    ["#f74f9e", "#f74f9e"],
-    ["#e0383e", "#ff5257"],
-    ["#f7821b", "#f7821b"],
-    ["#ffc600", "#ffc600"],
-    ["#62ba46", "#62ba46"],
-    ["#989898", "#8c8c8c"],
-];
-
 fn themes() -> Vec<(String, Theme)> {
     let mut out = Vec::new();
     for dark in [false, true] {
@@ -33,9 +22,10 @@ fn themes() -> Vec<(String, Theme)> {
             format!("{scheme} default"),
             Theme::new(dark, SystemAccent::DEFAULT.accent(dark)),
         ));
-        for pair in MAC_ACCENTS {
-            let accent = hex(pair[dark as usize]).unwrap_or(Color::BLACK);
-            out.push((format!("{scheme} {}", pair[0]), Theme::new(dark, accent)));
+        for accent in Accent::ALL {
+            if let Some(color) = accent_color(accent, dark) {
+                out.push((format!("{scheme} {}", accent.label()), Theme::new(dark, color)));
+            }
         }
     }
     out
@@ -65,6 +55,18 @@ fn text_pairs(t: &Theme) -> Vec<(String, Color, Color)> {
     for (name, fg) in on_page {
         for (bg_name, bg) in page {
             pairs.push((format!("{name} on {bg_name}"), fg, bg));
+        }
+    }
+    let selected = TreeStyle::from_kit(&t.kit).selected;
+    let on_sidebar_rows = [("row.secondary", t.row.secondary), ("row.danger", t.row.danger)];
+    for (name, fg) in on_sidebar_rows {
+        for (bg_name, bg) in page {
+            pairs.push((format!("{name} on {bg_name}"), fg, bg));
+            pairs.push((
+                format!("{name} on a selected row of {bg_name}"),
+                fg,
+                over_srgb(selected, bg),
+            ));
         }
     }
     let tints = [
@@ -163,6 +165,70 @@ fn the_kit_is_the_neutral_kit_for_the_appearance() {
 fn the_accent_is_the_system_accent() {
     let accent = hex("#f7821b").unwrap_or(Color::BLACK);
     assert_eq!(Theme::new(false, accent).accent, accent);
+}
+
+#[test]
+fn every_accent_but_the_system_s_has_its_own_colour() {
+    for dark in [false, true] {
+        assert_eq!(accent_color(Accent::System, dark), None);
+        let mut seen: Vec<Color> = Vec::new();
+        for accent in Accent::ALL.into_iter().filter(|a| *a != Accent::System) {
+            let color = accent_color(accent, dark).unwrap_or_else(|| panic!("{accent:?} has no colour"));
+            assert!(!seen.contains(&color), "{accent:?} looks like another accent");
+            seen.push(color);
+        }
+    }
+}
+
+#[test]
+fn the_focus_ring_and_a_switch_s_knob_show_with_every_accent() {
+    for (name, t) in themes() {
+        let c = &t.kit.c;
+        let knob = contrast(c.knob_on, c.bg_accent);
+        assert!(knob >= AA_OUTLINE, "{name}: the knob is {knob:.2}:1");
+        for bg in [c.bg_base, c.page] {
+            let ratio = contrast(c.border_focus, bg);
+            assert!(ratio >= AA_OUTLINE, "{name}: the focus ring is {ratio:.2}:1");
+        }
+    }
+}
+
+#[test]
+fn a_switch_that_is_off_shows_on_the_page_and_its_knob_on_it() {
+    for (name, t) in themes() {
+        let c = &t.kit.c;
+        for around in [c.knob, c.bg_base, c.page] {
+            let ratio = contrast(c.layer_04, around);
+            assert!(ratio >= AA_OUTLINE, "{name}: the switch is {ratio:.2}:1");
+        }
+    }
+}
+
+#[test]
+fn an_accent_a_knob_shows_on_fills_a_control_as_it_is() {
+    for dark in [false, true] {
+        let t = Theme::new(dark, SystemAccent::DEFAULT.accent(dark));
+        assert_eq!(t.kit.c.bg_accent, t.accent);
+    }
+}
+
+#[test]
+fn the_chosen_appearance_wins_over_the_system_s() {
+    for system in [false, true] {
+        assert_eq!(is_dark(Appearance::System, system), system);
+        assert!(!is_dark(Appearance::Light, system));
+        assert!(is_dark(Appearance::Dark, system));
+    }
+}
+
+#[test]
+fn the_editor_s_lines_grow_with_its_font() {
+    let t = Theme::new(false, SystemAccent::DEFAULT.accent(false));
+    let small = t.editor_font(12.0);
+    assert_eq!((small.size, small.line_height), (t.ty.mono.size, t.ty.mono.line_height));
+    let large = t.editor_font(24.0);
+    assert_eq!((large.size, large.line_height), (24.0, 36.0));
+    assert_eq!(large.family, t.ty.mono.family);
 }
 
 #[test]

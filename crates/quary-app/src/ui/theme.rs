@@ -5,13 +5,15 @@
 #![allow(dead_code)]
 
 use quary_core::connection::Environment;
-use quary_core::prefs::Density;
+use quary_core::prefs::{Accent, Appearance, Density, Settings};
 use quary_core::type_class::TypeClass;
-use rune::{Color, Cx, TextStyle, color::hex};
-use rune_kit::{Kit, Radius, TableStyle, legible_on_all};
+use rune::{Color, Cx, TextStyle, color::hex, system_accent};
+use rune_kit::{Kit, Radius, TableStyle, TreeStyle, legible_on_all};
 
 /// WCAG AA contrast for normal-size text.
 pub const AA: f32 = 4.5;
+/// WCAG AA contrast for focus rings, the outlines of controls and a switch's knob on its track.
+pub const AA_OUTLINE: f32 = 3.0;
 
 /// A colour that fills a surface and the colour of text drawn on it, which also reads on the
 /// page around it.
@@ -82,6 +84,15 @@ impl TypeColors {
             TypeClass::Other => self.other,
         }
     }
+}
+
+/// Text of a sidebar row beside its name, which also reads on the tint of a selected row.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RowColors {
+    /// Counts and rows that hold no object.
+    pub secondary: Color,
+    /// A row that could not be loaded.
+    pub danger: Color,
 }
 
 /// Gaps and padding, in points, on a 2 pt step.
@@ -172,16 +183,43 @@ mod hig {
     pub const GRAY: [&str; 2] = ["#8e8e93", "#98989d"];
 }
 
+/// The colour of `accent` as macOS draws it in light or dark; `None` for the system's own choice.
+pub fn accent_color(accent: Accent, dark: bool) -> Option<Color> {
+    let pair = match accent {
+        Accent::System => return None,
+        Accent::Blue => ["#007aff", "#0a84ff"],
+        Accent::Purple => ["#953d96", "#a550a7"],
+        Accent::Pink => ["#f74f9e", "#f74f9e"],
+        Accent::Red => ["#e0383e", "#ff5257"],
+        Accent::Orange => ["#f7821b", "#f7821b"],
+        Accent::Yellow => ["#ffc600", "#ffc600"],
+        Accent::Green => ["#62ba46", "#62ba46"],
+        Accent::Graphite => ["#989898", "#8c8c8c"],
+    };
+    hex(pair[dark as usize])
+}
+
+/// Whether a window draws dark: as `appearance` asks, or as the system does.
+pub fn is_dark(appearance: Appearance, system_dark: bool) -> bool {
+    match appearance {
+        Appearance::System => system_dark,
+        Appearance::Light => false,
+        Appearance::Dark => true,
+    }
+}
+
 /// Everything a view styles with. Build one per frame with [`Theme::of`].
 pub struct Theme {
     pub kit: Kit,
     pub dark: bool,
-    /// The user's accent colour, for fills, rings and indicators.
+    /// The user's accent colour, for marks and indicators. The kit fills its controls with one that
+    /// a white knob or dot shows on.
     pub accent: Color,
     /// The accent as text on the page.
     pub accent_text: Color,
     /// The kit's faint text held to AA, for secondary text that carries information.
     pub faint_text: Color,
+    pub row: RowColors,
     pub change: ChangeColors,
     pub environment: EnvironmentColors,
     pub types: TypeColors,
@@ -192,14 +230,29 @@ pub struct Theme {
 }
 
 impl Theme {
-    /// The theme of the window `cx` draws: its light or dark appearance and the system accent.
-    pub fn of<S>(cx: &Cx<S>) -> Theme {
-        Theme::new(cx.system_dark(), cx.accent())
+    /// The theme of the window `cx` draws: the appearance and the accent `settings` ask for, or
+    /// the system's where they follow it.
+    pub fn of<S>(cx: &Cx<S>, settings: &Settings) -> Theme {
+        let dark = is_dark(settings.appearance, cx.system_dark());
+        let followed = cx.accent();
+        let system = if dark == cx.system_dark() {
+            followed
+        } else {
+            system_accent().accent(dark)
+        };
+        Theme::new(dark, accent_color(settings.accent, dark).unwrap_or(system))
     }
 
     pub fn new(dark: bool, accent: Color) -> Theme {
-        let kit = Kit::neutral(dark);
+        let mut kit = Kit::neutral(dark);
         let page = [kit.c.bg_base, kit.c.page];
+        let accent_text = legible_on_all(accent, &page, AA);
+        kit.c.bg_accent = legible_on_all(accent, &[kit.c.knob_on], AA_OUTLINE);
+        kit.c.layer_04 = legible_on_all(kit.c.layer_04, &[kit.c.knob, page[0], page[1]], AA_OUTLINE);
+        kit.c.icon_accent = accent;
+        kit.c.border_active = accent;
+        kit.c.text_accent = accent_text;
+        kit.c.border_focus = legible_on_all(accent, &page, AA_OUTLINE);
         let hig = |pair: [&str; 2]| hex(pair[dark as usize]).unwrap_or(kit.c.text_base);
         let tint = |pair: [&str; 2]| {
             let base = hig(pair);
@@ -209,6 +262,13 @@ impl Theme {
                 text: legible_on_all(base, &[fill, page[0], page[1]], AA),
             }
         };
+        let selected = TreeStyle::from_kit(&kit).selected;
+        let tree_rows = [
+            page[0],
+            page[1],
+            over_srgb(selected, page[0]),
+            over_srgb(selected, page[1]),
+        ];
         let table = TableStyle::from_kit(&kit);
         let rows = [
             kit.c.bg_base,
@@ -242,8 +302,12 @@ impl Theme {
         Theme {
             dark,
             accent,
-            accent_text: legible_on_all(accent, &page, AA),
+            accent_text,
             faint_text: legible_on_all(over_srgb(kit.c.text_faint, kit.c.bg_base), &page, AA),
+            row: RowColors {
+                secondary: legible_on_all(kit.c.text_muted, &tree_rows, AA),
+                danger: legible_on_all(kit.c.danger.icon, &tree_rows, AA),
+            },
             change: ChangeColors {
                 modified: tint(hig::YELLOW),
                 inserted: tint(hig::GREEN),
@@ -269,6 +333,16 @@ impl Theme {
         match density {
             Density::Compact => self.size.grid_compact,
             Density::Regular => self.size.grid_regular,
+        }
+    }
+
+    /// The SQL editor's face at `points`, its lines as far apart for their size as in `ty.mono`.
+    pub fn editor_font(&self, points: f32) -> TextStyle {
+        let mono = self.ty.mono;
+        TextStyle {
+            size: points,
+            line_height: (mono.line_height / mono.size * points).round(),
+            ..mono
         }
     }
 }

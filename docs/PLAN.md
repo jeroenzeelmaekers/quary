@@ -209,8 +209,10 @@ in the project.
 ### Preferences and interface state
 
 - Settings live in `~/Library/Application Support/Quary/settings.json`: table page size (1,000),
-  query row cap (100,000), grid density, editor font size, keyword case for formatting (upper,
-  lower, keep), appearance (system, light, dark) and keymap overrides (command id to shortcut).
+  query row cap (100,000), grid density and stripes, editor font size, tab width and auto-close, keyword
+  case for formatting (upper, lower, keep), appearance (system, light, dark), accent (system or one of the
+  macOS colours) and keymap overrides (command id to shortcut). The settings window (⌘,) changes all but the
+  keymap, and lists only settings that something reads.
 - What the interface remembers per connection lives next to it in `ui-state.json`, keyed by
   connection id: column widths, hidden columns and column order per database and table, pinned and
   recent objects per database, and sidebar expansion.

@@ -8,12 +8,12 @@ use rune::{KeyEvent, Tx};
 
 use crate::state::AppState;
 use crate::{
-    connection_form, diagnostics, grid, help, query_tab, sidebar, table_tab, transfer, unsaved, welcome, windows,
-    workspace,
+    connection_form, diagnostics, grid, help, query_tab, settings, sidebar, table_tab, transfer, unsaved, welcome,
+    windows, workspace,
 };
 
 pub use keymap::Keymap;
-pub use menu::MenuSync;
+pub use menu::{APP_MENU, MenuSync};
 
 /// A user action: what it is called, where the menu bar lists it, the keys it starts with, when
 /// it can run and what it does.
@@ -33,6 +33,7 @@ pub struct Command {
 /// Every feature's commands. A new command is one entry in its feature's list, and one in the
 /// menu bar's groups when it belongs beside others.
 const REGISTRY: &[&[Command]] = &[
+    settings::COMMANDS,
     windows::COMMANDS,
     workspace::COMMANDS,
     welcome::COMMANDS,

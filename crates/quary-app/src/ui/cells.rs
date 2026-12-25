@@ -16,23 +16,30 @@ const KEY_ICON: f32 = 12.0;
 /// Draws the cells of a grid. Copied into the closure a table asks for its cells.
 #[derive(Clone, Copy)]
 pub struct Cells {
+    /// Tells the colours of one theme from another's: the settings can change them while the
+    /// value stays.
+    look: [u32; 4],
     types: TypeColors,
     style: TableStyle,
 }
 
 impl Cells {
     pub fn new(t: &Theme) -> Cells {
+        let Color { r, g, b, .. } = t.accent;
         Cells {
+            look: [u32::from(t.dark), r.to_bits(), g.to_bits(), b.to_bits()],
             types: t.types,
             style: TableStyle::from_kit(&t.kit),
         }
     }
 
     /// The cell of the column `id`, of `class`, in a table's row. It is drawn once and then reused
-    /// until its value changes, without allocating.
+    /// until its value or the theme changes, without allocating.
     pub fn cell<'a>(&self, id: &str, class: TypeClass, value: impl Into<CellValue<'a>>) -> Cell {
         let value = value.into();
-        Cell::el(rune::memo(id, (class, value.fingerprint()), || self.draw(class, value)))
+        Cell::el(rune::memo(id, (class, value.fingerprint(), self.look), || {
+            self.draw(class, value)
+        }))
     }
 
     pub fn draw(&self, class: TypeClass, value: CellValue<'_>) -> El {
@@ -172,11 +179,13 @@ impl HeaderColors {
     }
 }
 
-/// A grid's metrics at `density`, its header taller when it names the types.
+/// A grid's metrics and colours at `density`, its header taller when it names the types. Its row
+/// numbers are muted like a `NULL`, which reads on a selected row too.
 pub fn table_style(t: &Theme, density: Density, types: bool) -> TableStyle {
     let style = TableStyle::from_kit(&t.kit);
     TableStyle {
         row_height: t.row_height(density),
+        muted: t.types.null,
         header_height: if types {
             t.size.grid_typed_header
         } else {

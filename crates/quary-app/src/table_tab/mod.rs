@@ -3,6 +3,7 @@
 //! [`structure`].
 
 mod commands;
+pub mod commit;
 pub mod edit;
 mod load;
 pub mod scenes;
@@ -35,6 +36,7 @@ use crate::workspace::TabId;
 pub use commands::{COMMANDS, REFRESH, missing};
 pub use view::view;
 
+use commit::Committing;
 use edit::Edits;
 use load::{Effect, Phase};
 use structure::StructurePane;
@@ -61,6 +63,7 @@ pub struct TableTab {
     pub table: TableState,
     pub ui: GridUi,
     edits: Edits,
+    commits: Committing,
     pub page_sizes: SelectState,
     seq: Seq,
     phase: Phase,
@@ -103,6 +106,7 @@ impl TableTab {
             table: table_state(),
             ui: GridUi::default(),
             edits: Edits::default(),
+            commits: Committing::default(),
             page_sizes: SelectState::default(),
             seq: Seq::default(),
             phase: Phase::Idle,
@@ -348,9 +352,9 @@ impl TableTab {
                 };
                 let from = self.paging.offset_of(page);
                 if from == self.shown_from {
-                    let key = self.key_columns(&grid);
-                    self.ui.reloaded(&self.grid, &grid, &key);
+                    self.keep_selection(&grid);
                 } else {
+                    self.commits.follows = false;
                     self.ui.clear();
                 }
                 self.shown_from = from;

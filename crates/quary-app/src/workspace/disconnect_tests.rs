@@ -56,7 +56,8 @@ pub fn wait_before_commit(w: &mut Workspace, server: &Arc<Server>) -> Receiver<R
     reports
 }
 
-fn on_a_worker(w: &mut Workspace, server: &Arc<Server>) -> Receiver<Report> {
+/// Gives `w` sessions on workers, and returns what they report.
+pub fn on_a_worker(w: &mut Workspace, server: &Arc<Server>) -> Receiver<Report> {
     let (tx, reports) = mpsc::channel();
     let tx = Mutex::new(tx);
     w.sessions = Sessions::with_workers(

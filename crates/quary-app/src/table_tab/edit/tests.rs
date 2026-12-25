@@ -11,7 +11,7 @@ use super::*;
 use crate::session::{RunUpdate, TabJob};
 use crate::workspace::TabId;
 
-const TAB: TabId = TabId(3);
+pub(in crate::table_tab) const TAB: TabId = TabId(3);
 
 const COLUMNS: [(&str, &str, TypeClass); 5] = [
     ("id", "int4", TypeClass::Number),
@@ -46,12 +46,12 @@ fn structure(keyed: bool) -> TableStructure {
     }
 }
 
-fn row(id: &str, name: Option<&str>) -> Row {
+pub(in crate::table_tab) fn row(id: &str, name: Option<&str>) -> Row {
     let text = |value: Option<&str>| value.map(Box::from);
     Box::from([text(Some(id)), text(name), text(Some("5")), text(Some("1")), None])
 }
 
-pub(super) fn run_of(jobs: &[TabJob]) -> (u64, &str) {
+pub(in crate::table_tab) fn run_of(jobs: &[TabJob]) -> (u64, &str) {
     match jobs.first() {
         Some(TabJob::Run(run)) => (run.job, &run.sql),
         _ => panic!("a page was asked for"),
@@ -59,7 +59,7 @@ pub(super) fn run_of(jobs: &[TabJob]) -> (u64, &str) {
 }
 
 /// Answers the page asked for as `job` with `rows` in `columns`.
-pub(super) fn answer(t: &mut TableTab, job: u64, columns: Vec<Column>, rows: Vec<Row>) {
+pub(in crate::table_tab) fn answer(t: &mut TableTab, job: u64, columns: Vec<Column>, rows: Vec<Row>) {
     for event in [
         Event::Begin(columns),
         Event::Rows(rows),
@@ -70,7 +70,7 @@ pub(super) fn answer(t: &mut TableTab, job: u64, columns: Vec<Column>, rows: Vec
     t.apply(TAB, job, RunUpdate::Ended(Ok(())));
 }
 
-fn columns(extra: &[&str]) -> Vec<Column> {
+pub(in crate::table_tab) fn columns(extra: &[&str]) -> Vec<Column> {
     let own = COLUMNS.iter().map(|&(name, ty, class)| (name, ty, class));
     own.chain(extra.iter().map(|&name| (name, "tid", TypeClass::Other)))
         .enumerate()
@@ -82,7 +82,12 @@ fn page(t: &mut TableTab, job: u64, rows: Vec<Row>) {
     answer(t, job, columns(&[]), rows);
 }
 
-fn described(kind: ObjectKind, dialect: &'static dyn Dialect, keyed: bool) -> (TableTab, Vec<TabJob>) {
+/// A table tab whose structure was read, with the job for its first page.
+pub(in crate::table_tab) fn described(
+    kind: ObjectKind,
+    dialect: &'static dyn Dialect,
+    keyed: bool,
+) -> (TableTab, Vec<TabJob>) {
     let mut t = TableTab::new(kind, ObjectRef::new(Some("public"), "items"), dialect, 2);
     let jobs = t.open(TAB);
     let Some(TabJob::Structure(asked)) = jobs.first() else {
@@ -93,18 +98,18 @@ fn described(kind: ObjectKind, dialect: &'static dyn Dialect, keyed: bool) -> (T
 }
 
 /// A table with a primary key, showing the rows `1` named `ada` and `2` without a name.
-fn showing() -> TableTab {
+pub(in crate::table_tab) fn showing() -> TableTab {
     let (mut t, jobs) = described(ObjectKind::Table, &PgDialect, true);
     page(&mut t, run_of(&jobs).0, vec![row("1", Some("ada")), row("2", None)]);
     t
 }
 
-fn at(row: usize, column: usize) -> CellAt {
+pub(in crate::table_tab) fn at(row: usize, column: usize) -> CellAt {
     CellAt::new(row, column)
 }
 
 /// Types `text` over the cell and presses Return.
-fn edit(t: &mut TableTab, cell: CellAt, text: &str) {
+pub(in crate::table_tab) fn edit(t: &mut TableTab, cell: CellAt, text: &str) {
     t.edit_cell(cell, Begin::Typed(text.to_owned()))
         .expect("the cell can be edited");
     assert_eq!(t.finish_edit(Then::Down), Ok(true));

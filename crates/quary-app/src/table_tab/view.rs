@@ -5,7 +5,7 @@ use std::borrow::Cow;
 
 use quary_core::grid::thousands;
 use quary_core::query::page::{PAGE_SIZES, RowCount};
-use rune::{ColorMatrix, El, Tx, col, el, row, text};
+use rune::{ColorMatrix, El, Tx, col, el, icon, row, text};
 use rune_kit::{
     Button, ButtonVariant, Cell, ControlSize, IconButton, IconButtonVariant, Kit, Select, SelectState, Spinner, Table,
     TableState, glyphs,
@@ -14,12 +14,13 @@ use rune_kit::{
 use crate::commands;
 use crate::grid::{self, Layout, ROW_NUMBER};
 use crate::state::AppState;
-use crate::ui::cells::{self, Cells, Header, HeaderColors};
+use crate::ui::cells::{self, Cells, Header, HeaderColors, Look};
 use crate::ui::icons::Icon;
 use crate::ui::{Theme, next_action, rule};
 use crate::workspace::{Conn, Tab, TabAt, Workspace};
 
 use super::commands::{COUNT, NEXT, PREVIOUS, REFRESH, STOP_COUNT};
+use super::commit::{self, DISCARD, PREVIEW, rows_label};
 use super::{GRID, TableTab, edit, structure};
 
 /// How strongly the rows of the page shown fade while the next one loads.
@@ -124,19 +125,33 @@ fn unstable(t: &Theme) -> El {
         )
 }
 
-/// How many rows have edits that are not saved, on this page or another.
-fn edited(tt: &TableTab, t: &Theme) -> Option<El> {
+/// How many rows have edits, on this page or another, how those stand, and what can be done with
+/// them, unless the strip over the bar says so.
+fn edited(s: &AppState, tt: &TableTab, t: &Theme) -> Option<El> {
     let rows = tt.edited_rows();
-    let s = if rows == 1 { "" } else { "s" };
     (rows > 0).then(|| {
-        text(format!("{} row{s} edited, not saved", thousands(rows as u64)))
+        let count = text(format!("{} changed, {}", rows_label(rows), tt.state_word()))
             .key("edited")
             .font(t.ty.secondary)
             .color(t.change.modified.text)
             .truncate()
             .min_w(0.0)
             .shrink()
-            .help("The edits are only in this tab. The database does not have them, and closing the tab loses them.")
+            .help(tt.state_help());
+        let has_strip = tt.commit_line().is_some();
+        let buttons = (!has_strip).then(|| {
+            [
+                command_button(s, PREVIEW, "Preview…", t),
+                command_button(s, DISCARD, "Discard…", t),
+            ]
+        });
+        row()
+            .gap(t.space.xs)
+            .center_y()
+            .min_w(0.0)
+            .shrink()
+            .child(count)
+            .children(buttons.into_iter().flatten())
     })
 }
 
@@ -199,6 +214,7 @@ fn rows(s: &AppState, tt: &TableTab, at: TabAt, t: &Theme) -> El {
     let last = offset + tt.grid.len() as u64;
     let columns = grid::columns(&tt.grid, last, t);
     let layout = Layout::new(GRID, &columns, &tt.table, &style);
+    let (sign, sign_color) = (t.size.icon, t.kit.c.warning.icon);
     tt.ui.note_layout(&layout);
     let mut table = Table::new(
         move |s: &AppState| grid_state(s, at),
@@ -229,14 +245,29 @@ fn rows(s: &AppState, tt: &TableTab, at: TabAt, t: &Theme) -> El {
                 return Cell::text("");
             };
             if id == ROW_NUMBER {
-                return grid::number_cell(s, at, i, tt.paging.offset() + i as u64 + 1);
+                let number = tt.paging.offset() + i as u64 + 1;
+                if !tt.is_failed_row(i) {
+                    return grid::number_cell(s, at, i, number);
+                }
+                let sign = icon(Icon::Warning.svg(), sign)
+                    .color(sign_color)
+                    .label(format!("Row {number}, not committed"))
+                    .help("The last commit failed on this row");
+                return Cell::el(row().key("refused-row").w_full().justify_end().center_y().child(sign));
             }
             let Some(c) = tt.grid.column_index(id) else {
                 return Cell::text("");
             };
             let class = tt.grid.columns[c].class;
             match tt.changed(i, c) {
-                Some(changed) => cells.edited(id, class, changed.value, changed.was, tt.is_selected(i, c)),
+                Some(changed) => {
+                    let look = Look {
+                        selected: tt.is_selected(i, c),
+                        refused: tt.is_failed_cell(i, c),
+                        state: tt.state_word(),
+                    };
+                    cells.edited(id, class, changed.value, changed.was, look)
+                }
                 None => cells.cell(id, class, tt.grid.value(i, c)),
             }
         })
@@ -391,7 +422,7 @@ fn bar(s: &AppState, tt: &TableTab, at: TabAt, t: &Theme, layer: &mut Vec<El>) -
     if let Some(count) = count(s, tt, t) {
         left = left.child(count);
     }
-    let left = left.children(edited(tt, t));
+    let left = left.children(edited(s, tt, t));
     let page = text(format!("Page {}", thousands(tt.paging.page + 1)))
         .key("page")
         .font(t.ty.secondary)
@@ -447,6 +478,10 @@ pub fn view(s: &AppState, w: &Workspace, tt: &TableTab, at: TabAt, t: &Theme, la
     if !on_structure && let Some(refused) = refused(tt, t) {
         pane = pane.child(rule(t)).child(refused);
     }
+    if let Some(strip) = commit::strip(s, tt, t) {
+        pane = pane.child(rule(t)).child(strip);
+    }
+    commit::sheet(tt, at, t, layer);
     pane.child(rule(t))
         .child(if on_structure {
             structure::bar(s, tt, t)

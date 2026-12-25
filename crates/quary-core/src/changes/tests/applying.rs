@@ -6,26 +6,37 @@ use crate::driver::{Cancel, Event, Finish, RunOptions, ServerInfo, Session, Tran
 use crate::error::DbError;
 use crate::object::DbObject;
 
+/// The SQLSTATE of a wait for held rows that took too long.
+pub(super) const TIMED_OUT: &str = "55P03";
+
 /// Answers each statement by its text: `fail…` fails, `held…` fails for a
 /// reference, `none…` touches no row, `two…` touches two,
 /// `query…` counts none, `stop…` is cancelled and closes, `lose…` succeeds and closes,
 /// and `drop…` fails and closes. Anything else touches one row.
 #[derive(Default)]
-struct Scripted {
-    ran: Vec<String>,
-    transaction: Transaction,
-    closed: bool,
-    commit: Commit,
-    hides_transaction: bool,
+pub(super) struct Scripted {
+    pub(super) ran: Vec<String>,
+    pub(super) transaction: Transaction,
+    pub(super) closed: bool,
+    pub(super) commit: Commit,
+    pub(super) hides_transaction: bool,
+    /// The structure the table has by now; without one reading it fails.
+    pub(super) structure: Option<TableStructure>,
+    /// What each `SELECT COUNT(*)` counts, in turn.
+    pub(super) counts: Vec<u64>,
+    /// The SQLSTATE every such query fails with.
+    pub(super) refuses_to_count: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
-enum Commit {
+pub(super) enum Commit {
     #[default]
     Accepted,
     Refused,
     RolledBack,
     Dropped,
+    /// The server says why it cannot, with this code, and closes the connection.
+    Closed(&'static str),
 }
 
 impl Scripted {
@@ -38,6 +49,13 @@ impl Scripted {
                 sqlstate: Some("23503".to_owned()),
                 ..DbError::new("deferred")
             }),
+            Commit::Closed(code) => {
+                self.closed = true;
+                Err(DbError {
+                    sqlstate: Some(code.to_owned()),
+                    ..DbError::new("closed")
+                })
+            }
             Commit::Dropped => {
                 self.closed = true;
                 Err(DbError::new("connection closed"))
@@ -100,9 +118,28 @@ impl Session for Scripted {
 
     fn run(&mut self, sql: &str, _: &RunOptions, sink: &mut dyn FnMut(Event)) -> Result<(), DbError> {
         self.ran.push(sql.to_owned());
+        if let Some(code) = self.refuses_to_count.filter(|_| sql.starts_with("SELECT COUNT(*)")) {
+            self.transaction = Transaction::Failed;
+            return Err(DbError {
+                sqlstate: Some(code.to_owned()),
+                ..DbError::new("refused")
+            });
+        }
+        if sql.starts_with("SELECT COUNT(*)") {
+            if !self.counts.is_empty() {
+                let count = self.counts.remove(0).to_string();
+                sink(Event::Rows(vec![Box::from([Some(count.into_boxed_str())])]));
+            }
+            sink(Event::Finished(Finish::Done(Duration::ZERO)));
+            return Ok(());
+        }
         let finish = self.answer(sql)?;
         sink(Event::Finished(finish));
         Ok(())
+    }
+
+    fn table_structure(&mut self, _: &ObjectRef) -> Result<TableStructure, DbError> {
+        self.structure.clone().ok_or_else(|| DbError::new("no such table"))
     }
 
     fn canceller(&self) -> Box<dyn Cancel> {
@@ -122,7 +159,7 @@ impl Session for Scripted {
     }
 }
 
-fn updating(sql: &[&str]) -> Vec<Statement> {
+pub(super) fn updating(sql: &[&str]) -> Vec<Statement> {
     sql.iter()
         .map(|sql| Statement {
             sql: (*sql).to_owned(),
@@ -248,6 +285,14 @@ fn a_commit_the_server_refuses_is_told_from_one_it_never_answered() {
     assert!(matches!(committing(Commit::Refused), ApplyError::NotCommitted(_)));
     assert!(matches!(committing(Commit::RolledBack), ApplyError::NotCommitted(_)));
     assert!(matches!(committing(Commit::Dropped), ApplyError::Unconfirmed(_)));
+    assert!(
+        matches!(committing(Commit::Closed("53100")), ApplyError::Unconfirmed(_)),
+        "a server that crashes over the commit may have written it"
+    );
+    assert!(matches!(
+        committing(Commit::Closed("25P03")),
+        ApplyError::NotCommitted(_)
+    ));
 }
 
 #[test]
@@ -264,7 +309,6 @@ fn a_missing_row_is_explained_by_what_the_statement_did() {
     let mut changes = changes();
     let id = insert(&mut changes, &[]);
     assert!(missing(Change::Update(key("1"))).contains("changed or deleted since it was read"));
-    assert!(missing(Change::Update(key("1"))).contains("commit its edit first"));
     assert!(!missing(Change::Delete(key("1"))).contains("edit"));
     assert_eq!(missing(Change::Insert(id)), "the server did not insert the row");
 }

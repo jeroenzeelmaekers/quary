@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use crate::object::ObjectRef;
+
 const PASSWORD_NOT_SENT: &str = "The server asks for a password, and Quary sent none";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -18,6 +20,13 @@ pub struct DbError {
     pub copy_line: Option<u32>,
     /// The five-character SQLSTATE code, when the database has one.
     pub sqlstate: Option<String>,
+    /// The table the server says the error is about, which a trigger can make another than the one
+    /// the statement wrote to.
+    pub table: Option<ObjectRef>,
+    /// The column the server says the error is about.
+    pub column: Option<String>,
+    /// The constraint a statement broke.
+    pub constraint: Option<String>,
 }
 
 /// A position in a query the server ran on a statement's behalf.

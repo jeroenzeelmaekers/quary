@@ -24,7 +24,19 @@ pub struct Cells {
     types: TypeColors,
     /// A cell with an edit that is not saved.
     edited: Mark,
+    /// One the server refused.
+    refused: Mark,
     style: TableStyle,
+}
+
+/// How a cell with an edit stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Look {
+    pub selected: bool,
+    /// The last commit failed on it.
+    pub refused: bool,
+    /// How the edit stands otherwise, as VoiceOver reads it.
+    pub state: &'static str,
 }
 
 /// What stands out about a cell: the colour of its text and of the bar at its left, over a fill.
@@ -53,6 +65,7 @@ impl Cells {
             look: [u32::from(t.dark), r.to_bits(), g.to_bits(), b.to_bits()],
             types: t.types,
             edited: Mark::new(t.change.modified, t),
+            refused: Mark::new(t.change.deleted, t),
             style: TableStyle::from_kit(&t.kit),
         }
     }
@@ -68,22 +81,16 @@ impl Cells {
 
     /// [`Cells::cell`] for a value that is not saved, over the one that `was` read: marked as an
     /// edit, with the value before it in the tooltip and in what VoiceOver reads.
-    pub fn edited<'a>(
-        &self,
-        id: &str,
-        class: TypeClass,
-        value: CellValue<'a>,
-        was: CellValue<'a>,
-        selected: bool,
-    ) -> Cell {
-        let version = (class, value.fingerprint(), was.fingerprint(), selected, self.look);
+    pub fn edited<'a>(&self, id: &str, class: TypeClass, value: CellValue<'a>, was: CellValue<'a>, look: Look) -> Cell {
+        let version = (class, value.fingerprint(), was.fingerprint(), look, self.look);
+        let mark = if look.refused { self.refused } else { self.edited };
         Cell::el(rune::memo(id, version, || {
             let (shown, before) = (Shown::new(value, class), Shown::new(was, class));
             let cell = self
-                .draw_with(class, value, self.edited.text)
-                .label(edit_label(&shown, &before))
+                .draw_with(class, value, mark.text)
+                .label(edit_label(&shown, &before, look))
                 .help(format!("{}\nWas: {}", shown.text, before.text));
-            self.marked(self.edited, selected, class, cell)
+            self.marked(mark, look.selected, class, cell)
         }))
     }
 
@@ -176,10 +183,11 @@ fn spoken(shown: &Shown) -> Option<String> {
     }
 }
 
-/// What VoiceOver reads for a cell with an edit that is not saved.
-fn edit_label(shown: &Shown, before: &Shown) -> String {
+/// What VoiceOver reads for a cell with an edit.
+fn edit_label(shown: &Shown, before: &Shown, look: Look) -> String {
+    let state = if look.refused { "refused" } else { look.state };
     let words = |shown: &Shown| spoken(shown).unwrap_or_else(|| shown.text.clone());
-    format!("{}, changed from {}, not saved", words(shown), words(before))
+    format!("{}, changed from {}, {state}", words(shown), words(before))
 }
 
 /// What a column's header says beside its name.
@@ -303,13 +311,18 @@ mod tests {
     #[test]
     fn an_edited_cell_reads_the_value_before_it() {
         let shown = |value| Shown::new(value, TypeClass::Text);
+        let look = |refused| Look {
+            selected: false,
+            refused,
+            state: "not committed",
+        };
         assert_eq!(
-            edit_label(&shown(CellValue::Text("5")), &shown(CellValue::Null)),
-            "5, changed from null value, not saved"
+            edit_label(&shown(CellValue::Text("5")), &shown(CellValue::Null), look(false)),
+            "5, changed from null value, not committed"
         );
         assert_eq!(
-            edit_label(&shown(CellValue::Default), &shown(CellValue::Text(""))),
-            "default value, changed from empty text, not saved"
+            edit_label(&shown(CellValue::Default), &shown(CellValue::Text("")), look(true)),
+            "default value, changed from empty text, refused"
         );
     }
 

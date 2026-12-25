@@ -110,9 +110,18 @@ impl Workspace {
     /// Hands `jobs` to the session of the tab `id`, in order.
     pub(super) fn submit(&mut self, id: TabId, jobs: Vec<TabJob>) {
         for job in jobs {
+            let is_commit = matches!(job, TabJob::Apply(_));
+            let is_count = matches!(job, TabJob::Count(_));
             if let Err(err) = self.sessions.submit(job)
                 && let Some(table) = self.tab_mut(id).and_then(Tab::as_table_mut)
             {
+                if is_commit {
+                    table.commit_not_sent(id, &err);
+                    return;
+                }
+                if !is_count {
+                    table.let_commit_go();
+                }
                 table.worker_failed(err);
                 return;
             }

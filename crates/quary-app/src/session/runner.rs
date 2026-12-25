@@ -73,7 +73,8 @@ impl Describe {
         }
     }
 
-    fn failed(&self, err: DbError) -> Described {
+    /// The answer when the piece could not be read.
+    pub fn failed(&self, err: DbError) -> Described {
         match self {
             Describe::Schemas(ticket) => Described::Schemas(*ticket, Err(err)),
             Describe::Objects(ticket, schema) => Described::Objects(*ticket, schema.clone(), Err(err)),

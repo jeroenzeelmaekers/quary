@@ -248,6 +248,29 @@ fn each_piece_loads_once_until_it_fails() {
 }
 
 #[test]
+fn only_what_failed_is_forgotten_with_the_failures() {
+    let mut cache = SchemaCache::default();
+    let Some(ticket) = cache.load_schemas() else {
+        panic!("the schemas load");
+    };
+    cache.store_schemas(ticket, Err(DbError::new("refused")));
+    for (schema, result) in [("sales", Ok(Vec::new())), ("hr", Err(DbError::new("refused")))] {
+        let Some(ticket) = cache.load_objects(Some(schema)) else {
+            panic!("{schema} loads");
+        };
+        cache.store_objects(ticket, Some(schema), result);
+    }
+    let Some(in_flight) = cache.load_objects(Some("ops")) else {
+        panic!("ops loads");
+    };
+    cache.forget_failures();
+    assert!(cache.schemas().is_none() && cache.objects(Some("hr")).is_none());
+    assert!(cache.objects(Some("sales")).and_then(Load::loaded).is_some());
+    cache.store_objects(in_flight, Some("ops"), Ok(Vec::new()));
+    assert!(cache.objects(Some("ops")).and_then(Load::loaded).is_some());
+}
+
+#[test]
 fn objects_load_per_schema() {
     let mut cache = SchemaCache::default();
     let Some(sales) = cache.load_objects(Some("sales")) else {

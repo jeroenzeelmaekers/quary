@@ -201,8 +201,12 @@ pub fn view(
     t: &Theme,
     layer: &mut Vec<El>,
 ) -> El {
+    let settings = s.prefs.get();
     let mut editor = CodeEditor::new(&q.sql)
         .language("sql")
+        .style(t.editor_font(settings.editor_font_size))
+        .tab_width(settings.editor_tab_width as usize)
+        .auto_close_pairs(settings.editor_auto_close)
         .label("SQL")
         .placeholder("SELECT …")
         .height(t.size.editor)

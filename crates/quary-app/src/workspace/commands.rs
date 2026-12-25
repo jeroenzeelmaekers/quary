@@ -72,7 +72,7 @@ pub const COMMANDS: &[Command] = &[
         title: "Close Tab",
         category: "File",
         default_keys: "mod+w",
-        enabled: |s| s.current().is_some() || s.windows.welcome().is_some(),
+        enabled: |s| s.current().is_some() || s.windows.has_tabless(),
         run: close,
     },
     Command {
@@ -220,10 +220,13 @@ mod tests {
     }
 
     #[test]
-    fn closing_is_enabled_in_the_welcome_window_and_nowhere_without_one() {
+    fn closing_is_enabled_in_a_window_without_tabs_and_nowhere_without_one() {
         let mut s = AppState::new(None);
         assert!(!is_enabled(&s, CLOSE));
         s.windows.opened(windows::MAIN, windows::Role::Welcome);
+        assert!(is_enabled(&s, CLOSE));
+        assert!(!is_enabled(&s, NEW));
+        s.windows.opened(windows::MAIN, windows::Role::Settings);
         assert!(is_enabled(&s, CLOSE));
         assert!(!is_enabled(&s, NEW));
     }

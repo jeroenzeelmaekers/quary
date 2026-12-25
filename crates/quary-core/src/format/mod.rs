@@ -34,6 +34,18 @@ pub enum KeywordCase {
     Keep,
 }
 
+impl KeywordCase {
+    pub const ALL: [KeywordCase; 3] = [KeywordCase::Upper, KeywordCase::Lower, KeywordCase::Keep];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            KeywordCase::Upper => "Uppercase",
+            KeywordCase::Lower => "Lowercase",
+            KeywordCase::Keep => "As typed",
+        }
+    }
+}
+
 /// A way to lay SQL out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rewrite {

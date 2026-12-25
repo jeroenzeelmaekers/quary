@@ -65,9 +65,9 @@ pub enum Hit {
 
 impl Layout {
     /// The layout of the table keyed `key` that shows `columns`, the row numbers first, at the
-    /// widths `table` gave them.
-    pub fn new(key: &str, columns: &[TableColumn], table: &TableState, t: &Theme) -> Layout {
-        let style = TableStyle::from_kit(&t.kit);
+    /// widths `table` gave them. `style` is the one the table is drawn in, or a press finds
+    /// another row than the one under it.
+    pub fn new(key: &str, columns: &[TableColumn], table: &TableState, style: &TableStyle) -> Layout {
         let mut widths = columns.iter().map(|c| {
             let width = table.column_width(c.id()).or(c.fixed_width());
             c.clamp(width.unwrap_or_default())

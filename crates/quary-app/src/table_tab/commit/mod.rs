@@ -6,7 +6,6 @@
 
 mod commands;
 mod conflict;
-mod machine;
 pub mod scenes;
 mod view;
 mod words;
@@ -21,61 +20,44 @@ mod tests;
 mod transaction_tests;
 
 use std::collections::HashSet;
-use std::sync::Arc;
 
-use quary_core::changes::{
-    self, ApplyError, ChangeError, CommitError, Counts, RowRef, RowState, Standing, Statement, script,
-};
+use quary_core::changes::{self, ApplyError, ChangeError, CommitError, Counts, RowRef, RowState, Standing, Statement};
 use quary_core::display::{CellValue, Shown};
 use quary_core::error::DbError;
 use quary_core::grid::{Grid, thousands};
 use quary_core::selection::{CellAt, Selection};
-use quary_core::session::Stop;
 use quary_core::type_class::TypeClass;
-use rune::TextEdit;
-use rune::machine::{Effects, Seq};
+use rune::machine::Seq;
 
+use crate::commit::{Failure, Flow, Item, Next, Preview, sentence};
 use crate::session::{ApplyJob, CompareJob, TabJob};
 use crate::workspace::TabId;
 
-use super::edit::{sentence, shown as as_cell};
+use super::edit::shown as as_cell;
 use super::{TableTab, load};
 
 pub use commands::{COMMANDS, COMMIT, DISCARD, PREVIEW, USE_THEIRS, missing};
 pub use view::{sheet, strip};
 
 use conflict::Conflict;
-use machine::{Effect, End, Event, Phase};
-use words::Cause;
+use words::ROWS;
 
-/// The most bytes of SQL the preview lays out. Copy takes all of it.
-const PREVIEWED: usize = 64 * 1024;
 /// The most rows the discard sheet lists.
 const LISTED: usize = 100;
 /// The most characters of a value the discard sheet shows.
 const VALUE_CHARS: usize = 40;
 
-const COMMITTING: &str = "A commit is running";
-const UNCONFIRMED: &str = "Nobody knows yet whether the last commit was saved. Compare the rows or discard the edits.";
-/// For when comparing them tells nothing new.
-const UNKNOWN: &str = "Nobody knows whether the last commit was saved. Discard the edits to go on.";
-const PROBABLY_SAVED: &str = "The last commit was most likely saved. Discard the edits to go on.";
 const NOTHING: &str = "There are no edits to commit";
 
 /// The commit of a table tab: the one in flight, or how the last one ended.
-#[derive(Default)]
 pub struct Committing {
-    seq: Seq,
-    phase: Phase,
-    stop: Arc<Stop>,
+    pub(super) flow: Flow,
     /// The row each statement of the last commit was about.
     sent: Vec<RowRef>,
-    problem: Option<Problem>,
+    problem: Problem,
+    /// Counts the rows read again after a commit missed them.
+    looks: Seq,
     conflict: Conflict,
-    /// Why the last commit nobody confirmed was not.
-    cause: Cause,
-    /// What became of the last commit asked for, for a question that waits for it.
-    answer: Option<Result<(), String>>,
     sheet: Option<Sheet>,
     /// A commit found the table altered since its structure was read, so it has to be read again
     /// before anything can be saved.
@@ -85,16 +67,13 @@ pub struct Committing {
     pub(super) follows: bool,
 }
 
-/// Why the edits were not committed.
+/// What the failure of the last commit is about.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Problem {
-    pub why: String,
-    /// What the server adds to it.
-    pub details: Vec<String>,
-    /// What the row it is about is called.
-    pub name: Option<String>,
-    /// The staged columns of that row it is about.
-    pub columns: Vec<String>,
+struct Problem {
+    /// What the row is called.
+    name: Option<String>,
+    /// The staged columns of that row.
+    columns: Vec<String>,
     row: Option<RowRef>,
     /// The table is not the one the edits were staged on, so it has to be read again without them.
     is_altered: bool,
@@ -109,54 +88,6 @@ pub enum Sheet {
     Discard {
         error: Option<String>,
     },
-}
-
-/// The statements a commit would run.
-pub struct Preview {
-    /// The first of them, as much as is laid out.
-    pub text: TextEdit,
-    /// All of them.
-    pub sql: String,
-    pub statements: usize,
-    /// How many of them `text` holds.
-    pub shown: usize,
-}
-
-impl Preview {
-    fn new(statements: &[Statement]) -> Preview {
-        let mut bytes = 0;
-        let fits = statements.iter().take_while(|statement| {
-            bytes += statement.sql.len();
-            bytes <= PREVIEWED
-        });
-        let shown = fits.count().max(1).min(statements.len());
-        let sql = script(statements);
-        let text = if shown == statements.len() {
-            sql.clone()
-        } else {
-            let texts: Vec<&str> = statements[..shown].iter().map(|s| s.sql.as_str()).collect();
-            format!("BEGIN;\n\n{};\n", texts.join(";\n\n"))
-        };
-        Preview {
-            text: TextEdit::new(text),
-            sql,
-            statements: statements.len(),
-            shown,
-        }
-    }
-}
-
-/// A row with staged edits, as the discard sheet lists it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct StagedRow {
-    /// Names it among the staged rows for as long as it is one.
-    pub id: u64,
-    pub row: RowRef,
-    pub name: String,
-    /// Whether the page shown has it.
-    pub is_here: bool,
-    /// What is staged on it, a line for each cell.
-    pub what: Vec<String>,
 }
 
 /// `rows` as text: `1 row`, `1,200 rows`.
@@ -181,10 +112,6 @@ pub fn changes_label(counts: Counts) -> String {
     })
 }
 
-fn not_committed(why: &str) -> String {
-    format!("Not committed: {why}")
-}
-
 /// `value` as the discard sheet shows it.
 fn brief(value: CellValue<'_>, class: TypeClass) -> String {
     let shown = Shown::new(value, class).text;
@@ -194,48 +121,42 @@ fn brief(value: CellValue<'_>, class: TypeClass) -> String {
     }
 }
 
-impl Committing {
-    /// Why the staged edits cannot be changed now.
-    pub(super) fn locked(&self) -> Option<&'static str> {
-        if self.phase.is_running() {
-            Some(COMMITTING)
-        } else if self.phase == Phase::Compared(Standing::Changed) {
-            Some(PROBABLY_SAVED)
-        } else if self.phase == Phase::Compared(Standing::Unknown) {
-            Some(UNKNOWN)
-        } else if self.phase.is_unconfirmed() {
-            Some(UNCONFIRMED)
-        } else {
-            None
+impl Default for Committing {
+    fn default() -> Committing {
+        Committing {
+            flow: Flow::new(&ROWS),
+            sent: Vec::new(),
+            problem: Problem::default(),
+            looks: Seq::default(),
+            conflict: Conflict::default(),
+            sheet: None,
+            is_outdated: false,
+            follows: false,
         }
-    }
-
-    fn step(&mut self, event: Event) -> Effects<Effect> {
-        machine::step(&mut self.seq, &mut self.phase, event)
     }
 }
 
 impl TableTab {
     pub fn is_committing(&self) -> bool {
-        self.commits.phase.is_running()
+        self.commits.flow.phase().is_running()
     }
 
     /// Whether the server is asked to commit the edits, or how their rows stand.
     pub fn waits_for_commit(&self) -> bool {
-        self.commits.phase.attempt().is_some()
+        self.commits.flow.is_waiting()
     }
 
     /// Whether the edits may be saved already without anyone knowing.
     pub fn is_commit_unconfirmed(&self) -> bool {
-        self.commits.phase.is_unconfirmed()
+        self.commits.flow.phase().is_unconfirmed()
     }
 
     pub fn can_commit(&self) -> bool {
-        self.holds_edits() && self.commits.phase.is_free()
+        self.holds_edits() && self.commits.flow.phase().is_free()
     }
 
     pub fn can_compare(&self) -> bool {
-        self.commits.phase.can_compare()
+        self.commits.flow.phase().can_compare()
     }
 
     pub fn can_discard(&self) -> bool {
@@ -244,16 +165,12 @@ impl TableTab {
 
     /// Whether the commit in flight was asked to stop before.
     pub fn is_stopping_commit(&self) -> bool {
-        matches!(self.commits.phase, Phase::Running { stopping: true, .. })
-    }
-
-    pub fn problem(&self) -> Option<&Problem> {
-        self.commits.problem.as_ref()
+        self.commits.flow.is_stopping()
     }
 
     /// What became of the last commit asked for: nothing, or what the tab says of it.
     pub fn commit_answer(&self) -> Option<&Result<(), String>> {
-        self.commits.answer.as_ref()
+        self.commits.flow.answer()
     }
 
     pub fn has_sheet(&self) -> bool {
@@ -274,7 +191,7 @@ impl TableTab {
     /// The statements that commit the edits, with an open editor's text staged first. The error says
     /// why there are none, and the tab shows it.
     fn statements(&mut self) -> Result<Vec<Statement>, String> {
-        if let Some(why) = self.commits.locked() {
+        if let Some(why) = self.commits.flow.locked() {
             return Err(why.to_owned());
         }
         self.settle_edit()?;
@@ -289,14 +206,13 @@ impl TableTab {
                 ChangeError::ReferenceCleared { moved, .. } => Some(RowRef::Read(moved)),
                 _ => None,
             };
-            self.commits.step(Event::NotSent);
+            self.commits.flow.not_written(Failure::new(why.clone()));
             self.forget_problem();
-            self.commits.problem = Some(Problem {
-                why: why.clone(),
+            self.commits.problem = Problem {
                 name: row.as_ref().map(|row| self.name_of(row)),
                 row,
                 ..Problem::default()
-            });
+            };
             why
         })
     }
@@ -306,51 +222,39 @@ impl TableTab {
         let statements = match self.statements() {
             Ok(statements) => statements,
             Err(why) => {
-                if self.commits.phase.is_free() {
-                    self.commits.answer = Some(Err(not_committed(&why)));
-                }
+                self.commits.flow.refuse(&why);
                 return Err(why);
             }
         };
         let Some(structure) = self.structure.clone() else {
             return Err(NOTHING.to_owned());
         };
-        let Some(Effect::Apply { attempt }) = self.commits.step(Event::Commit).into_iter().next() else {
+        let Some(begun) = self.commits.flow.begin() else {
             return Ok(Vec::new());
         };
-        self.commits.stop = Arc::default();
         self.commits.sheet = None;
         self.forget_problem();
-        self.commits.answer = None;
         self.commits.sent = statements.iter().map(|statement| statement.change.row()).collect();
         Ok(vec![TabJob::Apply(Box::new(ApplyJob {
             tab,
-            job: u64::from(attempt.0),
+            job: begun.job,
             commit: changes::Commit {
                 table: self.object.clone(),
                 structure,
                 statements,
             },
             may_meet_users_transaction: false,
-            stop: self.commits.stop.clone(),
+            stop: begun.stop,
         }))])
     }
 
     /// Hears how the commit `job` ended.
     pub fn applied(&mut self, tab: TabId, job: u64, result: Result<(), CommitError>) -> Vec<TabJob> {
-        let attempt = self.commits.phase.attempt();
-        let Some(attempt) = attempt.filter(|a| self.is_committing() && u64::from(a.0) == job) else {
+        if self.commits.flow.committing() != Some(job) {
             return Vec::new();
-        };
-        let end = match &result {
-            Ok(()) => End::Saved,
-            Err(error) if error.is_unconfirmed() => End::Unknown,
-            Err(_) => End::Refused,
-        };
-        let refusal = result.as_ref().err().filter(|_| end == End::Refused);
+        }
         self.forget_problem();
-        self.commits.problem = refusal.map(|error| self.problem_of(error));
-        match result {
+        match &result {
             Err(CommitError::Altered(_)) => {
                 self.commits.is_outdated = true;
                 self.structure_outdated();
@@ -358,58 +262,41 @@ impl TableTab {
             Ok(()) => self.commits.is_outdated = false,
             Err(_) => {}
         }
-        self.commits.cause = match result {
-            Err(CommitError::Panicked) => Cause::Panicked,
-            _ => Cause::Dropped,
-        };
-        let mut jobs = self.look_again(tab);
-        for effect in self.commits.step(Event::Ended { attempt, end }) {
-            if effect == Effect::Saved {
-                jobs.extend(self.saved(tab));
-            }
+        if let Err(error) = &result
+            && !error.is_unconfirmed()
+        {
+            self.commits.problem = self.problem_of(error);
         }
-        let answer = result.map_err(|error| match end {
-            End::Unknown => format!("Commit not confirmed: {error}"),
-            _ => not_committed(&error.to_string()),
-        });
-        if answer.is_err() {
+        let mut jobs = self.look_again(tab);
+        if self.commits.flow.ended(job, result.into()) == Some(Next::Saved) {
+            jobs.extend(self.saved(tab));
+        } else {
             self.tell(self.commit_line().unwrap_or_default());
         }
-        self.commits.answer = Some(answer);
         jobs
     }
 
     /// The commit could not be handed to the tab's session.
     pub fn commit_not_sent(&mut self, tab: TabId, error: &std::io::Error) {
-        if let Some(attempt) = self.commits.phase.attempt() {
+        if let Some(job) = self.commits.flow.committing() {
             let error = DbError::new(format!("could not start a worker thread: {error}"));
-            self.applied(tab, u64::from(attempt.0), Err(CommitError::Unread(Box::new(error))));
+            self.applied(tab, job, Err(CommitError::Unread(Box::new(error))));
         }
     }
 
     /// The tab's session is let go of, with whatever it was doing for the edits.
     pub fn let_commit_go(&mut self) {
-        if self.is_committing() {
-            let why = "Commit not confirmed: Quary disconnected before the server answered";
-            self.commits.answer = Some(Err(why.to_owned()));
-            self.commits.cause = Cause::Disconnected;
-        }
-        self.commits.step(Event::LetGo);
+        self.commits.flow.let_go();
         self.step_conflict(conflict::Event::LetGo);
     }
 
     fn forget_problem(&mut self) {
-        self.commits.problem = None;
+        self.commits.problem = Problem::default();
         self.step_conflict(conflict::Event::Settled);
     }
 
     fn problem_of(&self, error: &CommitError) -> Problem {
-        let server = error.server_error();
         let mut problem = Problem {
-            why: sentence(error),
-            details: server
-                .map(|error| error.detail.iter().chain(&error.hint).cloned().collect())
-                .unwrap_or_default(),
             is_altered: matches!(error, CommitError::Altered(_)),
             is_missed: matches!(error, CommitError::Failed(ApplyError::WrongRowCount { rows: 0, .. })),
             ..Problem::default()
@@ -423,6 +310,7 @@ impl TableTab {
             _ => None,
         };
         let Some(row) = row else { return problem };
+        let server = error.server_error();
         if let (Some(server), Some(staged), Some(structure)) = (server, self.edits.staged(), &self.structure) {
             problem.columns = staged.blamed(row, server, structure);
         }
@@ -519,49 +407,38 @@ impl TableTab {
 
     /// Asks the server to stop the commit, or gives up comparing.
     pub fn stop_commit(&mut self) {
-        for effect in self.commits.step(Event::Stop) {
-            if effect == Effect::Cancel {
-                self.commits.stop.request();
-            }
-        }
+        self.commits.flow.stop();
     }
 
     /// Asks how the rows of a commit nobody confirmed stand now. The error says why it cannot.
     pub fn compare(&mut self, tab: TabId) -> Result<Vec<TabJob>, String> {
         let staged = self.edits.staged().ok_or(NOTHING)?;
         let checks = staged.to_checks(self.dialect).map_err(sentence)?;
-        let Some(Effect::Compare { attempt }) = self.commits.step(Event::Compare).into_iter().next() else {
+        let Some(begun) = self.commits.flow.begin_compare() else {
             return Ok(Vec::new());
         };
-        self.commits.stop = Arc::default();
         Ok(vec![TabJob::Compare(CompareJob {
             tab,
-            job: u64::from(attempt.0),
+            job: begun.job,
             checks,
-            stop: self.commits.stop.clone(),
+            stop: begun.stop,
         })])
     }
 
     /// Hears how the rows stand that were asked about as `job`.
     pub fn compared(&mut self, tab: TabId, job: u64, result: Result<Standing, DbError>) -> Vec<TabJob> {
-        let attempt = self.commits.phase.attempt();
-        let Some(attempt) = attempt.filter(|a| !self.is_committing() && u64::from(a.0) == job) else {
+        let result = result.map_err(|error| {
+            let why = error.to_string();
+            format!("The rows could not be compared: {}.", why.trim_end_matches('.'))
+        });
+        let Some(next) = self.commits.flow.compared(job, result) else {
             return Vec::new();
         };
-        self.commits.problem = result.as_ref().err().map(|error| Problem {
-            why: format!(
-                "The rows could not be compared: {}.",
-                error.to_string().trim_end_matches('.')
-            ),
-            ..Problem::default()
-        });
-        let standing = result.ok();
-        let mut jobs = Vec::new();
-        for effect in self.commits.step(Event::Compared { attempt, standing }) {
-            if effect == Effect::Reload {
-                jobs.extend(self.read_again(tab));
-            }
-        }
+        self.commits.problem = Problem::default();
+        let jobs = match next {
+            Next::Reload => self.read_again(tab),
+            Next::Nothing | Next::Saved => Vec::new(),
+        };
         self.tell(self.commit_line().unwrap_or_default());
         jobs
     }
@@ -583,15 +460,12 @@ impl TableTab {
     /// Drops every edit, also one still being typed. What a commit may have changed meanwhile is
     /// read again: the page, or the whole table when its structure is another.
     pub fn discard(&mut self, tab: TabId) -> Vec<TabJob> {
-        if self.waits_for_commit() {
+        let Some(may_have_changed) = self.commits.flow.discarded() else {
             return Vec::new();
-        }
-        let may_have_changed = !self.commits.phase.is_free();
-        self.commits.step(Event::Discarded);
+        };
         self.drop_edits();
         self.show_rows();
         self.forget_problem();
-        self.commits.answer = None;
         self.commits.sheet = None;
         self.tell("Edits discarded".to_owned());
         if self.commits.is_outdated {
@@ -615,7 +489,7 @@ impl TableTab {
     /// be lost by reading it again. It waits while the structure is in front.
     pub fn is_due_again(&self) -> bool {
         let has_none = self.edited_rows() == 0 && self.editing().is_none();
-        self.commits.is_outdated && has_none && self.commits.phase.is_free() && !self.shows_structure()
+        self.commits.is_outdated && has_none && self.commits.flow.phase().is_free() && !self.shows_structure()
     }
 
     /// Reads such a table again and says so, after what took its last edit back.
@@ -630,7 +504,7 @@ impl TableTab {
 
     /// Takes back everything staged on `rows`, in one step of the undo history.
     pub fn revert_rows(&mut self, rows: &[RowRef]) -> Result<(), String> {
-        if let Some(why) = self.commits.locked() {
+        if let Some(why) = self.commits.flow.locked() {
             return Err(why.to_owned());
         }
         let Some(staged) = self.edits.staged_mut() else {
@@ -648,18 +522,21 @@ impl TableTab {
         Ok(())
     }
 
-    /// Takes back everything staged on `row` from the discard sheet, which shows why when it cannot.
-    /// Returns what to say aloud.
-    pub fn revert_listed(&mut self, row: &RowRef) -> String {
-        let name = self.name_of(row);
-        let result = self.revert_rows(std::slice::from_ref(row));
+    /// Takes back everything staged on the row the discard sheet lists as `id`. The sheet shows why
+    /// when it cannot. Returns what to say aloud.
+    pub fn revert_listed(&mut self, id: u64) -> Option<String> {
+        let staged = self.edits.staged()?;
+        let mut rows = staged.staged_rows().into_iter();
+        let row = rows.find(|row| staged.number_of(row) == Some(id))?;
+        let name = self.name_of(&row);
+        let result = self.revert_rows(&[row]);
         if let Some(Sheet::Discard { error }) = &mut self.commits.sheet {
             *error = result.as_ref().err().cloned();
         }
-        match result {
+        Some(match result {
             Ok(()) => format!("Reverted {name}"),
             Err(why) => why,
-        }
+        })
     }
 
     /// Shows what is staged now, after it changed by other means than the editor.
@@ -673,15 +550,13 @@ impl TableTab {
 
     /// Something was staged or taken back, so what was said of the last commit no longer holds.
     pub(super) fn edits_changed(&mut self) {
-        self.commits.step(Event::Edited);
-        if self.commits.phase == Phase::Idle {
+        if self.commits.flow.edited() {
             self.forget_problem();
-            self.commits.answer = None;
         }
     }
 
     /// The rows with staged edits, those the page shown lacks first, as many as are listed.
-    pub fn listed_rows(&self) -> Vec<StagedRow> {
+    fn listed_rows(&self) -> Vec<Item> {
         let Some(staged) = self.edits.staged() else {
             return Vec::new();
         };
@@ -709,11 +584,10 @@ impl TableTab {
                     RowState::Deleted => vec!["Deleted".to_owned()],
                     _ => staged.edited_columns(&row).map(cell).collect(),
                 };
-                StagedRow {
+                Item {
                     id: staged.number_of(&row).unwrap_or_default(),
                     name: self.name_of(&row),
-                    row,
-                    is_here,
+                    place: (!is_here).then_some("Not on this page"),
                     what,
                 }
             })
@@ -722,22 +596,23 @@ impl TableTab {
 
     /// Whether the last commit failed on the row `i` of the page.
     pub fn is_failed_row(&self, i: usize) -> bool {
-        let row = self.problem().and_then(|problem| problem.row.as_ref());
+        let row = self.commits.problem.row.as_ref();
         row.is_some_and(|row| self.edits.is_at(row, i))
     }
 
     /// Whether the last commit failed on the cell at row `i` and column `column` of the page.
     pub fn is_failed_cell(&self, i: usize, column: usize) -> bool {
         self.is_failed_row(i)
-            && self.grid.columns.get(column).is_some_and(|column| {
-                self.problem()
-                    .is_some_and(|problem| problem.columns.contains(&column.name))
-            })
+            && self
+                .grid
+                .columns
+                .get(column)
+                .is_some_and(|column| self.commits.problem.columns.contains(&column.name))
     }
 
     /// Where the page shown has the row the last commit failed on.
     fn failed_place(&self) -> Option<usize> {
-        self.edits.place_of(self.problem()?.row.as_ref()?)
+        self.edits.place_of(self.commits.problem.row.as_ref()?)
     }
 
     /// The cell of the page shown the last commit failed on, or the first of its row when the server did

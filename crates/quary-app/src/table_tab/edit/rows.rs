@@ -135,7 +135,7 @@ impl TableTab {
     /// Closes the editor with its text staged, then does `change` to the rows, or says why it cannot
     /// be done now. A preview tab stays open, since it is in use.
     fn change_rows(&mut self, change: impl FnOnce(&mut TableTab) -> Result<String, String>) -> Result<String, String> {
-        if let Some(why) = self.commits.locked() {
+        if let Some(why) = self.commits.flow.locked() {
             return Err(why.to_owned());
         }
         self.settle_edit()?;

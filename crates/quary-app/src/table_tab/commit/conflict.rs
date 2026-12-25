@@ -9,10 +9,11 @@ use quary_core::grid::Row;
 use quary_core::type_class::TypeClass;
 use rune::machine::{Attempt, Effects, Seq};
 
+use crate::commit::sentence;
 use crate::session::{LookJob, TabJob};
 use crate::workspace::TabId;
 
-use super::super::edit::{sentence, shown as as_cell};
+use super::super::edit::shown as as_cell;
 use super::{TableTab, brief};
 
 /// The most columns the strip shows the values of.
@@ -82,12 +83,13 @@ pub fn step(seq: &mut Seq, conflict: &mut Conflict, event: Event) -> Effects<Rea
 
 impl TableTab {
     pub(super) fn step_conflict(&mut self, event: Event) -> Effects<Read> {
-        step(&mut self.commits.seq, &mut self.commits.conflict, event)
+        step(&mut self.commits.looks, &mut self.commits.conflict, event)
     }
 
     /// The row the last commit missed.
     fn missed_row(&self) -> Option<&RowRef> {
-        self.problem().filter(|problem| problem.is_missed)?.row.as_ref()
+        let problem = &self.commits.problem;
+        problem.row.as_ref().filter(|_| problem.is_missed)
     }
 
     /// Whether that row was to be deleted.
@@ -105,14 +107,12 @@ impl TableTab {
         let Some(Ok(sql)) = staged.map(|staged| staged.to_row_query(&key, self.dialect)) else {
             return Vec::new();
         };
-        self.commits.stop = Arc::default();
-        let stop = self.commits.stop.clone();
         let look = |read: Read| {
             TabJob::Look(LookJob {
                 tab,
                 job: u64::from(read.attempt.0),
                 sql: sql.clone(),
-                stop: stop.clone(),
+                stop: Arc::default(),
             })
         };
         self.step_conflict(Event::Missed).into_iter().map(look).collect()
@@ -151,9 +151,9 @@ impl TableTab {
             return;
         }
         let found = self.found(result);
-        if let (Found::Theirs { clashes, .. }, Some(problem)) = (&found, &mut self.commits.problem) {
+        if let Found::Theirs { clashes, .. } = &found {
             let edited = clashes.iter().filter(|clash| clash.mine.is_some());
-            problem.columns = edited.map(|clash| clash.column.clone()).collect();
+            self.commits.problem.columns = edited.map(|clash| clash.column.clone()).collect();
         }
         self.step_conflict(Event::Answered { attempt, found });
         let line = self.commit_line().unwrap_or_default();
@@ -168,7 +168,7 @@ impl TableTab {
 
     /// Whether the edits of the row the last commit missed can be dropped.
     pub fn can_use_theirs(&self) -> bool {
-        self.missed_row().is_some() && self.commits.locked().is_none()
+        self.missed_row().is_some() && self.commits.flow.locked().is_none()
     }
 
     /// Stages the edits of the row anew on what it holds now, which the next commit replaces, and

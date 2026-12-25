@@ -4,7 +4,7 @@
 use crate::commands::Command;
 use crate::state::AppState;
 
-use super::{TableTab, edit};
+use super::{TableTab, commit, edit};
 
 pub const NEXT: &str = "table.next_page";
 pub const PREVIOUS: &str = "table.previous_page";
@@ -105,7 +105,7 @@ pub const COMMANDS: &[Command] = &[
 pub fn missing(s: &AppState, id: &str) -> Option<String> {
     match id {
         STOP_COUNT => s.current()?.cannot_stop(),
-        _ => edit::missing(s, id),
+        _ => commit::missing(s, id).or_else(|| edit::missing(s, id)),
     }
 }
 

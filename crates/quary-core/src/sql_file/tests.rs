@@ -4,6 +4,7 @@ use std::cell::Cell;
 
 use super::*;
 use crate::driver::{Cancel, CopyFeed, Event, RunOptions, ServerInfo};
+use crate::error::ErrorPlace;
 use crate::object::DbObject;
 use crate::split::Flavor;
 
@@ -112,11 +113,14 @@ impl Session for Scripted {
         let lines: Vec<&[u8]> = rows.split_inclusive(|byte| *byte == b'\n').collect();
         if let Some(at) = lines.iter().position(|line| line.starts_with(b"bad")) {
             self.is_closed = true;
-            return Err(DbError {
-                copy_line: u32::try_from(at + 1).ok(),
+            let error = DbError {
                 sqlstate: Some("22P02".into()),
                 ..DbError::new("invalid input syntax")
-            });
+            };
+            return Err(error.with_place(ErrorPlace {
+                copy_line: u32::try_from(at + 1).ok(),
+                ..ErrorPlace::default()
+            }));
         }
         self.copied.extend_from_slice(&rows);
         Ok(Finish::Changed(lines.len() as u64, std::time::Duration::ZERO))

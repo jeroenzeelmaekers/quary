@@ -15,6 +15,7 @@ pub const SET_NULL: &str = "cell.set_null";
 pub const SET_EMPTY: &str = "cell.set_empty";
 pub const SET_DEFAULT: &str = "cell.set_default";
 pub const REVERT: &str = "cell.revert";
+pub const REVERT_ROW: &str = "row.revert";
 
 const fn setting(id: &'static str, title: &'static str, run: fn(&mut AppState, &mut Tx)) -> Command {
     Command {
@@ -44,6 +45,14 @@ pub const COMMANDS: &[Command] = &[
         enabled: |s| selected(s).is_some_and(TableTab::has_edit_selected),
         run: |s, tx| assign(s, Assign::Read, tx),
     },
+    Command {
+        id: REVERT_ROW,
+        title: "Revert Row",
+        category: "Edit",
+        default_keys: "",
+        enabled: |s| selected(s).is_some_and(|table| !table.edited_selected().is_empty()),
+        run: revert_rows,
+    },
 ];
 
 /// The commands a table tab puts above the others in its grid's context menu; `None` stands for a
@@ -54,6 +63,7 @@ pub const MENU: &[Option<&str>] = &[
     Some(SET_EMPTY),
     Some(SET_DEFAULT),
     Some(REVERT),
+    Some(REVERT_ROW),
     None,
 ];
 
@@ -73,7 +83,23 @@ pub fn missing(s: &AppState, id: &str) -> Option<String> {
     let table = in_front(s).filter(|_| MENU.contains(&Some(id)))?;
     match table.staging() {
         Err(why) => Some(why),
-        Ok(_) => (id == REVERT && !table.has_edit_selected()).then(|| "No selected cell has an edit".to_owned()),
+        Ok(_) if id == REVERT && !table.has_edit_selected() => Some("No selected cell has an edit".to_owned()),
+        Ok(_) if id == REVERT_ROW && table.edited_selected().is_empty() => {
+            Some("No selected row has an edit".to_owned())
+        }
+        Ok(_) => None,
+    }
+}
+
+/// Takes back everything staged on the selected rows, and drops an editor open on one of them.
+fn revert_rows(s: &mut AppState, tx: &mut Tx) {
+    let Some(table) = s.current_mut().and_then(|w| w.active_table_mut()) else {
+        return;
+    };
+    table.cancel_edit();
+    let rows = table.edited_selected();
+    if let Err(why) = table.revert_rows(&rows) {
+        tx.announce(why, LiveRegion::Polite);
     }
 }
 

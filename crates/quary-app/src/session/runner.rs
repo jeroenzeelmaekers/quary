@@ -3,9 +3,10 @@
 
 use std::collections::VecDeque;
 use std::ops::Range;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
-use quary_core::changes::{ApplyError, commit_open};
+use quary_core::changes::{self, ApplyError, Checks, CommitError, commit_open};
 use quary_core::driver::{Cancel, Event as DriverEvent, OnDisconnected, RunOptions, Session, Transaction};
 use quary_core::error::DbError;
 use quary_core::object::ObjectRef;
@@ -27,11 +28,32 @@ pub enum Job {
     Run(RunJob),
     /// Commit the transaction the tab's runs left open.
     Commit(CommitJob),
+    /// Commit the edits staged in a table tab.
+    Apply(Box<ApplyJob>),
+    /// Ask how the rows of a commit nobody confirmed stand now.
+    Compare(CompareJob),
+    /// Read a row a commit missed again.
+    Look(LookJob),
     Describe(Describe),
     /// Read one table's structure for a table tab.
     Structure(StructureJob),
     /// Read what the structure side of a table tab shows.
     Details(DetailsJob),
+}
+
+impl Job {
+    /// What ends the wait for a new connection, for a job that can be stopped.
+    fn stop(&self) -> Option<&Stop> {
+        match self {
+            Job::Open | Job::Describe(_) | Job::Details(_) => None,
+            Job::Run(run) => Some(&run.stop),
+            Job::Commit(commit) => Some(&commit.stop),
+            Job::Apply(apply) => Some(&apply.stop),
+            Job::Compare(compare) => Some(&compare.stop),
+            Job::Look(look) => Some(&look.stop),
+            Job::Structure(structure) => Some(&structure.stop),
+        }
+    }
 }
 
 /// A piece of the catalog the sidebar asked for, with the ticket its answer is stored under.
@@ -79,6 +101,35 @@ pub struct CommitJob {
     pub job: u64,
     /// Ends the wait for a new connection after the commit's was lost. It never cancels the
     /// commit, which would leave its outcome open; only disconnecting reaches it.
+    pub stop: Arc<Stop>,
+}
+
+/// The staged edits of a table tab, to commit in a transaction of their own.
+pub struct ApplyJob {
+    pub tab: TabId,
+    /// The tab's count of jobs, so it can drop what a replaced one still sends.
+    pub job: u64,
+    pub commit: changes::Commit,
+    /// Whether the user can have a transaction of their own open on the tab's session, which is then
+    /// left as it is. Without one, whatever is open there is ended for the tab's next job.
+    pub may_meet_users_transaction: bool,
+    pub stop: Arc<Stop>,
+}
+
+pub struct CompareJob {
+    pub tab: TabId,
+    /// The tab's count of jobs, so it can drop what a replaced one still sends.
+    pub job: u64,
+    pub checks: Checks,
+    pub stop: Arc<Stop>,
+}
+
+pub struct LookJob {
+    pub tab: TabId,
+    /// The tab's count of jobs, so it can drop what a replaced one still sends.
+    pub job: u64,
+    /// The query for the one row.
+    pub sql: String,
     pub stop: Arc<Stop>,
 }
 
@@ -143,6 +194,9 @@ pub enum TabJob {
     Structure(StructureJob),
     Count(RunJob),
     Commit(CommitJob),
+    Apply(Box<ApplyJob>),
+    Compare(CompareJob),
+    Look(LookJob),
 }
 
 impl TabJob {
@@ -151,6 +205,9 @@ impl TabJob {
             TabJob::Run(run) | TabJob::Count(run) => run.tab,
             TabJob::Structure(structure) => structure.tab,
             TabJob::Commit(commit) => commit.tab,
+            TabJob::Apply(apply) => apply.tab,
+            TabJob::Compare(compare) => compare.tab,
+            TabJob::Look(look) => look.tab,
         }
     }
 
@@ -159,6 +216,9 @@ impl TabJob {
             TabJob::Run(run) | TabJob::Count(run) => &run.stop,
             TabJob::Structure(structure) => &structure.stop,
             TabJob::Commit(commit) => &commit.stop,
+            TabJob::Apply(apply) => &apply.stop,
+            TabJob::Compare(compare) => &compare.stop,
+            TabJob::Look(look) => &look.stop,
         }
     }
 
@@ -167,6 +227,9 @@ impl TabJob {
             TabJob::Run(run) | TabJob::Count(run) => Job::Run(run),
             TabJob::Structure(structure) => Job::Structure(structure),
             TabJob::Commit(commit) => Job::Commit(commit),
+            TabJob::Apply(apply) => Job::Apply(apply),
+            TabJob::Compare(compare) => Job::Compare(compare),
+            TabJob::Look(look) => Job::Look(look),
         }
     }
 }
@@ -248,23 +311,18 @@ impl Runner {
                     }
                 })
             }
-            Effect::Wait { attempt, delay } => Some(match job {
-                Job::Run(RunJob { stop, .. })
-                | Job::Structure(StructureJob { stop, .. })
-                | Job::Commit(CommitJob { stop, .. })
-                    if stop.wait(delay) =>
-                {
-                    Event::Stopped { attempt }
-                }
-                Job::Run(_) | Job::Structure(_) | Job::Commit(_) => Event::Due { attempt },
-                Job::Open | Job::Describe(_) | Job::Details(_) => {
+            Effect::Wait { attempt, delay } => Some(match job.stop() {
+                Some(stop) if stop.wait(delay) => Event::Stopped { attempt },
+                Some(_) => Event::Due { attempt },
+                None => {
                     std::thread::sleep(delay);
                     Event::Due { attempt }
                 }
             }),
             Effect::Run => {
+                let was_connected = self.session.is_some();
                 let ran = self.run(job);
-                self.repeating = true;
+                self.repeating |= was_connected;
                 Some(ran)
             }
             Effect::Fail(err) => {
@@ -274,6 +332,9 @@ impl Runner {
         }
     }
 
+    /// Runs `job` on the open connection. A commit of edits leaves no transaction of its own
+    /// behind: when it is not known to have ended, the connection is closed, which rolls it back,
+    /// and the next job opens another. One the user opened before it is never ended.
     fn run(&mut self, job: &Job) -> Event {
         let Some(session) = self.session.as_deref_mut() else {
             return Event::Dropped {
@@ -323,7 +384,12 @@ impl Runner {
             },
             Job::Structure(structure) if structure.stop.is_requested() => Event::Returned,
             Job::Structure(structure) => {
+                structure.stop.arm(session.canceller());
                 let result = session.table_structure(&structure.table);
+                structure.stop.disarm();
+                if structure.stop.is_requested() {
+                    return Event::Returned;
+                }
                 if result.is_err() && session.is_closed() {
                     return Event::Dropped {
                         err: DbError::new("the connection closed"),
@@ -369,6 +435,99 @@ impl Runner {
                 } else {
                     Event::Returned
                 }
+            }
+            Job::Apply(apply) => {
+                let was_open = session.transaction_state() != Transaction::Idle;
+                let is_users = was_open && apply.may_meet_users_transaction;
+                apply.stop.arm(session.canceller());
+                let stopped = || apply.stop.is_requested();
+                let committing = || changes::commit(session, &apply.commit, &stopped, &mut |_| {});
+                let result = catch_unwind(AssertUnwindSafe(committing)).unwrap_or(Err(CommitError::Panicked));
+                apply.stop.disarm();
+                if apply.stop.is_disconnected() {
+                    return Event::Returned;
+                }
+                let lost = session.is_closed();
+                if lost && matches!(result, Err(CommitError::Unread(_))) && !stopped() {
+                    return Event::Dropped {
+                        err: DbError::new("the connection closed"),
+                        repeatable: true,
+                    };
+                }
+                if let Some(err) = result.as_ref().err().and_then(CommitError::server_error) {
+                    diagnostics::statement_failed(err);
+                }
+                let is_unconfirmed = result.as_ref().is_err_and(CommitError::is_unconfirmed);
+                let left = session.transaction_state();
+                let is_over = lost || (!is_users && (is_unconfirmed || left != Transaction::Idle));
+                self.transaction = if is_over { Transaction::Idle } else { left };
+                deliver(Report::Applied {
+                    tab: apply.tab,
+                    job: apply.job,
+                    result,
+                });
+                if is_over {
+                    self.session = None;
+                }
+                Event::Returned
+            }
+            Job::Compare(compare) if compare.stop.is_requested() => Event::Returned,
+            Job::Compare(compare) => {
+                let was_open = session.transaction_state() != Transaction::Idle;
+                compare.stop.arm(session.canceller());
+                let dialect = self.source.driver.dialect();
+                let comparing = || changes::compare(session, &compare.checks, dialect);
+                let caught = catch_unwind(AssertUnwindSafe(comparing));
+                let panicked = caught.is_err();
+                let result = caught.unwrap_or_else(|_| Err(DbError::new("Quary failed while it compared them")));
+                compare.stop.disarm();
+                if compare.stop.is_disconnected() {
+                    return Event::Returned;
+                }
+                let lost = session.is_closed();
+                if lost && !panicked && result.is_err() && !compare.stop.is_requested() {
+                    return Event::Dropped {
+                        err: DbError::new("the connection closed"),
+                        repeatable: true,
+                    };
+                }
+                let is_over = lost || (!was_open && (panicked || session.transaction_state() != Transaction::Idle));
+                deliver(Report::Compared {
+                    tab: compare.tab,
+                    job: compare.job,
+                    result,
+                });
+                if is_over {
+                    self.session = None;
+                }
+                Event::Returned
+            }
+            Job::Look(look) if look.stop.is_requested() => Event::Returned,
+            Job::Look(look) => {
+                look.stop.arm(session.canceller());
+                let reading = || changes::read_again(session, &look.sql);
+                let caught = catch_unwind(AssertUnwindSafe(reading));
+                let panicked = caught.is_err();
+                let result = caught.unwrap_or_else(|_| Err(DbError::new("Quary failed while it read it")));
+                look.stop.disarm();
+                if look.stop.is_disconnected() {
+                    return Event::Returned;
+                }
+                if !panicked && result.is_err() && session.is_closed() && !look.stop.is_requested() {
+                    return Event::Dropped {
+                        err: DbError::new("the connection closed"),
+                        repeatable: true,
+                    };
+                }
+                deliver(Report::Looked {
+                    tab: look.tab,
+                    job: look.job,
+                    result,
+                });
+                if panicked {
+                    self.session = None;
+                }
+                Event::Returned
             }
             Job::Run(run) if run.stop.is_requested() => {
                 deliver(Report::Run {
@@ -460,6 +619,21 @@ impl Runner {
                 tab: commit.tab,
                 job: commit.job,
                 result: Err(ApplyError::NotCommitted(Box::new(err))),
+            },
+            Job::Apply(apply) => Report::Applied {
+                tab: apply.tab,
+                job: apply.job,
+                result: Err(CommitError::Unread(Box::new(err))),
+            },
+            Job::Compare(compare) => Report::Compared {
+                tab: compare.tab,
+                job: compare.job,
+                result: Err(err),
+            },
+            Job::Look(look) => Report::Looked {
+                tab: look.tab,
+                job: look.job,
+                result: Err(err),
             },
             Job::Describe(describe) => Report::Described {
                 generation: self.generation,

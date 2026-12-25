@@ -50,6 +50,20 @@ impl ApplyError {
             _ => None,
         }
     }
+
+    /// What the server answered, when it refused something.
+    pub fn server_error(&self) -> Option<&DbError> {
+        match self {
+            ApplyError::NotStarted(error)
+            | ApplyError::Refused { error, .. }
+            | ApplyError::NotCommitted(error)
+            | ApplyError::Unconfirmed(error) => Some(error),
+            ApplyError::TransactionOpen
+            | ApplyError::WrongRowCount { .. }
+            | ApplyError::Cancelled
+            | ApplyError::TransactionLost { .. } => None,
+        }
+    }
 }
 
 impl fmt::Display for ApplyError {
@@ -80,10 +94,9 @@ impl fmt::Display for ApplyError {
                 "the row was changed or deleted since it was read, or the server does not let it be deleted; if \
                      this commit deletes rows it is related to, commit those first and reload",
             ),
-            ApplyError::WrongRowCount { rows: 0, .. } => f.write_str(
-                "the row was changed or deleted since it was read, or the server does not let it change; if this \
-                     commit deletes rows it is related to, commit its edit first and the deletions after",
-            ),
+            ApplyError::WrongRowCount { rows: 0, .. } => {
+                f.write_str("the row was changed or deleted since it was read, or the server does not let it change")
+            }
             ApplyError::WrongRowCount { rows, expected, .. } => {
                 write!(f, "the statement changed {rows} rows instead of {expected}")
             }
@@ -91,7 +104,7 @@ impl fmt::Display for ApplyError {
             ApplyError::TransactionLost { .. } => f.write_str("the transaction ended before it was committed"),
             ApplyError::Unconfirmed(error) => write!(
                 f,
-                "the connection dropped during the commit, so check whether the changes were saved: {error}"
+                "the connection dropped before the server confirmed the commit, so the changes may be saved: {error}"
             ),
         }
     }
@@ -140,7 +153,7 @@ pub fn commit_open(session: &mut dyn Session) -> Result<(), ApplyError> {
     Err(not_committed(DbError::new(refusal)))
 }
 
-fn begin(session: &mut dyn Session) -> Result<(), ApplyError> {
+pub(super) fn begin(session: &mut dyn Session) -> Result<(), ApplyError> {
     let started = run(session, "BEGIN", &mut |_| {});
     if started.is_ok() && session.transaction_state() == Transaction::Open {
         return Ok(());
@@ -224,24 +237,33 @@ fn not_committed(error: DbError) -> ApplyError {
     ApplyError::NotCommitted(Box::new(error))
 }
 
+/// The errors that end a connection with its transaction for being idle too long, which a `COMMIT`
+/// that reached the server cannot get.
+const TIMED_OUT: [&str; 2] = ["25P03", "25P04"];
+
 /// Whether `error` leaves open what became of the `COMMIT`: the connection failed or the server shut
-/// it down, instead of an answer.
+/// it down, instead of an answer. A server that crashes over it says why and then closes.
 fn is_unconfirmed(session: &dyn Session, error: &DbError) -> bool {
     match error.sqlstate.as_deref() {
-        Some(code) => code.starts_with("08") || code.starts_with("57P"),
+        Some(code) if code.starts_with("08") || code.starts_with("57P") => true,
+        Some(code) => session.is_closed() && !TIMED_OUT.contains(&code),
         None => session.is_closed(),
     }
 }
 
 /// Ends the transaction, also when the session does not know of one, which only gives a warning. On
 /// a closed connection the server rolls back on its own.
-fn roll_back(session: &mut dyn Session) {
+pub(super) fn roll_back(session: &mut dyn Session) {
     if !session.is_closed() {
         let _ = run(session, "ROLLBACK", &mut |_| {});
     }
 }
 
-fn run(session: &mut dyn Session, sql: &str, sink: &mut dyn FnMut(Event)) -> Result<Option<Finish>, DbError> {
+pub(super) fn run(
+    session: &mut dyn Session,
+    sql: &str,
+    sink: &mut dyn FnMut(Event),
+) -> Result<Option<Finish>, DbError> {
     let mut finish = None;
     session.run(sql, &RunOptions::default(), &mut |event| {
         if let Event::Finished(finished) = &event {

@@ -12,7 +12,7 @@ use tokio_postgres_rustls::MakeRustlsConnect;
 use quary_core::driver::{
     Cancel, ConnectionTarget, CopyFeed, Event, Finish, RunOptions, ServerInfo, Session, Transaction,
 };
-use quary_core::error::{DbError, InternalPosition};
+use quary_core::error::{DbError, ErrorPlace, InternalPosition};
 use quary_core::grid::{Column, Row};
 use quary_core::object::{DbObject, ObjectKind, ObjectRef};
 use quary_core::schema::{SchemaInfo, SchemaObject, TableStructure};
@@ -751,22 +751,28 @@ pub(crate) fn describe(err: postgres::Error) -> DbError {
         Some(ErrorPosition::Original(at)) => (Some(*at), None),
         Some(ErrorPosition::Internal { position, query }) => (
             None,
-            Some(Box::new(InternalPosition {
+            Some(InternalPosition {
                 position: *position,
                 query: query.clone(),
-            })),
+            }),
         ),
         None => (None, None),
     };
-    DbError {
+    let error = DbError {
         message: db.message().to_owned(),
         detail: db.detail().map(str::to_owned),
         hint: db.hint().map(str::to_owned),
         position,
-        internal,
-        copy_line: db.where_().and_then(copy_line),
         sqlstate: Some(db.code().code().to_owned()),
-    }
+        at: None,
+    };
+    error.with_place(ErrorPlace {
+        internal,
+        table: db.table().map(|table| ObjectRef::new(db.schema(), table)),
+        column: db.column().map(str::to_owned),
+        constraint: db.constraint().map(str::to_owned),
+        copy_line: db.where_().and_then(copy_line),
+    })
 }
 
 fn host_name(host: &postgres::config::Host) -> String {

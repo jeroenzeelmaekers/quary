@@ -1,6 +1,6 @@
 //! How Postgres spells SQL.
 
-use quary_core::dialect::{self, Dialect, LocatorColumn, RowLocator};
+use quary_core::dialect::{self, Dialect, LocatorColumn, RowLocator, RowLock};
 use quary_core::object::ObjectKind;
 use quary_core::split::Flavor;
 use quary_core::type_class::TypeClass;
@@ -195,6 +195,15 @@ impl Dialect for PgDialect {
             TypeClass::Other => !NEVER_EMPTY.contains(&name),
             _ => false,
         }
+    }
+
+    fn row_lock(&self) -> Option<RowLock> {
+        Some(RowLock {
+            clause: "FOR UPDATE",
+            limit_wait: "SET LOCAL lock_timeout = '2s'",
+            timed_out: "55P03",
+            denied: "42501",
+        })
     }
 
     /// Views have no place for a row, and a foreign table's are the remote server's to give.

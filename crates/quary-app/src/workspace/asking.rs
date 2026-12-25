@@ -59,7 +59,7 @@ impl Asking {
     }
 
     fn show(&mut self, shown: Vec<Asked>) {
-        let may_commit = |risk: &Risk| risk.rolls_back() || matches!(risk, Risk::Running | Risk::Saving);
+        let may_commit = |risk: &Risk| risk.rolls_back() || matches!(risk, Risk::Running | Risk::Saving | Risk::Edited);
         self.has_commit_place |= !matches!(self.question, Question::Disconnect(_))
             && shown.iter().any(|tab| tab.risks.iter().any(may_commit));
         for tab in &shown {
@@ -163,7 +163,14 @@ mod tests {
         assert!(!place(&[Risk::Unsaved]));
         let disconnect = Asking::new(Question::Disconnect(TabId(1)), tab(&[Risk::Running, Risk::Held]));
         assert!(!disconnect.has_commit_place(), "it never offers to commit");
-        for risk in [Risk::Running, Risk::Held, Risk::Open, Risk::Failed, Risk::Saving] {
+        for risk in [
+            Risk::Running,
+            Risk::Held,
+            Risk::Open,
+            Risk::Failed,
+            Risk::Saving,
+            Risk::Edited,
+        ] {
             assert!(place(&[risk]), "{risk:?}");
         }
         let mut asking = Asking::new(Question::Window, tab(&[Risk::Running]));

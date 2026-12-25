@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use support::image::{Image, compare};
 use support::tree::{Node, Tree};
 
-const SCENES: [&str; 85] = [
+const SCENES: [&str; 92] = [
     "demo",
     "table",
     "table-loading",
@@ -35,6 +35,13 @@ const SCENES: [&str; 85] = [
     "cell-editing",
     "cell-edited",
     "cell-read-only",
+    "commit-preview",
+    "commit-discard",
+    "commit-running",
+    "commit-refused",
+    "commit-conflict",
+    "commit-unknown",
+    "commit-close",
     "sidebar",
     "sidebar-loading",
     "sidebar-filtered",
@@ -443,7 +450,7 @@ fn the_editing_scenes_show_the_editor_the_edits_and_why_there_are_none() {
     let tree = scene_tree("cell-editing", "light");
     assert!(tree.by_key("cell-input").is_some(), "the editor is not drawn");
     let edited = tree.by_key("edited").expect("the bottom bar counts the edits");
-    assert_eq!(tree.text_within(edited), "1 row edited, not saved");
+    assert_eq!(tree.text_within(edited), "1 row changed, not committed");
     let dump = tree_json("cell-edited", "dark");
     for mark in ["edited-cell", "edited-bar"] {
         assert_eq!(
@@ -458,13 +465,50 @@ fn the_editing_scenes_show_the_editor_the_edits_and_why_there_are_none() {
         let start = format!("{start}, changed from ");
         let read = names
             .iter()
-            .any(|name| name.starts_with(&start) && name.ends_with(", not saved"));
+            .any(|name| name.starts_with(&start) && name.ends_with(", not committed"));
         assert!(read, "no cell reads \"{start}…\"");
     }
     let tree = scene_tree("cell-read-only", "light");
     let refused = tree.by_key("edit-refused").expect("the bottom bar says why");
     assert!(tree.text_within(refused).starts_with("Read-only: "));
     assert!(tree.by_key("cell-input").is_none());
+}
+
+#[test]
+fn the_commit_scenes_show_what_can_be_done_about_the_edits() {
+    for (scene, keys) in [
+        ("commit-preview", &["preview/sql", "preview/copy", "preview/commit"][..]),
+        ("commit-discard", &["discard/row-2", "discard/revert-1", "discard/all"]),
+        ("commit-running", &["commit-strip", "table.stop_commit"]),
+        ("commit-refused", &["commit-strip", "refused-row", "table.show_refused"]),
+        (
+            "commit-conflict",
+            &["commit-strip", "table.keep_mine", "table.use_theirs"],
+        ),
+        ("commit-unknown", &["commit-strip", "table.compare", "table.discard"]),
+        ("commit-close", &["confirm/commit", "confirm/close"]),
+    ] {
+        let tree = scene_tree(scene, "light");
+        for key in keys {
+            assert!(tree.by_key(key).is_some(), "{scene} does not draw {key}");
+        }
+    }
+    for (scene, said) in [
+        ("commit-refused", "value too long"),
+        (
+            "commit-conflict",
+            "theirs Standing desk, oak, mine Standing desk, walnut",
+        ),
+        ("commit-unknown", "may or may not be saved"),
+    ] {
+        let tree = scene_tree(scene, "light");
+        let strip = tree.by_key("commit-strip").expect("the strip is drawn");
+        let text = tree.text_within(strip).to_lowercase();
+        assert!(text.contains(&said.to_lowercase()), "{scene}: {text}");
+    }
+    let unknown = scene_tree("commit-unknown", "light");
+    let bar = unknown.by_key("edited").expect("the bar counts the rows");
+    assert_eq!(unknown.text_within(bar), "3 rows changed, not confirmed");
 }
 
 #[test]

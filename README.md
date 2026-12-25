@@ -178,9 +178,28 @@ the result grid and a status line.
   was is no edit, and a number, a date or another value that cannot be empty is not kept empty: use
   Set NULL. Edited cells are tinted with a bar at their left, have the value before in their tooltip,
   and stay with their row when you page or refresh. A refresh leaves an open editor as it is.
-  Edits are only kept in the tab: Quary cannot write them to the database yet, and closing the tab
-  loses them. A table without a key that tells its rows apart, a view, a column the server computes
-  or numbers, and a value over 32 KB cannot be edited; the bottom bar says why when you try.
+  Revert Row takes back everything on the selected rows. A table without a key that tells its rows
+  apart, a view, a column the server computes or numbers, and a value over 32 KB
+  cannot be edited; the bottom bar says why when you try.
+- **Committing edits**: edits stay in the tab until <kbd>⌘</kbd> <kbd>S</kbd> commits them all in one
+  transaction; the toolbar and the bottom bar count the changed rows. <kbd>⇧</kbd> <kbd>⌘</kbd>
+  <kbd>P</kbd> shows the SQL first, to copy or commit. <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>⌫</kbd> lists the
+  changed rows, also those on other pages, to revert one or discard all. Before it sends anything Quary
+  reads the table's structure again, and holds the commit back when that changed. When the server
+  refuses an edit, or a row was changed or deleted by someone else meanwhile, nothing is saved, the
+  edits stay, and the row and, where the server says which, the cell are marked. Rows cannot be edited
+  while a commit runs. When someone else changed a row, the strip over the bottom bar shows what each
+  value was, theirs and yours. Keep My Edit saves your values over theirs at the next <kbd>⌘</kbd>
+  <kbd>S</kbd>, in the columns you edited, and Use Theirs drops your edit. The edits of a row that is gone can only be
+  reverted. When the connection drops before the server confirms, the commit is not sent again by
+  itself and the edits are locked. Compare Rows then holds the rows for a moment and tells whether they
+  still are as they were read: when they all are, you can commit again, and else look at the page and
+  discard the edits. It cannot tell while the server is still busy with the commit, about new rows, or
+  when you may not update the table. With a rule that turns an update into
+  something else Quary goes by the rows the server counts: it reports a commit although the row can stay
+  as it was, or refuses one that counts none. Closing the tab or the window and quitting ask to
+  commit or discard the edits, which are only in memory: a crash loses them, and a tab you reopen
+  starts without them.
 - **Status line**: row and column counts, how long the query took, and the server's error
   message when a query fails.
 - **Tabs**: each window holds query and table tabs, each with its own connection, and each query
@@ -270,8 +289,8 @@ the result grid and a status line.
   the kinds of database that are open and the last 200 log lines without those names; Reveal Logs
   shows the log in the Finder. Nothing is sent anywhere.
 
-Not built yet: creating groups, testing or opening other databases than Postgres, saving edited
-cells to the database, and query history.
+Not built yet: creating groups, testing or opening other databases than Postgres, adding and
+deleting rows, and query history.
 
 ## Run
 
@@ -380,6 +399,8 @@ comma as well as a point for its decimals.
 | <kbd>Page Up</kbd> <kbd>Page Down</kbd> | In a grid: move by a screen of rows |
 | <kbd>⇧</kbd> <kbd>Space</kbd> · <kbd>⌃</kbd> <kbd>Space</kbd> | In a grid: select the whole rows or columns of the selection |
 | <kbd>⌘</kbd> <kbd>A</kbd> · <kbd>⌘</kbd> <kbd>C</kbd> · <kbd>⎋</kbd> | In a grid: select everything, copy the selection, go back to one cell |
+| <kbd>⌘</kbd> <kbd>S</kbd> | In a table tab: commit the edited rows |
+| <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>P</kbd> · <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>⌫</kbd> | In a table tab: preview the SQL of the edits, or discard them after asking |
 | <kbd>↩</kbd> · <kbd>F2</kbd> · any character but a space | In a table tab's grid: edit the active cell, or replace its value |
 | <kbd>↩</kbd> · <kbd>⇥</kbd> · <kbd>⇧</kbd> <kbd>⇥</kbd> · <kbd>⎋</kbd> | While editing a cell: keep the edit and move down, right or left, or drop it; <kbd>⌥</kbd> <kbd>↩</kbd> or <kbd>⇧</kbd> <kbd>↩</kbd> starts a new line |
 | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>S</kbd> · <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>B</kbd> | Show or hide the sidebar |
@@ -411,14 +432,15 @@ Every action is also in the menu bar, with the keys it has now and disabled whil
   Open in New Tab, Reopen Closed Tab, Run SQL File (Show SQL File while one is hidden), Cancel SQL
   File, Keep Tab Open, Close Tab, Import Connections and Export Connections.
 - **Edit**, after the system's own items: Edit Cell, Set NULL, Set Empty, Set Default, Revert Cell,
-  Copy Name, Copy Qualified Name, Copy SELECT Statement, Copy Cells, the Copy as formats, Include
+  Revert Row, Copy Name, Copy Qualified Name, Copy SELECT Statement, Copy Cells, the Copy as formats, Include
   Headers in Copy As (checked while it is on), Copy Row as JSON, Copy Column Name, Select Row and
   Select Column.
 - **View**: Show or Hide Sidebar, Find in Sidebar, Refresh and Refresh All.
 - **Query**: Run, Run Selection, Run All, Stop, Continue on Error (checked while it is on), Jump to
   Error, Pin or Unpin Result, Format, Uppercase Keywords and Minify to One Line.
-- **Table**: Previous Page, Next Page, Refresh Rows, Refresh Structure, Count Rows, Stop Counting,
-  Show Structure, Show Data, Copy Page SQL, Copy CREATE Statement and Open SQL in Query Tab.
+- **Table**: Previous Page, Next Page, Refresh Rows, Refresh Structure, Commit Changes, Preview Changes,
+  Discard Changes, Stop Commit, Compare Rows, Show Refused Row, Keep My Edit, Use Theirs, Count Rows,
+  Stop Counting, Show Structure, Show Data, Copy Page SQL, Copy CREATE Statement and Open SQL in Query Tab.
 - **Connection**: Connection Info, Find, Connect, Edit, Duplicate, Copy URL and Delete, and the form's
   Save, Save and Connect, Test, Stop Testing and Discard while it is open, and Save This Connection.
 - **Window**, between the system's own items and the list of open windows, except that the system's

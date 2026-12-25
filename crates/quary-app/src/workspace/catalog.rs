@@ -11,11 +11,13 @@ use crate::sidebar::Node;
 use super::{Conn, Tab, TabId, Workspace};
 
 impl Workspace {
-    /// Starts the loads the sidebar needs and have not started, then builds its tree again.
+    /// Starts the loads the sidebar needs and have not started, then builds its tree again. One that
+    /// failed stays as it is, until a refresh or a new connection asks again.
     pub fn sync_sidebar(&mut self) {
         if matches!(self.conn, Conn::Ready(_)) {
             self.sidebar.seed(&self.catalog);
             if self.catalog.has_schemas()
+                && self.catalog.schemas().is_none()
                 && let Some(ticket) = self.catalog.load_schemas()
             {
                 self.describe(Describe::Schemas(ticket));

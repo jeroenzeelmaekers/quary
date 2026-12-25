@@ -390,12 +390,14 @@ impl Review {
     }
 }
 
-/// The file's settings in place of the saved ones, keeping what is not a setting: when it was
-/// made and last used, and the fields a newer version saved.
+/// The file's settings in place of the saved ones, keeping what is not a setting of the connection:
+/// when it was made and last used, whether its history is recorded, and the fields a newer version
+/// saved.
 fn replacing(saved: &ConnectionConfig, file: &ConnectionConfig) -> ConnectionConfig {
     let mut config = file.clone();
     config.created_at = saved.created_at;
     config.last_used_at = saved.last_used_at;
+    config.no_history = saved.no_history;
     config.unknown = saved.unknown.clone();
     config.tls.unknown = saved.tls.unknown.clone();
     if let (Some(ssh), Some(saved)) = (&mut config.ssh, &saved.ssh) {

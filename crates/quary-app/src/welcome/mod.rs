@@ -407,15 +407,31 @@ fn with_source(s: &mut AppState, id: &ConnectionId, then: impl FnOnce(&mut AppSt
                     (None, Some(err.reason))
                 }
             };
-            if let Some(source) = source_after_wait(&config, password.as_ref(), s.welcome.store()) {
+            open_saved(s, &config, password.as_ref(), |s, source| {
                 let source = match unread {
                     Some(reason) => source.with_unread_password(reason),
                     None => source,
                 };
                 then(s, source);
-            }
+            });
         },
     );
+}
+
+/// Hands `then` the source for `config`, unless the connection was deleted while the Keychain was
+/// asked: its history would get a file that nothing deletes.
+fn open_saved(
+    s: &mut AppState,
+    config: &ConnectionConfig,
+    password: Option<&Password>,
+    then: impl FnOnce(&mut AppState, Source),
+) {
+    let store = s.welcome.store().filter(|store| store.connection(&config.id).is_some());
+    if store.is_some()
+        && let Some(source) = source_after_wait(config, password, store)
+    {
+        then(s, source);
+    }
 }
 
 /// Deletes a connection's secrets off the UI thread, then the connection itself. When the
@@ -453,6 +469,7 @@ fn remove(s: &mut AppState, id: &ConnectionId) {
         w.selected = after_removing(&before, id);
     }
     w.reselect();
+    s.histories.forget(id);
     persist(s);
     s.prefs.forget_connection(id);
 }

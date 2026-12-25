@@ -5,6 +5,7 @@ mod demo;
 mod diagnostics;
 mod grid;
 mod help;
+mod history;
 mod keychain;
 mod launch;
 mod prefs;
@@ -330,7 +331,7 @@ fn freeze_run_time(w: &mut Workspace) {
     }
 }
 
-/// The demo with what `scene` adds to it.
+/// The demo's workspace as `scene` leaves it.
 fn script_run(s: &mut AppState, scene: fn(&mut Workspace)) {
     demo(s);
     if let Some(w) = main_workspace(s) {
@@ -427,8 +428,9 @@ fn flush_all<T: Clone + Send + 'static>(s: &mut AppState, waiting: T) {
     }
     s.farewells.hold(waiting.clone());
     s.settings.commit(&s.prefs);
-    let prefs = waiting.clone();
+    let (prefs, histories) = (waiting.clone(), waiting.clone());
     s.prefs.flush_then(move || drop(prefs));
+    s.histories.flush(move || drop(histories));
     welcome::flush_then(s, move || drop(waiting));
 }
 
@@ -475,6 +477,7 @@ fn started(app: App<AppState>, host: Host, opening: launch::Opening, files: Opti
             ready.update(|s, tx| {
                 tx.instant();
                 diagnostics::look_for_crash(s);
+                history::start(s);
                 welcome::load(s);
                 if let Some(Role::Workspace(id)) = s.windows.role(MAIN)
                     && let Some(w) = s.workspace_mut(id)
@@ -597,6 +600,10 @@ fn main() {
             ("sql-file-errors", |s| script_run(s, sql_file::scenes::errors)),
             ("sql-file-copy", |s| script_run(s, sql_file::scenes::copy_failed)),
             ("sql-file-stopped", |s| script_run(s, sql_file::scenes::stopped)),
+            ("history", |s| script_run(s, history::scenes::populated)),
+            ("history-search", |s| script_run(s, history::scenes::searching)),
+            ("history-empty", |s| script_run(s, history::scenes::empty)),
+            ("history-clear", |s| script_run(s, history::scenes::clearing)),
             ("gallery", |s| s.gallery = Some(ui::Gallery::Components)),
             ("cells", |s| s.gallery = Some(ui::Gallery::Cells)),
             ("welcome", welcome::scenes::welcome),

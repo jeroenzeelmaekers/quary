@@ -11,7 +11,7 @@ use crate::commands::Command;
 use crate::source::Source;
 use crate::state::AppState;
 use crate::workspace::{Closing, Question, Workspace, WorkspaceId, ask_to_quit};
-use crate::{grid, welcome};
+use crate::{connection_form, grid, welcome};
 
 pub use host::{Host, MIN_SIZE, SIZE, chrome};
 #[cfg(test)]
@@ -314,11 +314,29 @@ pub fn on_close_request(s: &mut AppState, tx: &mut Tx) -> CloseResponse {
 }
 
 /// The user, or macOS logging out, asked to quit: the app keeps running while one window asks
-/// about every tab of every window that would lose something.
+/// about every tab of every window that would lose something. An edited connection form asks first.
 pub fn on_quit_request(s: &mut AppState, tx: &mut Tx) -> QuitResponse {
-    let Some(id) = asks_to_quit(s) else {
-        return QuitResponse::Quit;
-    };
+    if connection_form::ask_to_quit(s) {
+        show_welcome(s, tx);
+        s.welcome.search.focused = false;
+        return QuitResponse::Defer;
+    }
+    match ask_about_tabs(s, tx) {
+        true => QuitResponse::Defer,
+        false => QuitResponse::Quit,
+    }
+}
+
+/// Quits, unless a tab of any window would lose something: then one window asks about that.
+pub fn quit(s: &mut AppState, tx: &mut Tx) {
+    if !ask_about_tabs(s, tx) {
+        tx.quit();
+    }
+}
+
+/// Has one window ask whether to quit when a tab of any would lose something, else `false`.
+fn ask_about_tabs(s: &mut AppState, tx: &mut Tx) -> bool {
+    let Some(id) = asks_to_quit(s) else { return false };
     ask_to_quit(s, id);
     if let Some(w) = s.workspace_mut(id) {
         put_menu_away(w, tx);
@@ -326,7 +344,7 @@ pub fn on_quit_request(s: &mut AppState, tx: &mut Tx) -> QuitResponse {
     if let Some(key) = s.windows.showing(id).map(str::to_owned) {
         bring(s, &key, tx);
     }
-    QuitResponse::Defer
+    true
 }
 
 /// The workspace whose window asks whether to quit: the one already asking, else the focused
@@ -348,7 +366,7 @@ fn put_menu_away(w: &mut Workspace, tx: &mut Tx) {
 
 /// The window `key` closed: its workspace closes too, stopping its runs and letting its
 /// sessions go without waiting, and the welcome window shows once no workspace is left. The
-/// welcome window just closes, and the settings window stores a number being typed.
+/// welcome window takes back a question about its form, and the settings window stores a number being typed.
 pub fn closed(s: &mut AppState, key: &str, tx: &mut Tx) {
     match s.windows.closed(key) {
         Some(Role::Workspace(id)) => {
@@ -358,7 +376,8 @@ pub fn closed(s: &mut AppState, key: &str, tx: &mut Tx) {
             }
         }
         Some(Role::Settings) => s.settings.closed(&s.prefs),
-        Some(Role::Welcome) | None => {}
+        Some(Role::Welcome) => connection_form::keep_editing(s, tx),
+        None => {}
     }
 }
 

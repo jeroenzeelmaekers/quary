@@ -296,6 +296,7 @@ impl TableTab {
         };
         let error = match result {
             Ok(structure) => {
+                self.kind = structure.kind.unwrap_or(self.kind);
                 self.query.columns = query_columns(&structure);
                 self.stable = stable_order(&structure, self.kind, self.dialect);
                 self.prepare_edits(&structure);

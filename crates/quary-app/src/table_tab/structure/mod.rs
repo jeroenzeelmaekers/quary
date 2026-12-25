@@ -13,6 +13,7 @@ mod tests;
 
 use quary_core::error::DbError;
 use quary_core::object::ObjectKind;
+use quary_core::query::page::{query_columns, stable_order};
 use quary_core::schema::{SchemaObject, TableStructure};
 use rune::machine::Seq;
 use rune_kit::TableState;
@@ -219,7 +220,27 @@ impl TableTab {
 
     /// Takes the structure read as `job`.
     pub fn detailed(&mut self, job: u64, result: Result<session::Details, DbError>) {
+        if let Ok(read) = &result
+            && self.pane.phase.loading().is_some_and(|a| u64::from(a.0) == job)
+        {
+            self.adopt_kind(&read.structure);
+        }
         self.pane.finish(job, result.map_err(|err| err.message));
+    }
+
+    /// An object replaced by another kind since the tab opened, such as a view by a materialized
+    /// view, shows, pages and takes edits as what it is now.
+    fn adopt_kind(&mut self, structure: &TableStructure) {
+        let Some(kind) = structure.kind.filter(|kind| *kind != self.kind) else {
+            return;
+        };
+        self.kind = kind;
+        if self.structure.is_some() {
+            self.query.columns = query_columns(structure);
+            self.stable = stable_order(structure, kind, self.dialect);
+            self.prepare_edits(structure);
+            self.structure = Some(structure.clone());
+        }
     }
 
     /// Shows that the thread the read needed could not be started.

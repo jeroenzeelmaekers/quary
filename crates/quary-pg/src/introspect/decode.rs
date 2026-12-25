@@ -24,15 +24,6 @@ pub fn object_kind(code: &str) -> Option<ObjectKind> {
     })
 }
 
-/// The `relkind` a view's definition is looked up by.
-pub fn view_relkind(kind: ObjectKind) -> Option<&'static str> {
-    match kind {
-        ObjectKind::View => Some("v"),
-        ObjectKind::MaterializedView => Some("m"),
-        _ => None,
-    }
-}
-
 /// A column's class from its type, a domain's base type standing in for the domain.
 pub fn column_class(oid: u32, category: &str) -> TypeClass {
     match category {
@@ -147,14 +138,6 @@ mod tests {
         for unknown in ["", "r", "ri", "pa", "tb", "rs"] {
             assert_eq!(object_kind(unknown), None, "{unknown}");
         }
-    }
-
-    #[test]
-    fn only_views_have_a_view_definition() {
-        assert_eq!(view_relkind(ObjectKind::View), Some("v"));
-        assert_eq!(view_relkind(ObjectKind::MaterializedView), Some("m"));
-        assert_eq!(view_relkind(ObjectKind::Function), None);
-        assert_eq!(view_relkind(ObjectKind::Table), None);
     }
 
     #[test]

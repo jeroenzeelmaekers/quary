@@ -85,6 +85,7 @@ const CASES: &[Case] = &[
     case("quoted names", Needs::Nothing, introspection::quoted_names),
     case("objects", Needs::Nothing, introspection::objects),
     case("table structure", Needs::Nothing, introspection::table_structure),
+    case("replaced objects", Needs::Nothing, introspection::replaced_objects),
     case("definitions", Needs::Nothing, introspection::definitions),
     case("statement results", Needs::Nothing, queries::statement_results),
     case("large results", Needs::Nothing, queries::large_results),

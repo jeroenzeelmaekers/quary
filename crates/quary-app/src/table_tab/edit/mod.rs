@@ -205,12 +205,14 @@ fn never_empty(class: TypeClass, type_name: &str, nullable: bool) -> String {
 
 impl TableTab {
     /// Finds out how the rows of the table `structure` describes are addressed, so that the pages
-    /// select what it takes. Edits staged before stay.
+    /// select what it takes. Edits staged before stay, and so does an open editor; without either, what
+    /// can be edited is judged anew.
     pub(super) fn prepare_edits(&mut self, structure: &TableStructure) {
         let identity = RowIdentity::resolve(structure, self.kind, self.dialect);
         self.query.identity = identity.as_ref().ok().cloned();
         self.edits.copying = Some(CopyPlan::new(structure, self.dialect));
-        if self.edits.staging.is_none() {
+        let is_idle = self.edits.field.is_none() && self.edits.staged().is_none_or(|staged| staged.is_empty());
+        if self.edits.staging.is_none() || is_idle {
             let staging = identity.map(|identity| ChangeSet::new(self.object.clone(), structure, identity));
             self.edits.staging = Some(staging);
         }

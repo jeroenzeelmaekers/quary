@@ -97,9 +97,10 @@ pub trait Session: Send {                // one live connection
   `Dialect::row_locator` says it, since one column's name is not enough (Postgres's `ctid` repeats
   across partitions).
 - A **workspace** owns a small set of sessions for one saved connection: one for metadata, one
-  that reads table structures for the editor's suggestions, one per tab that is running something.
-  Sessions are reused, kept alive, and reconnected on failure. The one for suggestions closes when it
-  is idle, and gives up its connection when the server has no room for another session.
+  that reads table structures for the editor's suggestions, one that searches foreign keys, one per
+  tab that is running something. Sessions are reused, kept alive, and reconnected on failure. The ones
+  for suggestions and foreign keys close when they are idle, and give up their connection when the
+  server has no room for another session: suggestions at once, a search only after its answer.
 - **Cancel** is real: Postgres cancel request, `sqlite3_interrupt`, `KILL QUERY`. A driver retires
   the connection a cancelled run used, unless a transaction is open on it or the request is known to
   have landed. Inside a transaction Postgres waits until it has, in a savepoint when the statement had

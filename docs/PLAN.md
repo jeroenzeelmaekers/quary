@@ -249,6 +249,10 @@ in the project.
 - What the interface remembers per connection lives next to it in `ui-state.json`, keyed by
   connection id: column widths, hidden columns and column order per database and table, pinned and
   recent objects per database, and sidebar expansion.
+- A first run is one without `settings.json`, `ui-state.json` and `connections.json`. The welcome
+  window then introduces the demo database, which writes nothing. Opening the demo or dismissing the
+  introduction is remembered in `ui-state.json` (`intro_dismissed`); saving a connection or a setting
+  ends it too.
 - Both are versioned JSON read leniently by `quary_core::prefs`: a missing or mistyped value takes
   its default on its own, numbers are clamped, unknown keys and values this build cannot read are
   written back until they are changed, and a file that is not JSON is renamed to

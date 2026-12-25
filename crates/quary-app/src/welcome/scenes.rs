@@ -136,6 +136,12 @@ pub fn empty(s: &mut AppState) {
     show(s, ConnectionStore::new());
 }
 
+/// The first run, before anything was saved.
+pub fn first_run(s: &mut AppState) {
+    empty(s);
+    s.welcome.first_run = true;
+}
+
 pub fn searching(s: &mut AppState) {
     show(s, populated());
     s.welcome.search = TextEdit::new("shop");

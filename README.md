@@ -242,7 +242,9 @@ the result grid and a status line.
   address and an SSH tunnel it always shows the whole host and port. A name is
   saved as the file has it, with a space for a line break.
 - **The demo database**: generated tables to look around in without a server. It returns sample rows
-  and does not run SQL, which the Messages tab says once for every run.
+  and does not run SQL, which the Messages tab says once for every run. On a first run the welcome
+  window introduces it, until you open the demo, choose Don’t Show Again, or save a connection or a
+  setting.
 - **Windows**: a welcome window lists the saved connections and opens the demo database, and
   every connection opened from it gets a window of its own, with its own sessions. Closing a
   connection's window stops its queries and closes its sessions, after asking when that would lose
@@ -292,8 +294,8 @@ unknown flag ends the program with an error and exit status 2. A `DATABASE_URL` 
 leaves a notice in the welcome window. Neither message repeats the URL, which may hold a password.
 
 With none of them, it opens the welcome window. That lists the saved connections in
-`~/Library/Application Support/Quary/connections.json` and opens the demo database. A saved
-connection connects with the password stored for it in the Keychain, if any. New Connection adds
+`~/Library/Application Support/Quary/connections.json` and opens the demo database, as the
+File menu does. A saved connection connects with the password stored for it in the Keychain, if any. New Connection adds
 one there.
 
 The URL is a standard
@@ -392,9 +394,9 @@ comma as well as a point for its decimals.
 Every action is also in the menu bar, with the keys it has now and disabled while it cannot run:
 
 - **Quary**, after About: Settings….
-- **File**: Welcome Window, New Connection, New Connection from URL, New Tab, Open in New Tab,
-  Reopen Closed Tab, Run SQL File (Show SQL File while one is hidden), Cancel SQL File, Keep Tab
-  Open, Close Tab, Import Connections and Export Connections.
+- **File**: Welcome Window, New Connection, New Connection from URL, Open Demo Database, New Tab,
+  Open in New Tab, Reopen Closed Tab, Run SQL File (Show SQL File while one is hidden), Cancel SQL
+  File, Keep Tab Open, Close Tab, Import Connections and Export Connections.
 - **Edit**, after the system's own items: Copy Name, Copy Qualified Name, Copy SELECT Statement, Copy
   Cells, the Copy as formats, Include Headers in Copy As (checked while it is on), Copy Row as JSON,
   Copy Column Name, Select Row and Select Column.

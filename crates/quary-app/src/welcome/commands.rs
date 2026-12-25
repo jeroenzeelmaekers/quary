@@ -10,9 +10,11 @@ use crate::state::AppState;
 use crate::{connection_form, windows};
 
 use super::Saved;
+use super::intro::{self, Start};
 
 pub const NEW: &str = "welcome.new";
 pub const NEW_FROM_URL: &str = "welcome.new_from_url";
+pub const DEMO: &str = "welcome.demo";
 pub const FIND: &str = "welcome.find";
 pub const CONNECT: &str = "welcome.connect";
 pub const EDIT: &str = "welcome.edit";
@@ -38,6 +40,19 @@ pub const COMMANDS: &[Command] = &[
         default_keys: "mod+shift+n",
         enabled: |s| s.welcome.store().is_some() && !s.welcome.has_overlay(),
         run: new_from_url,
+    },
+    Command {
+        id: DEMO,
+        title: "Open Demo Database",
+        category: "File",
+        default_keys: "",
+        enabled: |_| true,
+        run: |s, _| {
+            if intro::start(s) == Start::Intro {
+                s.prefs.dismiss_intro();
+            }
+            windows::open_workspace(s, Source::demo());
+        },
     },
     Command {
         id: FIND,

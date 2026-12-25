@@ -1,6 +1,6 @@
 //! States of the sidebar the headless scenes show, on a connected demo workspace.
 
-use quary_core::schema::SchemaInfo;
+use quary_core::schema::{SchemaInfo, SchemaObject};
 
 use crate::demo::many_tables;
 use crate::workspace::Workspace;
@@ -38,6 +38,17 @@ pub fn filtered(w: &mut Workspace, query: &str) {
 
 /// One schema of [`MANY`] tables, as a large database shows them.
 pub fn large(w: &mut Workspace) {
+    only_public(w, many_tables("public", MANY));
+}
+
+/// A database that holds nothing yet.
+pub fn no_tables(w: &mut Workspace) {
+    w.tables.clear();
+    only_public(w, Vec::new());
+}
+
+/// Swaps the catalog for one schema of `objects`.
+fn only_public(w: &mut Workspace, objects: Vec<SchemaObject>) {
     w.catalog.refresh();
     let schemas = vec![SchemaInfo {
         name: "public".to_owned(),
@@ -48,8 +59,7 @@ pub fn large(w: &mut Workspace) {
         w.catalog.store_schemas(ticket, Ok(schemas));
     }
     if let Some(ticket) = w.catalog.load_objects(Some("public")) {
-        w.catalog
-            .store_objects(ticket, Some("public"), Ok(many_tables("public", MANY)));
+        w.catalog.store_objects(ticket, Some("public"), Ok(objects));
     }
     w.sidebar.rebuild(&w.catalog);
 }

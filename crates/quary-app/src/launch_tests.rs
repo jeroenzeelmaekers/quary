@@ -163,3 +163,47 @@ fn a_logout_waits_only_briefly_for_a_server_that_does_not_answer() {
     assert_eq!(server.state().unanswered.len(), 1);
     assert!(took >= SESSION_END_WAIT && took < SESSION_END_WAIT * 4, "{took:?}");
 }
+
+/// The app as it starts with all its files in `folder`, once it has read them. The headless runtime
+/// skips `on_ready`, which reads the connections of the real folder.
+fn started_in(folder: &Folder) -> Runtime<AppState> {
+    let mut rt = launch(Some(Files::in_folder(&folder.0)));
+    wait(&mut rt, |rt| rt.state.prefs.is_loaded());
+    let path = folder.0.clone();
+    rt.update(move |s, _| welcome::load_from(s, Some(path)));
+    wait(&mut rt, |rt| rt.state.welcome.saved != Saved::Loading);
+    rt
+}
+
+fn files_in(folder: &Folder) -> Vec<String> {
+    let entries = std::fs::read_dir(&folder.0).unwrap_or_else(|error| panic!("{error}"));
+    entries
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+#[test]
+fn a_first_run_without_an_answer_writes_no_file() {
+    let folder = Folder::new("first-run");
+    let mut rt = started_in(&folder);
+    assert!(rt.state.welcome.first_run && rt.state.prefs.shows_intro());
+    quit(&mut rt, QuitReason::User);
+    assert_eq!(files_in(&folder), Vec::<String>::new());
+}
+
+#[test]
+fn opening_the_demo_is_remembered_as_the_answer_after_a_restart() {
+    let folder = Folder::new("demo-opened");
+    let mut first = started_in(&folder);
+    first.update(|s, tx| {
+        s.diagnostics.crash = None;
+        assert!(commands::invoke(s, welcome::DEMO, tx));
+    });
+    quit(&mut first, QuitReason::User);
+    assert_eq!(files_in(&folder), ["ui-state.json"]);
+
+    let second = started_in(&folder);
+    assert!(second.state.welcome.first_run, "no connection was saved");
+    assert!(!second.state.prefs.shows_intro());
+}

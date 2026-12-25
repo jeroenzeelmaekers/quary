@@ -384,9 +384,11 @@ fn write_tables(schemas: &Tables) -> Object {
         .collect()
 }
 
-/// What the interface remembers, per saved connection id.
+/// What the interface remembers, most of it per saved connection id.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct UiState {
+    /// Whether the welcome window's introduction was dismissed. Only stored once it was.
+    pub intro_dismissed: bool,
     connections: BTreeMap<ConnectionId, ConnectionState>,
     /// The connections deleted in this run, whose entries leave the file whole.
     forgotten: BTreeSet<ConnectionId>,
@@ -394,6 +396,7 @@ pub struct UiState {
 }
 
 const CONNECTIONS: &str = "connections";
+const INTRO_DISMISSED: &str = "intro_dismissed";
 
 impl UiState {
     /// What is remembered about a connection, or `None` when nothing is.
@@ -450,6 +453,7 @@ impl Document for UiState {
             .filter(|(_, connection)| !connection.is_empty())
             .collect();
         UiState {
+            intro_dismissed: fields.take(INTRO_DISMISSED).unwrap_or_default(),
             connections,
             forgotten,
             unknown: fields.rest(),
@@ -466,6 +470,9 @@ impl Document for UiState {
             .chain(self.forgotten.iter().map(|id| (id.to_string(), Value::Null)))
             .collect();
         object.insert(CONNECTIONS.to_owned(), Value::Object(connections));
+        if self.intro_dismissed {
+            object.insert(INTRO_DISMISSED.to_owned(), Value::Bool(true));
+        }
         object
     }
 }

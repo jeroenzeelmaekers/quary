@@ -124,8 +124,13 @@ pub trait Session: Send {                // one live connection
   `Failed(error)` for a statement that fails, and stops there or goes on as the run asked. Error
   positions count characters in the statement as it was given, and map back into the editor
   through the splitter's spans. A driver that can tell sends `Transaction(state)` after each
-  statement (idle, open or failed), and finishes a `COMMIT` of a failed transaction as
-  `RolledBack`, since the server rolls it back.
+  statement (idle, open or failed), and finishes a `COMMIT` or `PREPARE TRANSACTION` of a failed
+  transaction as `RolledBack`, since the server rolls it back. The Postgres library does not pass on
+  the state the server reports, so the driver asks for it, and never with a query before the
+  transaction's first one: that would fix its snapshot and refuse `SET TRANSACTION`. It therefore
+  learns which backend holds a transaction right before the first statement known to take a
+  snapshot. While another one comes first, such as a `LOCK TABLE` that waits, a disconnect can only
+  cancel that statement, not end the backend.
 - `quary_core::split` reads a script in memory or from a stream (`StatementReader`), keeps the rows
   after a Postgres `COPY … FROM stdin` with their statement, marks a statement that may update
   or delete every row (when unsure, it does), and gives a statement's tokens (`tokens`). The `Dialect` names the flavor, and a

@@ -1140,6 +1140,66 @@ fn a_run_gets_the_connection_that_suggestions_hold_when_there_is_no_other() {
     assert_eq!(outcome(&reports, 0).1, Some(Ok(())));
 }
 
+fn next_lookup(rx: &Receiver<Report>) -> Result<Vec<String>, String> {
+    loop {
+        let report = rx.recv_timeout(Duration::from_secs(5)).expect("an answer comes");
+        if let Some(found) = looked_up(vec![report]).pop() {
+            return found;
+        }
+    }
+}
+
+#[test]
+fn a_search_gets_the_connection_that_suggestions_hold_when_there_is_no_other() {
+    let (server, source) = crowded(1);
+    let (mut sessions, rx) = with_workers(source);
+    read_a_structure(&mut sessions);
+    assert!(matches!(next_answer(&rx), Described::Structure(_, _, Ok(_))));
+    sessions.submit(lookup(1)).expect("a worker starts");
+    assert_eq!(next_lookup(&rx), Ok(Vec::new()));
+    assert_eq!(server.open.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_run_gets_the_connection_of_a_search_that_was_answered() {
+    let (server, source) = crowded(1);
+    let (mut sessions, rx) = with_workers(source);
+    sessions.submit(lookup(1)).expect("a worker starts");
+    assert_eq!(next_lookup(&rx), Ok(Vec::new()));
+    assert_eq!(server.open.load(Ordering::SeqCst), 1);
+    sessions.run(job(1, 0, "SELECT 1")).expect("a worker starts");
+    let reports = until_ended(&rx, 0, Duration::from_secs(5));
+    assert_eq!(outcome(&reports, 0).1, Some(Ok(())));
+}
+
+#[test]
+fn a_run_does_not_stop_a_search_for_its_connection() {
+    let (server, source) = crowded(1);
+    server.locked.store(true, Ordering::SeqCst);
+    let (mut sessions, rx) = with_workers(source);
+    let TabJob::Lookup(mut search) = lookup(1) else {
+        panic!("it is a search");
+    };
+    search.lookup = None;
+    sessions.submit(TabJob::Lookup(search)).expect("a worker starts");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while server.open.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < deadline, "the search connects");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    sessions.run(job(1, 0, "SELECT 1")).expect("a worker starts");
+    let reports = until_ended(&rx, 0, Duration::from_secs(5));
+    let ended = outcome(&reports, 0).1.expect("the run ended");
+    assert_eq!(
+        ended.expect_err("there is no room").message,
+        "sorry, too many clients already"
+    );
+    assert!(!server.cancelled.load(Ordering::SeqCst));
+    server.locked.store(false, Ordering::SeqCst);
+    let answered = Err("the table it points at has no such column".to_owned());
+    assert_eq!(next_lookup(&rx), answered, "the search ends by itself");
+}
+
 #[test]
 fn a_read_that_waits_for_a_lock_is_stopped_when_a_run_needs_its_connection() {
     let (server, source) = crowded(1);

@@ -381,8 +381,8 @@ pub struct Runner {
     seq: Seq,
     state: State,
     session: Option<Box<dyn Session>>,
-    /// The session to close when this one gets no connection.
-    spare: Option<Arc<Spare>>,
+    /// The sessions to close when this one gets no connection, the first that has one.
+    spares: Vec<Arc<Spare>>,
     /// The job in hand already ran once, on a connection that dropped under it.
     repeating: bool,
     /// The job in hand, a commit, has said how it ended, although its connection dropped.
@@ -408,7 +408,7 @@ impl Runner {
         generation: u64,
         drops: Drops,
         link: Arc<Link>,
-        spare: Option<Arc<Spare>>,
+        spares: Vec<Arc<Spare>>,
     ) -> Runner {
         Runner {
             generation,
@@ -417,7 +417,7 @@ impl Runner {
             seq: Seq::default(),
             state: State::Idle,
             session: None,
-            spare,
+            spares,
             repeating: false,
             answered: false,
             held: false,
@@ -548,19 +548,19 @@ impl Runner {
         }
     }
 
-    /// Opens a connection. While the server has no room for it, the spare session gives up its own
+    /// Opens a connection. While the server has no room for it, a spare session gives up its own
     /// and this one tries again. `None` when the job was stopped in between.
     fn connect(&self, job: &Job) -> Option<Result<Box<dyn Session>, DbError>> {
         let has_no_room = |opened: &Result<_, DbError>| opened.as_ref().is_err_and(is_full);
         let (deliver, generation) = (&self.deliver, self.generation);
         let tunnel_open = || deliver(Report::TunnelOpened { generation });
         let mut opened = self.source.connect_noting(&tunnel_open);
-        let Some(spare) = self.spare.as_ref().filter(|_| has_no_room(&opened)) else {
+        if self.spares.is_empty() || !has_no_room(&opened) {
             return Some(opened);
-        };
+        }
         let mut has_released = false;
         for delay in RELEASE_WAITS {
-            has_released |= spare.release();
+            has_released |= self.spares.iter().any(|spare| spare.release());
             if !has_released {
                 break;
             }

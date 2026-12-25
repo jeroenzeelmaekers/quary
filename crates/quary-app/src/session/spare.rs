@@ -1,4 +1,4 @@
-//! The connection that only makes suggestions better, which every other session may take when the
+//! The connections the window can do without for a while, which other sessions may take when the
 //! server has none left.
 
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
@@ -18,8 +18,11 @@ pub const RELEASE_WAITS: [Duration; 3] = [
     Duration::from_millis(500),
 ];
 
-/// How long a session waits for the spare one to close.
+/// How long a session waits for a spare one to close whose job was stopped.
 const LONGEST_CLOSE: Duration = Duration::from_secs(2);
+
+/// How long a session waits for a spare one to finish its job by itself and close.
+const LONGEST_JOB: Duration = Duration::from_millis(500);
 
 /// The codes PgBouncer and Supavisor send for every refusal, a wrong password included, so only the
 /// words tell that the pooler is full.
@@ -39,15 +42,34 @@ pub fn is_full(err: &DbError) -> bool {
     code.starts_with("53") || (POOLERS.contains(&code) && says_so())
 }
 
-/// Reaches the session that reads table structures for the editor, from the threads of the others.
-#[derive(Default)]
+/// Reaches a spare session from the threads of the others.
 pub struct Spare {
     tasks: Mutex<Option<Sender<Task>>>,
     /// What stops the reads that session was given since it was last released.
     stop: Mutex<Arc<Stop>>,
+    /// Whether its job is stopped for another session, rather than left to end.
+    is_stopped: bool,
 }
 
 impl Spare {
+    /// The session that reads table structures for the editor's suggestions, which nobody waits for.
+    pub fn suggestions() -> Arc<Spare> {
+        Spare::new(true)
+    }
+
+    /// The session foreign keys are searched on: an open editor waits for its answer.
+    pub fn lookups() -> Arc<Spare> {
+        Spare::new(false)
+    }
+
+    fn new(is_stopped: bool) -> Arc<Spare> {
+        Arc::new(Spare {
+            tasks: Mutex::default(),
+            stop: Mutex::default(),
+            is_stopped,
+        })
+    }
+
     pub fn opened(&self, tasks: Sender<Task>) {
         *held(&self.tasks) = Some(tasks);
     }
@@ -56,16 +78,23 @@ impl Spare {
         held(&self.stop).clone()
     }
 
-    /// Stops what the spare session reads and closes it. Returns whether it held a connection, or may
-    /// still hold one because it did not answer in time.
+    /// Closes the session once its job ended, which is stopped first unless somebody waits for it.
+    /// Returns whether it held a connection, or was stopped and may still hold one because it did not
+    /// answer in time. A job that was left to end and takes too long keeps the connection until then.
     pub fn release(&self) -> bool {
         let Some(tasks) = held(&self.tasks).clone() else {
             return false;
         };
-        std::mem::take(&mut *held(&self.stop)).request();
+        let longest = if self.is_stopped {
+            std::mem::take(&mut *held(&self.stop)).request();
+            LONGEST_CLOSE
+        } else {
+            LONGEST_JOB
+        };
         let (closed, answer) = mpsc::channel();
-        let is_closed = || answer.recv_timeout(LONGEST_CLOSE);
-        tasks.send(Task::Close(closed)).is_ok() && is_closed().unwrap_or_else(|err| err == RecvTimeoutError::Timeout)
+        let is_closed = || answer.recv_timeout(longest);
+        let may_be_held = |err: RecvTimeoutError| self.is_stopped && err == RecvTimeoutError::Timeout;
+        tasks.send(Task::Close(closed)).is_ok() && is_closed().unwrap_or_else(may_be_held)
     }
 }
 

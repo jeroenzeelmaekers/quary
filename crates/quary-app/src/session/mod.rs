@@ -187,6 +187,8 @@ pub struct Sessions {
     /// and when another session needs its connection.
     structures: Option<Lane>,
     spare: Arc<Spare>,
+    /// Reaches `lookups`, which also closes when it is idle and a tab or a count needs its connection.
+    spare_lookup: Arc<Spare>,
     idle: Duration,
     tabs: HashMap<TabId, Lane>,
     /// The second session a table tab counts its rows on, opened for its first count.
@@ -298,7 +300,8 @@ impl Sessions {
             mode,
             metadata: None,
             structures: None,
-            spare: Arc::default(),
+            spare: Spare::suggestions(),
+            spare_lookup: Spare::lookups(),
             idle: IDLE,
             tabs: HashMap::new(),
             counts: HashMap::new(),
@@ -402,7 +405,10 @@ impl Sessions {
     fn look_up(&mut self, job: TabJob) -> std::io::Result<()> {
         let mut lane = match self.lookups.take() {
             Some(lane) => lane,
-            None => self.quiet_lane("quary.session.lookup", Some(self.spare.clone()))?,
+            None => {
+                let spares = vec![self.spare.clone()];
+                self.quiet_lane("quary.session.lookup", &self.spare_lookup, spares)?
+            }
         };
         lane.remember(job.stop());
         submit(&mut lane, job.into_job())?;
@@ -508,14 +514,14 @@ impl Sessions {
         }
         let link = Arc::<Link>::default();
         let (deliver, drops) = (self.deliver(), self.drops.clone());
-        let spare = Some(self.spare.clone());
+        let spares = vec![self.spare.clone(), self.spare_lookup.clone()];
         let mut runner = Runner::new(
             self.source.clone(),
             deliver,
             self.generation,
             drops,
             link.clone(),
-            spare,
+            spares,
         );
         if forgets {
             runner.forget();
@@ -540,17 +546,13 @@ impl Sessions {
 
     /// The session for the editor's suggestions, which gives its connection up for the others.
     fn spare_lane(&self) -> std::io::Result<Lane> {
-        let lane = self.quiet_lane("quary.session.structures", None)?;
-        if let LaneKind::Worker(tasks) = &lane.kind {
-            self.spare.opened(tasks.clone());
-        }
-        Ok(lane)
+        self.quiet_lane("quary.session.structures", &self.spare, Vec::new())
     }
 
     /// A session the window can do without, which closes after a while without a job. It keeps its
     /// health to itself, and a drop of its own says nothing to the others, which then would wait for it.
-    /// Without room for it, `spare` gives up its connection.
-    fn quiet_lane(&self, name: &str, spare: Option<Arc<Spare>>) -> std::io::Result<Lane> {
+    /// The others reach it through `spare`; without room for it, one of `spares` gives up its own.
+    fn quiet_lane(&self, name: &str, spare: &Spare, spares: Vec<Arc<Spare>>) -> std::io::Result<Lane> {
         #[cfg(test)]
         if self.has_no_workers {
             return Err(worker_stopped());
@@ -563,7 +565,7 @@ impl Sessions {
         });
         let link = Arc::<Link>::default();
         let drops = Drops::default();
-        let runner = Runner::new(self.source.clone(), quiet, self.generation, drops, link.clone(), spare);
+        let runner = Runner::new(self.source.clone(), quiet, self.generation, drops, link.clone(), spares);
         let kind = match &self.mode {
             Mode::Workers(_) => {
                 let (tasks, queue) = mpsc::channel();
@@ -571,6 +573,7 @@ impl Sessions {
                 std::thread::Builder::new()
                     .name(name.to_owned())
                     .spawn(move || serve_until_idle(runner, &queue, idle))?;
+                spare.opened(tasks.clone());
                 LaneKind::Worker(tasks)
             }
             Mode::InPlace(_) => LaneKind::InPlace(Box::new(runner)),

@@ -16,7 +16,7 @@ use crate::grid::{self, Layout, ROW_NUMBER};
 use crate::state::AppState;
 use crate::ui::cells::{self, Cells, Header, HeaderColors};
 use crate::ui::icons::Icon;
-use crate::ui::{Theme, rule};
+use crate::ui::{Theme, next_action, rule};
 use crate::workspace::{Conn, Tab, TabAt, Workspace};
 
 use super::commands::{COUNT, NEXT, PREVIOUS, REFRESH, STOP_COUNT};
@@ -243,12 +243,14 @@ fn body(s: &AppState, w: &Workspace, tt: &TableTab, at: TabAt, t: &Theme) -> El 
         return message("table-loading", title, None, spinner, t);
     }
     if tt.grid.is_empty() && !tt.is_loading() {
-        let (title, detail) = if tt.paging.page == 0 {
-            ("This table has no rows", None)
+        let (title, detail, next) = if tt.paging.page == 0 {
+            ("This table has no rows", None, (REFRESH, "Refresh"))
         } else {
-            ("No rows on this page", Some(tt.paging.range_label()))
+            let range = Some(tt.paging.range_label());
+            ("No rows on this page", range, (PREVIOUS, "Previous Page"))
         };
-        return message("table-empty", title, detail, None, t);
+        let action = next_action(s, next.0, next.1, t);
+        return message("table-empty", title, detail, Some(action), t);
     }
     rows(s, tt, at, t)
 }

@@ -204,6 +204,8 @@ struct State {
     settings: Kept<Arc<Settings>>,
     ui_state: Kept<UiState>,
     loaded: bool,
+    /// Whether a setting was changed in this run.
+    was_changed: bool,
     /// When each timer that has not run yet goes off.
     timers: Vec<Instant>,
     on_loaded: Option<Job>,
@@ -250,6 +252,7 @@ impl Prefs {
                     settings: Kept::new(),
                     ui_state: Kept::new(),
                     loaded: !stored,
+                    was_changed: false,
                     timers: Vec::new(),
                     on_loaded: stored.then_some(on_loaded),
                 }),
@@ -269,9 +272,29 @@ impl Prefs {
     }
 
     /// Whether the files have been read. Until then every value is its default.
-    #[cfg(test)]
     pub fn is_loaded(&self) -> bool {
         self.state().loaded
+    }
+
+    /// Whether the introduction shows: nothing was stored by an earlier run, and in this
+    /// one no setting was changed and it was not dismissed.
+    pub fn shows_intro(&self) -> bool {
+        let state = self.state();
+        let is_new = state.settings.origin == Origin::Fresh && state.ui_state.origin == Origin::Fresh;
+        state.loaded && is_new && !state.was_changed && !state.ui_state.value.intro_dismissed
+    }
+
+    /// Remembers that the introduction was dismissed. Saved later.
+    pub fn dismiss_intro(&self) {
+        let now = self.shared.runtime.now();
+        {
+            let mut state = self.state();
+            if std::mem::replace(&mut state.ui_state.value.intro_dismissed, true) {
+                return;
+            }
+            state.ui_state.unsaved.touch(now);
+        }
+        self.arm();
     }
 
     /// The current settings.
@@ -292,6 +315,7 @@ impl Prefs {
                 return;
             }
             state.settings.value = Arc::new(next);
+            state.was_changed = true;
             state.settings.unsaved.touch(now);
         }
         self.arm();

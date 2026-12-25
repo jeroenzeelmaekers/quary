@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use support::image::{Image, compare};
 use support::tree::{Node, Tree};
 
-const SCENES: [&str; 79] = [
+const SCENES: [&str; 82] = [
     "demo",
     "table",
     "table-loading",
@@ -37,7 +37,9 @@ const SCENES: [&str; 79] = [
     "sidebar-filtered",
     "sidebar-no-match",
     "sidebar-large",
+    "no-tables",
     "query",
+    "query-no-rows",
     "running",
     "capped",
     "save-failed",
@@ -75,6 +77,7 @@ const SCENES: [&str; 79] = [
     "cells",
     "welcome",
     "welcome-empty",
+    "welcome-first-run",
     "welcome-search",
     "crash-report",
     "connection-new",
@@ -362,6 +365,7 @@ fn the_table_scenes_show_a_page_loading_failing_and_empty() {
     let tree = scene_tree("table-empty", "light");
     assert!(tree.by_text("This table has no rows").is_some());
     assert_eq!(range(&tree), "no rows");
+    assert!(tree.by_key("next-action").is_some(), "an empty table can be read again");
 }
 
 #[test]
@@ -662,6 +666,21 @@ fn the_query_scene_shows_the_rows_of_the_statement_under_the_caret() {
     assert!(status_line(&tree).starts_with("480 rows · 14 columns · 12 ms"));
     assert!(tree.by_text("null value").is_some());
     assert!(tree.by_key("capped").is_none());
+}
+
+#[test]
+fn a_database_without_tables_says_so_and_can_be_read_again() {
+    let tree = scene_tree("no-tables", "light");
+    assert!(tree.by_text("This database has no tables yet").is_some());
+    assert!(tree.by_key("next-action").is_some());
+}
+
+#[test]
+fn a_query_without_rows_says_so_over_its_empty_grid() {
+    let tree = scene_tree("query-no-rows", "light");
+    assert!(status_line(&tree).starts_with("0 rows"));
+    let said = tree.by_key("no-rows").expect("the empty result is explained");
+    assert!(tree.text_within(said).contains("returned no rows"));
 }
 
 #[test]
@@ -1011,6 +1030,19 @@ fn the_empty_welcome_scene_offers_a_new_connection_and_the_demo() {
     assert!(tree.by_text("No saved connections yet").is_some());
     assert!(tree.by_key("welcome/new").is_some());
     assert!(tree.by_key("welcome/demo").is_some());
+}
+
+#[test]
+fn the_first_run_scene_introduces_the_demo_and_can_be_dismissed() {
+    let tree = scene_tree("welcome-first-run", "light");
+    let title = tree
+        .by_text("Look around without a database")
+        .expect("the introduction shows");
+    assert_eq!(title["role"], "heading");
+    assert!(tree.by_text("No saved connections yet").is_none());
+    for key in ["welcome/demo", "welcome/new", "welcome/dismiss-intro"] {
+        assert!(tree.by_key(key).is_some(), "{key}");
+    }
 }
 
 #[test]

@@ -43,6 +43,7 @@ const REGISTRY: &[&[Command]] = &[
     sidebar::COMMANDS,
     query_tab::COMMANDS,
     table_tab::COMMANDS,
+    table_tab::edit::COMMANDS,
     table_tab::structure::COMMANDS,
     grid::COMMANDS,
     sql_file::COMMANDS,
@@ -89,6 +90,7 @@ const HELD_BACK: &[&[Command]] = &[
     sidebar::COMMANDS,
     query_tab::COMMANDS,
     table_tab::COMMANDS,
+    table_tab::edit::COMMANDS,
     table_tab::structure::COMMANDS,
     grid::COMMANDS,
     sql_file::COMMANDS,
@@ -116,6 +118,7 @@ pub fn invoke(s: &mut AppState, id: &str, tx: &mut Tx) -> bool {
         Some(command) if can_run(s, id) => {
             grid::dismiss_menu(s, tx);
             (command.run)(s, tx);
+            table_tab::edit::announce(s, tx);
             true
         }
         _ => false,

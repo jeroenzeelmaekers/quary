@@ -20,7 +20,7 @@ use crate::ui::{Theme, next_action, rule};
 use crate::workspace::{Conn, Tab, TabAt, Workspace};
 
 use super::commands::{COUNT, NEXT, PREVIOUS, REFRESH, STOP_COUNT};
-use super::{GRID, TableTab, structure};
+use super::{GRID, TableTab, edit, structure};
 
 /// How strongly the rows of the page shown fade while the next one loads.
 const LOADING_OPACITY: f32 = 0.45;
@@ -124,6 +124,43 @@ fn unstable(t: &Theme) -> El {
         )
 }
 
+/// How many rows have edits that are not saved, on this page or another.
+fn edited(tt: &TableTab, t: &Theme) -> Option<El> {
+    let rows = tt.edited_rows();
+    let s = if rows == 1 { "" } else { "s" };
+    (rows > 0).then(|| {
+        text(format!("{} row{s} edited, not saved", thousands(rows as u64)))
+            .key("edited")
+            .font(t.ty.secondary)
+            .color(t.change.modified.text)
+            .truncate()
+            .min_w(0.0)
+            .shrink()
+            .help("The edits are only in this tab. The database does not have them, and closing the tab loses them.")
+    })
+}
+
+/// Why the last edit was refused, on a line of its own over the bottom bar.
+fn refused(tt: &TableTab, t: &Theme) -> Option<El> {
+    let why = text(tt.refusal()?.to_owned())
+        .key("edit-refused")
+        .font(t.ty.secondary)
+        .color(t.kit.c.text_muted)
+        .wrap()
+        .min_w(0.0)
+        .shrink();
+    Some(
+        row()
+            .w_full()
+            .px(t.space.lg)
+            .py(t.space.xs)
+            .gap(t.space.xs)
+            .center_y()
+            .child(Icon::Warning.view(t))
+            .child(why),
+    )
+}
+
 pub(super) fn icon_button(s: &AppState, id: &'static str, icon: &'static rune::Icon, label: &str, t: &Theme) -> El {
     let keys = commands::shortcut(s, id);
     let label = if keys.is_empty() {
@@ -162,11 +199,12 @@ fn rows(s: &AppState, tt: &TableTab, at: TabAt, t: &Theme) -> El {
     let last = offset + tt.grid.len() as u64;
     let columns = grid::columns(&tt.grid, last, t);
     let layout = Layout::new(GRID, &columns, &tt.table, &style);
+    tt.ui.note_layout(&layout);
     let mut table = Table::new(
         move |s: &AppState| grid_state(s, at),
         move |s: &mut AppState| grid_state_mut(s, at),
         move |s: &AppState| table_tab(s, at).map_or(0, |t| t.grid.len()),
-        move |_: &AppState, i| Cow::Owned(i.to_string()),
+        move |s: &AppState, i| Cow::Owned(table_tab(s, at).map_or(i, |t| t.row_key(i)).to_string()),
     )
     .name("Rows")
     .scroll_wide(true)
@@ -196,7 +234,11 @@ fn rows(s: &AppState, tt: &TableTab, at: TabAt, t: &Theme) -> El {
             let Some(c) = tt.grid.column_index(id) else {
                 return Cell::text("");
             };
-            cells.cell(id, tt.grid.columns[c].class, tt.grid.value(i, c))
+            let class = tt.grid.columns[c].class;
+            match tt.changed(i, c) {
+                Some(changed) => cells.edited(id, class, changed.value, changed.was, tt.is_selected(i, c)),
+                None => cells.cell(id, class, tt.grid.value(i, c)),
+            }
         })
         .header_cell(move |s: &AppState, id: &str, _: &Kit| {
             let tt = table_tab(s, at)?;
@@ -204,7 +246,7 @@ fn rows(s: &AppState, tt: &TableTab, at: TabAt, t: &Theme) -> El {
             let header = header(tt, &column.name);
             (!header.is_plain()).then(|| header.draw(&headers))
         })
-        .row(grid::decorate(at, &layout, t))
+        .row(edit::decorate(at, &layout, t, grid::decorate(at, &layout, t)))
         .on_header_secondary_press(grid::header_menu(at))
         .build(s, &t.kit)
         .grow(1.0)
@@ -299,11 +341,12 @@ fn page_size(tt: &TableTab, at: TabAt, t: &Theme, layer: &mut Vec<El>) -> El {
         .current(Some(current.as_str()))
         .help("Rows per page")
         .open_state(&tt.page_sizes, move |s: &mut AppState| page_sizes_mut(s, at))
-        .on_choose(move |s: &mut AppState, chosen: &str, _: &mut Tx| {
+        .on_choose(move |s: &mut AppState, chosen: &str, tx: &mut Tx| {
             let size = sizes.iter().copied().find(|&n| page_label(n) == chosen);
             if let (Some(size), Some(w)) = (size, s.workspace_mut(at.workspace)) {
                 w.table_do(at.tab, |table, tab| table.set_page_size(tab, size));
             }
+            edit::announce(s, tx);
         })
         .build(&t.kit, layer)
 }
@@ -348,6 +391,7 @@ fn bar(s: &AppState, tt: &TableTab, at: TabAt, t: &Theme, layer: &mut Vec<El>) -
     if let Some(count) = count(s, tt, t) {
         left = left.child(count);
     }
+    let left = left.children(edited(tt, t));
     let page = text(format!("Page {}", thousands(tt.paging.page + 1)))
         .key("page")
         .font(t.ty.secondary)
@@ -399,6 +443,9 @@ pub fn view(s: &AppState, w: &Workspace, tt: &TableTab, at: TabAt, t: &Theme, la
     }
     if !on_structure && tt.has_page() && !tt.order_is_stable() {
         pane = pane.child(rule(t)).child(unstable(t));
+    }
+    if !on_structure && let Some(refused) = refused(tt, t) {
+        pane = pane.child(rule(t)).child(refused);
     }
     pane.child(rule(t))
         .child(if on_structure {

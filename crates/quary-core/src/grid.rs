@@ -151,6 +151,22 @@ impl Grid {
         self.rows[self.order[i] as usize].get(column)?.as_deref()
     }
 
+    /// Every value of the row shown at position `i`, those of columns that are not shown too.
+    pub fn row(&self, i: usize) -> Option<&[Value]> {
+        let row = self.rows.get(*self.order.get(i)? as usize)?;
+        Some(row)
+    }
+
+    /// [`Grid::row`] without a copy of its values, for what keeps the row when the page goes.
+    pub fn shared_row(&self, i: usize) -> Option<Arc<Row>> {
+        self.rows.get(*self.order.get(i)? as usize).cloned()
+    }
+
+    /// Shows only the first `shown` columns. The rows keep the values of the others.
+    pub fn show_first(&mut self, shown: usize) {
+        self.columns.truncate(shown);
+    }
+
     pub fn size(&self) -> GridSize {
         GridSize::new(self.len(), self.columns.len())
     }
@@ -208,6 +224,18 @@ impl Snapshot {
 
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
+    }
+
+    /// Holds `value` for the snapshot's row `row` and the grid's column `column`, as when the cell
+    /// shows an edit that is not saved. The grid keeps its own.
+    pub fn set(&mut self, row: usize, column: usize, value: Value) {
+        let cell = self
+            .rows
+            .get_mut(row)
+            .and_then(|row| Arc::make_mut(row).get_mut(column));
+        if let Some(cell) = cell {
+            *cell = value;
+        }
     }
 
     /// The rows, each as one value per column of [`Snapshot::columns`].
@@ -378,6 +406,32 @@ mod tests {
             columns: 0..9,
         });
         assert_eq!((beyond.len(), beyond.columns.len()), (1, 2));
+    }
+
+    #[test]
+    fn a_value_set_in_a_snapshot_leaves_the_grid_as_it_is() {
+        let mut g = grid();
+        g.unsort();
+        let before = g.value(1, 1).map(str::to_owned);
+        let mut snapshot = g.snapshot(&Area {
+            rows: 1..2,
+            columns: 1..2,
+        });
+        snapshot.set(0, 1, Some("edited".into()));
+        snapshot.set(7, 1, None);
+        snapshot.set(0, 9, None);
+        let cells: Vec<Vec<Option<&str>>> = snapshot.rows().map(Iterator::collect).collect();
+        assert_eq!(cells, [[Some("edited")]]);
+        assert_eq!(g.value(1, 1).map(str::to_owned), before);
+    }
+
+    #[test]
+    fn a_hidden_column_keeps_its_values_in_the_rows() {
+        let mut g = grid();
+        g.show_first(1);
+        assert_eq!(g.size().columns, 1);
+        assert_eq!(g.row(0).map(<[Value]>::len), Some(2));
+        assert_eq!(g.row(g.len()), None);
     }
 
     #[test]

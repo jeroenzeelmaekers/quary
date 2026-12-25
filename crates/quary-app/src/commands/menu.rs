@@ -28,11 +28,20 @@ const MENUS: &[(&str, &[&[&str]])] = &[
     ),
     (
         "Edit",
-        &[&[
-            "sidebar.copy_name",
-            "sidebar.copy_qualified_name",
-            "sidebar.copy_select",
-        ]],
+        &[
+            &[
+                "cell.edit",
+                "cell.set_null",
+                "cell.set_empty",
+                "cell.set_default",
+                "cell.revert",
+            ],
+            &[
+                "sidebar.copy_name",
+                "sidebar.copy_qualified_name",
+                "sidebar.copy_select",
+            ],
+        ],
     ),
     (
         "View",

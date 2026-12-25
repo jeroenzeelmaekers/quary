@@ -6,6 +6,7 @@ use rune_kit::{Cell, MenuItem, State, TableStyle, context_menu};
 
 use crate::commands;
 use crate::state::AppState;
+use crate::table_tab::edit;
 use crate::ui::Theme;
 use crate::workspace::TabAt;
 
@@ -82,15 +83,19 @@ pub fn decorate(at: TabAt, layout: &Layout, t: &Theme) -> impl Fn(&AppState, usi
 
 /// Gives the built `table` the grid's keys, and the presses on its headers and past its rows.
 pub fn finish(table: El, s: &AppState, at: TabAt, layout: &Layout) -> El {
-    let (drag, keys) = (layout.clone(), layout.clone());
+    let (drag, keys, place) = (layout.clone(), layout.clone(), layout.clone());
     let table = table
         .on_drag(move |s: &mut AppState, d: &mut Drag, tx: &mut Tx| pointer::on_drag(s, at, &drag, d, tx))
         .chain_on_key_preview(move |s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| keys::on_key(s, at, &keys, ev, tx))
         .on_layout_tx(move |s: &mut AppState, rect: [f32; 4], tx: &mut Tx| {
-            if let Some((_, ui)) = shown_mut(s, at) {
-                ui.height = rect[3];
-            }
+            let Some((_, ui)) = shown_mut(s, at) else {
+                return tx.live_only();
+            };
+            let is_shorter = rect[3] < std::mem::replace(&mut ui.height, rect[3]);
             tx.live_only();
+            if is_shorter && let Some(cell) = edit::refused_cell(s, at) {
+                place.scroll_to(cell, tx);
+            }
         });
     let lead = shown(s, at).and_then(|grid| {
         let lead = grid.ui.selection()?.kept_within(grid.grid.size())?.lead();
@@ -121,7 +126,11 @@ pub fn menu(s: &AppState, at: TabAt, t: &Theme, layer: &mut Vec<El>) -> El {
             ui.close_menu(tx);
         }
     });
-    for entry in MENU {
+    let of_table: &[Option<&'static str>] = match &grid {
+        Some(grid) if grid.result.is_none() => edit::MENU,
+        _ => &[],
+    };
+    for entry in of_table.iter().chain(MENU) {
         menu = match *entry {
             Some(command) => menu.item(item(s, at, command)),
             None => menu.separator(),
@@ -148,11 +157,17 @@ fn item(s: &AppState, at: TabAt, command: &'static str) -> MenuItem {
     if command == COPY {
         item = item.shortcut(if cfg!(target_os = "macos") { "⌘C" } else { "Ctrl+C" });
     }
+    if command == edit::EDIT {
+        item = item.shortcut("↩");
+    }
     if let Some(on) = checked(s, command) {
         item = item.checked(on);
     }
     if !commands::is_enabled(s, command) {
         item = item.state(State::Disabled);
+        if let Some(why) = commands::missing(s, command) {
+            item = item.help(why);
+        }
     }
     item
 }

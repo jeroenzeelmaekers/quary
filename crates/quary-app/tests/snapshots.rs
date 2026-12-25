@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use support::image::{Image, compare};
 use support::tree::{Node, Tree};
 
-const SCENES: [&str; 82] = [
+const SCENES: [&str; 85] = [
     "demo",
     "table",
     "table-loading",
@@ -32,6 +32,9 @@ const SCENES: [&str; 82] = [
     "grid-rows",
     "grid-column",
     "grid-menu",
+    "cell-editing",
+    "cell-edited",
+    "cell-read-only",
     "sidebar",
     "sidebar-loading",
     "sidebar-filtered",
@@ -394,6 +397,22 @@ fn rows_with(dump: &str, part: &str) -> Vec<usize> {
     rows
 }
 
+/// The cells that hold an element keyed `part`, by row and the id of their column, in order.
+fn cells_with(dump: &str, part: &str) -> Vec<(usize, String)> {
+    let dump: serde_json::Value = serde_json::from_str(dump).expect("the tree is JSON");
+    let elements = dump["elements"].as_array().expect("the tree lists its elements");
+    let mut cells: Vec<(usize, String)> = elements
+        .iter()
+        .filter(|e| e["key"] == part)
+        .filter_map(|e| {
+            let mut path = e["path"].as_str()?.split('/').skip_while(|key| *key != "rows").skip(1);
+            Some((path.next()?.parse().ok()?, path.next()?.to_owned()))
+        })
+        .collect();
+    cells.sort_unstable();
+    cells
+}
+
 #[test]
 fn the_selection_scenes_mark_the_selected_rows_and_the_active_cell() {
     let range = tree_json("grid-range", "light");
@@ -406,10 +425,46 @@ fn the_selection_scenes_mark_the_selected_rows_and_the_active_cell() {
     assert!(rows_with(&column, "selected-cells").len() > 10);
     assert_eq!(rows_with(&column, "active-cell"), [0]);
     let menu = scene_tree("grid-menu", "light");
-    for command in ["grid.copy", "grid.copy_csv", "grid.copy_headers", "grid.select_column"] {
+    for command in [
+        "cell.edit",
+        "cell.set_null",
+        "grid.copy",
+        "grid.copy_csv",
+        "grid.copy_headers",
+        "grid.select_column",
+    ] {
         let key = format!("grid-menu/{command}");
         assert!(menu.by_key(&key).is_some(), "{key} is not drawn");
     }
+}
+
+#[test]
+fn the_editing_scenes_show_the_editor_the_edits_and_why_there_are_none() {
+    let tree = scene_tree("cell-editing", "light");
+    assert!(tree.by_key("cell-input").is_some(), "the editor is not drawn");
+    let edited = tree.by_key("edited").expect("the bottom bar counts the edits");
+    assert_eq!(tree.text_within(edited), "1 row edited, not saved");
+    let dump = tree_json("cell-edited", "dark");
+    for mark in ["edited-cell", "edited-bar"] {
+        assert_eq!(
+            cells_with(&dump, mark),
+            [(1, "c4"), (3, "c3"), (4, "c5"), (6, "c2"), (7, "c4")].map(|(row, column)| (row, column.to_owned())),
+            "{mark}"
+        );
+    }
+    let tree = Tree::parse(&dump);
+    let names: Vec<&str> = tree.nodes().into_iter().filter_map(|n| n["name"].as_str()).collect();
+    for start in ["Standing desk", "null value", "empty text", "default value"] {
+        let start = format!("{start}, changed from ");
+        let read = names
+            .iter()
+            .any(|name| name.starts_with(&start) && name.ends_with(", not saved"));
+        assert!(read, "no cell reads \"{start}…\"");
+    }
+    let tree = scene_tree("cell-read-only", "light");
+    let refused = tree.by_key("edit-refused").expect("the bottom bar says why");
+    assert!(tree.text_within(refused).starts_with("Read-only: "));
+    assert!(tree.by_key("cell-input").is_none());
 }
 
 #[test]

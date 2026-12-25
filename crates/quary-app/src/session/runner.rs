@@ -6,6 +6,7 @@ use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use quary_core::changes::{self, ApplyError, Checks, CommitError, commit_open};
@@ -25,10 +26,18 @@ use crate::workspace::TabId;
 use super::course::{Course, Lost};
 use super::drops::{Drops, Link, Loss, cut_short, unsent};
 use super::machine::{Effect, Event, State, Then, step};
+use super::spare::{RELEASE_WAITS, Spare, is_full};
 use super::{Deliver, Described, Report, RunUpdate};
 
 /// How long a session that may be dead has to give a sign of life.
 const CHECK_LIMIT: Duration = Duration::from_secs(5);
+
+/// What a session's worker thread is given.
+pub enum Task {
+    Job(Job),
+    /// Close the connection, and tell whether one was open.
+    Close(Sender<bool>),
+}
 
 pub enum Job {
     /// Read what the sidebar and the status bar show.
@@ -42,7 +51,7 @@ pub enum Job {
     Compare(CompareJob),
     /// Read a row a commit missed again.
     Look(LookJob),
-    Describe(Describe),
+    Describe(Describe, Arc<Stop>),
     /// Read one table's structure for a table tab.
     Structure(StructureJob),
     /// Read what the structure side of a table tab shows.
@@ -55,7 +64,8 @@ impl Job {
     /// What ends the wait for a new connection, for a job that can be stopped.
     fn stop(&self) -> Option<&Stop> {
         match self {
-            Job::Open | Job::Describe(_) | Job::Details(_) | Job::Check(_) => None,
+            Job::Open | Job::Details(_) | Job::Check(_) => None,
+            Job::Describe(_, stop) => Some(stop),
             Job::Run(run) => Some(&run.stop),
             Job::Commit(commit) => Some(&commit.stop),
             Job::Apply(apply) => Some(&apply.stop),
@@ -66,11 +76,14 @@ impl Job {
     }
 }
 
-/// A piece of the catalog the sidebar asked for, with the ticket its answer is stored under.
+/// A piece of the catalog the sidebar or the editor asked for, with the ticket its answer is
+/// stored under.
 #[derive(Clone, Debug)]
 pub enum Describe {
     Schemas(Ticket),
     Objects(Ticket, Option<String>),
+    /// A table's structure, for the editor's suggestions.
+    Structure(Ticket, ObjectRef),
 }
 
 impl Describe {
@@ -80,14 +93,26 @@ impl Describe {
             Describe::Objects(ticket, schema) => {
                 Described::Objects(*ticket, schema.clone(), session.schema_objects(schema.as_deref()))
             }
+            Describe::Structure(ticket, table) => {
+                Described::Structure(*ticket, table.clone(), session.table_structure_unless_locked(table))
+            }
         }
     }
 
-    /// The answer when the piece could not be read.
+    /// The answer when it was stopped before anything was read.
+    fn stopped(&self) -> Described {
+        match self {
+            Describe::Structure(ticket, table) => Described::Unread(*ticket, table.clone()),
+            Describe::Schemas(_) | Describe::Objects(..) => self.failed(DbError::new("stopped")),
+        }
+    }
+
+    /// The answer when nothing could be read.
     pub fn failed(&self, err: DbError) -> Described {
         match self {
             Describe::Schemas(ticket) => Described::Schemas(*ticket, Err(err)),
             Describe::Objects(ticket, schema) => Described::Objects(*ticket, schema.clone(), Err(err)),
+            Describe::Structure(ticket, table) => Described::Structure(*ticket, table.clone(), Err(err)),
         }
     }
 }
@@ -266,6 +291,8 @@ pub struct Runner {
     seq: Seq,
     state: State,
     session: Option<Box<dyn Session>>,
+    /// The session to close when this one gets no connection.
+    spare: Option<Arc<Spare>>,
     /// The job in hand already ran once, on a connection that dropped under it.
     repeating: bool,
     /// The job in hand, a commit, has said how it ended, although its connection dropped.
@@ -285,7 +312,14 @@ pub struct Runner {
 }
 
 impl Runner {
-    pub fn new(source: Source, deliver: Deliver, generation: u64, drops: Drops, link: Arc<Link>) -> Runner {
+    pub fn new(
+        source: Source,
+        deliver: Deliver,
+        generation: u64,
+        drops: Drops,
+        link: Arc<Link>,
+        spare: Option<Arc<Spare>>,
+    ) -> Runner {
         Runner {
             generation,
             source,
@@ -293,6 +327,7 @@ impl Runner {
             seq: Seq::default(),
             state: State::Idle,
             session: None,
+            spare,
             repeating: false,
             answered: false,
             held: false,
@@ -310,11 +345,40 @@ impl Runner {
         self.lose(Lost::Settings);
     }
 
+    pub fn take(&mut self, task: Task) {
+        match task {
+            Task::Job(job) => self.handle(&job),
+            Task::Close(closed) => {
+                let _ = closed.send(self.rest());
+            }
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.state == State::Ready
+    }
+
+    /// Closes the connection until the next job. Returns whether one was open.
+    pub fn rest(&mut self) -> bool {
+        let effects = step(&mut self.seq, &mut self.state, Event::Rest);
+        let closes = effects.into_iter().any(|effect| effect == Effect::Close);
+        if closes {
+            self.session = None;
+            self.link.open.store(false, Ordering::Relaxed);
+        }
+        closes
+    }
+
     /// Takes `job` from start to end: connecting, reconnecting and reporting on the way.
     pub fn handle(&mut self, job: &Job) {
         if let Job::Check(tab) = job {
             self.check(*tab);
             return;
+        }
+        if let Job::Describe(describe, stop) = job
+            && stop.is_requested()
+        {
+            return self.unread(describe);
         }
         self.repeating = false;
         self.answered = false;
@@ -343,7 +407,7 @@ impl Runner {
                 if gave_up && self.drops.is_reconnecting() {
                     return None;
                 }
-                if matches!(health, Health::Connected | Health::Lost(_)) {
+                if matches!(health, Health::Connected | Health::NoRoom | Health::Lost(_)) {
                     self.drops.settled();
                 }
                 (self.deliver)(Report::Health {
@@ -356,15 +420,14 @@ impl Runner {
                 self.session = None;
                 self.transaction = Transaction::Idle;
                 self.seen = self.drops.count();
-                let (deliver, generation) = (&self.deliver, self.generation);
-                let tunnel_open = || deliver(Report::TunnelOpened { generation });
-                Some(match self.source.connect_noting(&tunnel_open) {
-                    Ok(session) => {
+                Some(match self.connect(job) {
+                    Some(Ok(session)) => {
                         self.session = Some(session);
                         self.link.open.store(true, Ordering::Relaxed);
                         Event::Opened { attempt }
                     }
-                    Err(err) => {
+                    None => Event::Stopped { attempt },
+                    Some(Err(err)) => {
                         diagnostics::connect_failed(&self.source, &err);
                         Event::OpenFailed { attempt, err }
                     }
@@ -378,12 +441,50 @@ impl Runner {
                     Event::Due { attempt }
                 })
             }
+            Effect::Close => {
+                self.session = None;
+                None
+            }
             Effect::Run => Some(self.start(job)),
             Effect::Fail(err) => {
                 self.fail(job, err);
                 None
             }
         }
+    }
+
+    /// Opens a connection. While the server has no room for it, the spare session gives up its own
+    /// and this one tries again. `None` when the job was stopped in between.
+    fn connect(&self, job: &Job) -> Option<Result<Box<dyn Session>, DbError>> {
+        let has_no_room = |opened: &Result<_, DbError>| opened.as_ref().is_err_and(is_full);
+        let (deliver, generation) = (&self.deliver, self.generation);
+        let tunnel_open = || deliver(Report::TunnelOpened { generation });
+        let mut opened = self.source.connect_noting(&tunnel_open);
+        let Some(spare) = self.spare.as_ref().filter(|_| has_no_room(&opened)) else {
+            return Some(opened);
+        };
+        let mut has_released = false;
+        for delay in RELEASE_WAITS {
+            has_released |= spare.release();
+            if !has_released {
+                break;
+            }
+            if self.drops.wait(job.stop(), delay) {
+                return None;
+            }
+            opened = self.source.connect_noting(&tunnel_open);
+            if !has_no_room(&opened) {
+                break;
+            }
+        }
+        Some(opened)
+    }
+
+    fn unread(&self, describe: &Describe) {
+        (self.deliver)(Report::Described {
+            generation: self.generation,
+            answer: describe.stopped(),
+        });
     }
 
     /// Runs `job` unless its tab has to hear of a loss first, or the connection died while idle.
@@ -466,7 +567,7 @@ impl Runner {
     /// which nothing was sent, and its tab kept nothing on the old one.
     fn may_wait(&self, job: &Job) -> bool {
         match job {
-            Job::Open | Job::Describe(_) | Job::Structure(_) | Job::Details(_) | Job::Check(_) => true,
+            Job::Open | Job::Describe(..) | Job::Structure(_) | Job::Details(_) | Job::Check(_) => true,
             Job::Compare(_) | Job::Look(_) => !self.touched && self.loss.is_none(),
             Job::Commit(_) => false,
             Job::Apply(_) => !self.touched && self.transaction == Transaction::Idle && self.loss.is_none(),
@@ -546,7 +647,7 @@ impl Runner {
             Job::Structure(_) | Job::Commit(_) | Job::Apply(_) | Job::Compare(_) | Job::Look(_) | Job::Check(_) => {
                 Event::Dropped { err, then: Then::Ended }
             }
-            Job::Open | Job::Describe(_) | Job::Details(_) => Event::Dropped {
+            Job::Open | Job::Describe(..) | Job::Details(_) => Event::Dropped {
                 then: Then::Fail(err.clone()),
                 err,
             },
@@ -610,9 +711,16 @@ impl Runner {
                     }
                 }
             }
-            Job::Describe(describe) => {
-                let answer = describe.answer(session);
-                if let Some(err) = answer.error().filter(|_| session.is_closed()) {
+            Job::Describe(describe, stop) => {
+                stop.arm(session.canceller());
+                let mut answer = match stop.is_requested() {
+                    true => describe.stopped(),
+                    false => describe.answer(session),
+                };
+                stop.disarm();
+                if answer.error().is_some() && stop.is_requested() {
+                    answer = describe.stopped();
+                } else if let Some(err) = answer.error().filter(|_| session.is_closed()) {
                     let err = err.clone();
                     return self.dropped(job, err, |err| err, !again);
                 }
@@ -900,9 +1008,12 @@ impl Runner {
                 job: look.job,
                 result: Err(err),
             },
-            Job::Describe(describe) => Report::Described {
+            Job::Describe(describe, stop) => Report::Described {
                 generation: self.generation,
-                answer: describe.failed(err),
+                answer: match stop.is_requested() {
+                    true => describe.stopped(),
+                    false => describe.failed(err),
+                },
             },
             Job::Structure(structure) => Report::Structure {
                 tab: structure.tab,

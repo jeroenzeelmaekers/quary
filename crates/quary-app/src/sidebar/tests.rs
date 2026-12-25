@@ -24,6 +24,7 @@ fn schema(name: &str) -> SchemaInfo {
         name: name.to_owned(),
         owner: None,
         comment: None,
+        search_order: None,
     }
 }
 

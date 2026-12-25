@@ -1,6 +1,7 @@
 use super::word::Word;
 use super::{Flavor, Syntax};
 
+#[derive(Clone)]
 pub(super) struct Rules {
     pub flavor: Flavor,
     pub backslash_escapes: bool,

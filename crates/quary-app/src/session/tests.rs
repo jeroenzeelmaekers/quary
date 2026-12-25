@@ -914,6 +914,295 @@ fn closing_a_tab_stops_its_run_without_waiting() {
     assert_eq!(sessions.tab_count(), 0);
 }
 
+/// A server that has room for only so many sessions, and that takes a moment to notice that one
+/// closed. Reading a structure waits while its table is locked.
+struct Crowded {
+    room: AtomicUsize,
+    connects: AtomicUsize,
+    /// What it answers every new session instead of asking whether there is room.
+    refusal: Mutex<Option<DbError>>,
+    open: AtomicUsize,
+    locked: AtomicBool,
+    cancelled: AtomicBool,
+}
+
+struct CrowdedDriver(Arc<Crowded>);
+
+struct CrowdedSession(Arc<Crowded>);
+
+impl Driver for CrowdedDriver {
+    fn kind(&self) -> DriverKind {
+        DriverKind::Demo
+    }
+
+    fn dialect(&self) -> &'static dyn Dialect {
+        &AnsiDialect
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        crate::demo::DemoDriver.capabilities()
+    }
+
+    fn connect(&self, _target: &ConnectionTarget) -> Result<Box<dyn Session>, DbError> {
+        self.0.connects.fetch_add(1, Ordering::SeqCst);
+        if let Some(refusal) = self.0.refusal.lock().expect("no test panicked").clone() {
+            return Err(refusal);
+        }
+        if self.0.open.fetch_add(1, Ordering::SeqCst) < self.0.room.load(Ordering::SeqCst) {
+            return Ok(Box::new(CrowdedSession(self.0.clone())));
+        }
+        self.0.open.fetch_sub(1, Ordering::SeqCst);
+        Err(DbError {
+            sqlstate: Some("53300".to_owned()),
+            ..DbError::new("sorry, too many clients already")
+        })
+    }
+}
+
+impl Drop for CrowdedSession {
+    fn drop(&mut self) {
+        let server = self.0.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            server.open.fetch_sub(1, Ordering::SeqCst);
+        });
+    }
+}
+
+impl Session for CrowdedSession {
+    fn server_info(&mut self) -> Result<ServerInfo, DbError> {
+        Ok(ServerInfo::default())
+    }
+
+    fn databases(&mut self) -> Result<Vec<String>, DbError> {
+        Ok(Vec::new())
+    }
+
+    fn objects(&mut self) -> Result<Vec<DbObject>, DbError> {
+        Ok(Vec::new())
+    }
+
+    fn table_structure(&mut self, _table: &ObjectRef) -> Result<TableStructure, DbError> {
+        while self.0.locked.load(Ordering::SeqCst) {
+            if self.0.cancelled.load(Ordering::SeqCst) {
+                return Err(DbError::new("cancelled"));
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok(TableStructure::default())
+    }
+
+    fn run(&mut self, _sql: &str, _options: &RunOptions, sink: &mut dyn FnMut(Event)) -> Result<(), DbError> {
+        sink(Event::Finished(Finish::Done(Duration::ZERO)));
+        Ok(())
+    }
+
+    fn canceller(&self) -> Box<dyn Cancel> {
+        Box::new(Unlock(self.0.clone()))
+    }
+
+    fn is_closed(&self) -> bool {
+        false
+    }
+}
+
+struct Unlock(Arc<Crowded>);
+
+impl Cancel for Unlock {
+    fn cancel(&self) {
+        self.0.cancelled.store(true, Ordering::SeqCst);
+    }
+}
+
+fn crowded(room: usize) -> (Arc<Crowded>, Source) {
+    let server = Arc::new(Crowded {
+        room: AtomicUsize::new(room),
+        connects: AtomicUsize::new(0),
+        refusal: Mutex::default(),
+        open: AtomicUsize::new(0),
+        locked: AtomicBool::new(false),
+        cancelled: AtomicBool::new(false),
+    });
+    let driver = Arc::new(CrowdedDriver(server.clone()));
+    (server, Source::direct(driver, ConnectionTarget::default(), "Crowded"))
+}
+
+fn read_a_structure(sessions: &mut Sessions) {
+    let table = ObjectRef::new(Some("public"), "orders");
+    let ticket = quary_core::schema::SchemaCache::default()
+        .load_structure(&table)
+        .expect("an empty cache loads anything");
+    sessions
+        .describe(Describe::Structure(ticket, table))
+        .expect("a worker starts");
+}
+
+fn next_answer(rx: &Receiver<Report>) -> Described {
+    loop {
+        match rx.recv_timeout(Duration::from_secs(5)).expect("an answer comes") {
+            Report::Described { answer, .. } => return answer,
+            _ => continue,
+        }
+    }
+}
+
+#[test]
+fn a_run_gets_the_connection_that_suggestions_hold_when_there_is_no_other() {
+    let (server, source) = crowded(1);
+    let (mut sessions, rx) = with_workers(source);
+    read_a_structure(&mut sessions);
+    assert!(matches!(next_answer(&rx), Described::Structure(_, _, Ok(_))));
+    assert_eq!(server.open.load(Ordering::SeqCst), 1);
+    sessions.run(job(1, 0, "SELECT 1")).expect("a worker starts");
+    let reports = until_ended(&rx, 0, Duration::from_secs(5));
+    assert_eq!(outcome(&reports, 0).1, Some(Ok(())));
+}
+
+#[test]
+fn a_read_that_waits_for_a_lock_is_stopped_when_a_run_needs_its_connection() {
+    let (server, source) = crowded(1);
+    server.locked.store(true, Ordering::SeqCst);
+    let (mut sessions, rx) = with_workers(source);
+    read_a_structure(&mut sessions);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while server.open.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < deadline, "the suggestions connect");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    sessions.run(job(1, 0, "SELECT 1")).expect("a worker starts");
+    let reports = until_ended(&rx, 0, Duration::from_secs(5));
+    assert_eq!(outcome(&reports, 0).1, Some(Ok(())));
+    let is_unread = |report: &Report| {
+        matches!(
+            report,
+            Report::Described {
+                answer: Described::Unread(..),
+                ..
+            }
+        )
+    };
+    assert!(reports.iter().any(is_unread), "{reports:?}");
+}
+
+fn refusal(sqlstate: &str, message: &str) -> DbError {
+    DbError {
+        sqlstate: Some(sqlstate.to_owned()),
+        ..DbError::new(message)
+    }
+}
+
+#[test]
+fn only_a_full_server_or_pooler_is_worth_another_try() {
+    for (sqlstate, message) in [
+        ("53300", "sorry, too many clients already"),
+        ("08P01", "no more connections allowed (max_client_conn)"),
+        ("08P01", "client connections exceeded (max_db_client_connections)"),
+        (
+            "XX000",
+            "max clients reached in session mode - max clients are limited to pool_size: 1",
+        ),
+    ] {
+        assert!(spare::is_full(&refusal(sqlstate, message)), "{message}");
+    }
+    for (sqlstate, message) in [
+        ("28P01", "password authentication failed"),
+        ("08P01", "password authentication failed"),
+        ("3D000", "database \"shop\" does not exist"),
+        ("57P03", "the database system is starting up"),
+    ] {
+        assert!(!spare::is_full(&refusal(sqlstate, message)), "{sqlstate} {message}");
+    }
+    assert!(!spare::is_full(&DbError::new("connection refused")));
+}
+
+#[test]
+fn a_wrong_password_is_tried_once_and_leaves_the_suggestions_their_connection() {
+    let (server, source) = crowded(2);
+    let (mut sessions, rx) = with_workers(source);
+    read_a_structure(&mut sessions);
+    assert!(matches!(next_answer(&rx), Described::Structure(_, _, Ok(_))));
+    *server.refusal.lock().expect("no test panicked") = Some(refusal("28P01", "password authentication failed"));
+    sessions.run(job(1, 0, "SELECT 1")).expect("a worker starts");
+    let reports = until_ended(&rx, 0, Duration::from_secs(5));
+    let ended = outcome(&reports, 0).1.expect("the run ended");
+    assert_eq!(
+        ended.expect_err("the password is wrong").message,
+        "password authentication failed"
+    );
+    assert_eq!(server.connects.load(Ordering::SeqCst), 2, "one each");
+    assert_eq!(server.open.load(Ordering::SeqCst), 1);
+}
+
+/// Waits until the server noticed that every session closed.
+fn until_empty(server: &Crowded) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while server.open.load(Ordering::SeqCst) > 0 {
+        assert!(Instant::now() < deadline, "the connection closes");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn a_run_gets_its_connection_even_when_the_suggestions_take_the_place_first() {
+    let (server, source) = crowded(1);
+    let (mut sessions, rx) = with_workers(source);
+    read_a_structure(&mut sessions);
+    assert!(matches!(next_answer(&rx), Described::Structure(_, _, Ok(_))));
+    sessions.run(job(1, 0, "SELECT 1")).expect("a worker starts");
+    until_empty(&server);
+    read_a_structure(&mut sessions);
+    let reports = until_ended(&rx, 0, Duration::from_secs(5));
+    assert_eq!(outcome(&reports, 0).1, Some(Ok(())));
+}
+
+#[test]
+fn a_run_stopped_while_it_waits_for_room_is_not_sent_and_loses_nothing() {
+    let (server, source) = crowded(1);
+    let (mut sessions, rx) = with_workers(source);
+    read_a_structure(&mut sessions);
+    assert!(matches!(next_answer(&rx), Described::Structure(_, _, Ok(_))));
+    server.room.store(0, Ordering::SeqCst);
+    let run = job(1, 0, "SELECT 1");
+    let stop = run.stop.clone();
+    sessions.run(run).expect("a worker starts");
+    until_empty(&server);
+    stop.request();
+    let reports = until_ended(&rx, 0, Duration::from_secs(5));
+    assert_eq!(healths(&reports), [Health::Connecting, Health::NoRoom]);
+    let stopped = DbError::new("stopped before there was a connection");
+    assert_eq!(outcome(&reports, 0).1, Some(Err(stopped)));
+}
+
+#[test]
+fn a_run_that_no_connection_can_be_freed_for_says_why() {
+    let (server, source) = crowded(0);
+    let (mut sessions, rx) = with_workers(source);
+    sessions.run(job(1, 0, "SELECT 1")).expect("a worker starts");
+    let reports = until_ended(&rx, 0, Duration::from_secs(5));
+    let ended = outcome(&reports, 0).1.expect("the run ended");
+    assert_eq!(
+        ended.expect_err("there is no room").message,
+        "sorry, too many clients already"
+    );
+    assert_eq!(server.open.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn the_suggestions_let_their_connection_go_when_idle_and_open_it_again() {
+    let (server, source) = crowded(1);
+    let (mut sessions, rx) = with_workers(source);
+    sessions.idle = Duration::from_millis(20);
+    for _ in 0..2 {
+        read_a_structure(&mut sessions);
+        assert!(matches!(next_answer(&rx), Described::Structure(_, _, Ok(_))));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while server.open.load(Ordering::SeqCst) > 0 {
+            assert!(Instant::now() < deadline, "the connection closes");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
 mod postgres {
     //! Sessions against a real server. Ignored by default and skipped when the fixture server is
     //! absent: `docker compose up -d --wait && cargo test -p quary-app -- --ignored`.
@@ -1086,4 +1375,25 @@ mod postgres {
         drop(sessions);
         assert_eq!(open_within_10_s("0").as_deref(), Some("0"));
     }
+}
+
+#[test]
+fn a_structure_for_the_editor_has_a_session_of_its_own_whose_health_stays_unsaid() {
+    let driver = Arc::new(Flaky::default());
+    let mut sessions = in_place(&driver);
+    let table = ObjectRef::new(Some("public"), "orders");
+    let ticket = quary_core::schema::SchemaCache::default()
+        .load_structure(&table)
+        .expect("nothing loaded it yet");
+    sessions
+        .describe(Describe::Structure(ticket, table.clone()))
+        .expect("runs in place");
+    let reports = sessions.drain();
+    assert!(matches!(
+        &reports[..],
+        [Report::Described { answer: Described::Structure(_, read, _), .. }] if *read == table
+    ));
+    sessions.open().expect("opens in place");
+    assert_eq!(driver.connects.load(Ordering::Relaxed), 2);
+    assert!(healths(&sessions.drain()).contains(&Health::Connected));
 }

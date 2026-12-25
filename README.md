@@ -89,6 +89,26 @@ the result grid and a status line.
   its text, so that name follows the new spacing and case. A statement whose meaning a new layout
   could change is left alone, a routine body with a `;` in it keeps its lines, and a selection that
   starts inside a word, a string or a comment changes nothing.
+- **Suggestions**: typing a name in the editor lists what fits it: tables, views and schemas after
+  `FROM`, `JOIN`, `INTO` and `UPDATE`, the columns of a table or its alias after `alias.`, columns,
+  functions and keywords in an expression, and after `JOIN x` the `ON` condition of a foreign key.
+  Letters that are not together match when they appear in order and the first one starts the name.
+  <kbd>↑</kbd> and <kbd>↓</kbd> choose, <kbd>↩</kbd> or <kbd>⇥</kbd> inserts the name, quoted when
+  it has to be, and <kbd>esc</kbd> closes the list. Where the word may as well be a new name, such
+  as an alias, <kbd>↩</kbd> stays a new line until you press an arrow. A name you finished yourself
+  closes the list when the server takes it as you wrote it. ⌃Space or ⌥Esc lists suggestions before
+  anything is typed, or says that there are none; when macOS uses ⌃Space to switch input sources, or
+  ⌥Esc to speak the selection, Show Suggestions in the Query menu still works. A name gets its
+  schema unless the search path a new connection starts with finds it, and always once the tab's
+  text or something it ran mentions `search_path`. What changes the path in another way, such as
+  `SET SCHEMA`, `SET ROLE` or a function, is not noticed, nor is a temporary table, which hides the
+  table a name without a schema stands for; and the columns listed for a name you wrote without a
+  schema are those of the path a new connection starts with. Without a schema before it, a name is
+  looked for only in the schemas that were read: those of the search path, and those opened or
+  filtered in the sidebar. Columns are read the first time a statement names their table, on a
+  connection of their own, which closes after 30 seconds without use and when the server has no room
+  for another session. One that failed, or whose table another session had locked for 3 seconds, is
+  read again only when you ask for suggestions or refresh.
 - **Streaming results**: a single `SELECT`, `WITH`, `VALUES` or `TABLE` query that changes no data
   is read through a server-side cursor in a transaction that commits when the run ends, so
   `FOR UPDATE` and functions such as `nextval()` behave as they would on their own. The first 500
@@ -464,6 +484,8 @@ comma as well as a point for its decimals.
 | <kbd>⌘</kbd> <kbd>.</kbd> | Stop the query that is running; again, inside a transaction the server does not answer for, disconnect |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>E</kbd> | Put the caret where the last run failed |
 | <kbd>⌃</kbd> <kbd>⌥</kbd> <kbd>F</kbd> | Format the selection, or the whole editor |
+| <kbd>⌃</kbd> <kbd>Space</kbd> · <kbd>⌥</kbd> <kbd>esc</kbd> | In the editor: show suggestions at the caret |
+| <kbd>↑</kbd> <kbd>↓</kbd> · <kbd>↩</kbd> <kbd>⇥</kbd> · <kbd>esc</kbd> (suggestions open) | Choose a suggestion, insert it (<kbd>↩</kbd> after an alias only once chosen), close the list |
 | <kbd>⌘</kbd> <kbd>[</kbd> · <kbd>⌘</kbd> <kbd>]</kbd> | In a table tab: show the previous or the next page |
 | <kbd>⌘</kbd> <kbd>R</kbd> (table tab in front) | Load the table tab's page again, or its structure while that is shown |
 | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>]</kbd> · <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>[</kbd> | In a table tab: show its structure or its data |
@@ -518,9 +540,9 @@ Every action is also in the menu bar, with the keys it has now and disabled whil
 - **View**: Show or Hide Sidebar, Find in Sidebar, Show or Hide Query History, Refresh and Refresh
   All.
 - **Query**: Run, Run Selection, Run All, Stop, Continue on Error (checked while it is on), Jump to
-  Error, Pin or Unpin Result, Format, Uppercase Keywords, Minify to One Line, Insert from History,
-  Open from History in New Tab, Delete from History, Record History (checked while it is on) and
-  Clear History.
+  Error, Pin or Unpin Result, Format, Uppercase Keywords, Minify to One Line, Show Suggestions,
+  Insert from History, Open from History in New Tab, Delete from History, Record History (checked
+  while it is on) and Clear History.
 - **Table**: Previous Page, Next Page, Refresh Rows, Refresh Structure, Commit Changes, Preview Changes,
   Discard Changes, Stop Commit, Compare Rows, Show Refused Row, Keep My Edit, Use Theirs, Count Rows,
   Stop Counting, Show Structure, Show Data, Copy Page SQL, Copy CREATE Statement and Open SQL in Query Tab.
@@ -609,13 +631,14 @@ the build profiles that every crate shares.
 | `crates/quary-app/src/workspace/connection/` | How a window's connection stands: its state machine, page, banner and commands |
 | `crates/quary-app/src/workspace/` | One open connection: connecting, its tables, its tabs and their commands, the tab strip, and the toolbar around the active tab |
 | `crates/quary-app/src/sidebar/` | The object tree: its outline of the catalog, filter, context menu and commands |
+| `crates/quary-core/src/complete/` | What can be typed at a caret: tables, columns in scope, join conditions, functions and keywords, ranked by how well they fit |
 | `crates/quary-core/src/script.rs` | Running a script one statement at a time, and mapping a server's error position into it |
 | `crates/quary-app/src/grid/` | Selecting in a grid and copying from it: keys, pointer, context menu, commands and scenes |
 | `crates/quary-core/src/sql_file.rs` | Running a SQL file from a stream: its modes, transactions, errors and what was saved |
 | `crates/quary-app/src/sql_file/` | Run SQL File: the run's state machine, its worker, the sheet and the line above the tabs, its commands and scenes |
 | `crates/quary-app/src/table_tab/` | The tab that pages through a table: its loading state machine, paging, counting, bottom bar, commands and scenes; `edit/` edits its cells |
 | `crates/quary-app/src/table_tab/structure/` | A table tab's structure side: its loading state machine, sections, definition, commands and scenes |
-| `crates/quary-app/src/query_tab/` | The tab with the editor, result tabs, messages and status line: what each run command sends, the run's state machine, error marks, pinning, cancelling, sorting and its scenes |
+| `crates/quary-app/src/query_tab/` | The tab with the editor, result tabs, messages and status line: what each run command sends, the run's state machine, error marks, pinning, cancelling, sorting, the suggestions under the caret and its scenes |
 | `crates/quary-app/src/history/` | The query history panel, its commands and scenes, and the thread that keeps the history files |
 | `crates/quary-core/src/history/` | What a history keeps: its entries, caps, search and file |
 | `crates/quary-app/src/ui/` | What every view draws with: the design tokens, icons, shared view helpers, the component gallery and the fonts scenes render with |

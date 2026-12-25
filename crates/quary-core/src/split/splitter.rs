@@ -8,7 +8,7 @@ use super::token::{Escapes, Lexeme, TokenKind, lex};
 use super::word::{Word, classify};
 use super::{Statement, Syntax};
 
-const LOOKAHEAD: usize = 16;
+pub(super) const LOOKAHEAD: usize = 16;
 
 pub(super) enum Step {
     Statement(Statement),
@@ -17,6 +17,7 @@ pub(super) enum Step {
     Finished,
 }
 
+#[derive(Clone)]
 pub(super) struct Splitter {
     rules: Rules,
     draft: Draft,
@@ -24,6 +25,7 @@ pub(super) struct Splitter {
     at: usize,
     escapes: Escapes,
     in_copy_data: bool,
+    ended: bool,
 }
 
 impl Splitter {
@@ -35,6 +37,7 @@ impl Splitter {
             at: 0,
             escapes: Escapes::default(),
             in_copy_data: false,
+            ended: false,
         }
     }
 
@@ -49,6 +52,18 @@ impl Splitter {
         consumed
     }
 
+    pub fn at(&self) -> usize {
+        self.at
+    }
+
+    pub fn in_copy_data(&self) -> bool {
+        self.in_copy_data
+    }
+
+    pub fn has_ended(&self) -> bool {
+        self.ended
+    }
+
     pub fn step(&mut self, bytes: &[u8], is_whole: bool) -> Step {
         if self.in_copy_data {
             return self.copy_data(bytes, is_whole);
@@ -61,6 +76,7 @@ impl Splitter {
                 return Step::NeedsMore;
             }
             let Some(&byte) = bytes.get(at) else {
+                self.ended = true;
                 let draft = std::mem::replace(&mut self.draft, Draft::new());
                 let last = draft.finish_at_end_of_script(&self.rules);
                 return last.map_or(Step::Finished, Step::Statement);

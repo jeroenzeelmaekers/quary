@@ -14,8 +14,8 @@ use crate::state::AppState;
 use crate::ui::{Theme, next_action, rule};
 use crate::workspace::{Conn, TabAt, Workspace};
 
-use super::commands::is_query_command;
-use super::{QueryTab, Shown, messages, results};
+use super::commands::{SUGGEST, is_query_command};
+use super::{QueryTab, Shown, messages, results, suggest};
 
 /// What stands in for results before a run returns any.
 fn placeholder(s: &AppState, w: &Workspace, q: &QueryTab, t: &Theme) -> El {
@@ -150,12 +150,20 @@ fn error_marks(q: &QueryTab, t: &Theme) -> (Option<LineFill>, Vec<TextHighlight>
     (Some(fill), marks)
 }
 
-/// The query commands' keys, taken before the editor reads them as typing.
-fn editor_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    match s.keymap.command_for(|chord| chord.matches_tx(ev, tx)) {
-        Some(id) if is_query_command(id) => commands::press(s, id, tx),
-        _ => false,
+/// The keys of the suggestion list on screen, then the query commands', taken before the editor
+/// reads them as typing. Every other command closes the list.
+fn editor_key(s: &mut AppState, at: TabAt, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    suggest::before_key(s, at);
+    if suggest::key(s, at, ev, tx) {
+        return true;
     }
+    let Some(id) = s.keymap.command_for(|chord| chord.matches_tx(ev, tx)) else {
+        return false;
+    };
+    if id != SUGGEST {
+        suggest::dismiss(s, at);
+    }
+    is_query_command(id) && commands::press(s, id, tx)
 }
 
 fn status_bar(w: &Workspace, q: &QueryTab, t: &Theme) -> El {
@@ -209,6 +217,7 @@ fn transaction_badge(q: &QueryTab, t: &Theme) -> Option<El> {
 }
 
 /// The pane of the query tab `q`, which `at` finds again from a handler.
+/// The open suggestions go to `layer`, over the window.
 pub fn view(
     s: &AppState,
     w: &Workspace,
@@ -218,6 +227,7 @@ pub fn view(
     t: &Theme,
     layer: &mut Vec<El>,
 ) -> El {
+    suggest::popup(q, at, cx, t, layer);
     let settings = s.prefs.get();
     let mut editor = CodeEditor::new(&q.sql)
         .language("sql")
@@ -229,7 +239,10 @@ pub fn view(
         .height(t.size.editor)
         .reveal_caret_on_focus(true)
         .on_edit_opt(move |s: &mut AppState| s.query_mut(at).map(|q| &mut q.sql))
-        .on_key(editor_key);
+        .on_key(move |s: &mut AppState, ev, tx| editor_key(s, at, ev, tx))
+        .on_change(move |s: &mut AppState, tx| suggest::edited(s, at, tx))
+        .on_input_selection(move |s: &mut AppState, _| suggest::moved(s, at))
+        .on_blur(move |s: &mut AppState, _| suggest::dismiss(s, at));
     let (failed, marks) = error_marks(q, t);
     if let Some(mark) = running_mark(q, t).or(failed) {
         editor = editor.line_fill(mark);
@@ -237,7 +250,7 @@ pub fn view(
     let editor = editor
         .text_highlights(marks)
         .build(&t.kit)
-        .key("sql")
+        .key(suggest::EDITOR)
         .w_full()
         .h(t.size.editor);
     let mut pane = col()

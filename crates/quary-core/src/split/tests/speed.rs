@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use crate::split::{Flavor, split};
+use crate::split::{Flavor, StatementFinder, TYPING_BUDGET, split};
 
 const TEN_MEGABYTES: usize = 10 * 1024 * 1024;
 
@@ -106,4 +106,28 @@ fn a_huge_delimiter_line_does_not_slow_ten_megabytes_down() {
 fn the_longest_delimiter_nearly_matching_everywhere_stays_fast() {
     assert_one_delimiter_line_splits_fast("aaaaaaaaaaaaaab", "a", 1);
     assert_one_delimiter_line_splits_fast("aaaaaaaaaaaaaab", "aaaaaaaaaaaaaa ", 1);
+}
+
+#[test]
+fn typing_in_a_script_of_megabytes_reads_only_the_text_near_the_caret() {
+    let line = "INSERT INTO orders (id, note) VALUES (1042, 'O''Brien; & sons');\n";
+    let mut sql = line.repeat(8 * 1024 * 1024 / line.len());
+    let mut finder = StatementFinder::default();
+    let half = (sql.len() / 2 / line.len()) * line.len();
+    for caret in [sql.len(), half] {
+        assert!(finder.around(&sql, Flavor::Postgres, caret, usize::MAX).is_some());
+        let mut caret = caret;
+        let mut slowest = Duration::ZERO;
+        for typed in "SELECT * FROM ord".chars() {
+            sql.insert(caret, typed);
+            caret += 1;
+            let started = Instant::now();
+            assert!(finder.around(&sql, Flavor::Postgres, caret, TYPING_BUDGET).is_some());
+            slowest = slowest.max(started.elapsed());
+            assert!(finder.read < 160 * 1024, "read {} bytes", finder.read);
+        }
+        println!("slowest key press {slowest:?}");
+        let key_press = Duration::from_millis(if cfg!(debug_assertions) { 500 } else { 10 });
+        assert!(slowest < key_press, "took {slowest:?}");
+    }
 }

@@ -10,6 +10,7 @@
 
 mod delimiter;
 mod draft;
+mod finder;
 pub(crate) mod pieces;
 mod reader;
 mod rows;
@@ -25,6 +26,7 @@ mod tests;
 
 use std::ops::Range;
 
+pub use finder::{StatementFinder, TYPING_BUDGET};
 pub(crate) use reader::newlines;
 pub use reader::{CopyRows, Piece, ScriptStatement, StatementReader};
 pub use run::{RunScope, run_range};

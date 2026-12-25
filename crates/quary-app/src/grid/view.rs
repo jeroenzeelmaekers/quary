@@ -102,7 +102,7 @@ pub fn finish(table: El, s: &AppState, at: TabAt, layout: &Layout) -> El {
         });
     let lead = shown(s, at).and_then(|grid| {
         let lead = grid.ui.selection()?.kept_within(grid.grid.size())?.lead();
-        let column = &grid.grid.columns.get(lead.column)?.id;
+        let column = &grid.grid.shown_columns().get(lead.column)?.id;
         Some(format!("{}/{column}", grid.row_key(lead.row)))
     });
     match lead {

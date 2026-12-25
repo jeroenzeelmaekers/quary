@@ -113,7 +113,7 @@ impl TableTab {
         if matches!(state, CellState::Deleted(_)) {
             return Err(sentence(ChangeError::RowDeleted));
         }
-        let column = self.grid.columns.get(at.column).ok_or(NOT_LOADED)?;
+        let column = self.grid.shown_columns().get(at.column).ok_or(NOT_LOADED)?;
         let info = self.column_info(&column.name);
         let type_name = info.map_or(&column.ty, |c| &c.type_name);
         let nullable = info.is_none_or(|c| c.nullable);

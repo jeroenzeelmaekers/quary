@@ -700,7 +700,7 @@ mod tests {
         assert!(w.active_query().is_none());
         let table = w.active_table().expect("the table opened in a table tab");
         assert_eq!(table.grid.len(), 1_000);
-        assert_eq!(table.grid.columns.len(), 14);
+        assert_eq!(table.grid.shown_columns().len(), 14);
         assert!(matches!(table.grid.status, Status::Done(_)));
     }
 
@@ -723,8 +723,8 @@ mod tests {
         open(&mut w, "products");
         let grid = &w.active_table().expect("the table opened in a table tab").grid;
         assert_eq!(grid.len(), 480);
-        assert!(grid.columns[0].is_numeric());
-        assert!(!grid.columns[2].is_numeric());
+        assert!(grid.shown_columns()[0].is_numeric());
+        assert!(!grid.shown_columns()[2].is_numeric());
     }
 
     #[test]
@@ -777,8 +777,8 @@ mod tests {
         let q = query(&w);
         assert_eq!(grid(q).len(), 1200);
         assert!(matches!(grid(q).status, Status::Done(_)));
-        assert!(grid(q).columns[0].is_numeric());
-        assert!(!grid(q).columns[1].is_numeric());
+        assert!(grid(q).shown_columns()[0].is_numeric());
+        assert!(!grid(q).shown_columns()[1].is_numeric());
         let mut run = |sql: &str| {
             w.active_query_mut().expect("a workspace opens with a query tab").sql = TextEdit::new(sql);
             w.run_active(RunScope::All);

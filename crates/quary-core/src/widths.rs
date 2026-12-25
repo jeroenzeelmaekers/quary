@@ -9,6 +9,10 @@
 use crate::display::{CellValue, Face, Shown};
 use crate::type_class::TypeClass;
 
+/// The narrowest a column can be made.
+pub const NARROWEST: f32 = 48.0;
+/// The widest a column gets when it is fitted to its content.
+pub const FITTED_MAX: f32 = 1_200.0;
 /// The narrowest a column starts out.
 pub const MIN: f32 = 64.0;
 /// The widest a column starts out, however long its values are.
@@ -30,16 +34,26 @@ pub fn text(text: &str, face: Face) -> f32 {
     }
 }
 
+/// The column width that shows `value`, of `class`, as a cell writes it.
+pub fn whole_cell(value: CellValue<'_>, class: TypeClass) -> f32 {
+    let shown = Shown::new(value, class);
+    text(&shown.text, shown.face) + PADDING
+}
+
+/// The column width that shows the name `name` behind `keys` key glyphs.
+pub fn whole_header(name: &str, keys: usize) -> f32 {
+    text(name, Face::Sans) + keys as f32 * KEY_GLYPH + SORT_ARROW + PADDING
+}
+
 /// The column width that shows `value`, of `class`, whole, within [`MIN`] and [`MAX`].
 pub fn cell(value: CellValue<'_>, class: TypeClass) -> f32 {
-    let shown = Shown::new(value, class);
-    (text(&shown.text, shown.face) + PADDING).clamp(MIN, MAX)
+    whole_cell(value, class).clamp(MIN, MAX)
 }
 
 /// The column width that shows the name `name` behind `keys` key glyphs, within [`MIN`] and
 /// [`MAX`].
 pub fn header(name: &str, keys: usize) -> f32 {
-    (text(name, Face::Sans) + keys as f32 * KEY_GLYPH + SORT_ARROW + PADDING).clamp(MIN, MAX)
+    whole_header(name, keys).clamp(MIN, MAX)
 }
 
 fn sans(ch: char) -> f32 {

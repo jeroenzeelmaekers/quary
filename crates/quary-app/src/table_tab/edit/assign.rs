@@ -72,7 +72,7 @@ impl TableTab {
         if what == Assign::Read {
             return self.revert_in(area);
         }
-        for column in &self.grid.columns[area.columns.clone()] {
+        for column in &self.grid.shown_columns()[area.columns.clone()] {
             let info = self.column_info(&column.name);
             let form = self.form(column);
             let refused = match what {
@@ -87,7 +87,7 @@ impl TableTab {
         }
         let rows = self.any_rows(area.rows.clone())?;
         let new = self.new_values(area, what)?;
-        let columns = &self.grid.columns[area.columns.clone()];
+        let columns = &self.grid.shown_columns()[area.columns.clone()];
         let Some(Ok(staged)) = &mut self.edits.staging else {
             return Ok(());
         };
@@ -111,7 +111,7 @@ impl TableTab {
             return Ok(());
         };
         let marked = self.edits.marked.range(area.rows.clone());
-        let columns = &self.grid.columns;
+        let columns = &self.grid.shown_columns()[area.columns.clone()];
         staged
             .step(Assign::Read.name(), |edits| {
                 for (_, marked) in marked {
@@ -119,8 +119,8 @@ impl TableTab {
                         edits.restore(key);
                         continue;
                     }
-                    for &column in marked.columns.iter().filter(|&column| area.columns.contains(column)) {
-                        edits.revert_cell(&marked.row, &columns[column].name)?;
+                    for column in columns.iter().filter(|column| marked.columns.contains(&column.name)) {
+                        edits.revert_cell(&marked.row, &column.name)?;
                     }
                 }
                 Ok(())
@@ -146,9 +146,10 @@ impl TableTab {
     /// Whether a selected cell has a staged edit or is of a row staged to be deleted.
     pub fn has_edit_selected(&self) -> bool {
         self.ui.area(&self.grid).is_some_and(|area| {
+            let columns = &self.grid.shown_columns()[area.columns];
             let mut rows = self.edits.marked.range(area.rows);
             rows.any(|(_, marked)| {
-                marked.is_deleted || marked.columns.iter().any(|column| area.columns.contains(column))
+                marked.is_deleted || columns.iter().any(|column| marked.columns.contains(&column.name))
             })
         })
     }
@@ -158,13 +159,18 @@ impl TableTab {
     pub fn put_edits(&self, area: &Area, rows: &mut Snapshot) {
         for (&row, marked) in self.edits.marked.range(area.rows.clone()) {
             let is_new = matches!(marked.row, RowRef::Inserted(_));
-            let is_staged = |column: &usize| is_new || marked.columns.binary_search(column).is_ok();
-            for column in area.columns.clone().filter(is_staged) {
-                let at = row - area.rows.start;
-                match self.cell(row, column).value() {
-                    CellValue::Text(text) => rows.set(at, column, Some(text.into())),
-                    CellValue::Null => rows.set(at, column, None),
-                    CellValue::Default => rows.set_default(at, column),
+            let at = row - area.rows.start;
+            for shown_at in area.columns.clone() {
+                let Some(column) = self.grid.shown_columns().get(shown_at) else {
+                    continue;
+                };
+                if !is_new && !marked.columns.contains(&column.name) {
+                    continue;
+                }
+                match self.cell(row, shown_at).value() {
+                    CellValue::Text(text) => rows.set(at, column.ordinal(), Some(text.into())),
+                    CellValue::Null => rows.set(at, column.ordinal(), None),
+                    CellValue::Default => rows.set_default(at, column.ordinal()),
                 }
             }
         }

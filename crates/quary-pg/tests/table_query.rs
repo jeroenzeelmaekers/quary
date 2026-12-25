@@ -515,7 +515,16 @@ fn filters_combine_sort_and_page_on_the_server() {
             Sort::new("flag", SortDir::Ascending),
             Sort::new("id", SortDir::Descending),
         ];
-        assert_eq!(ids(&mut *session, &sorted(by_flag, None, 0)), [4, 2, 3, 1, 5]);
+        assert_eq!(ids(&mut *session, &sorted(by_flag.clone(), None, 0)), [4, 2, 3, 1, 5]);
+        let hidden = TableQuery {
+            skipped: ["flag".to_owned()].into(),
+            ..sorted(by_flag, Some(2), 2)
+        };
+        assert_eq!(
+            ids(&mut *session, &hidden),
+            [3, 1],
+            "a hidden column still orders the pages"
+        );
         let by_price = vec![Sort::new("price", SortDir::Descending)];
         assert_eq!(ids(&mut *session, &sorted(by_price, Some(4), 1)), [2, 4, 1, 3]);
         let by_json = vec![

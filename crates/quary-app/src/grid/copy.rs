@@ -183,7 +183,7 @@ impl Job {
 pub(super) fn column_names(s: &AppState) -> Option<String> {
     let shown = shown(s, active(s)?)?;
     let area = shown.ui.area(shown.grid)?;
-    let names: Vec<&str> = shown.grid.columns[area.columns]
+    let names: Vec<&str> = shown.grid.shown_columns()[area.columns]
         .iter()
         .map(|c| c.name.as_str())
         .collect();
@@ -225,7 +225,7 @@ pub(super) fn job(s: &AppState, what: Copied) -> Option<Job> {
     };
     let area = match what {
         Copied::RowJson => Area {
-            columns: 0..shown.grid.columns.len(),
+            columns: 0..shown.grid.shown_columns().len(),
             ..area
         },
         _ => area,

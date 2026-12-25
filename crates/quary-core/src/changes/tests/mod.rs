@@ -10,6 +10,7 @@ mod staging;
 
 use super::*;
 use crate::dialect::AnsiDialect;
+use crate::grid::Ordinal;
 use crate::query::page::query_columns;
 use crate::query::{QueryColumn, RowKey};
 use crate::schema::{ColumnInfo, ForeignKey, Generated, Identity, Key, ReferentialAction};
@@ -103,7 +104,7 @@ fn changes() -> ChangeSet {
 fn key_of(identity: &RowIdentity, values: &[&str]) -> RowKey {
     let names = identity.names();
     let reader = identity
-        .locate(|name| names.iter().position(|known| *known == name))
+        .locate(|name| names.iter().position(|known| *known == name).map(Ordinal::in_row))
         .expect("every column is there");
     let row: Vec<Option<Box<str>>> = values.iter().map(|value| Some((*value).into())).collect();
     reader.key(&row).expect("every value is there")

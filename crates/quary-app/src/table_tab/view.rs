@@ -220,7 +220,7 @@ fn on_header(s: &mut AppState, at: TabAt, id: &str, tx: &mut Tx) {
     if edit::keeps_selection(s, at, tx) {
         return;
     }
-    let column = table_tab(s, at).and_then(|tt| tt.grid.columns.get(tt.grid.column_index(id)?));
+    let column = table_tab(s, at).and_then(|tt| tt.grid.shown_columns().get(tt.grid.column_index(id)?));
     let Some(name) = column.map(|column| column.name.clone()) else {
         return;
     };
@@ -256,7 +256,10 @@ fn rows(s: &AppState, tt: &TableTab, at: TabAt, t: &Theme) -> El {
     .zebra(settings.grid_stripes)
     .style(style);
     for column in columns {
-        let shown = tt.grid.column_index(column.id()).map(|c| &tt.grid.columns[c].name);
+        let shown = tt
+            .grid
+            .column_index(column.id())
+            .map(|c| &tt.grid.shown_columns()[c].name);
         table = table.column(match shown {
             Some(name) if tt.can_sort(name) => column.label(header(tt, name).label()).sortable(),
             Some(name) => column.label(header(tt, name).label()),
@@ -290,7 +293,7 @@ fn rows(s: &AppState, tt: &TableTab, at: TabAt, t: &Theme) -> El {
             let Some(c) = tt.grid.column_index(id) else {
                 return Cell::text("");
             };
-            let class = tt.grid.columns[c].class;
+            let class = tt.grid.shown_columns()[c].class;
             let look = Look {
                 selected: tt.is_selected(i, c),
                 refused: tt.is_failed_cell(i, c),
@@ -305,7 +308,7 @@ fn rows(s: &AppState, tt: &TableTab, at: TabAt, t: &Theme) -> El {
         })
         .header_cell(move |s: &AppState, id: &str, _: &Kit| {
             let tt = table_tab(s, at)?;
-            let column = tt.grid.columns.get(tt.grid.column_index(id)?)?;
+            let column = tt.grid.shown_columns().get(tt.grid.column_index(id)?)?;
             let header = header(tt, &column.name);
             (!header.is_plain()).then(|| header.draw(&headers))
         })
@@ -344,7 +347,7 @@ fn body(s: &AppState, w: &Workspace, tt: &TableTab, at: TabAt, t: &Theme) -> El 
         let actions = row().gap(t.space.md).center_y().child(retry).children(unsort);
         return message("table-error", title, Some(error.to_owned()), Some(actions), t);
     }
-    if tt.grid.columns.is_empty() {
+    if tt.grid.shown_columns().is_empty() {
         let (title, spinner) = match &w.conn {
             Conn::Ready(_) => ("Loading…", true),
             conn => (conn.label(), !conn.is_down()),
@@ -426,7 +429,7 @@ fn page_size(tt: &TableTab, at: TabAt, t: &Theme, layer: &mut Vec<El>) -> El {
 }
 
 fn summary(tt: &TableTab) -> String {
-    let columns = tt.query.columns.len().max(tt.grid.columns.len());
+    let columns = tt.query.columns.len().max(tt.grid.shown_columns().len());
     let mut parts = vec![format!("{columns} columns")];
     if let Some(took) = tt.took {
         parts.push(duration(took));
@@ -443,8 +446,8 @@ fn duration(d: std::time::Duration) -> String {
 
 fn bar(s: &AppState, tt: &TableTab, at: TabAt, t: &Theme, layer: &mut Vec<El>) -> El {
     let range = match tt.loading_page() {
-        Some(page) if !tt.grid.columns.is_empty() => format!("Loading page {}…", thousands(page + 1)),
-        _ if tt.has_page() && !tt.grid.columns.is_empty() => tt.paging.range_label(),
+        Some(page) if !tt.grid.shown_columns().is_empty() => format!("Loading page {}…", thousands(page + 1)),
+        _ if tt.has_page() && !tt.grid.shown_columns().is_empty() => tt.paging.range_label(),
         _ => String::new(),
     };
     let mut left = row()

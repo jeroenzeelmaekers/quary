@@ -3,7 +3,7 @@
 use quary_core::changes::{ApplyError, ChangeError, ChangeSet, NewValue, ReadRow, apply};
 use quary_core::dialect::Dialect;
 use quary_core::driver::{Event, RunOptions, Session};
-use quary_core::grid::{Row, Value};
+use quary_core::grid::{Ordinal, Row, Value};
 use quary_core::object::{ObjectKind, ObjectRef};
 use quary_core::query::page::{query_columns, stable_order};
 use quary_core::query::{RowIdentity, TableQuery};
@@ -100,7 +100,7 @@ pub fn open_as(
     if let Err(err) = outcome {
         panic!("{sql} failed: {err}");
     }
-    let reader = match identity.locate(|name| names.iter().position(|n| n == name)) {
+    let reader = match identity.locate(|name| names.iter().position(|n| n == name).map(Ordinal::in_row)) {
         Ok(reader) => reader,
         Err(reason) => panic!("{sql}: {reason}"),
     };

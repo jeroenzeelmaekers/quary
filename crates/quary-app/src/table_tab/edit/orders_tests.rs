@@ -274,7 +274,7 @@ fn the_larger_editor_takes_over_what_is_typed_and_stages_it_as_it_is() {
 /// Reads the page again and answers it with the orders `ids`, or lets it fail.
 fn read_again(t: &mut TableTab, ids: Option<&[&str]>) {
     let job = run_of(&t.refresh(TAB)).0;
-    let columns = t.grid.columns.clone();
+    let columns = t.grid.shown_columns().to_vec();
     let row = |id: &&str| -> Row { Box::new([Some((*id).into()), None, None, None]) };
     match ids {
         Some(ids) => arrive(t, job, columns, ids.iter().map(row).collect()),

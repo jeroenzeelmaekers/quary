@@ -2,6 +2,7 @@ use quary_core::changes::{Change, script};
 use quary_core::grid::Row;
 use quary_core::object::{ObjectKind, ObjectRef};
 use quary_core::selection::Selection;
+use quary_pg::PgDialect;
 use rune::{App, AppSpec, Env, Key, KeyEvent, Mods, Runtime, TextEdit};
 
 use super::*;
@@ -10,7 +11,7 @@ use crate::session::fake::{Server, items};
 use crate::source::Source;
 use crate::state::AppState;
 use crate::table_tab::edit::Walk;
-use crate::table_tab::edit::tests::{TAB, answer, at, columns, edit, row, run_of, showing};
+use crate::table_tab::edit::tests::{TAB, answer, at, columns, described, edit, row, run_of, showing};
 use crate::table_tab::structure::SHOW_DATA;
 use crate::windows;
 use crate::workspace::Question;
@@ -141,6 +142,31 @@ fn a_commit_that_went_through_shows_its_values_and_reads_the_page_again() {
     assert!(t.is_editable());
     let active = t.ui.selection().map(|s| s.active());
     assert_eq!(active, Some(at(0, 2)), "the selection goes along with its row");
+}
+
+#[test]
+fn the_selection_goes_along_with_a_row_the_commit_gave_another_place() {
+    let placed = |place: [&str; 2], id: &str, name: Option<&str>| -> Row {
+        let hidden = ["16384", place[0], place[1], "16384"].map(|value| Some(Box::from(value)));
+        row(id, name).into_vec().into_iter().chain(hidden).collect()
+    };
+    let hidden = ["tableoid", "ctid", "xmin", "quary_filenode"];
+    let (mut t, jobs) = described(ObjectKind::Table, &PgDialect, false);
+    let rows = vec![
+        placed(["(0,1)", "700"], "1", Some("ada")),
+        placed(["(0,2)", "700"], "2", None),
+    ];
+    answer(&mut t, run_of(&jobs).0, columns(&hidden), rows);
+    edit(&mut t, at(1, 1), "grace");
+    t.ui.select(Selection::cell(at(1, 1)));
+    let job = apply_of(&t.start_commit(TAB).expect("there is something to commit")).job;
+    let jobs = t.applied(TAB, job, Ok(()));
+    let rows = vec![
+        placed(["(0,3)", "701"], "2", Some("grace")),
+        placed(["(0,1)", "700"], "1", Some("ada")),
+    ];
+    answer(&mut t, run_of(&jobs).0, columns(&hidden), rows);
+    assert_eq!(t.ui.selection().map(|s| s.active()), Some(at(0, 1)));
 }
 
 #[test]

@@ -390,7 +390,7 @@ fn is_json_number(value: &str) -> bool {
 mod tests {
     use super::*;
     use crate::dialect::AnsiDialect;
-    use crate::grid::{Grid, Row};
+    use crate::grid::{Grid, Ordinal, Row};
     use crate::selection::Area;
 
     fn snapshot(columns: &[(&str, TypeClass)], rows: &[&[Option<&str>]]) -> Snapshot {
@@ -643,11 +643,11 @@ INSERT INTO "public"."notes" ("id", "say ""hi""", "ok", "doc", "raw") VALUES
             &[("id", TypeClass::Number), ("name", TypeClass::Text)],
             &[&[None, Some("ada")], &[Some("2"), None]],
         );
-        rows.set_default(0, 0);
+        rows.set_default(0, Ordinal::in_row(0));
         assert!(written(&insert(true, 10), &rows).ends_with("VALUES\n  (DEFAULT, 'ada'),\n  (2, NULL);"));
         assert_eq!(written(&Format::InList, &rows), "((NULL, 'ada'), (2, NULL))");
         assert_eq!(written(&Format::Delimited(Delimited::csv(false)), &rows), ",ada\n2,");
-        rows.set(0, 0, Some("1".into()));
+        rows.set(0, Ordinal::in_row(0), Some("1".into()));
         assert!(written(&insert(true, 10), &rows).contains("(1, 'ada')"));
     }
 
@@ -664,7 +664,7 @@ INSERT INTO "public"."notes" ("id", "say ""hi""", "ok", "doc", "raw") VALUES
             ],
         );
         for (row, column) in [(0, 0), (1, 0), (3, 0), (3, 1), (4, 0), (4, 1)] {
-            rows.set_default(row, column);
+            rows.set_default(row, Ordinal::in_row(column));
         }
         let expected = r#"INSERT INTO "public"."notes" ("name") VALUES
   ('ada'),

@@ -68,7 +68,7 @@ fn act(s: &mut AppState, act: impl FnOnce(&mut TableTab, TabId) -> Vec<TabJob>) 
 /// The column the commands sort by: the one the menu was asked for on, else the active cell's.
 fn target(table: &TableTab) -> Option<&str> {
     let column = table.ui.target_column(table.grid.size())?;
-    let name = &table.grid.columns.get(column)?.name;
+    let name = &table.grid.shown_columns().get(column)?.name;
     table.can_sort(name).then_some(name.as_str())
 }
 

@@ -175,7 +175,7 @@ pub fn grid(s: &AppState, q: &QueryTab, at: TabAt, t: &Theme) -> Option<El> {
             let Some(c) = g.column_index(id) else {
                 return Cell::text("");
             };
-            cells.cell(id, g.columns[c].class, g.value(i, c))
+            cells.cell(id, g.shown_columns()[c].class, g.value(i, c))
         })
         .on_sort(move |s: &mut AppState, column, dir, _| {
             if let Some(q) = s.query_mut(at) {

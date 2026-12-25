@@ -58,7 +58,7 @@ pub fn empty(w: &mut Workspace) {
 fn answer(table: &mut TableTab, tab: TabId, jobs: &[TabJob], rows: Vec<Row>) {
     let Some(job) = page_job(jobs) else { return };
     for update in [
-        RunUpdate::Event(Event::Begin(table.grid.columns.clone())),
+        RunUpdate::Event(Event::Begin(table.grid.all_columns().into_iter().cloned().collect())),
         RunUpdate::Event(Event::Rows(rows)),
         RunUpdate::Event(Event::Finished(Finish::Done(std::time::Duration::ZERO))),
         RunUpdate::Ended(Ok(())),
@@ -76,9 +76,9 @@ struct Line<'a> {
 impl Line<'_> {
     /// Its value in the column `name`, empty for `NULL`.
     fn text(&self, name: &str) -> &str {
-        let column = self.grid.columns.iter().position(|column| column.name == name);
+        let column = self.grid.column(name);
         column
-            .and_then(|column| self.grid.value(self.row, column))
+            .and_then(|column| self.grid.value_of(self.row, column))
             .unwrap_or_default()
     }
 
@@ -87,8 +87,10 @@ impl Line<'_> {
     }
 
     fn values(&self) -> Row {
-        (0..self.grid.columns.len())
-            .map(|column| self.grid.value(self.row, column).map(Box::from))
+        let columns = self.grid.all_columns();
+        columns
+            .into_iter()
+            .map(|column| self.grid.value_of(self.row, column).map(Box::from))
             .collect()
     }
 }

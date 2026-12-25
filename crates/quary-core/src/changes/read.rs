@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::grid::{Row, Value};
+use crate::grid::{Ordinal, Row, SharedRow, Value};
 use crate::query::{QueryError, RowIdentity, RowKey};
 
 use super::ChangeError;
@@ -13,19 +13,19 @@ use super::table::Table;
 
 /// Where the rows of a page hold the columns of the table. Make it once for all rows of the page.
 #[derive(Clone, Debug)]
-pub struct ReadColumns(Arc<[Option<usize>]>);
+pub struct ReadColumns(Arc<[Option<Ordinal>]>);
 
 /// The values of a row that were read. Columns are named by their index in the table.
 #[derive(Clone, Debug)]
 pub(super) struct Held {
-    row: Arc<Row>,
+    row: SharedRow,
     columns: ReadColumns,
 }
 
 impl Held {
     pub(super) fn get(&self, at: usize) -> Option<&Value> {
         let place = self.columns.0.get(at).copied().flatten()?;
-        self.row.get(place)
+        place.of(self.row.values())
     }
 
     /// The columns that were read, in the order of the table.
@@ -35,7 +35,7 @@ impl Held {
 
     /// Whether every column was read with the same value as in `other`.
     pub(super) fn is_same(&self, other: &Held) -> bool {
-        let same_row = Arc::ptr_eq(&self.row, &other.row) && Arc::ptr_eq(&self.columns.0, &other.columns.0);
+        let same_row = self.row.is(&other.row) && Arc::ptr_eq(&self.columns.0, &other.columns.0);
         same_row
             || (self.columns.0.len() == other.columns.0.len()
                 && (0..self.columns.0.len()).all(|at| self.get(at) == other.get(at)))
@@ -43,7 +43,7 @@ impl Held {
 
     #[cfg(test)]
     pub(super) fn is_shared_with(&self, other: &Held) -> bool {
-        Arc::ptr_eq(&self.row, &other.row)
+        self.row.is(&other.row)
     }
 }
 
@@ -62,10 +62,10 @@ impl ReadRow {
 }
 
 impl Staged {
-    /// Where rows whose columns are called `names` hold those of this table. Names the table does
-    /// not have are ignored.
-    pub fn columns_read<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> ReadColumns {
-        let places: HashMap<&str, usize> = names.into_iter().zip(0..).collect();
+    /// Where rows that hold the column of each name at its ordinal have those of this table. Names the
+    /// table does not have are ignored, and of two that are the same the last counts.
+    pub fn columns_read<'a>(&self, columns: impl IntoIterator<Item = (&'a str, Ordinal)>) -> ReadColumns {
+        let places: HashMap<&str, Ordinal> = columns.into_iter().collect();
         let columns = self.table.columns.iter();
         ReadColumns(
             columns
@@ -76,7 +76,7 @@ impl Staged {
 
     /// A row of this table to stage edits of, from its key and the row it was read as, whose values
     /// are where `columns` says.
-    pub fn share_row(&self, key: RowKey, row: Arc<Row>, columns: &ReadColumns) -> Result<ReadRow, ChangeError> {
+    pub fn share_row(&self, key: RowKey, row: SharedRow, columns: &ReadColumns) -> Result<ReadRow, ChangeError> {
         self.table.check_key(&key)?;
         let read = Held {
             row,
@@ -107,8 +107,9 @@ impl Staged {
                 row.push(Some(value.clone()));
             }
         }
-        let columns = self.columns_read(names);
-        self.share_row(key, Arc::new(row.into()), &columns)
+        let ordinals = (0..names.len()).map(Ordinal::in_row);
+        let columns = self.columns_read(names.iter().copied().zip(ordinals));
+        self.share_row(key, SharedRow::from(Row::from(row)), &columns)
     }
 }
 

@@ -77,7 +77,7 @@ impl TableTab {
     /// Whether the active cell can be edited in the larger editor, as far as its column tells.
     pub(super) fn has_large_editor(&self) -> bool {
         let selection = self.ui.selection().and_then(|s| s.kept_within(self.grid.size()));
-        let column = selection.and_then(|s| self.grid.columns.get(s.active().column));
+        let column = selection.and_then(|s| self.grid.shown_columns().get(s.active().column));
         column.is_some_and(|column| {
             let is_listed = self
                 .column_info(&column.name)

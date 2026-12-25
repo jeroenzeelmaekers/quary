@@ -31,10 +31,10 @@ pub(super) fn extent(area: &Area, size: GridSize) -> Option<String> {
 /// Which cells of a row are in `area`, by the names of their columns; `None` when all of them
 /// are, which the row itself says.
 pub(super) fn columns(area: &Area, grid: &Grid) -> Option<String> {
-    if area.columns.len() == grid.columns.len() {
+    if area.columns.len() == grid.shown_columns().len() {
         return None;
     }
-    let columns = grid.columns.get(area.columns.clone())?;
+    let columns = grid.shown_columns().get(area.columns.clone())?;
     Some(match columns {
         [] => return None,
         [one] => format!("{} selected", one.name),

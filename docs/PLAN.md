@@ -361,7 +361,9 @@ the project.
   keymap, and lists only settings that something reads.
 - What the interface remembers per connection lives next to it in `ui-state.json`, keyed by
   connection id: column widths, hidden columns and column order per database and table, pinned and
-  recent objects per database, and sidebar expansion.
+  recent objects per database, and sidebar expansion. Hidden and moved columns only change how a
+  grid is shown: its rows stay as the server sent them, a value is found by the column's `Ordinal` and
+  never by the number it is shown at, and a page is still filtered and ordered by hidden columns.
 - A first run is one without `settings.json`, `ui-state.json` and `connections.json`. The welcome
   window then introduces the demo database, which writes nothing. Opening the demo or dismissing the
   introduction is remembered in `ui-state.json` (`intro_dismissed`); saving a connection or a setting

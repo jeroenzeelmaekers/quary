@@ -92,7 +92,7 @@ impl Screen {
     fn ask(&mut self, page: u64) -> Asked {
         let table = self.table();
         let rows = (0..table.grid.len()).filter_map(|i| table.grid.row(i));
-        let (columns, rows) = (table.grid.columns.clone(), rows.map(Box::from).collect());
+        let (columns, rows) = (table.grid.shown_columns().to_vec(), rows.map(Box::from).collect());
         let w = self.rt.state.current().expect("the workspace is open");
         let tab = w.active_tab.expect("a tab is active");
         let mut job = 0;

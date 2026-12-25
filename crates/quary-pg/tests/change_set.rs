@@ -11,7 +11,7 @@ use quary_core::changes::{
 };
 use quary_core::driver::{Driver, RunOptions, Session, Transaction};
 use quary_core::error::DbError;
-use quary_core::grid::{Row, Value};
+use quary_core::grid::{Ordinal, Row, Value};
 use quary_core::object::ObjectRef;
 use quary_core::query::{QueryColumn, RowIdentity};
 use quary_core::schema::{ColumnInfo, TableStructure};
@@ -132,7 +132,7 @@ fn the_statements_are_spelled_for_postgres() {
         ..TableStructure::default()
     };
     let identity = RowIdentity::Key(vec![QueryColumn::new("id", "integer", TypeClass::Number)]);
-    let reader = match identity.locate(|_| Some(0)) {
+    let reader = match identity.locate(|_| Some(Ordinal::in_row(0))) {
         Ok(reader) => reader,
         Err(reason) => panic!("{reason}"),
     };

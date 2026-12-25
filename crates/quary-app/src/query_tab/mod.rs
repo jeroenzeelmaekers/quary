@@ -666,7 +666,7 @@ impl QueryTab {
 
 fn grid_line(grid: &Grid) -> String {
     let rows = grid::thousands(grid.len() as u64);
-    let columns = grid.columns.len();
+    let columns = grid.shown_columns().len();
     match &grid.status {
         Status::Empty => String::new(),
         Status::Loading => format!("Loading… {rows} rows"),

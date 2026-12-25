@@ -1,6 +1,7 @@
 use quary_core::dialect::AnsiDialect;
 use quary_core::driver::Finish;
 use quary_core::grid::Column;
+use quary_core::selection::{CellAt, Selection};
 use quary_core::type_class::TypeClass;
 use quary_core::widths;
 use rune::{Env, Runtime};
@@ -170,6 +171,32 @@ fn what_a_replaced_page_or_structure_sends_is_dropped() {
     assert_eq!(t.grid.value(0, 0), Some("1"));
     page(&mut t, current, &["11", "12"]);
     assert_eq!((t.paging.page, t.grid.value(0, 0)), (5, Some("11")));
+}
+
+#[test]
+fn a_refresh_finds_the_selected_row_by_a_unique_key_when_there_is_no_primary_key() {
+    let mut keyed = structure();
+    keyed.unique_keys = keyed.primary_key.take().into_iter().collect();
+    let mut t = fresh();
+    let jobs = t.open(TAB);
+    let jobs = t.described(TAB, job_of(&jobs), Ok(keyed));
+    page(&mut t, job_of(&jobs), &["1", "2"]);
+    let first = Selection::cell(CellAt::new(0, 1));
+    t.ui.select(first);
+    let job = job_of(&t.refresh(TAB));
+    let columns = vec![
+        Column::new(0, "id", "int4", TypeClass::Number),
+        Column::new(1, "total", "int4", TypeClass::Number),
+    ];
+    t.apply(TAB, job, RunUpdate::Event(Event::Begin(columns)));
+    let changed = vec![Box::from([Some(Box::from("1")), Some(Box::from("9"))])];
+    t.apply(TAB, job, RunUpdate::Event(Event::Rows(changed)));
+    t.apply(TAB, job, RunUpdate::Ended(Ok(())));
+    assert_eq!(t.grid.value(0, 1), Some("9"));
+    assert_eq!(t.ui.selection(), Some(first), "it is still the row of id 1");
+    let job = job_of(&t.refresh(TAB));
+    page(&mut t, job, &["0", "1"]);
+    assert_eq!(t.ui.selection(), None);
 }
 
 #[test]
@@ -533,7 +560,9 @@ fn the_header_of_a_key_column_says_so_and_has_room_for_its_glyph() {
     assert!(headers.iter().any(|h| h == "id, primary key"), "{headers:?}");
     assert!(headers.iter().any(|h| h == "order_id"), "{headers:?}");
     let grid = rt.state.current().and_then(|w| w.active_table()).map(|t| &t.grid);
-    let id = grid.and_then(|g| g.columns.first()).expect("the page has columns");
+    let id = grid
+        .and_then(|g| g.shown_columns().first())
+        .expect("the page has columns");
     assert!(id.name == "id" && id.width >= widths::header("id", 1));
 }
 

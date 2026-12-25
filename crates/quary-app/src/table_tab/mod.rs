@@ -213,7 +213,7 @@ impl TableTab {
     /// Whether the grid is on screen, and not a message in its place.
     pub fn shows_rows(&self) -> bool {
         (self.error().is_none() || self.filter_error().is_some())
-            && !self.grid.columns.is_empty()
+            && !self.grid.shown_columns().is_empty()
             && (!self.grid.is_empty() || self.is_loading())
     }
 
@@ -439,7 +439,7 @@ impl TableTab {
             RunUpdate::Ended(Ok(())) => {
                 let mut grid = std::mem::take(&mut self.incoming);
                 self.locate_rows(&mut grid);
-                keep_widths(&self.grid, &mut grid);
+                grid.keep_widths(&self.grid);
                 if let Some(structure) = &self.structure {
                     grid.fit_keys(|name| structure.keys_of(name));
                 }
@@ -475,19 +475,6 @@ impl TableTab {
             }
         }
         Vec::new()
-    }
-
-    /// Where the columns of the primary key are in `grid`; none when it has no key or lacks a
-    /// column of it.
-    fn key_columns(&self, grid: &Grid) -> Vec<usize> {
-        let key = self.structure.as_ref().and_then(|t| t.primary_key.as_ref());
-        key.and_then(|key| {
-            key.columns
-                .iter()
-                .map(|name| grid.columns.iter().position(|c| c.name == *name))
-                .collect()
-        })
-        .unwrap_or_default()
     }
 
     fn counted(&mut self, update: RunUpdate) {
@@ -627,14 +614,5 @@ fn one_statement(tab: TabId, job: u64, sql: String, stop: Arc<Stop>, row_cap: Op
         heard: None,
         guard: None,
         read_only: true,
-    }
-}
-
-/// Keeps the widths the columns had on the page before, so paging does not make them jump.
-fn keep_widths(before: &Grid, after: &mut Grid) {
-    for column in &mut after.columns {
-        if let Some(old) = before.columns.iter().find(|c| c.name == column.name) {
-            column.width = old.width;
-        }
     }
 }

@@ -377,8 +377,8 @@ impl TableTab {
             Some(also) => format!("{committed}. {also}"),
             None => committed,
         });
-        for (row, column, value) in self.edits.written(&self.grid) {
-            self.grid.set(row, column, value);
+        for (row, ordinal, value) in self.edits.written(&self.grid) {
+            self.grid.set(row, ordinal, value);
         }
         let deleted = self.edits.deleted_here();
         if let Some(&first) = deleted.first() {
@@ -410,12 +410,23 @@ impl TableTab {
 
     /// Keeps the selection for the page `after`, loaded in place of the one shown.
     pub(super) fn keep_selection(&mut self, after: &Grid) {
-        let key = self.key_columns(after);
+        let key = self.structure.as_ref().and_then(TableStructure::row_key);
         if std::mem::take(&mut self.commits.follows) {
-            self.ui.follow(&self.grid, after, &key);
+            let own = self.own_columns_of_both(after);
+            self.ui.follow(&self.grid, after, key.unwrap_or(&own));
         } else {
-            self.ui.reloaded(&self.grid, after, &key);
+            self.ui.reloaded(&self.grid, after, key.unwrap_or_default());
         }
+    }
+
+    /// The table's own columns that both the page shown and `after` were read with. What else
+    /// addresses the rows of a table without a key changes with every update.
+    fn own_columns_of_both(&self, after: &Grid) -> Vec<String> {
+        let names = self.query.columns.iter().map(|column| &column.name);
+        names
+            .filter(|name| self.grid.column(name).is_some() && after.column(name).is_some())
+            .cloned()
+            .collect()
     }
 
     /// Asks the server to stop the commit, or gives up comparing.
@@ -641,7 +652,7 @@ impl TableTab {
         self.is_failed_row(i)
             && self
                 .grid
-                .columns
+                .shown_columns()
                 .get(column)
                 .is_some_and(|column| self.commits.problem.columns.contains(&column.name))
     }
@@ -655,7 +666,7 @@ impl TableTab {
     /// not say which.
     fn failed_cell(&self) -> Option<CellAt> {
         let row = self.failed_place()?;
-        let column = (0..self.grid.columns.len()).find(|&column| self.is_failed_cell(row, column));
+        let column = (0..self.grid.shown_columns().len()).find(|&column| self.is_failed_cell(row, column));
         Some(CellAt::new(row, column.unwrap_or(0)))
     }
 }

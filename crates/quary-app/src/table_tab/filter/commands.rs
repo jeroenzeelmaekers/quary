@@ -159,7 +159,7 @@ fn has_value(s: &AppState) -> bool {
 fn include(s: &mut AppState, made: fn(&str, Option<&str>) -> Filter) {
     let filter = on_rows(s).and_then(|table| {
         let at = cell(table)?;
-        let column = table.grid.columns.get(at.column)?;
+        let column = table.grid.shown_columns().get(at.column)?;
         Some(made(&column.name, value(table).flatten()))
     });
     if let Some(filter) = filter {

@@ -141,14 +141,14 @@ impl TableTab {
     /// Whether every selected cell is of a column whose form `is` holds for.
     pub fn has_selected_only(&self, is: impl Fn(Form) -> bool) -> bool {
         self.ui.area(&self.grid).is_some_and(|area| {
-            let mut columns = self.grid.columns[area.columns].iter();
+            let mut columns = self.grid.shown_columns()[area.columns].iter();
             columns.all(|column| is(self.form(column)))
         })
     }
 
     /// What `what` sets the cells of `area` to, row by row.
     pub(super) fn new_values(&self, area: &Area, what: Assign) -> Result<Vec<NewValue>, String> {
-        let columns = &self.grid.columns[area.columns.clone()];
+        let columns = &self.grid.shown_columns()[area.columns.clone()];
         let count = area.rows.len() * columns.len();
         let row: Vec<NewValue> = match what {
             Assign::Uuid => {
@@ -172,7 +172,7 @@ impl TableTab {
     pub(super) fn next_boolean(&self) -> Option<Assign> {
         let (staged, _) = self.staging().ok()?;
         let area = self.ui.area(&self.grid)?;
-        let columns = &self.grid.columns[area.columns];
+        let columns = &self.grid.shown_columns()[area.columns];
         let can_be_set =
             |column: &Column| self.form(column) == Form::Bool && staged.check_writable(&column.name).is_ok();
         if !columns.iter().all(can_be_set) {

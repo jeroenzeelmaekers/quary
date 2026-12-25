@@ -40,7 +40,7 @@
 use std::fmt;
 
 use crate::dialect::{Dialect, RowLocator};
-use crate::grid::Value;
+use crate::grid::{Ordinal, SharedRow, Value};
 use crate::object::ObjectKind;
 use crate::schema::TableStructure;
 use crate::type_class::TypeClass;
@@ -87,7 +87,7 @@ impl RowKey {
 /// Where a result holds the columns of a [`RowIdentity`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyReader {
-    columns: Vec<(String, usize)>,
+    columns: Vec<(String, Ordinal)>,
 }
 
 impl RowIdentity {
@@ -123,13 +123,13 @@ impl RowIdentity {
         }
     }
 
-    /// Finds the identity's columns in a result, where `position` tells the index of the result
-    /// column that holds the table column of a name.
-    pub fn locate(&self, position: impl Fn(&str) -> Option<usize>) -> Result<KeyReader, ReadOnly> {
+    /// Finds the identity's columns in a result, where `ordinal` tells where its rows hold the
+    /// table column of a name.
+    pub fn locate(&self, ordinal: impl Fn(&str) -> Option<Ordinal>) -> Result<KeyReader, ReadOnly> {
         let mut columns = Vec::new();
         let mut missing = Vec::new();
         for name in self.names() {
-            match position(name) {
+            match ordinal(name) {
                 Some(at) => columns.push((name.to_owned(), at)),
                 None => missing.push(name.to_owned()),
             }
@@ -180,13 +180,18 @@ impl KeyReader {
     pub fn key(&self, row: &[Value]) -> Result<RowKey, QueryError> {
         self.columns
             .iter()
-            .map(|(name, at)| match row.get(*at).and_then(|value| value.as_deref()) {
+            .map(|(name, at)| match at.of(row).and_then(|value| value.as_deref()) {
                 Some(value) if value.contains('\0') => Err(QueryError::NulInValue { column: name.clone() }),
                 Some(value) => Ok(Box::<str>::from(value)),
                 None => Err(QueryError::NullInRowKey { column: name.clone() }),
             })
             .collect::<Result<_, QueryError>>()
             .map(RowKey)
+    }
+
+    /// [`key`](Self::key) of a row that a grid shares.
+    pub fn key_of(&self, row: &SharedRow) -> Result<RowKey, QueryError> {
+        self.key(row.values())
     }
 }
 
@@ -272,7 +277,7 @@ mod tests {
     fn key_of(identity: &RowIdentity, values: &[&str]) -> RowKey {
         let names = identity.names();
         let reader = identity
-            .locate(|name| names.iter().position(|n| *n == name))
+            .locate(|name| names.iter().position(|n| *n == name).map(Ordinal::in_row))
             .expect("every column is there");
         let values: Vec<Option<&str>> = values.iter().map(|value| Some(*value)).collect();
         reader.key(&row(&values)).expect("every value is there")
@@ -466,7 +471,7 @@ mod tests {
         let identity = resolved(&keyed(&["tenant", "id"]));
         let result = ["email", "id", "tenant"];
         let reader = identity
-            .locate(|name| result.iter().position(|n| *n == name))
+            .locate(|name| result.iter().position(|n| *n == name).map(Ordinal::in_row))
             .expect("the key is in the result");
         let first = reader.key(&row(&[None, Some("7"), Some("a")]));
         assert_eq!(first, Ok(key_of(&identity, &["a", "7"])));
@@ -477,7 +482,7 @@ mod tests {
     fn a_result_without_the_whole_key_is_read_only_and_names_what_it_leaves_out() {
         let identity = resolved(&keyed(&["tenant", "id"]));
         let missing = identity
-            .locate(|name| (name == "tenant").then_some(0))
+            .locate(|name| (name == "tenant").then_some(Ordinal::in_row(0)))
             .expect_err("the id is missing");
         assert_eq!(missing, ReadOnly::MissingColumns(vec!["id".to_owned()]));
         assert_eq!(
@@ -489,7 +494,7 @@ mod tests {
     #[test]
     fn a_result_of_a_keyless_table_never_names_the_locator_s_columns() {
         let missing = resolved(&structure())
-            .locate(|name| (name == "ctid").then_some(0))
+            .locate(|name| (name == "ctid").then_some(Ordinal::in_row(0)))
             .expect_err("the locator is not complete");
         assert_eq!(missing, ReadOnly::MissingLocator);
         let message = missing.to_string();
@@ -499,12 +504,16 @@ mod tests {
     #[test]
     fn a_row_without_a_value_in_its_key_cannot_be_addressed() {
         let reader = resolved(&keyed(&["id"]))
-            .locate(|_| Some(0))
+            .locate(|_| Some(Ordinal::in_row(0)))
             .expect("the key is in the result");
         let null = QueryError::NullInRowKey {
             column: "id".to_owned(),
         };
         assert_eq!(reader.key(&row(&[None])), Err(null.clone()));
+        assert_eq!(
+            reader.key_of(&SharedRow::from(row(&[Some("7")]))),
+            reader.key(&row(&[Some("7")]))
+        );
         assert_eq!(reader.key(&[]), Err(null));
         assert_eq!(
             reader.key(&row(&[Some("a\0")])),

@@ -103,7 +103,7 @@ impl ResultSet {
 
     /// Orders the rows by `column`, and drops the selection made on the order before.
     pub fn sort(&mut self, column: &str, dir: SortDir) {
-        sort_grid(&mut self.grid, column, dir);
+        self.grid.sort(column, dir);
         self.ui.clear();
     }
 }
@@ -484,13 +484,5 @@ impl Output {
         let (index, failure) = self.failures().next()?;
         let range = self.editor_range(index, editor)?;
         Some((range, failure.at.map(|at| self.base + at)))
-    }
-}
-
-/// Sorts `grid` by the column `id`, or puts it back in arrival order when it has none.
-fn sort_grid(grid: &mut Grid, column: &str, dir: SortDir) {
-    match grid.column_index(column) {
-        Some(index) => grid.sort(index, dir),
-        None => grid.unsort(),
     }
 }

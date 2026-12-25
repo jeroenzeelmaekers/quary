@@ -2,12 +2,12 @@
 //! the values it will have once they are saved.
 
 use quary_core::changes::{ChangeSet, NewValue, RowRef};
-use quary_core::grid::{Grid, Value};
+use quary_core::grid::{Grid, Ordinal, Value};
 
 use super::Edits;
 
-/// The values cells of a page have once a commit saved them, each with its row and column.
-type Written = Vec<(usize, usize, Value)>;
+/// The values cells of a page have once a commit saved them, each with its row and where that holds it.
+type Written = Vec<(usize, Ordinal, Value)>;
 
 impl Edits {
     pub(in crate::table_tab) fn staged(&self) -> Option<&ChangeSet> {
@@ -64,16 +64,17 @@ impl Edits {
         };
         let cells = self.marked.iter().flat_map(|(&row, marked)| {
             let columns = marked.columns.iter();
-            columns.map(move |&column| (row, column, &marked.row))
+            columns.map(move |name| (row, name, &marked.row))
         });
         cells
-            .filter_map(|(row, column, of)| {
-                let value = match staged.cell(of, &grid.columns.get(column)?.name)? {
+            .filter_map(|(row, name, of)| {
+                let ordinal = grid.column(name)?.ordinal();
+                let value = match staged.cell(of, name)? {
                     NewValue::Value(text) => Some(text.clone()),
                     NewValue::Null => None,
                     NewValue::Default | NewValue::Expr(_) => return None,
                 };
-                Some((row, column, value))
+                Some((row, ordinal, value))
             })
             .collect()
     }

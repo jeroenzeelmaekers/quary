@@ -283,7 +283,7 @@ fn a_table_nothing_is_remembered_about_reads_as_none() {
 }
 
 #[test]
-fn state_for_a_table_that_no_longer_exists_is_kept_until_the_objects_are_known() {
+fn only_the_layout_of_a_table_that_no_longer_exists_goes_once_the_objects_are_known() {
     let mut state = UiState::default();
     let mut local = arranged_local();
     let dropped = ObjectRef::new(Some("public"), "dropped_last_week");
@@ -303,12 +303,12 @@ fn state_for_a_table_that_no_longer_exists_is_kept_until_the_objects_are_known()
     assert!(local.is_pinned(SHOP, &dropped));
 
     let existing = [orders(), customers()];
-    local.retain_objects(SHOP, |object| existing.contains(object));
+    local.retain_tables(SHOP, |object| existing.contains(object));
 
     assert_eq!(local.table(SHOP, &dropped), None);
     assert_eq!(local.tables(SHOP).collect::<Vec<_>>(), [orders()]);
-    assert_eq!(local.pinned(SHOP), [orders()]);
-    assert_eq!(local.recent(SHOP), [orders(), customers()]);
+    assert_eq!(local.pinned(SHOP), [orders(), dropped.clone()]);
+    assert_eq!(local.recent(SHOP), [dropped, orders(), customers()]);
     assert_eq!(local.table(SHOP, &orders()), arranged_local().table(SHOP, &orders()));
 
     state.set_connection(&id(LOCAL), local);
@@ -332,7 +332,7 @@ fn a_connection_whose_last_table_is_gone_is_not_stored() {
     state.set_connection(&id(LOCAL), local.clone());
     assert!(state.connection(&id(LOCAL)).is_some());
 
-    local.retain_objects(SHOP, |_| false);
+    local.retain_tables(SHOP, |_| false);
     assert!(local.is_empty());
     state.set_connection(&id(LOCAL), local);
     assert_eq!(state.connection(&id(LOCAL)), None);
@@ -364,6 +364,28 @@ fn forgetting_a_connection_removes_only_that_connection() {
 }
 
 #[test]
+fn a_change_to_one_table_leaves_the_rest_of_its_connection() {
+    let mut state = UiState::default();
+    state.set_connection(&id(LOCAL), arranged_local());
+    assert!(!state.update_table(&id(LOCAL), SHOP, &orders(), |_| {}));
+    let widen = |table: &mut TableState| {
+        table.column_widths.insert("id".to_owned(), 99.6);
+    };
+    assert!(state.update_table(&id(LOCAL), SHOP, &orders(), widen));
+    let mut expected = arranged_local();
+    let table = expected.table_mut(SHOP, &orders());
+    table.column_widths.insert("id".to_owned(), 100.0);
+    assert_eq!(state.connection(&id(LOCAL)), Some(&expected));
+
+    assert!(state.update_table(&id(STAGING), SHOP, &customers(), widen));
+    assert!(state.connection(&id(STAGING)).is_some());
+    assert!(state.update_table(&id(STAGING), SHOP, &customers(), |table| {
+        table.reset();
+    }));
+    assert_eq!(state.connection(&id(STAGING)), None, "nothing is left to remember");
+}
+
+#[test]
 fn columns_are_arranged_from_what_the_table_has_now() {
     let table = arranged_local().table(SHOP, &orders()).cloned().unwrap();
     assert_eq!(
@@ -382,6 +404,71 @@ fn columns_that_no_longer_exist_can_be_forgotten() {
     assert_eq!(table.column_widths, BTreeMap::from([("id".to_owned(), 80.0)]));
     assert!(table.hidden_columns.is_empty());
     assert_eq!(table.column_order, ["id"]);
+}
+
+const COLUMNS: [&str; 4] = ["id", "note", "total", "state"];
+
+#[test]
+fn a_hidden_column_comes_back_where_it_was() {
+    let mut table = TableState::default();
+    assert!(table.hide(&COLUMNS, &["note", "state", "gone"]));
+    assert!(!table.hidden_columns.contains("gone"));
+    assert_eq!(table.arrange(&COLUMNS), ["id", "total"]);
+    assert_eq!(table.ordered(&COLUMNS), COLUMNS);
+    assert!(table.show("note"));
+    assert!(!table.show("note"));
+    assert_eq!(table.arrange(&COLUMNS), ["id", "note", "total"]);
+    assert!(table.show_all());
+    assert!(!table.show_all());
+    assert_eq!(table.arrange(&COLUMNS), COLUMNS);
+}
+
+#[test]
+fn one_column_always_stays_shown() {
+    let mut table = TableState::default();
+    assert!(!table.hide(&COLUMNS, &COLUMNS));
+    assert!(table.hide(&COLUMNS, &["id", "note", "total"]));
+    assert!(!table.hide(&COLUMNS, &["state"]));
+    assert!(!table.hide(&COLUMNS, &["id"]), "it is hidden already");
+    let left = ["id", "note"];
+    assert_eq!(table.arrange(&left), left, "the only one shown was dropped");
+    let mut later = table.clone();
+    assert!(later.hide(&left, &["id"]));
+    assert_eq!(later.arrange(&left), ["note"]);
+    table.retain_columns(&left);
+    assert!(table.hidden_columns.is_empty());
+}
+
+#[test]
+fn a_moved_column_takes_the_place_of_the_one_it_is_put_on() {
+    let mut table = TableState::default();
+    table.hide(&COLUMNS, &["note"]);
+    assert!(table.move_to(&COLUMNS, "id", "total"));
+    assert_eq!(table.arrange(&COLUMNS), ["total", "id", "state"]);
+    assert!(table.move_to(&COLUMNS, "state", "total"));
+    assert_eq!(table.arrange(&COLUMNS), ["state", "total", "id"]);
+    assert!(!table.move_to(&COLUMNS, "id", "id"));
+    assert!(!table.move_to(&COLUMNS, "id", "gone"));
+}
+
+#[test]
+fn an_order_put_back_by_hand_is_forgotten_and_a_reset_keeps_what_it_cannot_read() {
+    let mut table = TableState::default();
+    table.move_to(&COLUMNS, "id", "note");
+    assert!(!table.is_empty());
+    table.move_to(&COLUMNS, "id", "note");
+    assert!(table.is_empty());
+
+    let state = read(json!({"connections": {LOCAL: {"tables": {SHOP: {"public": {"orders": {
+        "column_widths": {"id": 60}, "hidden_columns": ["note"], "later": true
+    }}}}}}}));
+    let mut local = state.connection(&id(LOCAL)).cloned().unwrap();
+    assert!(local.table_mut(SHOP, &orders()).reset());
+    assert!(!local.table_mut(SHOP, &orders()).reset());
+    let mut state = UiState::default();
+    state.set_connection(&id(LOCAL), local);
+    let tables = &written(&state)["connections"][LOCAL]["tables"];
+    assert_eq!(tables[SHOP]["public"]["orders"], json!({"later": true}));
 }
 
 #[test]
@@ -437,7 +524,7 @@ fn tables_of_the_same_name_in_two_databases_are_remembered_apart() {
     assert!(local.table(SHOP, &orders()).unwrap().column_widths.is_empty());
     assert!(local.table("archive", &orders()).unwrap().hidden_columns.is_empty());
 
-    local.retain_objects("archive", |_| false);
+    local.retain_tables("archive", |_| false);
     assert_eq!(local.table("archive", &orders()), None);
     assert!(local.table(SHOP, &orders()).is_some());
 }
@@ -494,8 +581,8 @@ fn pinned_and_recent_objects_are_remembered_per_database() {
     let mut state = UiState::default();
     state.set_connection(&id(LOCAL), local);
     let mut local = read(written(&state)).connection(&id(LOCAL)).cloned().unwrap();
-    local.retain_objects(SHOP, |_| false);
-    assert!(local.pinned(SHOP).is_empty());
+    local.retain_tables(SHOP, |_| false);
+    assert_eq!(local.pinned(SHOP), [orders()]);
     assert_eq!(local.pinned("archive"), [customers()]);
     assert_eq!(local.recent("archive"), [customers()]);
 }

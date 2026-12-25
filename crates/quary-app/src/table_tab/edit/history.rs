@@ -165,7 +165,7 @@ impl TableTab {
 
     /// What the cell `at` that `step` changed shows now, unless that is long.
     fn short_value(&self, step: &Step, at: CellAt) -> Option<String> {
-        let column = self.grid.columns.get(at.column)?;
+        let column = self.grid.shown_columns().get(at.column)?;
         if step.place.as_ref()?.column.as_ref() != Some(&column.name) {
             return None;
         }
@@ -195,7 +195,7 @@ impl TableTab {
     /// The cell of the page's row `row` in the column `step` names, or in the active one.
     fn cell_of(&self, step: &Step, row: usize) -> CellAt {
         let named = step.place.as_ref().and_then(|place| place.column.as_deref());
-        let column = named.and_then(|name| self.grid.columns.iter().position(|c| c.name == name));
+        let column = named.and_then(|name| self.grid.shown_columns().iter().position(|c| c.name == name));
         let active = || self.ui.selection().map_or(0, |selection| selection.active().column);
         CellAt::new(row, column.unwrap_or_else(active))
     }

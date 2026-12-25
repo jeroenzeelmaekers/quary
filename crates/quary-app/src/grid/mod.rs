@@ -108,9 +108,9 @@ impl GridUi {
     }
 
     /// Keeps the selection for the rows of `after`, loaded in place of `before`, only when it
-    /// still covers the same ones: rows with the same values in the columns `key`, or in every
-    /// column when there is no key.
-    pub fn reloaded(&mut self, before: &Grid, after: &Grid, key: &[usize]) {
+    /// still covers the same ones: rows with the same values in the columns named in `key`, shown or
+    /// not, or in every column when there is no key.
+    pub fn reloaded(&mut self, before: &Grid, after: &Grid, key: &[String]) {
         if !self.selection.is_some_and(|s| covers_the_same(s, before, after, key)) {
             self.clear();
         }
@@ -118,7 +118,7 @@ impl GridUi {
 
     /// [`GridUi::reloaded`] for rows that were just changed from here, so they may be elsewhere now:
     /// a selection that no longer covers the same ones goes with the row of its active cell.
-    pub fn follow(&mut self, before: &Grid, after: &Grid, key: &[usize]) {
+    pub fn follow(&mut self, before: &Grid, after: &Grid, key: &[String]) {
         let Some(selection) = self.selection else {
             return self.clear();
         };
@@ -126,7 +126,8 @@ impl GridUi {
             return;
         }
         let at = selection.active();
-        let is_it = |&row: &usize| is_same_row((before, at.row), (after, row), key);
+        let compared = compared(before, after, key);
+        let is_it = |&row: &usize| is_same_row((before, at.row), (after, row), &compared);
         let is_known = at.row < before.len() && have_same_columns(before, after);
         match (0..after.len()).filter(|_| is_known).find(is_it) {
             Some(row) => self.select(Selection::cell(CellAt::new(row, at.column))),
@@ -141,32 +142,42 @@ impl GridUi {
     }
 }
 
-fn covers_the_same(selection: Selection, before: &Grid, after: &Grid, key: &[usize]) -> bool {
+fn covers_the_same(selection: Selection, before: &Grid, after: &Grid, key: &[String]) -> bool {
     let Some(area) = selection.area(before.size()) else {
         return false;
     };
+    let compared = compared(before, after, key);
     have_same_columns(before, after)
         && selection.area(after.size()).as_ref() == Some(&area)
         && area
             .rows
             .clone()
-            .all(|row| is_same_row((before, row), (after, row), key))
+            .all(|row| is_same_row((before, row), (after, row), &compared))
 }
 
+/// Whether both show the same columns in the same order.
 fn have_same_columns(before: &Grid, after: &Grid) -> bool {
-    let named = |(a, b): (&Column, &Column)| (&a.name, &a.ty) == (&b.name, &b.ty);
-    before.columns.len() == after.columns.len() && before.columns.iter().zip(&after.columns).all(named)
+    let (before, after) = (before.shown_columns(), after.shown_columns());
+    let same = |(a, b): (&Column, &Column)| (&a.name, &a.ty) == (&b.name, &b.ty);
+    before.len() == after.len() && before.iter().zip(after).all(same)
 }
 
-/// Whether two rows have the same values in the columns `key`, or in every column when there is no
-/// key.
-fn is_same_row((before, a): (&Grid, usize), (after, b): (&Grid, usize), key: &[usize]) -> bool {
-    let same = |column: usize| before.value(a, column) == after.value(b, column);
-    if key.is_empty() {
-        (0..before.columns.len()).all(same)
-    } else {
-        key.iter().all(|&column| same(column))
-    }
+/// The columns that tell whether a row of `before` is one of `after`: those of `key`, shown or not, or
+/// every one both have when there is no key or one of its columns was not read.
+fn compared<'a>(before: &'a Grid, after: &'a Grid, key: &[String]) -> Vec<(&'a Column, &'a Column)> {
+    let in_both = |key: &str| Some((before.column(key)?, after.column(key)?));
+    key.iter()
+        .map(|name| in_both(name))
+        .collect::<Option<Vec<_>>>()
+        .filter(|columns| !columns.is_empty())
+        .unwrap_or_else(|| before.all_columns().iter().filter_map(|c| in_both(&c.key)).collect())
+}
+
+/// Whether two rows have the same values in the columns `compared`.
+fn is_same_row((before, a): (&Grid, usize), (after, b): (&Grid, usize), compared: &[(&Column, &Column)]) -> bool {
+    compared
+        .iter()
+        .all(|(old, new)| before.value_of(a, old) == after.value_of(b, new))
 }
 
 /// The grid on screen in a tab, with what surrounds it.

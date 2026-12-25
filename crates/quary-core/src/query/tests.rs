@@ -453,6 +453,75 @@ fn a_bare_query_selects_the_listed_columns_or_everything() {
 }
 
 #[test]
+fn a_skipped_column_is_not_selected_and_still_filters_and_sorts() {
+    let query = TableQuery {
+        skipped: ["body".to_owned()].into(),
+        filters: vec![one("body", FilterOp::Equal, "x")],
+        sort: vec![Sort::new("body", SortDir::Ascending)],
+        ..small()
+    };
+    assert_eq!(
+        query.to_sql(&AnsiDialect).as_deref(),
+        Ok("SELECT \"id\"\nFROM \"notes\"\nWHERE \"body\" = 'x'\nORDER BY \"body\" ASC")
+    );
+    let any = TableQuery {
+        filters: vec![Filter::any_column_contains("x")],
+        ..query.clone()
+    };
+    let everywhere = TableQuery {
+        skipped: BTreeSet::new(),
+        ..any.clone()
+    };
+    assert!(any.count_sql(&AnsiDialect).is_ok());
+    assert_eq!(any.count_sql(&AnsiDialect), everywhere.count_sql(&AnsiDialect));
+}
+
+#[test]
+fn a_skipped_key_is_selected_after_the_others_and_never_is_nothing_selected() {
+    let id = QueryColumn::new("id", "int4", TypeClass::Number);
+    let keyed = TableQuery {
+        skipped: ["id".to_owned()].into(),
+        identity: Some(RowIdentity::Key(vec![id])),
+        ..small()
+    };
+    assert_eq!(
+        keyed.to_sql(&AnsiDialect).as_deref(),
+        Ok("SELECT \"body\", \"id\"\nFROM \"notes\"")
+    );
+    let nothing = TableQuery {
+        skipped: ["id".to_owned(), "body".to_owned(), "gone".to_owned()].into(),
+        ..small()
+    };
+    assert_eq!(nothing.to_sql(&AnsiDialect), small().to_sql(&AnsiDialect));
+}
+
+#[test]
+fn a_page_of_a_table_without_a_key_keeps_its_order_when_a_column_of_it_is_skipped() {
+    use super::page::tests::column;
+    use super::page::{query_columns, stable_order};
+
+    let structure = crate::schema::TableStructure {
+        columns: vec![
+            column("sku", TypeClass::Text, true),
+            column("at", TypeClass::DateTime, true),
+        ],
+        ..Default::default()
+    };
+    let order = stable_order(&structure, ObjectKind::View, &AnsiDialect);
+    let page = TableQuery {
+        skipped: ["sku".to_owned()].into(),
+        sort: order.sort,
+        limit: Some(10),
+        offset: 10,
+        ..TableQuery::new(ObjectRef::new(None, "events"), query_columns(&structure))
+    };
+    assert_eq!(
+        page.to_sql(&AnsiDialect).as_deref(),
+        Ok("SELECT \"at\"\nFROM \"events\"\nORDER BY \"sku\" ASC, \"at\" ASC\nLIMIT 10 OFFSET 10")
+    );
+}
+
+#[test]
 fn sorting_lists_each_key_with_its_direction_and_leaves_nulls_to_the_server() {
     let query = TableQuery {
         sort: vec![

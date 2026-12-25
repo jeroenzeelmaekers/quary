@@ -25,7 +25,7 @@ pub fn columns(grid: &Grid, last: u64, t: &Theme) -> Vec<TableColumn> {
         .min(t.size.column_min)
         .align(Align::End)
         .resizable(false);
-    let values = grid.columns.iter().map(|c| {
+    let values = grid.shown_columns().iter().map(|c| {
         TableColumn::new(c.id.clone(), c.name.clone())
             .width(c.width)
             .min(t.size.column_min)

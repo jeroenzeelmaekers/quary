@@ -301,9 +301,11 @@ fn a_domain_takes_empty_text_only_when_the_type_behind_it_does() {
     let mut t = showing();
     let name = t.structure.as_mut().and_then(|s| s.columns.get_mut(1));
     name.expect("the table has the column").type_name = "public.host".to_owned();
-    t.grid.columns[1].class = TypeClass::Other;
     for (behind, takes) in [("text", true), ("inet", false)] {
-        t.grid.columns[1].ty = behind.to_owned();
+        let mut read = columns(&[]);
+        (read[1].class, read[1].ty) = (TypeClass::Other, behind.to_owned());
+        let job = run_of(&t.refresh(TAB)).0;
+        answer(&mut t, job, read, vec![row("1", Some("ada"))]);
         assert_eq!(assign(&mut t, at(0, 1), Assign::Empty).is_ok(), takes, "{behind}");
     }
 }

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::dialect::Dialect;
 use crate::driver::{Event, RunOptions, Session};
 use crate::error::DbError;
-use crate::grid::{Row, Value};
+use crate::grid::{Ordinal, Row, SharedRow, Value};
 use crate::query::{RowKey, table_name};
 
 use super::staged::{Edit, Edited, NewValue, Staged};
@@ -55,8 +55,8 @@ impl Staged {
     /// The row `key` as [`read_again`] returned it.
     pub fn row_read_again(&self, key: &RowKey, row: Row) -> Result<ReadRow, ChangeError> {
         let names = self.table.columns.iter().map(|column| column.name.as_str());
-        let columns = self.columns_read(names);
-        self.share_row(key.clone(), Arc::new(row), &columns)
+        let columns = self.columns_read(names.zip((0..).map(Ordinal::in_row)));
+        self.share_row(key.clone(), SharedRow::from(row), &columns)
     }
 
     /// The columns of the staged row `now` that no longer hold what they were read with, the edited

@@ -31,6 +31,8 @@ pub mod raw;
 mod tests;
 mod value;
 
+use std::collections::BTreeSet;
+
 use crate::dialect::Dialect;
 use crate::grid::SortDir;
 use crate::object::{ObjectKind, ObjectRef};
@@ -102,10 +104,13 @@ impl Sort {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TableQuery {
     pub table: ObjectRef,
-    /// The columns shown, selected first and in this order; `SELECT *` when empty. A filter can
+    /// The table's columns, selected first and in this order; `SELECT *` when empty. A filter can
     /// only name a column listed here, and a sort one listed here or in the identity's key.
     pub columns: Vec<QueryColumn>,
-    /// What addresses a row. Its columns that are not among the ones shown are selected after
+    /// The names of the `columns` that are not selected, because the grid hides them. Rows are still
+    /// filtered and sorted by them, so hiding a column never changes which rows a page holds.
+    pub skipped: BTreeSet<String>,
+    /// What addresses a row. Its columns that are not among the ones selected are selected after
     /// them, and [`RowIdentity::locate`] finds them by name.
     pub identity: Option<RowIdentity>,
     pub filters: Vec<Filter>,
@@ -128,6 +133,7 @@ impl TableQuery {
         TableQuery {
             table,
             columns,
+            skipped: BTreeSet::new(),
             identity: None,
             filters: Vec::new(),
             combine: Combine::And,
@@ -202,15 +208,31 @@ impl TableQuery {
         Ok((filters, raw))
     }
 
+    /// The columns of the table a page is read with: those not [`skipped`](Self::skipped), or all of
+    /// them when nothing would be left.
+    pub fn selected_columns(&self) -> Vec<&QueryColumn> {
+        let kept: Vec<&QueryColumn> = self
+            .columns
+            .iter()
+            .filter(|column| !self.skipped.contains(&column.name))
+            .collect();
+        if kept.is_empty() {
+            self.columns.iter().collect()
+        } else {
+            kept
+        }
+    }
+
     fn selected(&self, dialect: &dyn Dialect) -> Result<String, QueryError> {
         let every_column = self.columns.is_empty();
+        let selected = self.selected_columns();
         let hidden = self
             .identity_key()
             .iter()
-            .filter(|column| !every_column && !self.columns.iter().any(|shown| shown.name == column.name));
-        let mut names = self
-            .columns
+            .filter(|column| !every_column && !selected.iter().any(|shown| shown.name == column.name));
+        let mut names = selected
             .iter()
+            .copied()
             .chain(hidden)
             .map(|column| checked_name(&column.name).map(|name| dialect.quote_ident(name)))
             .collect::<Result<Vec<String>, QueryError>>()?;

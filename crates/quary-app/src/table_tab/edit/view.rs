@@ -320,7 +320,7 @@ where
 /// rows below, or up where there is more room.
 fn editor(table: &TableTab, field: &Field, at: TabAt, cell: CellAt, layout: &Layout, look: Look) -> Option<El> {
     let (left, width) = layout.span(cell.column..cell.column + 1)?;
-    let column = table.grid.columns.get(cell.column)?;
+    let column = table.grid.shown_columns().get(cell.column)?;
     let style = look.style;
     let font = match Face::of(column.class) {
         Face::Sans => style.font,

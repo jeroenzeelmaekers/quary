@@ -29,7 +29,7 @@ pub(super) mod tests;
 #[cfg(test)]
 mod typed_tests;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
 
 use quary_core::changes::{ChangeSet, CopyPlan, Counts, NewValue, ReadRow, RowRef, RowState, Spread};
@@ -101,8 +101,8 @@ pub struct Edits {
 struct Marked {
     row: RowRef,
     is_deleted: bool,
-    /// The columns of the page with an edit, in order; those of a new row that were set.
-    columns: Vec<usize>,
+    /// The names of the columns with an edit, shown or not; those of a new row that were set.
+    columns: HashSet<String>,
 }
 
 /// Why the last edit was refused.
@@ -187,10 +187,12 @@ impl TableTab {
     /// columns do not include. Edits staged on the table of before keep the key they were staged with.
     pub(super) fn locate_rows(&mut self, grid: &mut Grid) {
         self.forget_paste();
-        let position = |name: &str| grid.columns.iter().rposition(|c| c.name == name);
-        self.edits.keys = self.edits.staged().map(|staged| staged.identity().locate(position));
+        let all = grid.all_columns();
+        let ordinal = |name: &str| all.iter().rev().find(|c| c.name == name).map(|c| c.ordinal());
+        self.edits.keys = self.edits.staged().map(|staged| staged.identity().locate(ordinal));
         if self.query.identity.is_some() {
-            grid.show_first(self.query.columns.len());
+            let own: Vec<&str> = self.query.columns.iter().map(|c| c.name.as_str()).collect();
+            grid.arrange(&own);
         }
     }
 
@@ -212,8 +214,7 @@ impl TableTab {
             return Vec::new();
         };
         let keys = self.edits.keys.as_ref().and_then(|keys| keys.as_ref().ok());
-        let of_table = |i: usize| Some((i, RowRef::Read(keys?.key(self.grid.row(i)?).ok()?)));
-        let places: HashMap<&str, usize> = self.grid.columns.iter().map(|c| c.name.as_str()).zip(0..).collect();
+        let of_table = |i: usize| Some((i, RowRef::Read(keys?.key_of(&self.grid.shared_row(i)?).ok()?)));
         let read = self.edits.read;
         let new = (read..).zip(staged.inserted().map(RowRef::Inserted));
         (rows.start..rows.end.min(read))
@@ -224,9 +225,7 @@ impl TableTab {
                 if state == RowState::Unchanged {
                     return None;
                 }
-                let columns = staged.edited_columns(&row);
-                let mut columns: Vec<usize> = columns.filter_map(|name| places.get(name).copied()).collect();
-                columns.sort_unstable();
+                let columns = staged.edited_columns(&row).map(str::to_owned).collect();
                 let is_deleted = state == RowState::Deleted;
                 Some((
                     i,
@@ -290,7 +289,7 @@ impl TableTab {
             None => CellState::Read(read),
             Some(marked) if marked.is_deleted => CellState::Deleted(read),
             Some(marked) if matches!(marked.row, RowRef::Inserted(_)) => {
-                let name = self.grid.columns.get(column).map(|c| c.name.as_str());
+                let name = self.grid.shown_columns().get(column).map(|c| c.name.as_str());
                 let staged = self.edits.staging.as_ref().and_then(|staging| staging.as_ref().ok());
                 let value = staged
                     .zip(name)
@@ -316,13 +315,13 @@ impl TableTab {
     /// The staged edit of the cell at row `row` and column `column` of the page, in a row of the
     /// table that is to stay.
     pub fn changed(&self, row: usize, column: usize) -> Option<Changed<'_>> {
+        let name = self.grid.shown_columns().get(column)?.name.as_str();
         let marked = self.edits.marked.get(&row).filter(|marked| !marked.is_deleted)?;
-        marked.columns.binary_search(&column).ok()?;
+        marked.columns.get(name)?;
         let RowRef::Read(key) = &marked.row else { return None };
         let Some(Ok(staged)) = &self.edits.staging else {
             return None;
         };
-        let name = &self.grid.columns.get(column)?.name;
         Some(Changed {
             value: shown(staged.cell(&marked.row, name)?),
             was: staged.original(key, name)?.as_deref().into(),
@@ -433,10 +432,11 @@ impl TableTab {
     /// The page's rows `rows` as they were read, to stage edits of.
     fn read_rows(&self, rows: Range<usize>) -> Result<Vec<ReadRow>, String> {
         let (staged, keys) = self.staging()?;
-        let columns = staged.columns_read(self.grid.columns.iter().map(|c| c.name.as_str()));
+        let all = self.grid.all_columns();
+        let columns = staged.columns_read(all.iter().map(|c| (c.name.as_str(), c.ordinal())));
         rows.map(|i| {
             let row = self.grid.shared_row(i).ok_or(NOT_LOADED)?;
-            let key = keys.key(&row).map_err(sentence)?;
+            let key = keys.key_of(&row).map_err(sentence)?;
             staged.share_row(key, row, &columns).map_err(sentence)
         })
         .collect()
@@ -445,7 +445,7 @@ impl TableTab {
     /// Why no cell of the column `column` can be edited as text.
     fn check_column(&self, column: usize) -> Result<(), String> {
         let (staged, _) = self.staging()?;
-        let column = self.grid.columns.get(column).ok_or(NOT_LOADED)?;
+        let column = self.grid.shown_columns().get(column).ok_or(NOT_LOADED)?;
         staged.check_writable(&column.name).map_err(sentence)?;
         let type_name = self.column_info(&column.name).map_or(&column.ty, |c| &c.type_name);
         if self.dialect.reads_back(type_name) {
@@ -561,7 +561,7 @@ impl TableTab {
         field.apart = None;
         let Some(field) = &self.edits.field else { return };
         let row = self.place_of(&field.row);
-        let column = self.grid.columns.iter().position(|c| c.name == field.column);
+        let column = self.grid.shown_columns().iter().position(|c| c.name == field.column);
         if let (Some(row), Some(column)) = (row, column) {
             let at = CellAt::new(row, column);
             let _ = self.drive(Event::Moved(at));

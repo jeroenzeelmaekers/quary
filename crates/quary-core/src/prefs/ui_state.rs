@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use serde_json::Value;
 
@@ -34,28 +34,98 @@ impl TableState {
     }
 
     /// The columns to show, in display order, out of the table's current `columns`. Remembered
-    /// columns the table no longer has are skipped and columns it gained come last.
+    /// columns the table no longer has are skipped and columns it gained come last. When every
+    /// column it has now is hidden, all are shown.
     pub fn arrange<'a>(&self, columns: &[&'a str]) -> Vec<&'a str> {
-        let arranged = self
-            .column_order
-            .iter()
-            .filter_map(|wanted| columns.iter().copied().find(|column| *column == wanted.as_str()));
-        let others = columns
+        let ordered = self.ordered(columns);
+        let shown: Vec<&str> = ordered
             .iter()
             .copied()
-            .filter(|column| !self.column_order.iter().any(|placed| placed.as_str() == *column));
-        arranged
-            .chain(others)
             .filter(|column| !self.hidden_columns.contains(*column))
-            .collect()
+            .collect();
+        if shown.is_empty() { ordered } else { shown }
     }
 
-    /// Forgets what is remembered about columns the table no longer has.
+    /// All of the table's current `columns` in display order, the hidden ones too.
+    pub fn ordered<'a>(&self, columns: &[&'a str]) -> Vec<&'a str> {
+        let mut unplaced: HashSet<&'a str> = columns.iter().copied().collect();
+        let mut ordered: Vec<&'a str> = self
+            .column_order
+            .iter()
+            .filter_map(|wanted| unplaced.take(wanted.as_str()))
+            .collect();
+        ordered.extend(columns.iter().copied().filter(|column| unplaced.contains(column)));
+        ordered
+    }
+
+    /// Hides `hidden` out of the table's current `columns`. Does nothing, and says so, when none
+    /// of them is shown or no column would be left.
+    pub fn hide(&mut self, columns: &[&str], hidden: &[&str]) -> bool {
+        let shown = self.arrange(columns);
+        let left = shown.iter().filter(|column| !hidden.contains(column)).count();
+        if left == 0 || left == shown.len() {
+            return false;
+        }
+        self.hidden_columns.retain(|column| !shown.contains(&column.as_str()));
+        self.hidden_columns.extend(
+            shown
+                .iter()
+                .filter(|column| hidden.contains(column))
+                .map(|column| (*column).to_owned()),
+        );
+        true
+    }
+
+    /// Shows the hidden `column` where it was. Says whether it was hidden.
+    pub fn show(&mut self, column: &str) -> bool {
+        self.hidden_columns.remove(column)
+    }
+
+    /// Shows every column. Says whether one was hidden.
+    pub fn show_all(&mut self) -> bool {
+        !std::mem::take(&mut self.hidden_columns).is_empty()
+    }
+
+    /// Moves `column` to the place of `target`, which makes room on the side `column` came from.
+    /// Says whether the order changed. An order that is the table's own again is forgotten, so a
+    /// column the table gains later takes its own place.
+    pub fn move_to(&mut self, columns: &[&str], column: &str, target: &str) -> bool {
+        let mut order = self.ordered(columns);
+        let at = |name: &str| order.iter().position(|placed| *placed == name);
+        let (Some(from), Some(to)) = (at(column), at(target)) else {
+            return false;
+        };
+        if from == to {
+            return false;
+        }
+        let moved = order.remove(from);
+        order.insert(to, moved);
+        self.column_order = if order == columns {
+            Vec::new()
+        } else {
+            order.into_iter().map(str::to_owned).collect()
+        };
+        true
+    }
+
+    /// Forgets the widths, the hidden columns and the order. Says whether there were any.
+    pub fn reset(&mut self) -> bool {
+        let unknown = std::mem::take(&mut self.unknown);
+        let before = std::mem::take(self);
+        self.unknown = unknown;
+        !before.is_empty()
+    }
+
+    /// Forgets what is remembered about columns the table no longer has, and that columns are
+    /// hidden when that would leave none.
     pub fn retain_columns(&mut self, columns: &[&str]) {
         let exists = |column: &String| columns.contains(&column.as_str());
         self.column_widths.retain(|column, _| exists(column));
         self.hidden_columns.retain(exists);
         self.column_order.retain(exists);
+        if columns.iter().all(|column| self.hidden_columns.contains(*column)) {
+            self.hidden_columns.clear();
+        }
     }
 
     /// Brings widths into their range and drops repeated columns from the order.
@@ -264,15 +334,12 @@ impl ConnectionState {
         recent.truncate(Self::RECENT_LIMIT);
     }
 
-    /// Forgets the objects `database` no longer has, once its objects are known.
-    pub fn retain_objects(&mut self, database: &str, exists: impl Fn(&ObjectRef) -> bool) {
+    /// Forgets how the grids of the tables of `database` looked that `keep` turns down. Pinned and
+    /// recent objects stay: a table that is away for a moment, or on another server under the same
+    /// connection, takes no choice of the user with it.
+    pub fn retain_tables(&mut self, database: &str, keep: impl Fn(&ObjectRef) -> bool) {
         for (schema, names) in self.tables.get_mut(database).into_iter().flatten() {
-            names.retain(|name, _| exists(&object_at(schema, name)));
-        }
-        for objects in [&mut self.pinned, &mut self.recent] {
-            if let Some(objects) = objects.get_mut(database) {
-                objects.retain(&exists);
-            }
+            names.retain(|name, _| keep(&object_at(schema, name)));
         }
         self.normalize();
     }
@@ -413,6 +480,40 @@ impl UiState {
             self.forgotten.remove(id);
             self.connections.insert(id.clone(), state);
         }
+    }
+
+    /// Changes what is remembered about one table of a connection and leaves the rest as it is.
+    /// Says whether that changed anything.
+    pub fn update_table(
+        &mut self,
+        id: &ConnectionId,
+        database: &str,
+        table: &ObjectRef,
+        change: impl FnOnce(&mut TableState),
+    ) -> bool {
+        let remembered = self.connection(id).and_then(|c| c.table(database, table));
+        let before = remembered.cloned().unwrap_or_default();
+        let mut next = before.clone();
+        change(&mut next);
+        next.normalize();
+        if next == before {
+            return false;
+        }
+        if !next.is_empty() {
+            self.forgotten.remove(id);
+            *self
+                .connections
+                .entry(id.clone())
+                .or_default()
+                .table_mut(database, table) = next;
+        } else if let Some(connection) = self.connections.get_mut(id) {
+            *connection.table_mut(database, table) = next;
+            connection.normalize();
+            if connection.is_empty() {
+                self.connections.remove(id);
+            }
+        }
+        true
     }
 
     /// Forgets a connection, when it is deleted, also what a file read later says about it. Says

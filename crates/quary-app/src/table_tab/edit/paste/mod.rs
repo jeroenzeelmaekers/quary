@@ -348,16 +348,16 @@ impl TableTab {
             return Err(Refusal::Said(format!(
                 "Nothing was pasted: the text has {} and only {fits} fit from \"{}\" on",
                 counted(columns.len(), "column"),
-                self.grid.columns[columns.start].name
+                self.grid.shown_columns()[columns.start].name
             )));
         }
         for column in columns.clone() {
             if let Err(why) = self.check_column(column) {
-                let name = &self.grid.columns[column].name;
+                let name = &self.grid.shown_columns()[column].name;
                 return Err(Refusal::Said(format!("Nothing was pasted in \"{name}\": {why}")));
             }
         }
-        let taking: Vec<Taking> = self.grid.columns[columns.clone()]
+        let taking: Vec<Taking> = self.grid.shown_columns()[columns.clone()]
             .iter()
             .map(|column| {
                 let info = self.column_info(&column.name);
@@ -410,7 +410,7 @@ impl TableTab {
         self.change_rows(|table| {
             let shown = plan.rows.start..plan.rows.end.min(table.grid.len());
             let rows = table.any_rows(shown.clone())?;
-            let columns = &table.grid.columns[plan.columns.clone()];
+            let columns = &table.grid.shown_columns()[plan.columns.clone()];
             let taken = plan.values.len();
             stage(&mut table.edits.staging, "Paste".to_owned(), |edits| {
                 for (row, values) in rows.iter().zip(plan.values.iter().cycle()) {

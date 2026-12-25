@@ -370,21 +370,43 @@ fn a_few_cells_with_large_values_are_not_a_small_copy() {
 #[test]
 fn a_reload_keeps_the_selection_only_on_the_same_rows() {
     let before = people(&[("1", "Ada"), ("2", "Bo"), ("3", "Cy")]);
-    let kept = |selection, rows: &[(&str, &str)], key: &[usize]| {
+    let names = |key: &[&str]| -> Vec<String> { key.iter().map(|&name| name.to_owned()).collect() };
+    let kept = |selection, rows: &[(&str, &str)], key: &[&str]| {
         let mut ui = ui(Some(selection));
-        ui.reloaded(&before, &people(rows), key);
+        ui.reloaded(&before, &people(rows), &names(key));
         ui.selection().is_some()
     };
     let renamed = [("1", "Ada"), ("2", "Bob"), ("3", "Cy")];
-    assert!(kept(cell(1, 1), &renamed, &[0]), "the key still tells it is row 2");
+    assert!(kept(cell(1, 1), &renamed, &["id"]), "the key still tells it is row 2");
     assert!(!kept(cell(1, 1), &renamed, &[]));
     assert!(kept(cell(0, 1), &renamed, &[]), "row 1 did not change");
     let inserted = [("0", "Zoe"), ("1", "Ada"), ("2", "Bo"), ("3", "Cy")];
-    assert!(!kept(cell(1, 1), &inserted, &[0]));
+    assert!(!kept(cell(1, 1), &inserted, &["id"]));
     let added = [("1", "Ada"), ("2", "Bo"), ("3", "Cy"), ("4", "Di")];
-    assert!(kept(cell(1, 1), &added, &[0]));
-    assert!(!kept(Selection::column(1), &added, &[0]), "it would cover a row more");
-    assert!(!kept(cell(2, 1), &[("1", "Ada")], &[0]));
+    assert!(kept(cell(1, 1), &added, &["id"]));
+    assert!(
+        !kept(Selection::column(1), &added, &["id"]),
+        "it would cover a row more"
+    );
+    assert!(!kept(cell(2, 1), &[("1", "Ada")], &["id"]));
+    assert!(!kept(cell(1, 1), &renamed, &["id", "gone"]), "no such key to go by");
+}
+
+#[test]
+fn a_reload_tells_rows_apart_by_a_key_that_is_hidden() {
+    let hiding = |rows: &[(&str, &str)]| {
+        let mut grid = people(rows);
+        grid.arrange(&["name"]);
+        grid
+    };
+    let before = hiding(&[("1", "Ada"), ("2", "Ada")]);
+    for key in [vec!["id".to_owned()], Vec::new()] {
+        let mut ui = ui(Some(cell(1, 0)));
+        ui.reloaded(&before, &hiding(&[("1", "Ada"), ("2", "Ada")]), &key);
+        assert!(ui.selection().is_some());
+        ui.reloaded(&before, &hiding(&[("0", "Ada"), ("1", "Ada"), ("2", "Ada")]), &key);
+        assert!(ui.selection().is_none(), "the same names, but another row");
+    }
 }
 
 #[test]

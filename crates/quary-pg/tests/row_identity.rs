@@ -3,7 +3,7 @@
 //! is absent: `docker compose up -d --wait && cargo test -p quary-pg -- --ignored`.
 
 use quary_core::driver::{ConnectionTarget, Driver, Event, Finish, RunOptions, Session};
-use quary_core::grid::{Row, Value};
+use quary_core::grid::{Ordinal, Row, Value};
 use quary_core::object::{ObjectKind, ObjectRef};
 use quary_core::query::page::query_columns;
 use quary_core::query::{KeyReader, QueryColumn, RowIdentity, RowKey, TableQuery};
@@ -87,7 +87,7 @@ fn open(session: &mut dyn Session, object: ObjectRef, kind: ObjectKind) -> Opene
     if let Err(err) = outcome {
         panic!("{sql} failed: {err}");
     }
-    let reader = match identity.locate(|name| names.iter().position(|n| n == name)) {
+    let reader = match identity.locate(|name| names.iter().position(|n| n == name).map(Ordinal::in_row)) {
         Ok(reader) => reader,
         Err(reason) => panic!("{sql}: {reason}"),
     };

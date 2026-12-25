@@ -124,7 +124,7 @@ impl TableTab {
             AnyRow::Read(row) => {
                 let (_, keys) = self.tracked().ok()?;
                 let is_it = |&i: &usize| {
-                    let key = self.grid.row(i).and_then(|row| keys.key(row).ok());
+                    let key = self.grid.shared_row(i).and_then(|row| keys.key_of(&row).ok());
                     key.is_some_and(|key| key == *row.key())
                 };
                 (0..self.edits.read).find(is_it)
@@ -185,7 +185,7 @@ impl TableTab {
                 edits.insert(std::iter::empty())
             })?;
             table.show_rows();
-            let mut columns = 0..table.grid.columns.len();
+            let mut columns = 0..table.grid.shown_columns().len();
             let first = columns.find(|&column| table.check_column(column).is_ok());
             let last = table.grid.len().saturating_sub(1);
             table

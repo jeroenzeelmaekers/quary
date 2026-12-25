@@ -9,6 +9,7 @@ mod launch;
 mod prefs;
 mod query_tab;
 mod session;
+mod settings;
 mod sidebar;
 mod source;
 mod state;
@@ -60,7 +61,7 @@ fn main_workspace(s: &mut AppState) -> Option<&mut Workspace> {
     }
     match s.windows.role(MAIN)? {
         Role::Workspace(id) => s.workspace_mut(id),
-        Role::Welcome => None,
+        Role::Welcome | Role::Settings => None,
     }
 }
 
@@ -381,14 +382,15 @@ fn open_prefs(app: AppHandle<AppState>, files: Option<Files>) -> Prefs {
     )
 }
 
-/// Ends what still runs on the servers and writes everything that is not written yet. Each request
-/// and each kind of file holds a clone of `waiting` until it is done, so the last one dropped says
-/// all are.
+/// Ends what still runs on the servers and writes everything that is not written yet, a number being
+/// typed in the settings too. Each request and each kind of file holds a clone of `waiting` until it
+/// is done, so the last one dropped says all are.
 fn flush_all<T: Clone + Send + 'static>(s: &mut AppState, waiting: T) {
     for workspace in &mut s.workspaces {
         workspace.end_runs();
     }
     s.farewells.hold(waiting.clone());
+    s.settings.commit(&s.prefs);
     let prefs = waiting.clone();
     s.prefs.flush_then(move || drop(prefs));
     welcome::flush_then(s, move || drop(waiting));
@@ -546,6 +548,9 @@ fn main() {
             ("transfer-conflicts", transfer::scenes::many_conflicts),
             ("transfer-imported", transfer::scenes::imported),
             ("transfer-refused", transfer::scenes::refused),
+            ("settings-appearance", settings::scenes::appearance),
+            ("settings-editor", settings::scenes::editor),
+            ("settings-data", settings::scenes::data),
         ],
         ..AppSpec::new(
             "Quary",
@@ -562,8 +567,8 @@ fn main() {
         .on_close_request(windows::on_close_request)
         .on_quit_request(windows::on_quit_request);
     let host = Host::new(app.handle());
-    let menus = host.clone();
-    let app = app.on_frame_drawn(move |rt| menus.sync_menu(&rt.state));
+    let native = host.clone();
+    let app = app.on_frame_drawn(move |rt| native.sync(&rt.state));
     started(app, host, opening, saved_files()).run();
 }
 

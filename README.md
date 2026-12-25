@@ -80,7 +80,7 @@ the result grid and a status line.
   and the statement that is running is marked in the editor.
 - **Formatting**: Format (⌃⌥F) lays the selection, or the whole editor when nothing is selected,
   out with one clause per line, indented lists and subqueries, and keywords in capitals, or as the
-  `keyword_case` setting says. Uppercase
+  Keywords setting says. Uppercase
   Keywords changes only the keywords, and Minify to One Line puts each statement on one line, all
   in the Query menu and each one undo step. A `CASE`, a list in parentheses or an
   `ALTER TABLE` of more than 100 characters gets several lines. Names, strings and comments stay as they are, except that minifying
@@ -275,12 +275,6 @@ With none of them, it opens the welcome window. That lists the saved connections
 connection connects with the password stored for it in the Keychain, if any. New Connection adds
 one there.
 
-Quary reads its settings from `settings.json` in the same folder when it starts. `table_page_size`
-(1,000) is the rows a new table tab loads per page, `query_row_cap` (100,000) the most rows a
-query keeps per result set, and `keyword_case` (`upper`, `lower` or `keep`) how Format writes
-keywords. An edit made while Quary runs is kept and takes effect at the next start.
-If the settings cannot be read or saved, every window says why.
-
 The URL is a standard
 [libpq connection URI](https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING-URIS).
 
@@ -308,6 +302,33 @@ Where Quary is stricter than libpq:
 
 Example: `postgres://app@db.example.com/app?sslmode=verify-full&sslrootcert=/etc/ssl/db-ca.pem`.
 
+## Settings
+
+<kbd>⌘</kbd> <kbd>,</kbd> opens the settings window. A change shows at once in every open window and
+is kept in `~/Library/Application Support/Quary/settings.json`:
+
+| Pane | Setting | Key in `settings.json` | Values | Default |
+| --- | --- | --- | --- | --- |
+| Appearance | Appearance | `appearance` | `system`, `light`, `dark` | `system` |
+| Appearance | Accent colour | `accent` | `system`, `blue`, `purple`, `pink`, `red`, `orange`, `yellow`, `green`, `graphite` | `system` |
+| Appearance | Table row height | `grid_density` | `compact`, `regular` | `regular` |
+| Appearance | Alternating row colours | `grid_stripes` | `true`, `false` | `true` |
+| Editor | Font size | `editor_font_size` | 8 to 32 points, in halves | 13 |
+| Editor | Tab width | `editor_tab_width` | 1 to 8 spaces | 4 |
+| Editor | Close brackets and quotes | `editor_auto_close` | `true`, `false` | `false` |
+| Editor | Keywords | `keyword_case` | `upper`, `lower`, `keep` (as typed) | `upper` |
+| Data | Rows per page | `table_page_size` | 10 to 100,000 | 1,000 |
+| Data | Rows per query result | `query_row_cap` | 100 to 10,000,000 | 100,000 |
+
+Rows per page counts for tables opened after the change, and rows per query result from a query's
+next run. An edit made to the file while Quary runs is kept and takes effect at the next start. If
+the settings cannot be read or saved, every window says why.
+
+A number counts when you leave its field, press Return or close the window. One outside its range
+becomes the nearest one allowed, and what is not a number gives way to the one that was there. The
+thousands of a whole number may be grouped, as in `10,000`, `10.000` or `10 000`; the font size takes a
+comma as well as a point for its decimals.
+
 ## Shortcuts
 
 | Key | Does |
@@ -331,7 +352,7 @@ Example: `postgres://app@db.example.com/app?sslmode=verify-full&sslrootcert=/etc
 | <kbd>⌘</kbd>-double-click (sidebar) | Open a table or view in a tab that stays |
 | <kbd>⌘</kbd> <kbd>R</kbd> (sidebar, its filter or a row's menu focused) | Read the schema under the cursor again |
 | <kbd>⌘</kbd> <kbd>T</kbd> | Open a new query tab |
-| <kbd>⌘</kbd> <kbd>W</kbd> | Close the tab, and the window with its last tab |
+| <kbd>⌘</kbd> <kbd>W</kbd> | Close the tab, and the window with its last tab; a window without tabs closes |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>T</kbd> | Reopen the tab closed last |
 | <kbd>⌃</kbd> <kbd>⇥</kbd> · <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>]</kbd> | Show the next tab |
 | <kbd>⌃</kbd> <kbd>⇧</kbd> <kbd>⇥</kbd> · <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>[</kbd> | Show the previous tab |
@@ -340,6 +361,7 @@ Example: `postgres://app@db.example.com/app?sslmode=verify-full&sslrootcert=/etc
 | <kbd>⌘</kbd> <kbd>N</kbd> | Show the welcome window |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>N</kbd> | Start a connection from a URL |
 | <kbd>⌘</kbd> <kbd>`</kbd> | Move to the next window |
+| <kbd>⌘</kbd> <kbd>,</kbd> | Show the settings window |
 | <kbd>⌘</kbd> <kbd>F</kbd> | Search the saved connections (welcome window) |
 | <kbd>↑</kbd> <kbd>↓</kbd> · <kbd>↩</kbd> | Select a saved connection, connect to it (welcome window) |
 | <kbd>⌘</kbd> <kbd>D</kbd> | Duplicate the selected connection (welcome window) |
@@ -347,6 +369,7 @@ Example: `postgres://app@db.example.com/app?sslmode=verify-full&sslrootcert=/etc
 
 Every action is also in the menu bar, with the keys it has now and disabled while it cannot run:
 
+- **Quary**, after About: Settings….
 - **File**: Welcome Window, New Connection, New Connection from URL, New Tab, Open in New Tab,
   Reopen Closed Tab, Keep Tab Open, Close Tab, Import Connections and Export Connections.
 - **Edit**, after the system's own items: Copy Name, Copy Qualified Name, Copy SELECT Statement, Copy

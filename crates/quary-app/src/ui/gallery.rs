@@ -4,6 +4,7 @@
 
 use quary_core::connection::Environment;
 use quary_core::display::CellValue;
+use quary_core::prefs::Settings;
 use quary_core::type_class::TypeClass;
 use rune::{Color, Cx, El, col, el, row, text};
 use rune_kit::shell::SidebarRow;
@@ -102,6 +103,8 @@ fn colours(t: &Theme) -> El {
             swatch(t, "accent", t.accent),
             swatch(t, "accent_text", t.accent_text),
             swatch(t, "faint_text", t.faint_text),
+            swatch(t, "row.secondary", t.row.secondary),
+            swatch(t, "row.danger", t.row.danger),
             swatch(t, "kit text_base", c.text_base),
             swatch(t, "kit text_muted", c.text_muted),
             swatch(t, "kit bg_base", c.bg_base),
@@ -350,7 +353,7 @@ fn column(t: &Theme, sections: impl IntoIterator<Item = El>) -> El {
 
 /// The gallery in the appearance `cx` draws with.
 pub fn view<S: 'static>(cx: &mut Cx<S>) -> El {
-    let t = Theme::of(cx);
+    let t = Theme::of(cx, &Settings::default());
     row()
         .key("gallery")
         .w_full()

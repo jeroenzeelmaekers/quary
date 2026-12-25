@@ -1,10 +1,11 @@
-//! What opens native windows over the app's one state, and keeps the menu bar in step with
-//! whichever of them draws.
+//! What opens native windows over the app's one state, and keeps the menu bar and the look of
+//! the native controls in step with whichever of them draws.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use rune::{AppHandle, Chrome, SharedWindowSpec, WindowHandle};
+use quary_core::prefs::Appearance;
+use rune::{AppHandle, Chrome, ColorScheme, SharedWindowSpec, WindowHandle};
 
 use crate::commands::{self, MenuSync};
 use crate::state::AppState;
@@ -14,6 +15,9 @@ pub const SIZE: (f32, f32) = (1180.0, 720.0);
 pub const MIN_SIZE: (f32, f32) = (720.0, 420.0);
 const WELCOME_SIZE: (f32, f32) = (720.0, 480.0);
 const WELCOME_TITLE: &str = "Welcome to Quary";
+pub const SETTINGS_SIZE: (f32, f32) = (600.0, 440.0);
+pub const SETTINGS_MIN_SIZE: (f32, f32) = (480.0, 320.0);
+const SETTINGS_TITLE: &str = "Settings";
 
 pub fn chrome() -> Chrome {
     Chrome {
@@ -30,6 +34,16 @@ pub struct Host {
     menu: Arc<Mutex<MenuSync>>,
     /// The windows opened beside the main one, by key.
     opened: Arc<Mutex<HashMap<String, WindowHandle>>>,
+    /// The appearance the title bars, menus and dialogs of macOS were last given.
+    appearance: Arc<Mutex<Appearance>>,
+}
+
+fn color_scheme(appearance: Appearance) -> ColorScheme {
+    match appearance {
+        Appearance::System => ColorScheme::System,
+        Appearance::Light => ColorScheme::Light,
+        Appearance::Dark => ColorScheme::Dark,
+    }
 }
 
 impl Host {
@@ -38,6 +52,7 @@ impl Host {
             app,
             menu: Arc::default(),
             opened: Arc::default(),
+            appearance: Arc::default(),
         }
     }
 
@@ -45,6 +60,20 @@ impl Host {
     #[cfg(test)]
     pub fn menu_enables(&self, id: &str) -> Option<bool> {
         self.menu.lock().unwrap_or_else(PoisonError::into_inner).enables(id)
+    }
+
+    /// Brings what macOS draws in step with the state after a window drew it.
+    pub fn sync(&self, s: &AppState) {
+        self.sync_menu(s);
+        self.sync_appearance(s.prefs.get().appearance);
+    }
+
+    fn sync_appearance(&self, wanted: Appearance) {
+        let mut shown = self.appearance.lock().unwrap_or_else(PoisonError::into_inner);
+        if *shown != wanted {
+            *shown = wanted;
+            self.app.set_color_scheme(color_scheme(wanted));
+        }
     }
 
     /// Sets the menu bar again when an item would read differently than when it was last set.
@@ -69,8 +98,19 @@ impl Host {
         }
     }
 
+    pub fn open_settings(&self, key: &str) {
+        let spec = self
+            .spec(key, SETTINGS_TITLE, SETTINGS_SIZE)
+            .min_size(SETTINGS_MIN_SIZE);
+        self.show(key, spec);
+    }
+
     fn open(&self, key: &str, title: &str, size: (f32, f32)) {
-        let window = self.app.open_shared_window(self.spec(key, title, size));
+        self.show(key, self.spec(key, title, size));
+    }
+
+    fn show(&self, key: &str, spec: SharedWindowSpec<AppState>) {
+        let window = self.app.open_shared_window(spec);
         self.opened().insert(key.to_owned(), window);
     }
 
@@ -102,6 +142,6 @@ impl Host {
             .on_focus(super::on_focus)
             .on_close_request(super::on_close_request)
             .on_close(super::on_close)
-            .on_frame_drawn(move |rt| host.sync_menu(&rt.state))
+            .on_frame_drawn(move |rt| host.sync(&rt.state))
     }
 }

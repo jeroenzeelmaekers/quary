@@ -1,6 +1,7 @@
 use super::Flavor;
 use super::word::Word;
 
+#[derive(Clone)]
 pub(super) struct Shape {
     pub first: Word,
     pub main_verb: Word,

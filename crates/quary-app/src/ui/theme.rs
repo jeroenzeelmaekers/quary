@@ -131,6 +131,9 @@ pub struct Size {
     pub editor: f32,
     /// The widest a centred message runs before it wraps.
     pub message: f32,
+    /// The width of the suggestions under the caret, and the height they scroll beyond.
+    pub suggestions: f32,
+    pub suggestions_height: f32,
     pub column_min: f32,
     /// The advance of one digit in the monospaced cell face.
     pub mono_digit: f32,
@@ -152,6 +155,8 @@ pub const SIZE: Size = Size {
     sidebar_row: 28.0,
     editor: 132.0,
     message: 520.0,
+    suggestions: 380.0,
+    suggestions_height: 224.0,
     column_min: 48.0,
     mono_digit: 7.5,
     grid_compact: 22.0,

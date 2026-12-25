@@ -2,6 +2,7 @@ mod copy;
 mod cursor;
 mod dumps;
 mod every_row;
+mod finder;
 mod generic;
 mod hostile;
 mod mysql;

@@ -118,6 +118,7 @@ impl Session for DemoSession {
                 name: name.to_owned(),
                 owner: None,
                 comment: None,
+                search_order: (name == "public").then_some(1),
             })
             .collect())
     }

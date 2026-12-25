@@ -1,5 +1,6 @@
 pub const SCHEMAS: &str = "\
-SELECT n.nspname::text, pg_get_userbyid(n.nspowner)::text, d.description
+SELECT n.nspname::text, pg_get_userbyid(n.nspowner)::text, d.description,
+  array_position(current_schemas(false), n.nspname)
 FROM pg_namespace n
 LEFT JOIN pg_description d
   ON d.objoid = n.oid AND d.classoid = 'pg_namespace'::regclass AND d.objsubid = 0

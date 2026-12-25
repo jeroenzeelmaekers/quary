@@ -53,7 +53,7 @@ pub(super) fn on_key(s: &mut AppState, at: TabAt, layout: &Layout, ev: &KeyEvent
         return false;
     };
     match pressed(ui, grid.size(), layout.page(ui.height), ev) {
-        None => is_motion(&ev.key),
+        None => is_motion(&ev.key) || is_ctrl_space(ev),
         Some(Press::Copy) => {
             commands::press(s, COPY, tx);
             true
@@ -153,6 +153,11 @@ pub(super) fn pressed(ui: &GridUi, size: GridSize, page: usize, ev: &KeyEvent) -
 /// something, and would leave a blank in place of the value.
 fn is_typing(typed: &str, mods: Mods) -> bool {
     !mods.cmd && !mods.ctrl && !mods.logo && !typed.is_empty() && !typed.chars().any(|c| c.is_control() || c == ' ')
+}
+
+/// ⌃Space stays the grid's own key with nothing selected, rather than the editor's suggestions.
+fn is_ctrl_space(ev: &KeyEvent) -> bool {
+    ev.mods.ctrl && matches!(&ev.key, Key::Text(text) if text == " ")
 }
 
 fn is_motion(key: &Key) -> bool {

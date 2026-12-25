@@ -1,6 +1,7 @@
 //! What a query tab can be asked to do: run the statement under the caret, the whole script or
 //! the selection, stop the run in flight, choose whether a script goes on after a failure, jump
-//! to where the server says it failed, pin the result set on screen, and lay the SQL out again.
+//! to where the server says it failed, pin the result set on screen, lay the SQL out again, and
+//! suggest what to type.
 
 use quary_core::format::Rewrite;
 use quary_core::split::RunScope;
@@ -8,7 +9,7 @@ use quary_core::split::RunScope;
 use crate::commands::Command;
 use crate::state::AppState;
 
-use super::{QueryTab, view};
+use super::{QueryTab, suggest, view};
 
 pub const RUN: &str = "query.run";
 pub const RUN_ALL: &str = "query.run_all";
@@ -20,6 +21,7 @@ pub const PIN_RESULT: &str = "query.pin_result";
 pub const FORMAT: &str = "query.format";
 pub const UPPERCASE_KEYWORDS: &str = "query.uppercase_keywords";
 pub const MINIFY: &str = "query.minify";
+pub const SUGGEST: &str = "query.suggest";
 
 pub const COMMANDS: &[Command] = &[
     Command {
@@ -120,6 +122,19 @@ pub const COMMANDS: &[Command] = &[
         default_keys: "",
         enabled: has_sql,
         run: |s, _| rewrite(s, Rewrite::Minify),
+    },
+    Command {
+        id: SUGGEST,
+        title: "Show Suggestions",
+        category: "Query",
+        default_keys: "ctrl+space, alt+escape",
+        enabled: |s| active(s).is_some(),
+        run: |s, tx| {
+            if let Some(w) = s.current_mut() {
+                suggest::ask(w);
+                suggest::say(w, tx);
+            }
+        },
     },
 ];
 

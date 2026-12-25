@@ -18,6 +18,9 @@ pub enum Health {
     Connected,
     /// The connection dropped and a new one is being opened.
     Reconnecting,
+    /// The server answered but has no room for another session, and the job that waited for it was
+    /// stopped. The next job tries again.
+    NoRoom,
     /// Every reconnect failed, with the last failure. The next job tries again.
     Lost(DbError),
     /// The run that waited for a new connection was stopped, so this session no longer opens

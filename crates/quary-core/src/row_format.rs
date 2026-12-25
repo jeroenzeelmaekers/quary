@@ -58,6 +58,15 @@ impl Delimited {
         }
     }
 
+    /// Tab-separated as Quary pastes it again: `NULL` is empty and an empty string is `""`. Read by
+    /// [`Block::from_cells`](crate::pasted::Block::from_cells).
+    pub fn cells() -> Delimited {
+        Delimited {
+            quote_null_text: true,
+            ..Delimited::tsv(false)
+        }
+    }
+
     fn write(&self, value: Option<&str>, out: &mut String) {
         let Some(value) = value else {
             out.push_str(&self.null);
@@ -427,6 +436,20 @@ mod tests {
                 &[None, Some("naïve 日本 🦀"), None, Some("not json"), Some("")],
             ],
         )
+    }
+
+    #[test]
+    fn copied_cells_read_back_as_they_were() {
+        use crate::pasted::{Block, Pasted};
+
+        let mut copied = awkward();
+        copied.set(0, 1, Some("".into()));
+        copied.set(0, 0, None);
+        let text = write(&Format::Delimited(Delimited::cells()), &copied, &AnsiDialect);
+        let read = Block::from_cells(&text).expect("the cells read back");
+        let cell = |value: Option<&str>| value.map_or(Pasted::Null, |text| Pasted::Text(text.into()));
+        let rows: Vec<Vec<Pasted>> = copied.rows().map(|row| row.map(cell).collect()).collect();
+        assert_eq!(read.rows(), rows);
     }
 
     fn json(shape: JsonShape, headers: bool) -> Format {

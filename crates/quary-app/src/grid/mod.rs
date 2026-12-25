@@ -27,7 +27,7 @@ use crate::table_tab::{self, TableTab};
 use crate::workspace::{TabAt, TabKind, Workspace};
 
 pub use commands::{COMMANDS, checked};
-pub use copy::Copying;
+pub use copy::{CELLS, Copying, read_cells};
 use layout::Placed;
 pub use layout::{Growth, Layout, ROW_NUMBER, columns};
 pub use view::{decorate, finish, header_menu, menu, number_cell};

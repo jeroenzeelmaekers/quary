@@ -7,6 +7,7 @@ mod commands;
 mod held;
 mod history;
 mod machine;
+mod paste;
 mod rows;
 pub mod scenes;
 mod view;
@@ -38,9 +39,10 @@ use crate::grid::Growth;
 use super::TableTab;
 
 pub use assign::Assign;
-pub use commands::{ADD, COMMANDS, DELETE, DUPLICATE, EDIT, MENU, REDO, UNDO, delete, missing, restores, title};
+pub use commands::{ADD, COMMANDS, DELETE, DUPLICATE, EDIT, MENU, PASTE, REDO, UNDO, delete, missing, restores, title};
 pub use history::Walk;
 pub use machine::Then;
+pub use paste::{key as paste_key, paste, sheet};
 pub use view::{after_edits, announce, begin, cancel, decorate, keeps_selection, refused_cell};
 
 use history::edit_of;
@@ -74,6 +76,9 @@ pub struct Edits {
     refusal: Option<Refusal>,
     /// What happened to an edit away from any key or click, to be said aloud.
     news: Option<String>,
+    /// Counts the pages shown, so that a paste asked for on one is not made on the next.
+    page: u64,
+    paste: Option<paste::Sheet>,
 }
 
 /// A row shown that has staged edits.
@@ -221,6 +226,7 @@ impl TableTab {
     /// Finds the columns that address a row in the page `grid`, and hides those the table's own
     /// columns do not include.
     pub(super) fn locate_rows(&mut self, grid: &mut Grid) {
+        self.forget_paste();
         self.edits.keys = self.query.identity.as_ref().map(|identity| {
             let keys = identity.locate(|name| grid.columns.iter().rposition(|c| c.name == name));
             grid.show_first(self.query.columns.len());
@@ -608,6 +614,7 @@ impl TableTab {
     /// A failure takes the place of the page: the editor closes with it, and the bottom bar says what
     /// became of its text, which may be only half of what was meant.
     pub(super) fn page_failed(&mut self) {
+        self.forget_paste();
         let Some(field) = &self.edits.field else { return };
         let typed = field.is_changed();
         match self.close_edit() {

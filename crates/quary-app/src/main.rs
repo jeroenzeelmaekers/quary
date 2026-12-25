@@ -540,6 +540,12 @@ fn main() {
             ("rows-added", |s| selected(s, table_tab::edit::scenes::rows_added)),
             ("rows-deleted", |s| selected(s, table_tab::edit::scenes::rows_deleted)),
             ("rows-mixed", |s| selected(s, table_tab::edit::scenes::rows_mixed)),
+            ("cells-pasted", |s| selected(s, table_tab::edit::scenes::cells_pasted)),
+            ("paste-refused", |s| selected(s, table_tab::edit::scenes::paste_refused)),
+            ("paste-splitting", |s| {
+                selected(s, table_tab::edit::scenes::paste_splitting)
+            }),
+            ("paste-adding", |s| selected(s, table_tab::edit::scenes::paste_adding)),
             ("tabs", tabs),
             ("tab-overflow", tab_overflow),
             ("close-tab", close_tab),

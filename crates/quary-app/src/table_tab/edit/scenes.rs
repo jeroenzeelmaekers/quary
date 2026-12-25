@@ -4,6 +4,7 @@
 use std::ops::Range;
 
 use quary_core::object::{ObjectKind, ObjectRef};
+use quary_core::pasted::Reading;
 use quary_core::selection::{CellAt, Selection};
 
 use crate::state::AppState;
@@ -92,6 +93,48 @@ pub fn rows_mixed(s: &mut AppState) {
         typed(table, CellAt::new(10, 3), "Standing desk");
         table.ui.select(Selection::row(6));
         let _ = table.duplicate_rows();
+    });
+}
+
+/// Pastes `text`, as another program copies it, from the cell `at` on.
+fn pasted(table: &mut TableTab, at: CellAt, text: &str) {
+    table.ui.select(Selection::cell(at));
+    if let Ok(target) = table.paste_target() {
+        let _ = table.paste(target, Reading::of(text, false));
+    }
+}
+
+/// Three rows of three cells pasted from a spreadsheet, one of them empty.
+pub fn cells_pasted(s: &mut AppState) {
+    on_table(s, |table| {
+        let text = "Oak desk\t12\t1449.00\nDesk lamp\t24\t1039.95\n\"Cable tray, 60\"\"\"\t36\t\n";
+        pasted(table, CellAt::new(2, 3), text);
+    });
+}
+
+/// A paste refused for the values it has no place for.
+pub fn paste_refused(s: &mut AppState) {
+    on_table(s, |table| {
+        deleted(table, 4..5);
+        pasted(table, CellAt::new(2, 0), "100001\t7\n\t7\n100003\t8\n\t9\n");
+    });
+}
+
+/// A paste of one spreadsheet column whose values hold commas, which could be CSV as well.
+pub fn paste_splitting(s: &mut AppState) {
+    on_table(s, |table| {
+        pasted(table, CellAt::new(2, 3), "Desk, oak\nLamp, brass\nTray, steel\n");
+    });
+}
+
+/// A paste of more rows than the page has left.
+pub fn paste_adding(s: &mut AppState) {
+    on_short_page(s, |table| {
+        pasted(
+            table,
+            CellAt::new(8, 3),
+            "Standing desk\nDesk lamp\nCable tray\nMonitor arm\n",
+        );
     });
 }
 

@@ -11,9 +11,10 @@ use crate::table_tab::GRID;
 use crate::table_tab::commands::on_rows;
 use crate::workspace::{Tab, TabAt};
 
-use super::{Assign, Begin, RowMark, TableTab, Walk, begin};
+use super::{Assign, Begin, RowMark, TableTab, Walk, begin, paste};
 
 pub const EDIT: &str = "cell.edit";
+pub const PASTE: &str = "cell.paste";
 pub const SET_NULL: &str = "cell.set_null";
 pub const SET_EMPTY: &str = "cell.set_empty";
 pub const SET_DEFAULT: &str = "cell.set_default";
@@ -43,6 +44,11 @@ pub const COMMANDS: &[Command] = &[
     setting(EDIT, "Edit Cell", |s, tx| {
         if let Some(at) = grid::active(s) {
             begin(s, at, Begin::Value, tx);
+        }
+    }),
+    setting(PASTE, "Paste Cells", |s, tx| {
+        if let Some(at) = grid::active(s) {
+            paste(s, at, tx);
         }
     }),
     setting(SET_NULL, "Set NULL", |s, tx| assign(s, Assign::Null, tx)),
@@ -115,6 +121,7 @@ pub const COMMANDS: &[Command] = &[
 /// separator.
 pub const MENU: &[Option<&str>] = &[
     Some(EDIT),
+    Some(PASTE),
     Some(SET_NULL),
     Some(SET_EMPTY),
     Some(SET_DEFAULT),
@@ -153,6 +160,9 @@ pub fn missing(s: &AppState, id: &str) -> Option<String> {
         return shown(s)?.why_not(walk).map(str::to_owned);
     }
     let table = if id == ADD { shown(s) } else { in_front(s) };
+    if id == PASTE && table.is_none() {
+        return paste::needs_a_row(s);
+    }
     let table = table.filter(|_| MENU.contains(&Some(id)))?;
     match table.staging() {
         Err(why) => Some(why),

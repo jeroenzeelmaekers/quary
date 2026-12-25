@@ -14,6 +14,7 @@ pub mod grid;
 pub mod history;
 mod marks;
 pub mod object;
+pub mod pasted;
 pub mod prefs;
 pub mod query;
 pub mod row_format;

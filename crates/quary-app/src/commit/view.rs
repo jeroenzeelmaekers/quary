@@ -81,8 +81,9 @@ impl Strip {
     }
 }
 
-fn button(
-    key: String,
+/// A button of a sheet.
+pub fn button(
+    key: impl Into<String>,
     title: &str,
     variant: ButtonVariant,
     t: &Theme,
@@ -92,7 +93,7 @@ fn button(
         .variant(variant)
         .on_press(press)
         .build(&t.kit)
-        .key(key)
+        .key(key.into())
 }
 
 /// The statements a commit would run, to read and copy before they are sent.

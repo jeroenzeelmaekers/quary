@@ -10,7 +10,7 @@ use quary_core::selection::{CellAt, Selection};
 
 use super::{NOT_LOADED, On, PAGE_COMING, TableTab, sentence};
 
-fn counted(n: usize, what: &str) -> String {
+pub(super) fn counted(n: usize, what: &str) -> String {
     let s = if n == 1 { "" } else { "s" };
     format!("{} {what}{s}", thousands(n as u64))
 }
@@ -45,7 +45,7 @@ fn clash(copies: usize, repeated: &[&[String]]) -> Option<String> {
     })
 }
 
-fn stage<T>(
+pub(super) fn stage<T>(
     staging: &mut Option<Result<ChangeSet, ReadOnly>>,
     name: String,
     edit: impl FnOnce(&mut Staged) -> Result<T, ChangeError>,
@@ -132,28 +132,38 @@ impl TableTab {
         }
     }
 
-    /// Closes the editor with its text staged, then does `change` to the rows, or says why it cannot
-    /// be done now. A preview tab stays open, since it is in use.
-    fn change_rows(&mut self, change: impl FnOnce(&mut TableTab) -> Result<String, String>) -> Result<String, String> {
+    /// Closes the editor with its text staged, or says why the rows cannot be changed now.
+    pub(super) fn make_ready(&mut self) -> Result<(), String> {
         if let Some(why) = self.commits.flow.locked() {
             return Err(why.to_owned());
         }
         self.settle_edit()?;
         self.edits.refusal = None;
-        let changed = if self.is_leaving_page() {
-            Err(PAGE_COMING.to_owned())
-        } else {
-            change(self)
-        };
-        match (changed, self.ui.selection()) {
-            (Ok(done), _) => {
-                self.preview = false;
-                self.edits_changed();
-                Ok(done)
-            }
-            (Err(why), Some(selection)) => Err(self.refuse(On::Cell(selection.active()), why)),
-            (Err(why), None) => Err(why),
+        if self.is_leaving_page() {
+            return Err(self.refuse_here(PAGE_COMING.to_owned()));
         }
+        Ok(())
+    }
+
+    /// Notes why the selected cells or rows cannot be changed.
+    fn refuse_here(&mut self, why: String) -> String {
+        match self.ui.selection() {
+            Some(selection) => self.refuse(On::Cell(selection.active()), why),
+            None => why,
+        }
+    }
+
+    /// Does `change` to the rows once the editor is closed. A preview tab stays open, since it is in
+    /// use.
+    pub(super) fn change_rows(
+        &mut self,
+        change: impl FnOnce(&mut TableTab) -> Result<String, String>,
+    ) -> Result<String, String> {
+        self.make_ready()?;
+        let done = change(self).map_err(|why| self.refuse_here(why))?;
+        self.preview = false;
+        self.edits_changed();
+        Ok(done)
     }
 
     /// The rows the selection is on, to do `what` to, unless it is of columns: those cover every row

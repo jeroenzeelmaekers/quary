@@ -1,9 +1,10 @@
 //! The keys of a focused grid: arrows and their ⇧ and ⌘ forms, Home, End, Page Up, Page Down,
-//! Tab, ⇧Space and ⌃Space, ⌘A, ⌘C and Escape. In a table tab Return, F2 and typing open the
-//! editor on the active cell, and ⌫ deletes the selected rows, once for each press.
+//! Tab, ⇧Space and ⌃Space, ⌘A, ⌘C and Escape. In a table tab ⌘Z and ⇧⌘Z undo and redo, Return,
+//! F2 and typing open the editor on the active cell, and ⌫ deletes the selected rows, once for each
+//! press.
 
 use quary_core::selection::{CellAt, GridSize, Move, Selection};
-use rune::{Key, KeyEvent, Mods, Tx};
+use rune::{Key, KeyEvent, LiveRegion, Mods, Tx};
 
 use crate::commands;
 use crate::state::AppState;
@@ -38,6 +39,16 @@ pub(super) fn on_key(s: &mut AppState, at: TabAt, layout: &Layout, ev: &KeyEvent
     if ev.key == Key::Escape && edit::cancel(s, at) {
         return true;
     }
+    if let Some(command) = walked(ev)
+        && s.tab(at).is_some_and(|tab| tab.as_table().is_some())
+    {
+        if !commands::press(s, command, tx)
+            && let Some(why) = edit::missing(s, command)
+        {
+            tx.announce(why, LiveRegion::Polite);
+        }
+        return true;
+    }
     let Some((grid, ui)) = shown_mut(s, at) else {
         return false;
     };
@@ -48,7 +59,11 @@ pub(super) fn on_key(s: &mut AppState, at: TabAt, layout: &Layout, ev: &KeyEvent
             true
         }
         Some(Press::Edit(begin)) => edit::begin(s, at, begin, tx),
-        Some(Press::Delete) => edit::delete(s, at, tx),
+        Some(Press::Delete) => {
+            let is_used = edit::delete(s, at, tx);
+            edit::after_edits(s, tx);
+            is_used
+        }
         Some(Press::Select { selection, reveal }) => {
             let changed = ui.selection.replace(selection) != Some(selection);
             if changed {
@@ -60,6 +75,12 @@ pub(super) fn on_key(s: &mut AppState, at: TabAt, layout: &Layout, ev: &KeyEvent
             true
         }
     }
+}
+
+/// The command that goes through the history of a table's edits as `ev` asks.
+fn walked(ev: &KeyEvent) -> Option<&'static str> {
+    let is_ours = ev.is_command('z') && !ev.mods.alt;
+    is_ours.then_some(if ev.mods.shift { edit::REDO } else { edit::UNDO })
 }
 
 /// What `ev` does to a grid of `size` whose pages are `page` rows; `None` when it is not the

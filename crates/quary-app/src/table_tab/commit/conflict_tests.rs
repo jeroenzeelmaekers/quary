@@ -4,6 +4,7 @@ use quary_pg::PgDialect;
 
 use super::tests::{apply_of, edited, failed};
 use super::*;
+use crate::table_tab::edit::Walk;
 use crate::table_tab::edit::tests::{TAB, answer, at, columns, described, edit, row, run_of};
 
 /// Commits the edits of `t`, whose first statement misses its row, and returns the job that reads
@@ -83,6 +84,28 @@ fn using_theirs_drops_the_edits_of_that_row_only() {
     assert_eq!((t.edited_rows(), t.commit_line()), (1, None));
     assert_eq!(t.take_news().as_deref(), Some("Reverted id 1"));
     assert!(t.changed(0, 1).is_none() && t.changed(1, 2).is_some());
+}
+
+/// The statement of a commit now that writes `grace`.
+fn written(t: &mut TableTab) -> String {
+    let jobs = t.start_commit(TAB).expect("there is something to commit");
+    let statements = &apply_of(&jobs).commit.statements;
+    let of_name = statements.iter().find(|s| s.sql.contains("'grace'"));
+    of_name.expect("the name is written").sql.clone()
+}
+
+#[test]
+fn undoing_either_answer_asks_for_the_value_first_read_again() {
+    let mut kept = answered(Ok(Some(row("1", Some("alan")))));
+    kept.keep_mine(TAB);
+    let mut dropped = answered(Ok(Some(row("1", Some("alan")))));
+    dropped.use_theirs(TAB).expect("nothing holds the edits");
+    for mut t in [kept, dropped] {
+        t.walk(Walk::Undo);
+        assert_eq!(t.edited_rows(), 2);
+        let sql = written(&mut t);
+        assert!(sql.contains("'ada'") && !sql.contains("'alan'"), "{sql}");
+    }
 }
 
 #[test]

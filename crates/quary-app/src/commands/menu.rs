@@ -1,14 +1,15 @@
 //! The menu bar: every command under its category, grouped as [`MENUS`] says, with the title,
 //! checkmark, keys and enabled state it has now. The rest of the app menu, Undo to Select All in Edit and
 //! Minimize, Zoom and Close in Window are the system's own items, which Rune adds
-//! (`App::standard_menus`).
+//! (`App::standard_menus`). Undo and Redo send their keys to what has the focus, so while that is the
+//! grid of a table they are named after the change it would take back.
 
 use rune::{AppHandle, MenuItem, Shortcut, Tx};
 
 use quary_core::script::OnError;
 
 use crate::state::AppState;
-use crate::table_tab::{TableTab, commit, edit};
+use crate::table_tab::{GRID, TableTab, commit, edit};
 use crate::{query_tab, sidebar, sql_file};
 
 use super::{Command, Keymap};
@@ -135,6 +136,14 @@ const STANDARD: [&str; 3] = [APP_MENU, "Edit", "Window"];
 /// open windows at the end of the menu.
 const WINDOW_CLOSE: &str = "performClose:";
 
+/// The commands the system's Undo and Redo items stand for.
+const OF_SYSTEM: [&str; 2] = [edit::UNDO, edit::REDO];
+
+/// The commands with an item of their own.
+fn with_item() -> impl Iterator<Item = &'static Command> {
+    super::all().filter(|c| !OF_SYSTEM.contains(&c.id))
+}
+
 /// How a command reads in its menu now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Shown {
@@ -200,7 +209,7 @@ fn key_equivalent(keymap: &Keymap, id: &str) -> Option<Shortcut> {
 /// The commands of `menu` in the groups it shows, without the empty ones.
 fn grouped(menu: &str, groups: &[&[&str]]) -> Vec<Vec<&'static Command>> {
     let listed = |id: &str| groups.iter().any(|group| group.contains(&id));
-    let of_menu = || super::all().filter(move |c| c.category == menu);
+    let of_menu = || with_item().filter(move |c| c.category == menu);
     let mut shown: Vec<Vec<&'static Command>> = groups
         .iter()
         .map(|group| group.iter().filter_map(|id| of_menu().find(|c| c.id == *id)).collect())
@@ -259,21 +268,44 @@ pub fn items(s: &AppState) -> Vec<MenuItem<AppState>> {
 #[derive(Default)]
 pub struct MenuSync {
     shown: Option<Vec<Shown>>,
+    /// What the system's Undo and Redo items are called, `None` for just that.
+    history: [Option<String>; 2],
+    /// Whether the focused window has the focus in the grid of a table, as of its last frame.
+    is_in_grid: bool,
 }
 
 impl MenuSync {
     #[cfg(test)]
     pub fn enables(&self, id: &str) -> Option<bool> {
-        let at = super::all().position(|c| c.id == id)?;
+        let at = with_item().position(|c| c.id == id)?;
         Some(self.shown.as_ref()?.get(at)?.enabled)
     }
 
+    /// Hears that the focused window drew a frame with the focus on the element `focus`.
+    pub fn focused(&mut self, focus: Option<&str>) {
+        self.is_in_grid = focus == Some(GRID);
+    }
+
+    fn history(&self, s: &AppState) -> [Option<String>; 2] {
+        OF_SYSTEM.map(|id| edit::title(s, id).filter(|_| self.is_in_grid))
+    }
+
     pub fn sync(&mut self, s: &AppState, handle: &AppHandle<AppState>) {
-        let shown: Vec<Shown> = super::all().map(|c| Shown::new(s, c)).collect();
-        if self.shown.as_ref() == Some(&shown) {
+        let shown: Vec<Shown> = with_item().map(|c| Shown::new(s, c)).collect();
+        let history = self.history(s);
+        if self.shown.as_ref() == Some(&shown) && self.history == history {
             return;
         }
         self.shown = Some(shown);
+        if self.history != history {
+            self.history = history.clone();
+            let [undo, redo] = history;
+            rune::set_labels(move |label| match label {
+                rune::Label::Undo => undo.clone(),
+                rune::Label::Redo => redo.clone(),
+                _ => None,
+            });
+        }
         if let Err(err) = handle.set_menu(items(s)) {
             eprintln!("quary: the menu bar could not be set: {err}");
         }
@@ -314,7 +346,7 @@ mod tests {
     #[test]
     fn every_registered_command_is_in_the_menu_bar_once_under_its_category() {
         let items = items(&demo());
-        for command in super::super::all() {
+        for command in with_item() {
             let places: Vec<&str> = items
                 .iter()
                 .filter(|i| i.item_id() == command.id)
@@ -323,7 +355,8 @@ mod tests {
             assert_eq!(places, [command.category], "{}", command.id);
         }
         let commands = items.iter().filter(|i| !i.is_separator()).count();
-        assert_eq!(commands, super::super::all().count());
+        assert_eq!(commands, with_item().count());
+        assert_eq!(commands + OF_SYSTEM.len(), super::super::all().count());
     }
 
     #[test]
@@ -411,6 +444,36 @@ mod tests {
         assert_eq!(find(&s, sidebar::TOGGLE).title(), "Show Sidebar");
         s.workspaces.clear();
         assert_eq!(find(&s, sidebar::TOGGLE).title(), "Toggle Sidebar");
+    }
+
+    #[test]
+    fn the_system_s_undo_and_redo_say_what_they_do_while_the_grid_has_the_focus() {
+        use crate::table_tab::edit::{Begin, Then, UNDO};
+        use quary_core::object::{ObjectKind, ObjectRef};
+        use quary_core::selection::CellAt;
+
+        let mut s = demo();
+        let mut menu = MenuSync::default();
+        menu.focused(Some(GRID));
+        assert_eq!(menu.history(&s), [None, None]);
+        let w = s.current_mut().expect("the workspace is open");
+        w.open_object_in_new_tab(ObjectKind::Table, &ObjectRef::new(Some("public"), "order_lines"));
+        let table = w.active_table_mut().expect("a table is shown");
+        let typed = Begin::Typed("desk".to_owned());
+        table
+            .edit_cell(CellAt::new(2, 3), typed)
+            .expect("the cell can be edited");
+        table.finish_edit(Then::Stay).expect("the text is staged");
+        let undo = Some("Undo Edit of \"product\"".to_owned());
+        assert_eq!(menu.history(&s), [undo, None]);
+        for elsewhere in [Some("sidebar/search"), None] {
+            menu.focused(elsewhere);
+            assert_eq!(menu.history(&s), [None, None], "that text has a history of its own");
+        }
+        menu.focused(Some(GRID));
+        assert!(super::super::invoke(&mut s, UNDO, &mut Tx::default()));
+        let redo = Some("Redo Edit of \"product\"".to_owned());
+        assert_eq!(menu.history(&s), [None, redo]);
     }
 
     #[test]

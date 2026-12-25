@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use quary_core::prefs::Appearance;
-use rune::{AppHandle, Chrome, ColorScheme, SharedWindowSpec, WindowHandle};
+use rune::{AppHandle, Chrome, ColorScheme, Runtime, SharedWindowSpec, WindowHandle};
 
 use crate::commands::{self, MenuSync};
 use crate::state::AppState;
@@ -59,11 +59,11 @@ impl Host {
     /// Whether the menu bar was last set with the command `id` enabled.
     #[cfg(test)]
     pub fn menu_enables(&self, id: &str) -> Option<bool> {
-        self.menu.lock().unwrap_or_else(PoisonError::into_inner).enables(id)
+        self.menu().enables(id)
     }
 
     /// Brings what macOS draws in step with the state after a window drew it.
-    pub fn sync(&self, s: &AppState) {
+    fn sync(&self, s: &AppState) {
         self.sync_menu(s);
         self.sync_appearance(s.prefs.get().appearance);
     }
@@ -79,10 +79,19 @@ impl Host {
     /// Sets the menu bar again when an item would read differently than when it was last set.
     /// Drawing a frame does this, and so does closing a window, since no frame may follow.
     pub fn sync_menu(&self, s: &AppState) {
-        self.menu
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .sync(s, &self.app);
+        self.menu().sync(s, &self.app);
+    }
+
+    /// [`Host::sync`] after the window `rt` runs drew a frame.
+    pub fn frame_drawn(&self, rt: &Runtime<AppState>) {
+        if rt.window_focused() {
+            self.menu().focused(rt.presented_focus_key());
+        }
+        self.sync(&rt.state);
+    }
+
+    fn menu(&self) -> MutexGuard<'_, MenuSync> {
+        self.menu.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn open_workspace(&self, key: &str, title: &str) {
@@ -142,6 +151,6 @@ impl Host {
             .on_focus(super::on_focus)
             .on_close_request(super::on_close_request)
             .on_close(super::on_close)
-            .on_frame_drawn(move |rt| host.sync(&rt.state))
+            .on_frame_drawn(move |rt| host.frame_drawn(rt))
     }
 }

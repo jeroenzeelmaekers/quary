@@ -188,6 +188,14 @@ impl TableTab {
         self.pane.shown = false;
     }
 
+    /// The table was altered since its structure was read: reads it again the next time this side is
+    /// shown. While it is in front it stays until it is refreshed.
+    pub fn structure_outdated(&mut self) {
+        if !self.pane.shown {
+            load::step(&mut self.pane.seq, &mut self.pane.phase, load::Event::Outdated);
+        }
+    }
+
     /// Reads the structure again; what is shown stays until it arrives.
     pub fn refresh_structure(&mut self, tab: TabId) -> Option<DetailsJob> {
         self.read_structure(tab, load::Event::Refresh)

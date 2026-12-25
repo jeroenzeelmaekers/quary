@@ -8,7 +8,9 @@ use crate::session::RunUpdate;
 use crate::session::fake::{Server, items};
 use crate::source::Source;
 use crate::state::AppState;
+use crate::table_tab::edit::Walk;
 use crate::table_tab::edit::tests::{TAB, answer, at, columns, edit, row, run_of, showing};
+use crate::table_tab::structure::SHOW_DATA;
 use crate::windows;
 use crate::workspace::Question;
 
@@ -219,6 +221,54 @@ fn a_table_that_was_altered_is_read_again_once_the_edits_are_gone() {
     assert_eq!(t.edited_rows(), 2);
     assert!(matches!(t.discard(TAB).as_slice(), [TabJob::Structure(_)]));
     assert!(!t.is_editable());
+}
+
+#[test]
+fn a_table_that_was_altered_is_read_again_once_every_edit_is_taken_back() {
+    let altered = || {
+        let (mut t, job) = sent();
+        let changes = vec!["column \"note\" is new".to_owned()];
+        t.applied(TAB, job, Err(CommitError::Altered(changes)));
+        t.take_news();
+        t
+    };
+    let mut t = altered();
+    t.walk(Walk::Undo);
+    assert!(!t.is_due_again(), "an edit is left");
+    t.walk(Walk::Undo);
+    assert!(t.is_due_again());
+    assert!(matches!(t.read_outdated(TAB).as_slice(), [TabJob::Structure(_)]));
+    let news = t.take_news().expect("it is said aloud");
+    assert!(news.starts_with("Undone: ") && news.ends_with("read again."), "{news}");
+    assert!(!t.is_due_again() && !t.is_editable());
+
+    let mut t = altered();
+    t.walk(Walk::Undo);
+    assert!(matches!(t.discard(TAB).as_slice(), [TabJob::Structure(_)]));
+
+    let mut t = altered();
+    let rows: Vec<RowRef> = t.listed_rows().into_iter().map(|listed| listed.row).collect();
+    t.revert_rows(&rows).expect("nothing holds the edits");
+    assert!(t.is_due_again());
+}
+
+#[test]
+fn a_structure_shown_before_the_table_was_altered_is_read_again_when_shown() {
+    let (mut t, job) = sent();
+    assert!(t.show_structure(TAB).is_some(), "the first look reads it");
+    t.show_data();
+    assert!(t.show_structure(TAB).is_none(), "it is on its way");
+    t.show_data();
+    let changes = vec!["column \"note\" is new".to_owned()];
+    t.applied(TAB, job, Err(CommitError::Altered(changes)));
+    assert!(t.show_structure(TAB).is_some(), "to see what changed");
+    let rows = t.edits.staged().expect("two rows are staged").staged_rows();
+    t.revert_rows(&rows).expect("nothing holds the edits");
+    assert!(!t.is_due_again(), "the rows are not in front");
+    t.show_data();
+    assert!(t.is_due_again());
+    t.read_outdated(TAB);
+    assert!(t.show_structure(TAB).is_some());
 }
 
 #[test]
@@ -447,6 +497,42 @@ fn what_can_be_done_stays_in_sight_in_the_smallest_window() {
             assert!(!cut, "{key} is cut: {:?} of {:?}", element.visible, element.rect);
         }
     }
+}
+
+fn show_structure(rt: &mut Runtime<AppState>) {
+    rt.update(|s, _| {
+        if let Some(w) = s.current_mut() {
+            w.active_structure_do(TableTab::show_structure);
+        }
+    });
+    settle(rt);
+}
+
+#[test]
+fn the_strip_over_the_structure_leads_back_to_the_rows() {
+    let mut rt = demo();
+    rt.update(|s, _| {
+        let Some(w) = s.current_mut() else { return };
+        w.active_table_do(|table, tab| {
+            let jobs = table.start_commit(tab).expect("a row is edited");
+            table.applied(tab, apply_of(&jobs).job, unconfirmed())
+        });
+    });
+    settle(&mut rt);
+    let on_rows = ["table.compare", "table.discard"];
+    assert!(on_rows.iter().all(|key| is_drawn(&rt, key)) && !is_drawn(&rt, SHOW_DATA));
+    show_structure(&mut rt);
+    assert!(is_drawn(&rt, "commit-line") && !on_rows.iter().any(|key| is_drawn(&rt, key)));
+    click(&mut rt, SHOW_DATA);
+    assert!(!table(&rt).shows_structure() && on_rows.iter().all(|key| is_drawn(&rt, key)));
+}
+
+#[test]
+fn the_toolbar_offers_to_commit_only_over_the_rows() {
+    let mut rt = demo();
+    assert!(is_drawn(&rt, "commit"));
+    show_structure(&mut rt);
+    assert!(!is_drawn(&rt, "commit"));
 }
 
 #[test]

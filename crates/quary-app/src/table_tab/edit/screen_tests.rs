@@ -8,7 +8,7 @@ use quary_core::error::DbError;
 use quary_core::grid::{Column, Row};
 use quary_core::prefs::Appearance;
 
-use super::commands::{REVERT, REVERT_ROW, SET_NULL};
+use super::commands::{REVERT, REVERT_ROW, SET_NULL, UNDO};
 use super::tests::{answer, run_of};
 use super::view::EDITOR;
 use super::*;
@@ -482,7 +482,7 @@ fn rows_behind_the_structure_can_be_neither_edited_nor_committed() {
         registry::press(s, SET_NULL, tx);
     });
     let acts = [
-        EDIT, SET_NULL, REVERT, REVERT_ROW, ADD, DUPLICATE, DELETE, COMMIT, PREVIEW, DISCARD,
+        EDIT, SET_NULL, REVERT, REVERT_ROW, ADD, DUPLICATE, DELETE, UNDO, COMMIT, PREVIEW, DISCARD,
     ];
     for id in acts {
         assert!(registry::is_enabled(&screen.rt.state, id), "{id}");
@@ -587,4 +587,91 @@ fn a_row_added_far_below_is_scrolled_to_and_takes_what_is_typed() {
     screen.key(Key::Enter);
     let first = screen.table().cell(rows, 0);
     assert_eq!(first, CellState::New(CellValue::Text("7")));
+}
+
+fn undo(screen: &mut Screen) {
+    screen.key_with(Key::Command('z'), Mods::CMD);
+}
+
+#[test]
+fn the_undo_keys_go_through_two_edits_and_a_deletion_and_leave_an_editor_its_own() {
+    let mut screen = Screen::open();
+    assert_eq!(screen.rt.presented_focus_key(), Some(GRID), "the menu goes by it");
+    screen.key(Key::Text("n".into()));
+    screen.key(Key::Enter);
+    screen.key(Key::Text("o".into()));
+    screen.key(Key::Enter);
+    screen.key(Key::Backspace);
+    assert_eq!(screen.table().edited_rows(), 3);
+    undo(&mut screen);
+    assert_eq!(screen.table().edited_rows(), 2);
+    assert_eq!(screen.active().map(|at| at.row), Some(4));
+    undo(&mut screen);
+    assert_eq!(
+        (screen.table().edited_rows(), screen.active()),
+        (1, Some(CellAt::new(3, 3)))
+    );
+    undo(&mut screen);
+    assert_eq!((screen.table().edited_rows(), screen.active()), (0, Some(PRODUCT)));
+    let redo = Mods {
+        shift: true,
+        ..Mods::CMD
+    };
+    screen.key_with(Key::Command('z'), redo);
+    assert_eq!(
+        (screen.table().edited_rows(), screen.staged()),
+        (1, Some(CellValue::Text("n")))
+    );
+
+    screen.key(Key::Enter);
+    let before = screen.typed().map(str::to_owned);
+    assert_ne!(screen.rt.presented_focus_key(), Some(GRID));
+    screen.key(Key::Text("x".into()));
+    assert_ne!(screen.typed(), before.as_deref());
+    undo(&mut screen);
+    assert_eq!(screen.typed(), before.as_deref(), "the text of the editor is undone");
+    assert_eq!(screen.table().edited_rows(), 1);
+}
+
+#[test]
+fn undoing_a_new_row_leaves_nothing_for_backspace_and_redoing_it_scrolls_there() {
+    let mut screen = Screen::open();
+    let rows = screen.table().grid.len();
+    screen.rt.update(|s, tx| {
+        registry::press(s, ADD, tx);
+    });
+    screen.draw();
+    undo(&mut screen);
+    assert_eq!((screen.table().edited_rows(), screen.active()), (0, None));
+    screen.key(Key::Backspace);
+    assert_eq!(screen.table().edited_rows(), 0, "no row of the table was selected");
+    screen.key_with(
+        Key::Command('z'),
+        Mods {
+            shift: true,
+            ..Mods::CMD
+        },
+    );
+    assert_eq!(screen.active(), Some(CellAt::new(rows, 0)));
+    assert!(
+        screen.element(&format!("{rows}/c0")).is_some(),
+        "the row is in sight again"
+    );
+}
+
+#[test]
+fn undoing_scrolls_to_the_cell_it_changed() {
+    let mut screen = Screen::open();
+    screen.key(Key::Text("n".into()));
+    screen.key(Key::Enter);
+    screen.key_with(Key::Down, Mods::CMD);
+    for _ in 0..20 {
+        screen.draw();
+    }
+    assert!(screen.element("2/c3").is_none(), "the edited row is out of sight");
+    undo(&mut screen);
+    for _ in 0..20 {
+        screen.draw();
+    }
+    assert!(screen.element("2/c3").is_some() && screen.active() == Some(PRODUCT));
 }

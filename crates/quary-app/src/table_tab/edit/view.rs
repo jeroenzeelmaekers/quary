@@ -114,6 +114,15 @@ pub fn refused_cell(s: &AppState, at: TabAt) -> Option<CellAt> {
     table(s, at)?.refused_at()
 }
 
+/// After something the user did that may have taken the last edit back: reads a table again that is
+/// another by now, and says aloud what became of the edits.
+pub fn after_edits(s: &mut AppState, tx: &mut Tx) {
+    for w in &mut s.workspaces {
+        w.read_outdated_tables();
+    }
+    announce(s, tx);
+}
+
 /// Says aloud what became of edits while a page was asked for, arrived or failed.
 pub fn announce(s: &mut AppState, tx: &mut Tx) {
     let tabs = s.workspaces.iter_mut().flat_map(|w| &mut w.tabs);
@@ -164,6 +173,7 @@ fn on_key(s: &mut AppState, at: TabAt, layout: &Layout, ev: &KeyEvent, tx: &mut 
     if let Some(selection) = table.ui.selection() {
         layout.scroll_to(selection.active(), tx);
     }
+    after_edits(s, tx);
     true
 }
 
@@ -176,6 +186,7 @@ fn on_blur(s: &mut AppState, at: TabAt, id: u64, tx: &mut Tx) {
             if let Err(why) = table.settle_edit() {
                 tx.announce(why, LiveRegion::Polite);
             }
+            after_edits(s, tx);
         }
         Some(_) => {}
         None => tx.focus(GRID, false),

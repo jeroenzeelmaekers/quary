@@ -117,10 +117,14 @@ pub struct ChangeSet {
 /// One entry of the undo history.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Step {
-    /// What the menu calls it: `Edit Cell`, `Delete 3 Rows`.
+    /// What the menu calls it: `Edit of "total"`, `Delete 3 Rows`.
     pub name: String,
     /// The first cell or row the step changed.
     pub place: Option<Place>,
+    /// How many rows it changed.
+    pub rows: usize,
+    /// Whether `place` is a cell and nothing else was changed.
+    pub is_one_cell: bool,
 }
 
 /// A step and the rows it touched, as they are on its other side.
@@ -170,6 +174,9 @@ impl ChangeSet {
                 step: Step {
                     name: name.into(),
                     place: touched.place.clone(),
+                    rows: touched.len(),
+                    is_one_cell: touched.places == 1
+                        && touched.place.as_ref().is_some_and(|place| place.column.is_some()),
                 },
                 touched,
             });
@@ -196,6 +203,16 @@ impl ChangeSet {
     /// The step [`redo`](ChangeSet::redo) brings back next.
     pub fn next_redo(&self) -> Option<&Step> {
         self.future.last().map(|snapshot| &snapshot.step)
+    }
+
+    /// Whether [`undo`](ChangeSet::undo) changes `row` next.
+    pub fn undo_changes(&self, row: &RowRef) -> bool {
+        self.past.back().is_some_and(|snapshot| snapshot.touched.has(row))
+    }
+
+    /// Whether [`redo`](ChangeSet::redo) changes `row` next.
+    pub fn redo_changes(&self, row: &RowRef) -> bool {
+        self.future.last().is_some_and(|snapshot| snapshot.touched.has(row))
     }
 
     /// Takes back the last step and returns it, `None` when there is none.

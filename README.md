@@ -189,7 +189,8 @@ the result grid and a status line.
   moved. Deleting a connection leaves its open windows as they are.
 - **The connection form**: New Connection and Edit Connection open a sheet with the name and kind,
   a URL that fills the fields as it is pasted (and follows them as they change), host, port, user,
-  password and database; colour, environment, group and safe mode; the TLS mode with CA,
+  password and database; colour, environment, group and safe mode (its levels are saved but
+  not enforced yet: statements still run without a check); the TLS mode with CA,
   certificate and key files; and an SSH tunnel. Problems show beside their fields when saving, and
   a URL that is refused has to be put right before the form saves or tests.
   Test Connection connects on a worker, through the tunnel when there is one, and shows the server

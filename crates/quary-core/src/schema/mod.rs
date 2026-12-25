@@ -93,6 +93,9 @@ impl ObjectKind {
 /// Everything about one table, view or materialized view.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TableStructure {
+    /// What the relation is now, when the driver tells: it can have been replaced by another kind
+    /// since it was listed.
+    pub kind: Option<ObjectKind>,
     pub columns: Vec<ColumnInfo>,
     pub primary_key: Option<Key>,
     pub unique_keys: Vec<Key>,

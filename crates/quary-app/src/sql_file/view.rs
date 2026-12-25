@@ -7,7 +7,8 @@ use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Progress, RadioGroup,
 
 use crate::commands;
 use crate::state::AppState;
-use crate::ui::{Theme, environment_tag, rule};
+use crate::ui::connection::environment_tag;
+use crate::ui::{Theme, rule};
 use crate::workspace::{Place, Workspace, WorkspaceId};
 
 use super::commands::CANCEL;

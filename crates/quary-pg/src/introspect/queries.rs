@@ -175,7 +175,7 @@ SELECT ic.relname::text, i.indisunique, i.indisprimary, am.amname::text,
             WHERE a.attrelid = i.indrelid AND a.attnum = i.indkey[k.n - 1]) END
     FROM generate_series(1, i.indnkeyatts::int) AS k(n) ORDER BY k.n
   ),
-  pg_get_expr(i.indpred, i.indrelid, true), pg_get_indexdef(i.indexrelid)
+  pg_get_expr(i.indpred, i.indrelid, true), pg_get_indexdef(i.indexrelid), i.indisvalid
 FROM pg_index i
 JOIN pg_class ic ON ic.oid = i.indexrelid
 JOIN pg_am am ON am.oid = ic.relam

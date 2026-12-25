@@ -1,7 +1,7 @@
 # Design tokens
 
 Every view styles itself from a `Theme` (`crates/quary-app/src/ui/theme.rs`), built once a frame with
-`Theme::of(cx)` and passed down as `&Theme`. Features never build a `Kit` or write a colour, size or font
+`Theme::of(cx, &settings)` and passed down as `&Theme`. Features never build a `Kit` or write a colour, size or font
 literal of their own.
 
 `Theme` wraps Rune's `Kit::neutral` for the window's appearance and adds what a database client needs:
@@ -9,16 +9,21 @@ literal of their own.
 | Field | What it holds |
 | --- | --- |
 | `kit` | Rune's palette (`kit.c`), type scale (`kit.ty`), radii, elevation and motion; kit components build from it |
-| `accent`, `accent_text` | The macOS accent colour (`Cx::accent`), and the same hue held to AA as text on the page |
+| `accent`, `accent_text` | The accent colour, and the same hue held to AA as text on the page |
 | `faint_text` | The kit's `text_faint` held to AA, for secondary text that carries information |
+| `row` | Text beside the name on a sidebar row, held to AA on a selected row too: `secondary` (counts, empty rows) and `danger` |
 | `change` | Staged edits: `modified`, `inserted`, `deleted`, each a `Tint` (`fill`, `text`) |
 | `environment` | Connection environments: `local`, `development`, `staging`, `production`, each a `Tint` |
 | `types` | Cell text colour per `TypeClass` (`types.of(class)`), `null` and `empty` |
 | `space`, `size`, `radius`, `ty` | The spacing, size, radius and type scales below |
 | `row_height(density)` | Grid row height for the user's `Density` setting |
 
-Light and dark follow the system: `Theme::of` reads `Cx::system_dark` and `Cx::accent`, and the view runs again
-when either changes.
+Light, dark and the accent follow the system (`Cx::system_dark`, `Cx::accent`) until the `appearance` and
+`accent` settings choose otherwise, and every window runs its view again when the system or a setting changes.
+The theme puts the accent in the kit's own colours too, so a selected row, a switch that is on and the ring of a
+focused field draw in it. The ring is held to 3:1 on the page, and the fill of a switch or a radio button to 3:1
+under its white knob, so a yellow, orange, green or grey accent fills them a little darker than macOS does.
+Rune's own focus ring, on buttons and tabs, keeps the system's colour.
 
 ## Contrast
 
@@ -38,6 +43,8 @@ Values for the default (blue) accent, in sRGB.
 | `accent` | `#007aff` | `#0a84ff` |
 | `accent_text` | `#0069de` | `#0a84ff` |
 | `faint_text` | `#6c6e72` | `#878a8e` |
+| `row.secondary` | `#595b61` | `#a2a5aa` |
+| `row.danger` | `#a33433` | `#ff847d` |
 | `change.modified` fill / text | `#fff8db` / `#866a00` | `#534a1b` / `#ffd60a` |
 | `change.inserted` fill / text | `#e3f7e8` / `#1d7e36` | `#21482d` / `#30d158` |
 | `change.deleted` fill / text | `#ffe4e2` / `#c82c23` | `#532726` / `#ff6e5f` |
@@ -46,16 +53,17 @@ Values for the default (blue) accent, in sRGB.
 | `environment.staging` fill / text | `#fff0db` / `#a25d00` | `#533c1b` / `#ff9f0a` |
 | `environment.production` fill / text | `#ffe4e2` / `#c82c23` | `#532726` / `#ff6e5f` |
 | `types` number, text, other | `#1a1c1f` | `#eff0f2` |
-| `types` bool | `#8b3fb0` | `#d28df8` |
-| `types` date and time | `#1a6b7a` | `#40cbe0` |
-| `types` json, array | `#925300` | `#ff9f0a` |
-| `types` uuid | `#5452cc` | `#99a3f5` |
-| `types` enum | `#be1f3d` | `#ff838e` |
-| `types` binary | `#626265` | `#a8a8ad` |
-| `types.null` | `#5f6268` | `#a6a9ae` |
-| `types.empty` | `#606266` | `#a7a9ac` |
+| `types` bool | `#863dab` | `#cf85f7` |
+| `types` date and time | `#186876` | `#40cbe0` |
+| `types` json, array | `#8d5000` | `#ff9f0a` |
+| `types` uuid | `#514fc6` | `#949df4` |
+| `types` enum | `#b81d3b` | `#ff7a87` |
+| `types` binary | `#5f5f62` | `#a3a3a8` |
+| `types.null` | `#5c5f65` | `#a2a5aa` |
+| `types.empty` | `#5d5f62` | `#a2a4a7` |
 
-Cell colours are held to AA on a plain row, a striped row, and either of them selected. `ui::cells::Cells` draws a
+Cell colours are held to AA on a plain row, a striped row, and either of them selected. The tint of a selected row is
+the accent's, so another accent moves them a little. Row numbers draw in `types.null`. `ui::cells::Cells` draws a
 cell from them, for table tabs and query results alike; what it writes comes from `quary_core::display`:
 
 | Value | Shown as |
@@ -79,7 +87,7 @@ the same letter decomposed, or a joiner or variation selector that changes nothi
 VoiceOver reads the last three as "null value", "empty text" and "default value", and says "with marks for hidden
 characters" after a value that has them.
 
-A cell is drawn once and reused (`rune::memo`) until its value changes. `ui::cells::Header` draws a column's
+A cell is drawn once and reused (`rune::memo`) until its value, the appearance or the accent changes. `ui::cells::Header` draws a column's
 header: its name, a glyph for a primary and for a foreign key, and its type underneath when asked for (only the
 `cells` scene does). `quary_core::widths` sizes the columns for what the cells and headers write,
 from average advances per script.
@@ -99,6 +107,7 @@ from average advances per script.
 | Token | Value | Used for |
 | --- | --- | --- |
 | `hairline` | 1 | Rules between stacked parts of a pane |
+| `edge` | 2 | The line under the toolbar of a production connection's window |
 | `status_bar` | 26 | The query tab's status line |
 | `sidebar`, `sidebar_min`, `sidebar_max` | 240, 160, 480 | The sidebar's width and its range |
 | `sidebar_row` | 28 | A table row in the sidebar |
@@ -106,7 +115,7 @@ from average advances per script.
 | `message` | 520 | The widest a centred message runs |
 | `column_min` | 48 | The narrowest a result column resizes to |
 | `mono_digit` | 7.5 | One digit of the monospaced cell face |
-| `grid_compact`, `grid_regular` | 22, 26 | Grid rows at each `Density` (`theme.row_height`) |
+| `grid_compact`, `grid_regular` | 22, 26 | Grid rows at each `Density`; `ui::cells::table_style` gives them to a table and to `grid::layout::Layout` |
 | `grid_typed_header` | 42 | A grid's header with each column's type under its name |
 | `icon` | 16 | An icon's square |
 
@@ -125,6 +134,16 @@ from average advances per script.
 | `secondary` | `text_small` | 13 / 19.5 |
 | `caption` | `caption()` | 11 / 16 |
 | `mono` | `mono` | 12 / 18 |
+
+The SQL editor draws in `theme.editor_font(points)`: `mono` at the size the settings ask for (13), its lines
+as far apart for their size.
+
+## Form rows
+
+A settings pane is `ui::form::settings` over one `ui::form::setting` for each setting: its name and an optional
+hint on the left, the control on the right, a hairline between rows. The control carries the
+name as its accessible label and the hint, with a number's unit, as its description; the visible ones are
+hidden from VoiceOver so each is read once.
 
 ## Icons
 
@@ -148,6 +167,15 @@ icon also names the SF Symbol that means the same (`icon.sf_symbol()`), for nati
 
 The app's own icon is `packaging/macos/AppIcon.svg`: a Q that is also a magnifier over result rows, in the
 dark theme's neutrals with the default accent, on the macOS icon grid (an 824 pt tile in 1024).
+
+## Connections
+
+`ui::connection` marks a connection the same way wherever it is named: `environment_tag` draws its environment on
+that environment's tint, and `mark` the database icon in the connection's own colour, muted when it has none. The
+welcome window's rows and the toolbar's connection pill (`workspace/pill.rs`) use both. What marks an open window
+is read from `Workspace::source` and nowhere else. `Source::follow` updates it when the saved connection is edited, and
+`quary_core::connection::environment_after_edit` holds the rule: a window may be marked stricter than its server
+deserves, never less strict.
 
 ## Gallery
 

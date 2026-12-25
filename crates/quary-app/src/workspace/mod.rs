@@ -5,8 +5,10 @@ mod catalog;
 mod commands;
 mod commits;
 mod confirm;
+mod pill;
 pub mod scenes;
 mod strip;
+mod structure;
 mod tab;
 mod table;
 mod tabs;
@@ -64,7 +66,7 @@ pub enum Conn {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Place {
     pub connection: String,
-    /// `None` until the connection is open.
+    /// As the server reports it, or what the connection asks for before that.
     pub database: Option<String>,
     /// `None` for a connection that is not saved.
     pub environment: Option<Environment>,
@@ -82,8 +84,10 @@ pub struct Workspace {
     /// Counts its requests to end connections, which quitting waits for.
     pub farewells: Farewells,
     pub conn: Conn,
-    /// The database the metadata session reported, once it has.
-    database: Option<String>,
+    /// What the metadata session reported of the server, once it has.
+    server: Option<ServerInfo>,
+    /// Whether the connection pill's popover is open.
+    pub info_open: bool,
     pub tables: Vec<DbObject>,
     /// What the database's catalog holds, as far as the sidebar has read it.
     pub catalog: SchemaCache,
@@ -131,7 +135,8 @@ impl Workspace {
             source,
             sessions,
             conn: Conn::Connecting,
-            database: None,
+            server: None,
+            info_open: false,
             tables: Vec::new(),
             catalog: SchemaCache::default(),
             sidebar: Sidebar::default(),
@@ -148,6 +153,22 @@ impl Workspace {
         workspace
     }
 
+    /// The database the server says this is, else the one the connection asks for.
+    pub fn database(&self) -> Option<&str> {
+        let reported = self.server.as_ref().map(|server| server.database.as_str());
+        reported
+            .or(self.source.database.as_deref())
+            .filter(|database| !database.is_empty())
+    }
+
+    /// The window's title: the connection and its database.
+    pub fn title(&self) -> String {
+        match self.database() {
+            Some(database) => format!("{} — {database}", self.source.name),
+            None => self.source.name.clone(),
+        }
+    }
+
     /// Whether a dialog or a menu is open over the workspace.
     pub fn has_overlay(&self) -> bool {
         self.confirm.is_some()
@@ -161,7 +182,7 @@ impl Workspace {
     pub fn place(&self) -> Place {
         Place {
             connection: self.source.name.clone(),
-            database: self.database.clone(),
+            database: self.database().map(str::to_owned),
             environment: self.source.environment,
         }
     }
@@ -201,7 +222,7 @@ impl Workspace {
     pub fn connect(&mut self) {
         self.end_runs();
         self.conn = Conn::Connecting;
-        self.database = None;
+        self.server = None;
         self.sessions = Sessions::new(self.source.clone(), self.handle.clone(), self.id);
         for query in self.tabs.iter_mut().filter_map(Tab::as_query_mut) {
             query.let_go();
@@ -254,6 +275,11 @@ impl Workspace {
                     self.submit(tab, jobs);
                 }
             }
+            Report::Details { tab, job, result } => {
+                if let Some(table) = self.tab_mut(tab).and_then(Tab::as_table_mut) {
+                    table.detailed(job, result);
+                }
+            }
         }
     }
 
@@ -272,8 +298,8 @@ impl Workspace {
     fn connected(&mut self, result: Result<(ServerInfo, Vec<DbObject>), DbError>) {
         match result {
             Ok((info, tables)) => {
-                self.database = Some(info.database.clone());
-                self.conn = Conn::Ready(info.database);
+                self.conn = Conn::Ready(info.database.clone());
+                self.server = Some(info);
                 self.tables = tables;
                 self.catalog.set_has_schemas(self.capabilities().schemas);
                 self.sync_sidebar();
@@ -285,10 +311,10 @@ impl Workspace {
     /// Shows how the sessions are doing: a reconnect as connecting, and every session's latest
     /// word on it, since they all reach the same server.
     fn health(&mut self, health: Health) {
-        self.conn = match (health, &self.database) {
+        self.conn = match (health, &self.server) {
             (Health::Connecting, _) if matches!(self.conn, Conn::Failed(_)) => Conn::Connecting,
             (Health::Reconnecting, _) => Conn::Connecting,
-            (Health::Connected, Some(database)) => Conn::Ready(database.clone()),
+            (Health::Connected, Some(server)) => Conn::Ready(server.database.clone()),
             (Health::Lost(err), _) => Conn::Failed(err.message),
             _ => return,
         };
@@ -501,6 +527,30 @@ mod tests {
             generation: w.sessions.generation(),
             health,
         }
+    }
+
+    #[test]
+    fn the_title_names_the_connection_and_the_database_the_server_reports() {
+        let mut source = Source::demo();
+        source.name = "Shop production".into();
+        let mut w = Workspace::new(WorkspaceId(0), source, None);
+        assert_eq!(w.title(), "Shop production");
+        w.source.database = Some("shop".into());
+        assert_eq!(w.title(), "Shop production — shop");
+        w.connect();
+        assert_eq!(w.title(), "Shop production — demo");
+        w.receive(health(&w, Health::Lost(DbError::new("connection refused"))));
+        assert_eq!(w.title(), "Shop production — demo");
+    }
+
+    #[test]
+    fn before_the_server_answers_a_place_names_the_database_asked_for() {
+        let mut source = Source::demo();
+        source.database = Some("shop".into());
+        let mut w = Workspace::new(WorkspaceId(0), source, None);
+        assert_eq!(w.place().database.as_deref(), Some("shop"));
+        w.source.database = None;
+        assert_eq!(w.place().database, None);
     }
 
     #[test]

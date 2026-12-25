@@ -62,10 +62,12 @@ fn body(s: &AppState, w: &Workspace, t: &Theme) -> El {
         return message("No Matches", format!("Nothing is called “{}”.", w.sidebar.query()), t);
     }
     let query = w.sidebar.query().to_owned();
-    let (muted, danger, faint) = (t.kit.c.text_muted, t.kit.c.danger.icon, t.faint_text);
+    let (secondary, danger, faint) = (t.row.secondary, t.row.danger, t.faint_text);
     let caption = t.ty.caption;
     let spinner = t.size.icon;
     let k = t.kit.clone();
+    let mut tree_kit = t.kit.clone();
+    tree_kit.c.text_muted = secondary;
     let mut style = TreeStyle::from_kit(&t.kit);
     style.row_height = t.size.sidebar_row;
     Tree::new(
@@ -75,7 +77,7 @@ fn body(s: &AppState, w: &Workspace, t: &Theme) -> El {
     )
     .name("Objects")
     .style(style)
-    .row(move |node: &Node, _: &TreeRow| match node {
+    .row(move |node: &Node, place: &TreeRow| match node {
         Node::Schema(name) => TreeItem::new(name.clone()).icon(Icon::Schema.svg()),
         Node::Group { group, count, .. } => TreeItem::new(group.title())
             .icon(group.icon().svg())
@@ -85,18 +87,19 @@ fn body(s: &AppState, w: &Workspace, t: &Theme) -> El {
                 .icon(Icon::of_kind(object.kind).svg())
                 .highlight(query.clone());
             if let Some(rows) = object.estimated_rows {
-                item = item.trailing(text(compact(rows)).font(caption).color(faint).key("rows"));
+                let ink = if place.selected { secondary } else { faint };
+                item = item.trailing(text(compact(rows)).font(caption).color(ink).key("rows"));
             }
             item
         }
         Node::Loading => TreeItem::new(node.label())
             .leading(Spinner::new().size(spinner).build(&k))
-            .label_color(muted),
+            .label_color(secondary),
         Node::Failed(_) => TreeItem::new(node.label())
             .icon(Icon::Error.svg())
             .icon_color(danger)
             .label_color(danger),
-        Node::Empty => TreeItem::new(node.label()).label_color(muted),
+        Node::Empty => TreeItem::new(node.label()).label_color(secondary),
     })
     .on_toggle(move |s: &mut AppState, node: &str, open: bool, _: &mut Tx| {
         if let Some(w) = s.workspace_mut(id) {
@@ -119,7 +122,7 @@ fn body(s: &AppState, w: &Workspace, t: &Theme) -> El {
         }
     })
     .scroll_bar(true)
-    .build(s, &t.kit)
+    .build(s, &tree_kit)
     .px(t.space.md)
 }
 

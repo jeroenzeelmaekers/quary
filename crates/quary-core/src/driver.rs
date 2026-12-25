@@ -83,9 +83,20 @@ pub trait Session: Send {
     fn table_structure(&mut self, _table: &ObjectRef) -> Result<TableStructure, DbError> {
         Err(not_described())
     }
+    /// [`Session::table_structure`], but where the server can wait for a table another session has
+    /// locked, an error after a short while instead.
+    fn table_structure_unless_locked(&mut self, table: &ObjectRef) -> Result<TableStructure, DbError> {
+        self.table_structure(table)
+    }
     /// The text that creates a view, materialized view, function or procedure, as the server
     /// writes it.
     fn definition(&mut self, _object: &SchemaObject) -> Result<String, DbError> {
+        Err(not_described())
+    }
+    /// The statements that create a table, view or materialized view again, which mean the same on
+    /// every connection, led by a comment that names what the object has that they leave out. They
+    /// fit what the server holds under that name now, or this fails, whatever kind `object` says.
+    fn create_statement(&mut self, _object: &SchemaObject) -> Result<String, DbError> {
         Err(not_described())
     }
     /// A script starts: every [`Session::run`] up to the next call is one of its statements. For a
@@ -272,7 +283,8 @@ pub enum Finish {
     Capped(Duration),
     /// A statement that returns no rows: how many it changed.
     Changed(u64, Duration),
-    /// A `COMMIT` of a failed transaction, which the server rolled back instead.
+    /// A `COMMIT` or `PREPARE TRANSACTION` of a failed transaction, which the server rolled back
+    /// instead.
     RolledBack(Duration),
     Cancelled,
 }

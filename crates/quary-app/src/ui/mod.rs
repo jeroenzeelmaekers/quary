@@ -2,12 +2,13 @@
 
 mod cell_gallery;
 pub mod cells;
+pub mod connection;
 pub mod fonts;
+pub mod form;
 mod gallery;
 pub mod icons;
 pub mod theme;
 
-use quary_core::connection::Environment;
 use rune::{Cx, El, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize};
 
@@ -36,19 +37,6 @@ impl Gallery {
 /// A hairline between two stacked parts of a pane.
 pub fn rule(t: &Theme) -> El {
     el().w_full().h(t.size.hairline).fill(t.kit.c.border_weak)
-}
-
-/// How a connection's environment is marked wherever it is named.
-pub fn environment_tag(environment: Environment, t: &Theme) -> El {
-    let tint = t.environment.of(environment);
-    row()
-        .key("environment")
-        .h(18.0)
-        .px(t.space.sm)
-        .center_y()
-        .radius(t.radius.sm)
-        .fill(tint.fill)
-        .child(text(environment.label()).font(t.ty.caption).color(tint.text))
 }
 
 /// Something that went wrong out of sight, with a button that dismisses it. VoiceOver reads

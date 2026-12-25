@@ -26,7 +26,7 @@ pub use form::{DatabaseField, FormDescriptor, ServerFields};
 pub use id::{ConnectionId, GroupId, InvalidId, Timestamp};
 pub use launch::{LAUNCH_USAGE, Launch, LaunchError};
 pub use list::{ConnectionFilter, ListSection, Step, after_removing, keep, reachable, sections, step};
-pub use plan::ConnectPlan;
+pub use plan::{ConnectPlan, environment_after_edit};
 pub use store::{ConnectionStore, Migration, Schema, StoreError};
 pub use tls::CertificateCheck;
 pub use transfer::{Conflict, ExportError, Import, ImportError, Merged, OnConflict, Review, export_connections};

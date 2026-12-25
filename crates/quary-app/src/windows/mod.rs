@@ -1,24 +1,28 @@
-//! The app's windows: a welcome window and one window per open workspace, which of them has
-//! focus, and the workspace a key, a button or a menu item acts on.
+//! The app's windows: a welcome window, one window per open workspace and the settings window,
+//! which of them has focus, and the workspace a key, a button or a menu item acts on.
 
 mod host;
 
 use std::cell::Cell;
 
-use rune::{CloseResponse, QuitResponse, Tx};
+use rune::{CloseResponse, El, QuitResponse, Tx, el};
 
 use crate::commands::Command;
 use crate::source::Source;
 use crate::state::AppState;
 use crate::workspace::{Closing, Question, Workspace, WorkspaceId, ask_to_quit};
-use crate::{grid, welcome};
+use crate::{connection_form, grid, welcome};
 
 pub use host::{Host, MIN_SIZE, SIZE, chrome};
+#[cfg(test)]
+pub use host::{SETTINGS_MIN_SIZE, SETTINGS_SIZE};
 
 /// Rune's key for the window the app starts with.
 pub const MAIN: &str = "main";
 /// The key of a welcome window opened while the main window shows a workspace.
 const WELCOME: &str = "welcome";
+/// The key of the settings window, of which there is at most one.
+pub const SETTINGS: &str = "settings";
 
 pub const SHOW_WELCOME: &str = "window.welcome";
 pub const CYCLE: &str = "window.cycle";
@@ -47,6 +51,7 @@ pub const COMMANDS: &[Command] = &[
 pub enum Role {
     Welcome,
     Workspace(WorkspaceId),
+    Settings,
 }
 
 /// The windows on screen, in the order they opened, and the order they last had focus in.
@@ -124,7 +129,7 @@ impl Windows {
     pub fn current_workspace(&self) -> Option<WorkspaceId> {
         match self.role(self.current()?)? {
             Role::Workspace(id) => Some(id),
-            Role::Welcome => None,
+            Role::Welcome | Role::Settings => None,
         }
     }
 
@@ -165,6 +170,11 @@ impl Windows {
         }
     }
 
+    /// Whether a window is open that has no tabs, so that closing a tab there closes the window.
+    pub fn has_tabless(&self) -> bool {
+        self.open.iter().any(|(_, role)| !matches!(role, Role::Workspace(_)))
+    }
+
     pub fn has_workspace(&self) -> bool {
         self.open.iter().any(|(_, role)| matches!(role, Role::Workspace(_)))
     }
@@ -184,6 +194,19 @@ impl Windows {
 
 pub fn workspace_key(id: WorkspaceId) -> String {
     format!("workspace-{}", id.0)
+}
+
+/// Titles the window it is drawn in, once for each title: a view adds it to its overlays, since
+/// only a handler of that window can name it.
+pub fn titled(title: String) -> El {
+    el().key(format!("window-title/{title}"))
+        .absolute(0.0, 0.0)
+        .size(0.0, 0.0)
+        .a11y_hidden()
+        .on_mount(move |_: &mut AppState, tx: &mut Tx| {
+            tx.live_only();
+            tx.set_title(title.clone());
+        })
 }
 
 /// The key of the window a hook or a handler runs in.
@@ -220,6 +243,19 @@ pub fn show_welcome(s: &mut AppState, tx: &mut Tx) {
     s.windows.focus(key);
     if let Some(host) = &s.host {
         host.open_welcome(key);
+    }
+}
+
+/// Brings the settings window forward, opening it when it is not on screen.
+pub fn show_settings(s: &mut AppState, tx: &mut Tx) {
+    if s.windows.is_open(SETTINGS) {
+        bring(s, SETTINGS, tx);
+        return;
+    }
+    s.windows.opened(SETTINGS, Role::Settings);
+    s.windows.focus(SETTINGS);
+    if let Some(host) = &s.host {
+        host.open_settings(SETTINGS);
     }
 }
 
@@ -278,11 +314,29 @@ pub fn on_close_request(s: &mut AppState, tx: &mut Tx) -> CloseResponse {
 }
 
 /// The user, or macOS logging out, asked to quit: the app keeps running while one window asks
-/// about every tab of every window that would lose something.
+/// about every tab of every window that would lose something. An edited connection form asks first.
 pub fn on_quit_request(s: &mut AppState, tx: &mut Tx) -> QuitResponse {
-    let Some(id) = asks_to_quit(s) else {
-        return QuitResponse::Quit;
-    };
+    if connection_form::ask_to_quit(s) {
+        show_welcome(s, tx);
+        s.welcome.search.focused = false;
+        return QuitResponse::Defer;
+    }
+    match ask_about_tabs(s, tx) {
+        true => QuitResponse::Defer,
+        false => QuitResponse::Quit,
+    }
+}
+
+/// Quits, unless a tab of any window would lose something: then one window asks about that.
+pub fn quit(s: &mut AppState, tx: &mut Tx) {
+    if !ask_about_tabs(s, tx) {
+        tx.quit();
+    }
+}
+
+/// Has one window ask whether to quit when a tab of any would lose something, else `false`.
+fn ask_about_tabs(s: &mut AppState, tx: &mut Tx) -> bool {
+    let Some(id) = asks_to_quit(s) else { return false };
     ask_to_quit(s, id);
     if let Some(w) = s.workspace_mut(id) {
         put_menu_away(w, tx);
@@ -290,7 +344,7 @@ pub fn on_quit_request(s: &mut AppState, tx: &mut Tx) -> QuitResponse {
     if let Some(key) = s.windows.showing(id).map(str::to_owned) {
         bring(s, &key, tx);
     }
-    QuitResponse::Defer
+    true
 }
 
 /// The workspace whose window asks whether to quit: the one already asking, else the focused
@@ -311,14 +365,19 @@ fn put_menu_away(w: &mut Workspace, tx: &mut Tx) {
 }
 
 /// The window `key` closed: its workspace closes too, stopping its runs and letting its
-/// sessions go without waiting, and the welcome window shows once no workspace is left.
+/// sessions go without waiting, and the welcome window shows once no workspace is left. The
+/// welcome window takes back a question about its form, and the settings window stores a number being typed.
 pub fn closed(s: &mut AppState, key: &str, tx: &mut Tx) {
-    let Some(Role::Workspace(id)) = s.windows.closed(key) else {
-        return;
-    };
-    s.close_workspace(id);
-    if !s.windows.has_workspace() && s.windows.welcome().is_none() && !rune::quitting() {
-        show_welcome(s, tx);
+    match s.windows.closed(key) {
+        Some(Role::Workspace(id)) => {
+            s.close_workspace(id);
+            if !s.windows.has_workspace() && s.windows.welcome().is_none() && !rune::quitting() {
+                show_welcome(s, tx);
+            }
+        }
+        Some(Role::Settings) => s.settings.closed(&s.prefs),
+        Some(Role::Welcome) => connection_form::keep_editing(s, tx),
+        None => {}
     }
 }
 

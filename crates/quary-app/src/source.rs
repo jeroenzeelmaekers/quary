@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use quary_core::connection::{
-    ConnectPlan, ConnectionConfig, ConnectionDraft, DriverKind, Environment, Password, format_connection_url,
-    parse_connection_url,
+    ConnectPlan, ConnectionConfig, ConnectionDraft, DriverKind, Environment, Password, environment_after_edit,
+    format_connection_url, parse_connection_url,
 };
 use quary_core::diagnostics::Redactor;
 use quary_core::driver::{ConnectionTarget, Driver, Session};
@@ -15,18 +15,28 @@ use quary_core::ssh::{SharedTunnel, TunnelOptions};
 use crate::demo::DemoDriver;
 use crate::unsaved::Unsaved;
 
+/// Its name, colour and environment are the one place to read what marks a window's connection:
+/// [`Source::follow`] keeps them in step with the saved connection.
 #[derive(Clone)]
 pub struct Source {
     pub driver: Arc<dyn Driver>,
     route: Route,
+    /// The saved connection as it was opened; `None` for the demo and a bare URL.
+    saved: Option<ConnectionConfig>,
     /// What the window showing it is called.
     pub name: String,
+    /// The connection's own colour, as `#rrggbb`.
+    pub colour: Option<String>,
+    /// What the connection points at; `None` when nobody said, as for a bare URL.
+    pub environment: Option<Environment>,
+    /// The server the sessions connect to, as the user reads it; `None` for the demo.
+    pub server: Option<String>,
+    /// The database asked for, until the server says which one it is.
+    pub database: Option<String>,
     /// What to save it from, while a URL is all there is of it.
     pub unsaved: Option<Unsaved>,
     /// Why the saved password could not be read, when that is why there is none.
     password_unread: Option<String>,
-    /// What a saved connection points at, as the user marked it.
-    pub environment: Option<Environment>,
 }
 
 #[derive(Clone)]
@@ -70,10 +80,14 @@ impl Source {
         Source {
             driver,
             route: Route::Direct(target),
+            saved: None,
             name: name.to_owned(),
+            colour: None,
+            environment: None,
+            server: None,
+            database: None,
             unsaved: None,
             password_unread: None,
-            environment: None,
         }
     }
 
@@ -110,12 +124,18 @@ impl Source {
 
     /// The server at `url`, named after its database, else its host.
     pub fn postgres(url: String) -> Source {
-        let name = parse_connection_url(&url)
-            .ok()
-            .and_then(|parsed| parsed.config.database.or(Some(parsed.config.host)))
+        let config = parse_connection_url(&url).ok().map(|parsed| parsed.config);
+        let server = config.as_ref().and_then(ConnectionConfig::server);
+        let database = config.as_ref().and_then(|config| config.database.clone());
+        let name = config
+            .and_then(|config| config.database.or(Some(config.host)))
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| "Postgres".to_owned());
-        Source::direct(Arc::new(quary_pg::PgDriver), ConnectionTarget::new(url), &name)
+        Source {
+            server,
+            database,
+            ..Source::direct(Arc::new(quary_pg::PgDriver), ConnectionTarget::new(url), &name)
+        }
     }
 
     /// A saved connection with the password read from the Keychain, if it has one; `None` for a
@@ -155,11 +175,39 @@ impl Source {
         Some(Source {
             driver,
             route,
+            saved: Some(config.clone()),
             name: config.name.clone(),
+            colour: config.colour.clone(),
+            environment: Some(config.environment),
+            server: config.server(),
+            database: config.database.clone(),
             unsaved: None,
             password_unread: None,
-            environment: Some(config.environment),
         })
+    }
+
+    /// Marks this as the saved connection it was opened from says after an edit from `before` to
+    /// `after`; another connection changes nothing. The name and colour are taken over while the
+    /// connection still reaches what was opened, and [`environment_after_edit`] decides on the
+    /// environment. Where the sessions connect never changes, a reconnect included.
+    pub fn follow(&mut self, before: &ConnectionConfig, after: &ConnectionConfig) {
+        let Some(opened) = self.saved.as_ref().filter(|opened| opened.id == after.id) else {
+            return;
+        };
+        if opened.same_destination(after) {
+            self.name = after.name.clone();
+            self.colour = after.colour.clone();
+        }
+        self.environment = environment_after_edit(self.environment, opened, before, after);
+    }
+
+    /// Makes this the saved connection `config`, which goes where this does.
+    pub fn become_saved(&mut self, config: &ConnectionConfig) {
+        self.unsaved = None;
+        self.saved = Some(config.clone());
+        self.name = config.name.clone();
+        self.colour = config.colour.clone();
+        self.environment = Some(config.environment);
     }
 
     /// The same source, which connects without its saved password because reading it failed for

@@ -2,7 +2,7 @@
 //! shows it.
 
 use quary_core::display::CellValue;
-use quary_core::prefs::Density;
+use quary_core::prefs::{Density, Settings};
 use quary_core::type_class::TypeClass;
 use rune::{Cx, El, col, el, row, text};
 
@@ -155,7 +155,7 @@ fn panel(t: &Theme, density: Density) -> El {
 
 /// The cells in the appearance `cx` draws with.
 pub fn view<S: 'static>(cx: &mut Cx<S>) -> El {
-    let t = Theme::of(cx);
+    let t = Theme::of(cx, &Settings::default());
     row()
         .key("cells")
         .w_full()

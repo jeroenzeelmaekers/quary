@@ -3,7 +3,7 @@ mod speed;
 use std::cell::Cell;
 
 use super::*;
-use crate::driver::{Cancel, Event, RunOptions, ServerInfo};
+use crate::driver::{Cancel, CopyFeed, Event, RunOptions, ServerInfo};
 use crate::object::DbObject;
 use crate::split::Flavor;
 

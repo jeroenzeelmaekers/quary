@@ -2,7 +2,7 @@
 //! into a new connection or the demo database.
 
 use quary_core::connection::{ConnectionConfig, ConnectionStore, GroupId, ListSection, Step, sections};
-use rune::{Cx, El, Key, KeyEvent, ScrollSpec, Tx, col, color::hex, el, icon, row, text};
+use rune::{Cx, El, Key, KeyEvent, ScrollSpec, Tx, col, row, text};
 use rune_kit::shell::{Page, Reorder, Sidebar, SidebarRow, SidebarSection};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, TextInput};
 
@@ -10,7 +10,7 @@ use crate::commands;
 use crate::source::Source;
 use crate::state::AppState;
 use crate::transfer;
-use crate::ui::icons::Icon;
+use crate::ui::connection::{environment_tag, mark};
 use crate::ui::{self, Theme};
 use crate::windows;
 
@@ -80,21 +80,6 @@ fn on_list_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 
-/// The driver's icon, in the connection's own colour when it has one.
-fn lead(config: &ConnectionConfig, t: &Theme) -> El {
-    let colour = config.colour.as_deref().and_then(hex);
-    let glyph = icon(Icon::Database.svg(), 16.0).color(colour.unwrap_or(t.kit.c.icon_muted));
-    match colour {
-        Some(colour) => row()
-            .key("colour")
-            .size(16.0, 16.0)
-            .center()
-            .child(glyph)
-            .child(el().absolute(11.0, 11.0).size(6.0, 6.0).radius(3.0).fill(colour)),
-        None => glyph,
-    }
-}
-
 struct Place {
     group: Option<GroupId>,
     index: usize,
@@ -105,9 +90,9 @@ struct Place {
 fn connection_row(config: &ConnectionConfig, selected: bool, place: Option<Place>, t: &Theme) -> El {
     let id = config.id.clone();
     let mut row = SidebarRow::new(config.name.clone())
-        .avatar(lead(config, t))
+        .avatar(mark(config.colour.as_deref(), t))
         .subtitle(format!("{} · {}", config.driver.label(), address(config)))
-        .trailing(ui::environment_tag(config.environment, t))
+        .trailing(environment_tag(config.environment, t))
         .selected(selected)
         .select_only();
     if !Source::supports(config) {
@@ -370,7 +355,7 @@ fn messages(s: &AppState, t: &Theme) -> Option<El> {
 }
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
-    let t = Theme::of(cx);
+    let t = Theme::of(cx, &s.prefs.get());
     let content = col()
         .key("welcome")
         .w_full()
@@ -392,7 +377,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .titlebar_inset(cx.titlebar_inset())
         .flat_main(true)
         .build(&t.kit);
-    let mut layer = Vec::new();
+    let mut layer = vec![windows::titled(TITLE.to_owned())];
     confirm_delete(s, &t, &mut layer);
     crate::connection_form::view(s, &t, &mut layer);
     transfer::view(s, &t, &mut layer);

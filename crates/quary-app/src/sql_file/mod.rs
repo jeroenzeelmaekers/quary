@@ -18,7 +18,6 @@ use quary_core::sql_file::Mode;
 use rune::machine::{Attempt, Seq};
 use rune::{AppHandle, LiveRegion, Tx};
 
-use crate::source::Source;
 use crate::state::AppState;
 use crate::workspace::{Workspace, WorkspaceId, settle};
 

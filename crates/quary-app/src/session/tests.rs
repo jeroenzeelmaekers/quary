@@ -6,6 +6,7 @@ use quary_core::capabilities::Capabilities;
 use quary_core::dialect::{AnsiDialect, Dialect};
 use quary_core::driver::{Cancel, ConnectionTarget, Driver, DriverKind, Finish, RunOptions, Session, Transaction};
 use quary_core::grid::Column;
+use quary_core::object::{ObjectKind, ObjectRef};
 use quary_core::script::OnError;
 use quary_core::type_class::TypeClass;
 
@@ -18,11 +19,16 @@ struct Flaky {
     connects: AtomicUsize,
     drop_next: Arc<AtomicBool>,
     refuse: AtomicBool,
+    /// Whether reading a table's structure ends the connection, every time.
+    structure_drops: Arc<AtomicBool>,
+    structure_reads: Arc<AtomicUsize>,
 }
 
 struct FlakySession {
     connection: usize,
     drop_next: Arc<AtomicBool>,
+    structure_drops: Arc<AtomicBool>,
+    structure_reads: Arc<AtomicUsize>,
     closed: bool,
     transaction: Transaction,
 }
@@ -47,6 +53,8 @@ impl Driver for Flaky {
         Ok(Box::new(FlakySession {
             connection: self.connects.fetch_add(1, Ordering::Relaxed) + 1,
             drop_next: self.drop_next.clone(),
+            structure_drops: self.structure_drops.clone(),
+            structure_reads: self.structure_reads.clone(),
             closed: false,
             transaction: Transaction::Idle,
         }))
@@ -64,6 +72,19 @@ impl Session for FlakySession {
 
     fn objects(&mut self) -> Result<Vec<DbObject>, DbError> {
         Ok(Vec::new())
+    }
+
+    fn table_structure(&mut self, _table: &ObjectRef) -> Result<TableStructure, DbError> {
+        self.structure_reads.fetch_add(1, Ordering::Relaxed);
+        if self.structure_drops.load(Ordering::Relaxed) || self.drop_next.swap(false, Ordering::Relaxed) {
+            self.closed = true;
+            return Err(DbError::new("connection closed"));
+        }
+        Ok(TableStructure::default())
+    }
+
+    fn create_statement(&mut self, _object: &SchemaObject) -> Result<String, DbError> {
+        Ok("CREATE".to_owned())
     }
 
     /// Answers with the number of the connection it ran on, marked when it ran read-only.
@@ -226,6 +247,61 @@ fn a_dropped_change_is_not_repeated_but_the_next_run_has_a_connection() {
         (Vec::new(), Some(Err(DbError::new("connection closed"))))
     );
     assert_eq!(outcome(&reports, 2), (vec!["2".to_owned()], Some(Ok(()))));
+}
+
+/// What reading the details of a view called `v` came to.
+fn details(sessions: &mut Sessions) -> Result<Details, DbError> {
+    let job = DetailsJob {
+        tab: TabId(1),
+        job: 1,
+        object: SchemaObject {
+            object: ObjectRef::new(None, "v"),
+            kind: ObjectKind::View,
+            estimated_rows: None,
+            comment: None,
+            arguments: None,
+        },
+    };
+    sessions.details(job).expect("runs in place");
+    let mut results: Vec<Result<Details, DbError>> = sessions
+        .drain()
+        .into_iter()
+        .filter_map(|report| match report {
+            Report::Details { result, .. } => Some(result),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(results.len(), 1, "one answer to one read");
+    results.remove(0)
+}
+
+#[test]
+fn details_that_drop_the_connection_once_are_read_again() {
+    let driver = Arc::new(Flaky::default());
+    let mut sessions = in_place(&driver);
+    driver.drop_next.store(true, Ordering::Relaxed);
+    assert!(details(&mut sessions).is_ok());
+    assert_eq!(driver.structure_reads.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn details_that_drop_the_connection_every_time_fail_after_one_repeat() {
+    let driver = Arc::new(Flaky::default());
+    let mut sessions = in_place(&driver);
+    driver.structure_drops.store(true, Ordering::Relaxed);
+    assert_eq!(details(&mut sessions), Err(DbError::new("connection closed")));
+    assert_eq!(driver.structure_reads.load(Ordering::Relaxed), 2);
+    driver.structure_drops.store(false, Ordering::Relaxed);
+    assert!(details(&mut sessions).is_ok(), "a retry has a connection");
+}
+
+#[test]
+fn a_definition_that_fails_leaves_the_structure_and_the_create_statement() {
+    let driver = Arc::new(Flaky::default());
+    let read = details(&mut in_place(&driver)).expect("the structure was read");
+    assert_eq!(read.structure, TableStructure::default());
+    assert!(matches!(read.definition, Some(Err(_))), "{:?}", read.definition);
+    assert_eq!(read.create, Some(Ok("CREATE".to_owned())));
 }
 
 fn commit(tab: u64, n: u64) -> TabJob {

@@ -149,7 +149,9 @@ tabs from the keyboard, `run-statement.json` types a three-statement script, mov
 into the second statement and runs it with ⌘↩, `close-window-*.json` and `quit-*.json` send the
 close button's and the system's quit request (`close_request`, `quit_request`), `transaction-*.json`
 begin a transaction and close the tab, the window or the app over it, and `table-paging.json` opens a table from the
-sidebar and pages forward and back with ⌘], the next-page button and ⌘[.
+sidebar and pages forward and back with ⌘], the next-page button and ⌘[. The scripts `structure-data`,
+`structure-scroll` and `structure-return` scroll a table tab's data and structure and switch between
+them with ⌃⌘] and ⌃⌘[; the three `structure-cursor-*` scripts check that the page follows the cursor.
 
 Rune at the pinned `rev` panics when a scroll viewport fades out after its commit shrank the layout,
 so the workspace's `main` column drops a removed tab at once (`child_exit_motion`) and the sidebar's

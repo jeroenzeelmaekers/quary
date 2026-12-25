@@ -21,6 +21,7 @@ use quary_core::sql::{TransactionEnd, is_cursor_query, transaction_end};
 use quary_core::type_class::TypeClass;
 
 use crate::cancel::{Holder, PgCancel, Runs};
+use crate::copy_end::{EARLY_REFUSAL, refusal};
 use crate::introspect;
 use crate::types::type_class;
 use crate::{target, tls};
@@ -43,6 +44,10 @@ const LIST_OBJECTS: &str = "SELECT n.nspname, c.relname, c.relkind, c.reltuples:
 const PRINT_EXACTLY: &str = "SET extra_float_digits = 1; SET DateStyle = 'ISO'; \
     SET IntervalStyle = 'postgres'; SET bytea_output = 'hex'";
 
+/// How long a read of the structure side waits for a table another session has locked. It shares
+/// its connection with the sidebar, which would wait with it.
+const SHORT_WAIT: &str = "SET LOCAL lock_timeout = '3s'";
+
 /// How long opening a connection may take, a cancel request's included, unless the target says.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -53,10 +58,28 @@ const CATCH_CANCEL: &str = "SELECT pg_sleep(1)";
 const CAUGHT_CANCEL: &str = "ROLLBACK TO SAVEPOINT quary_stop";
 const RELEASE_SAVEPOINT: &str = "RELEASE SAVEPOINT quary_stop";
 
+/// Asks whether a transaction is open without taking its snapshot, since a script may still set the
+/// isolation level, import a snapshot or lock tables before its first query. The two statements of
+/// [`MARK_TRANSACTION`] share a transaction of their own when none is open, which takes the mark
+/// with it and spares the server a warning, so the mark is still there only in an open one.
+const MARK_TRANSACTION: &str = "SET LOCAL quary.open = 'on'; SHOW quary.open";
+const SHOW_MARK: &str = "SHOW quary.open";
+
 /// Whether a transaction is open, and which: the backend that holds it and when it began, written
-/// the same whatever the script set `DateStyle` or `TimeZone` to.
+/// the same whatever the script set `DateStyle` or `TimeZone` to. A query, so it takes the
+/// transaction's snapshot: only for one that has it.
 const ASK_TRANSACTION: &str = "SELECT transaction_timestamp() <> statement_timestamp(), pg_backend_pid(), \
     to_char(transaction_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US')";
+
+/// The first words of statements for which the server takes a snapshot before anything else, so a
+/// query right before or after one changes nothing. `LOCK`, `SET` and what controls a transaction
+/// are not among them. After one that is left out, the state costs another round trip, and during
+/// one that comes first in its transaction, nobody knows yet which backend holds it: a disconnect
+/// can then only cancel the statement.
+const TAKE_SNAPSHOT: [&str; 21] = [
+    "SELECT", "WITH", "VALUES", "TABLE", "INSERT", "UPDATE", "DELETE", "MERGE", "EXPLAIN", "CALL", "DO", "CREATE",
+    "ALTER", "DROP", "TRUNCATE", "COPY", "REFRESH", "REINDEX", "CLUSTER", "ANALYZE", "EXECUTE",
+];
 
 const COMMIT_CANCELLED: &str = "The commit was stopped, so the server rolled the transaction back.";
 
@@ -205,7 +228,11 @@ impl PgSession {
     /// Where a cancelled run left the transaction it ran in, once its cancel requests can no longer
     /// reach a later statement: one stopped the run and the others have gone out, or they have
     /// landed in a savepoint. `None` when the connection was lost.
-    fn transaction_after_cancel(&mut self, finish: &Result<Finish, DbError>) -> Option<Transaction> {
+    fn transaction_after_cancel(
+        &mut self,
+        finish: &Result<Finish, DbError>,
+        has_snapshot: bool,
+    ) -> Option<Transaction> {
         let requests = self.runs.wait_for_requests(CONNECT_TIMEOUT);
         if !finish.as_ref().err().is_some_and(is_cancelled) {
             let client = self.client.as_mut()?;
@@ -224,18 +251,24 @@ impl PgSession {
                 Err(_) => {}
             }
         }
-        self.transaction()
+        self.transaction(has_snapshot)
     }
 
     /// Where the transaction stands now, `None` when the server could not be asked. A question that
     /// fails, as when it times out, fails the transaction too, which only a second one shows.
-    fn transaction(&mut self) -> Option<Transaction> {
-        self.ask_transaction().or_else(|| self.ask_transaction())
+    fn transaction(&mut self, has_snapshot: bool) -> Option<Transaction> {
+        self.ask_transaction(has_snapshot)
+            .or_else(|| self.ask_transaction(has_snapshot))
     }
 
-    /// A failed transaction refuses even this query.
-    fn ask_transaction(&mut self) -> Option<Transaction> {
-        match self.in_transaction() {
+    /// A failed transaction refuses to answer, however it is asked.
+    fn ask_transaction(&mut self, has_snapshot: bool) -> Option<Transaction> {
+        let open = if has_snapshot {
+            self.in_transaction()
+        } else {
+            self.is_marked()
+        };
+        match open {
             Ok(true) => Some(Transaction::Open),
             Ok(false) => Some(Transaction::Idle),
             Err(err) if err.sqlstate.as_deref() == Some(SqlState::IN_FAILED_SQL_TRANSACTION.code()) => {
@@ -243,6 +276,30 @@ impl PgSession {
             }
             Err(_) => None,
         }
+    }
+
+    /// Whether a transaction is open, by a mark that only lives inside one.
+    fn is_marked(&mut self) -> Result<bool, DbError> {
+        self.client()?.batch_execute(MARK_TRANSACTION).map_err(describe)?;
+        let open = match self.client()?.simple_query(SHOW_MARK) {
+            Ok(messages) => rows(messages).first().and_then(|row| row.get(0)) == Some("on"),
+            Err(err) if err.code() == Some(&SqlState::UNDEFINED_OBJECT) => false,
+            Err(err) => return Err(describe(err)),
+        };
+        if !open {
+            self.runs.state().holder = None;
+        }
+        Ok(open)
+    }
+
+    /// Learns which backend holds the open transaction before the first statement that may keep it
+    /// busy, so it can be ended meanwhile.
+    fn know_holder(&mut self, takes_snapshot: bool) -> Result<(), DbError> {
+        let is_known = self.runs.state().holder.is_some();
+        if takes_snapshot && !is_known && self.transaction == Transaction::Open {
+            self.in_transaction()?;
+        }
+        Ok(())
     }
 
     /// Whether a transaction the script began is open, which a query's cursor joins instead of
@@ -257,6 +314,35 @@ impl PgSession {
             began: began.to_owned(),
         });
         Ok(open)
+    }
+
+    /// Runs `read` under `settings` and [`SHORT_WAIT`] and takes them back however it ends: they
+    /// hold for a transaction of their own, or for a savepoint inside one the script began, and a
+    /// connection that cannot undo them is not used again.
+    fn with_settings<T>(
+        &mut self,
+        settings: &str,
+        read: impl FnOnce(&mut Client) -> Result<T, DbError>,
+    ) -> Result<T, DbError> {
+        let (begin, end) = if self.in_transaction()? {
+            (
+                "SAVEPOINT quary_read",
+                "ROLLBACK TO SAVEPOINT quary_read; RELEASE SAVEPOINT quary_read",
+            )
+        } else {
+            ("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY", "ROLLBACK")
+        };
+        let client = self.client()?;
+        client.batch_execute(begin).map_err(describe)?;
+        let read = client
+            .batch_execute(&format!("{SHORT_WAIT}; {settings}"))
+            .map_err(describe)
+            .and_then(|()| read(client));
+        if let Err(err) = client.batch_execute(end) {
+            self.client = None;
+            return read.and(Err(describe(err)));
+        }
+        read
     }
 
     fn fetch_through_cursor(
@@ -349,23 +435,28 @@ impl PgSession {
         self.notices.clear();
         let token = self.client()?.cancel_token();
         let inside = self.transaction != Transaction::Idle;
-        let rolls_back = self.transaction == Transaction::Failed && is_commit(sql);
+        let end = transaction_end(sql, Flavor::Postgres);
+        let rolls_back = rolls_back(self.transaction, end);
+        let has_snapshot = takes_snapshot(sql);
         if !self.runs.start(token) {
             sink(Event::Finished(Finish::Cancelled));
             return Ok(());
         }
-        let finish = if is_cursor_query(sql, Flavor::Postgres) {
-            self.stream(sql, options, sink)
-        } else {
-            self.execute(sql, options, sink)
+        let finish = match self.know_holder(has_snapshot) {
+            Err(err) => Err(err),
+            Ok(()) if self.runs.state().cancelled => Ok(Finish::Cancelled),
+            Ok(()) if is_cursor_query(sql, Flavor::Postgres) => self.stream(sql, options, sink),
+            Ok(()) => self.execute(sql, options, sink),
         };
         let cancelled = self.runs.end();
-        let end = transaction_end(sql, Flavor::Postgres);
+        if end.is_some() {
+            self.runs.state().holder = None;
+        }
         let ended = end.is_some() && finish.as_ref().is_ok_and(|finish| *finish != Finish::Cancelled);
         let left = if !cancelled {
-            self.transaction()
+            self.transaction(has_snapshot)
         } else if inside && !self.runs.is_disconnected() {
-            self.transaction_after_cancel(&finish)
+            self.transaction_after_cancel(&finish, has_snapshot)
         } else {
             if !self.runs.is_disconnected() {
                 self.client = None;
@@ -442,8 +533,18 @@ impl Session for PgSession {
         introspect::table_structure(self.client()?, table)
     }
 
+    fn table_structure_unless_locked(&mut self, table: &ObjectRef) -> Result<TableStructure, DbError> {
+        self.with_settings("", |client| introspect::table_structure(client, table))
+    }
+
     fn definition(&mut self, object: &SchemaObject) -> Result<String, DbError> {
-        introspect::definition(self.client()?, object)
+        self.with_settings(introspect::PORTABLE, |client| introspect::definition(client, object))
+    }
+
+    fn create_statement(&mut self, object: &SchemaObject) -> Result<String, DbError> {
+        self.with_settings(introspect::PORTABLE, |client| {
+            introspect::create_statement(client, &object.object)
+        })
     }
 
     /// The canceller sends the server a cancel request, which stops the statement it is running,
@@ -477,8 +578,12 @@ impl Session for PgSession {
     fn copy_in(&mut self, sql: &str, feed: &mut CopyFeed<'_>) -> Result<Finish, DbError> {
         let copied = self.on_this_connection(|client| {
             let mut rows = client.copy_in(sql).map_err(describe)?;
+            let opened = Instant::now();
             match feed(&mut rows) {
-                Ok(()) => rows.finish().map_err(describe),
+                Ok(()) => {
+                    std::thread::sleep(EARLY_REFUSAL.saturating_sub(opened.elapsed()));
+                    rows.finish().map_err(|err| refusal(describe(err)))
+                }
                 Err(err) => Err(unsent(err)),
             }
         });
@@ -542,12 +647,20 @@ fn is_cancelled(err: &DbError) -> bool {
     err.sqlstate.as_deref() == Some(SqlState::QUERY_CANCELED.code())
 }
 
-/// Whether `sql` ends the transaction with a commit, which the server turns into a rollback
-/// when the transaction failed.
-fn is_commit(sql: &str) -> bool {
+/// Whether the server answers a statement that would save the transaction by rolling it back,
+/// without an error: it does when the transaction failed.
+fn rolls_back(transaction: Transaction, end: Option<TransactionEnd>) -> bool {
+    transaction == Transaction::Failed && end == Some(TransactionEnd::Saves)
+}
+
+/// Whether `sql` is one statement that takes the transaction's snapshot by itself.
+fn takes_snapshot(sql: &str) -> bool {
     let statements = split(sql, Flavor::Postgres);
-    let keyword = statements.first().and_then(|statement| statement.first_keyword(sql));
-    keyword.is_some_and(|word| word.eq_ignore_ascii_case("commit") || word.eq_ignore_ascii_case("end"))
+    let [statement] = statements.as_slice() else {
+        return false;
+    };
+    let keyword = statement.first_keyword(sql);
+    keyword.is_some_and(|word| TAKE_SNAPSHOT.iter().any(|taker| word.eq_ignore_ascii_case(taker)))
 }
 
 const DECLARE: &str = "DECLARE quary_rows NO SCROLL CURSOR FOR ";
@@ -687,12 +800,56 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_commit_is_told_from_other_statements_by_its_first_keyword() {
-        for sql in ["COMMIT", "commit work", "END", "  -- done\nEnd transaction"] {
-            assert!(is_commit(sql), "{sql}");
+    fn only_saving_a_failed_transaction_rolls_it_back_instead() {
+        let answer = |transaction, sql| rolls_back(transaction, transaction_end(sql, Flavor::Postgres));
+        for sql in [
+            "COMMIT",
+            "-- done\nEnd work",
+            "COMMIT AND CHAIN",
+            "prepare transaction 'orders'",
+        ] {
+            assert!(answer(Transaction::Failed, sql), "{sql}");
+            assert!(!answer(Transaction::Open, sql), "{sql}");
         }
-        for sql in ["ROLLBACK", "SELECT 'commit'", "COMMENT ON TABLE t IS 'x'", ""] {
-            assert!(!is_commit(sql), "{sql}");
+        for sql in [
+            "ROLLBACK",
+            "PREPARE q AS SELECT 1",
+            "COMMENT ON TABLE t IS 'commit'",
+            "",
+        ] {
+            assert!(!answer(Transaction::Failed, sql), "{sql}");
+        }
+    }
+
+    #[test]
+    fn nothing_that_may_come_before_a_transactions_first_query_is_taken_for_one() {
+        for sql in [
+            "BEGIN",
+            "START TRANSACTION",
+            "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
+            "SET TRANSACTION SNAPSHOT '00000003-0000001B-1'",
+            "SHOW transaction_isolation",
+            "LOCK TABLE orders",
+            "SAVEPOINT a",
+            "COMMIT AND CHAIN",
+            "BEGIN; SELECT 1",
+            "SELECT 1; COMMIT AND CHAIN",
+            "",
+        ] {
+            assert!(!takes_snapshot(sql), "{sql}");
+        }
+        for sql in [
+            "select 1",
+            "-- all\nUPDATE t SET a = 1",
+            "WITH x AS (SELECT 1) TABLE x",
+            "COPY orders FROM '/tmp/orders.csv'",
+            "REFRESH MATERIALIZED VIEW totals",
+            "REINDEX TABLE orders",
+            "CLUSTER orders",
+            "ANALYZE orders",
+            "EXECUTE monthly(1)",
+        ] {
+            assert!(takes_snapshot(sql), "{sql}");
         }
     }
 

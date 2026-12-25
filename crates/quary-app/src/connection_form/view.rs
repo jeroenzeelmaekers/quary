@@ -31,6 +31,8 @@ pub const COLOURS: [(&str, &str); 8] = [
 ];
 const NO_COLOUR: &str = "none";
 const NO_GROUP: &str = "none";
+/// Shown until safe mode does what its levels say.
+const NOT_ENFORCED: &str = "Not enforced yet: statements still run without a check.";
 const ENVIRONMENTS: [Environment; 4] = [
     Environment::Local,
     Environment::Development,
@@ -141,6 +143,15 @@ fn picker(
     t: &Theme,
     popups: &mut Vec<El>,
 ) -> El {
+    picker_field(p, choose, t, popups).build(&t.kit).grow(1.0).min_w(0.0)
+}
+
+fn picker_field(
+    p: Picker<'_>,
+    choose: impl Fn(&mut ConnectionForm, &str) + Clone + 'static,
+    t: &Theme,
+    popups: &mut Vec<El>,
+) -> Field {
     let lens = p.lens;
     let mut select = Select::options(key(p.part), p.options);
     if p.swatches {
@@ -160,12 +171,7 @@ fn picker(
             with_form(s, move |form| choose(form, id));
         })
         .build(&t.kit, popups);
-    Field::new()
-        .label(p.label)
-        .control(control)
-        .build(&t.kit)
-        .grow(1.0)
-        .min_w(0.0)
+    Field::new().label(p.label).control(control)
 }
 
 fn swatch(colour: &str) -> Option<El> {
@@ -264,7 +270,7 @@ fn details(s: &AppState, form: &ConnectionForm, t: &Theme, popups: &mut Vec<El>)
         lens: |p| &mut p.safe_mode,
         swatches: false,
     };
-    let safe_mode = picker(
+    let mut safe_mode = picker_field(
         safe_mode,
         |form, id| {
             if let Some(mode) = SafeMode::ALL.into_iter().find(|m| m.label() == id) {
@@ -275,6 +281,10 @@ fn details(s: &AppState, form: &ConnectionForm, t: &Theme, popups: &mut Vec<El>)
         t,
         popups,
     );
+    if draft.safe_mode != SafeMode::Off {
+        safe_mode = safe_mode.suffix(NOT_ENFORCED);
+    }
+    let safe_mode = safe_mode.build(&t.kit).grow(1.0).min_w(0.0);
     col()
         .w_full()
         .gap(t.space.md)
@@ -559,12 +569,12 @@ fn notice(form: &ConnectionForm, t: &Theme) -> Option<El> {
 fn confirm_discard(form: &ConnectionForm, t: &Theme, layer: &mut Vec<El>) {
     let keep = Button::new("Keep Editing")
         .variant(ButtonVariant::Outline)
-        .on_press(|s: &mut AppState| with_form(s, |form| form.confirm_discard = false))
+        .on_press(|s: &mut AppState, tx: &mut Tx| super::keep_editing(s, tx))
         .build(&t.kit)
         .key(key("keep-editing"));
     let discard = Button::new("Discard")
         .variant(ButtonVariant::Danger)
-        .on_press(|s: &mut AppState| super::discard(s))
+        .on_press(|s: &mut AppState, tx: &mut Tx| super::give_up(s, tx))
         .build(&t.kit)
         .key(key("discard"))
         .default_button();
@@ -574,7 +584,7 @@ fn confirm_discard(form: &ConnectionForm, t: &Theme, layer: &mut Vec<El>) {
         .width(400.0)
         .fit()
         .footer(row().gap(t.space.md).justify_end().w_full().child(keep).child(discard))
-        .on_close(|s: &mut AppState| with_form(s, |form| form.confirm_discard = false))
+        .on_close_tx(|s: &mut AppState, tx: &mut Tx| super::keep_editing(s, tx))
         .build(&t.kit, layer);
 }
 

@@ -9,6 +9,7 @@ mod launch;
 mod prefs;
 mod query_tab;
 mod session;
+mod settings;
 mod sidebar;
 mod source;
 mod sql_file;
@@ -61,7 +62,7 @@ fn main_workspace(s: &mut AppState) -> Option<&mut Workspace> {
     }
     match s.windows.role(MAIN)? {
         Role::Workspace(id) => s.workspace_mut(id),
-        Role::Welcome => None,
+        Role::Welcome | Role::Settings => None,
     }
 }
 
@@ -156,6 +157,14 @@ fn sidebar_large(s: &mut AppState) {
     demo(s);
     if let Some(w) = main_workspace(s) {
         sidebar::scenes::large(w);
+    }
+}
+
+/// The demo's data on another connection, as `scene` marks it.
+fn connection(s: &mut AppState, scene: fn(&mut Workspace)) {
+    demo(s);
+    if let Some(w) = main_workspace(s) {
+        scene(w);
     }
 }
 
@@ -374,14 +383,15 @@ fn open_prefs(app: AppHandle<AppState>, files: Option<Files>) -> Prefs {
     )
 }
 
-/// Ends what still runs on the servers and writes everything that is not written yet. Each request
-/// and each kind of file holds a clone of `waiting` until it is done, so the last one dropped says
-/// all are.
+/// Ends what still runs on the servers and writes everything that is not written yet, a number being
+/// typed in the settings too. Each request and each kind of file holds a clone of `waiting` until it
+/// is done, so the last one dropped says all are.
 fn flush_all<T: Clone + Send + 'static>(s: &mut AppState, waiting: T) {
     for workspace in &mut s.workspaces {
         workspace.end_runs();
     }
     s.farewells.hold(waiting.clone());
+    s.settings.commit(&s.prefs);
     let prefs = waiting.clone();
     s.prefs.flush_then(move || drop(prefs));
     welcome::flush_then(s, move || drop(waiting));
@@ -457,6 +467,24 @@ fn main() {
             ("table-loading", table_loading),
             ("table-failed", table_failed),
             ("table-empty", table_empty),
+            ("structure", |s| script_run(s, table_tab::structure::scenes::table)),
+            ("structure-triggers", |s| {
+                script_run(s, table_tab::structure::scenes::triggers)
+            }),
+            ("structure-view", |s| script_run(s, table_tab::structure::scenes::view)),
+            ("structure-loading", |s| {
+                script_run(s, table_tab::structure::scenes::loading)
+            }),
+            ("structure-failed", |s| {
+                script_run(s, table_tab::structure::scenes::failed)
+            }),
+            ("structure-stale", |s| {
+                script_run(s, table_tab::structure::scenes::stale)
+            }),
+            ("structure-empty", |s| {
+                script_run(s, table_tab::structure::scenes::empty)
+            }),
+            ("structure-long", |s| script_run(s, table_tab::structure::scenes::long)),
             ("grid-range", |s| selected(s, grid::scenes::range)),
             ("grid-rows", |s| selected(s, grid::scenes::rows)),
             ("grid-column", |s| selected(s, grid::scenes::column)),
@@ -483,6 +511,13 @@ fn main() {
             ("sidebar-filtered", sidebar_filtered),
             ("sidebar-no-match", sidebar_no_match),
             ("sidebar-large", sidebar_large),
+            ("workspace-local", |s| connection(s, workspace::scenes::local)),
+            ("workspace-production", |s| connection(s, workspace::scenes::production)),
+            ("workspace-long-name", |s| connection(s, workspace::scenes::long_name)),
+            ("workspace-wide-sidebar", |s| {
+                connection(s, workspace::scenes::wide_sidebar)
+            }),
+            ("connection-info", |s| connection(s, workspace::scenes::info)),
             ("connecting", connecting),
             ("from-url", from_url),
             ("unreachable", unreachable),
@@ -510,6 +545,7 @@ fn main() {
             ("crash-report", diagnostics::scene),
             ("connection-new", connection_form::scenes::new),
             ("connection-edit", connection_form::scenes::edit),
+            ("connection-details", connection_form::scenes::details),
             ("connection-invalid", connection_form::scenes::invalid),
             ("connection-testing", connection_form::scenes::testing),
             ("connection-passed", connection_form::scenes::passed),
@@ -521,6 +557,9 @@ fn main() {
             ("transfer-conflicts", transfer::scenes::many_conflicts),
             ("transfer-imported", transfer::scenes::imported),
             ("transfer-refused", transfer::scenes::refused),
+            ("settings-appearance", settings::scenes::appearance),
+            ("settings-editor", settings::scenes::editor),
+            ("settings-data", settings::scenes::data),
         ],
         ..AppSpec::new(
             "Quary",
@@ -537,8 +576,8 @@ fn main() {
         .on_close_request(windows::on_close_request)
         .on_quit_request(windows::on_quit_request);
     let host = Host::new(app.handle());
-    let menus = host.clone();
-    let app = app.on_frame_drawn(move |rt| menus.sync_menu(&rt.state));
+    let native = host.clone();
+    let app = app.on_frame_drawn(move |rt| native.sync(&rt.state));
     started(app, host, opening, saved_files()).run();
 }
 

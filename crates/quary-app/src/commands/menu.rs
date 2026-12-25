@@ -1,5 +1,5 @@
 //! The menu bar: every command under its category, grouped as [`MENUS`] says, with the title,
-//! checkmark, keys and enabled state it has now. The app menu, Undo to Select All in Edit and
+//! checkmark, keys and enabled state it has now. The rest of the app menu, Undo to Select All in Edit and
 //! Minimize, Zoom and Close in Window are the system's own items, which Rune adds
 //! (`App::standard_menus`).
 
@@ -15,6 +15,7 @@ use super::{Command, Keymap};
 /// The menus in the order of the menu bar, each with its commands in groups a line separates.
 /// A command its menu does not list here comes last in it.
 const MENUS: &[(&str, &[&[&str]])] = &[
+    (APP_MENU, &[&["settings.open"]]),
     (
         "File",
         &[
@@ -52,14 +53,21 @@ const MENUS: &[(&str, &[&[&str]])] = &[
     (
         "Table",
         &[
-            &["table.previous_page", "table.next_page", "table.refresh"],
+            &[
+                "table.previous_page",
+                "table.next_page",
+                "table.refresh",
+                "structure.refresh",
+            ],
             &["table.count", "table.stop_count"],
-            &["table.copy_sql", "table.open_sql"],
+            &["structure.show", "structure.show_data"],
+            &["table.copy_sql", "structure.copy_create", "table.open_sql"],
         ],
     ),
     (
         "Connection",
         &[
+            &["connection.info"],
             &["welcome.find", "welcome.connect"],
             &["welcome.edit", "welcome.duplicate", "welcome.copy_url"],
             &["welcome.delete"],
@@ -101,7 +109,7 @@ const MENUS: &[(&str, &[&[&str]])] = &[
 ];
 
 /// The menus the system's own items come first in.
-const STANDARD: [&str; 2] = ["Edit", "Window"];
+const STANDARD: [&str; 3] = [APP_MENU, "Edit", "Window"];
 
 /// The system's Close item in the Window menu. The commands there follow it, since macOS lists the
 /// open windows at the end of the menu.
@@ -156,6 +164,9 @@ fn checked(s: &AppState, id: &str) -> Option<bool> {
     Some(query.is_some_and(|q| q.on_error == OnError::Continue))
 }
 
+/// The category of the commands macOS lists in the app's own menu, after About.
+pub const APP_MENU: &str = "Quary";
+
 /// The key equivalent a menu shows for `id`: its first keys, when the menu bar can show them.
 fn key_equivalent(keymap: &Keymap, id: &str) -> Option<Shortcut> {
     keymap.keys(id)?.chords().first()?.to_string().parse().ok()
@@ -183,7 +194,6 @@ fn item(s: &AppState, command: &'static Command) -> MenuItem<AppState> {
         super::invoke(s, id, tx);
     })
     .id(id)
-    .menu(command.category)
     .enabled(shown.enabled)
     .keys_first();
     if let Some(checked) = shown.checked {
@@ -195,13 +205,13 @@ fn item(s: &AppState, command: &'static Command) -> MenuItem<AppState> {
     }
 }
 
-/// Puts an item of the Window menu after the system's own, in the order given; the other menus take
-/// theirs at the end.
+/// Puts an item in `menu`, in the order given: after About in the app's own, after the system's
+/// items in the Window menu and at the end of the others.
 fn placed(item: MenuItem<AppState>, menu: &str) -> MenuItem<AppState> {
-    if menu == "Window" {
-        item.after(WINDOW_CLOSE)
-    } else {
-        item
+    match menu {
+        APP_MENU => item,
+        "Window" => item.menu(menu).after(WINDOW_CLOSE),
+        _ => item.menu(menu),
     }
 }
 
@@ -211,7 +221,7 @@ pub fn items(s: &AppState) -> Vec<MenuItem<AppState>> {
     for (menu, groups) in MENUS {
         for (at, group) in grouped(menu, groups).into_iter().enumerate() {
             if at > 0 || STANDARD.contains(menu) {
-                items.push(placed(MenuItem::separator().menu(*menu), menu));
+                items.push(placed(MenuItem::separator(), menu));
             }
             items.extend(group.into_iter().map(|command| placed(item(s, command), menu)));
         }
@@ -250,6 +260,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
+    use crate::settings;
     use crate::source::Source;
     use rune::{App, AppSpec, Env, MenuLocation};
 
@@ -268,8 +279,9 @@ mod tests {
 
     fn menu_of(item: &MenuItem<AppState>) -> &str {
         match item.location() {
+            MenuLocation::App => APP_MENU,
             MenuLocation::Named(menu) => menu,
-            other => panic!("{:?} is not in a named menu: {other:?}", item.item_id()),
+            other => panic!("{:?} is in no menu of the bar: {other:?}", item.item_id()),
         }
     }
 
@@ -404,6 +416,18 @@ mod tests {
         s.keymap = Keymap::with_overrides(&chosen);
         let keys: Shortcut = "mod+shift+k".parse().expect("the keys parse");
         assert_eq!(find(&s, query_tab::RUN).key_equivalent_shortcut(), Some(&keys));
+    }
+
+    #[test]
+    fn settings_are_in_the_app_s_own_menu_whatever_is_open() {
+        let items = items(&AppState::new(None));
+        let own: Vec<&str> = items
+            .iter()
+            .filter(|i| matches!(i.location(), MenuLocation::App))
+            .map(|i| if i.is_separator() { "" } else { i.title() })
+            .collect();
+        assert_eq!(own, ["", "Settings…"], "a line separates it from About");
+        assert!(find(&AppState::new(None), settings::OPEN).is_enabled());
     }
 
     #[test]

@@ -13,8 +13,8 @@ grid, sorts in memory, and runs other statements as written. Each tab keeps its 
 with a real cancel and reconnects. Each connection opens in a window of its own; without a URL the app
 opens a welcome window listing the saved connections, which its form adds, edits and tests. A window holds query
 tabs and table tabs, each with its own session; a table tab pages through a table or view built by
-`TableQuery`, without filter or sort yet. There is no editing, no structure view, and no other
-database.
+`TableQuery`, without filter or sort yet, and its other side shows how it is built, read-only. There
+is no editing, and no other database.
 
 ## Product principles
 
@@ -66,6 +66,7 @@ pub trait Session: Send {                // one live connection
     fn schema_objects(&mut self, schema: Option<&str>) -> Result<Vec<SchemaObject>, DbError>;
     fn table_structure(&mut self, t: &ObjectRef) -> Result<TableStructure, DbError>;
     fn definition(&mut self, o: &SchemaObject) -> Result<String, DbError>; // CREATE text
+    fn create_statement(&mut self, o: &SchemaObject) -> Result<String, DbError>; // a table's or view's, whole
     fn run(&mut self, sql: &str, opts: RunOptions, sink: &mut dyn FnMut(Event)) -> Result<(), DbError>;
     fn run_discarding(&mut self, sql: &str) -> Result<Finish, DbError>;    // for a SQL file: no rows kept
     fn copy_in(&mut self, sql: &str, feed: &mut CopyFeed) -> Result<Finish, DbError>; // COPY … FROM stdin
@@ -127,8 +128,13 @@ pub trait Session: Send {                // one live connection
   `Failed(error)` for a statement that fails, and stops there or goes on as the run asked. Error
   positions count characters in the statement as it was given, and map back into the editor
   through the splitter's spans. A driver that can tell sends `Transaction(state)` after each
-  statement (idle, open or failed), and finishes a `COMMIT` of a failed transaction as
-  `RolledBack`, since the server rolls it back.
+  statement (idle, open or failed), and finishes a `COMMIT` or `PREPARE TRANSACTION` of a failed
+  transaction as `RolledBack`, since the server rolls it back. The Postgres library does not pass on
+  the state the server reports, so the driver asks for it, and never with a query before the
+  transaction's first one: that would fix its snapshot and refuse `SET TRANSACTION`. It therefore
+  learns which backend holds a transaction right before the first statement known to take a
+  snapshot. While another one comes first, such as a `LOCK TABLE` that waits, a disconnect can only
+  cancel that statement, not end the backend.
 - `quary_core::split` reads a script in memory or from a stream (`StatementReader`), keeps the rows
   after a Postgres `COPY … FROM stdin` with their statement, marks a statement that may update
   or delete every row (when unsure, it does), and gives a statement's tokens (`tokens`). The `Dialect` names the flavor, and a
@@ -151,7 +157,10 @@ pub trait Session: Send {                // one live connection
   sortable column and the dialect's row locator (Postgres's `tableoid, ctid`), so pages hold
   still; a relation with neither key nor locator and a column nothing sorts shows that its pages
   may repeat or skip rows (`query::page`). Opening an object shows it in a preview
-  tab that the next open replaces until it is kept.
+  tab that the next open replaces until it is kept. The tab's other side shows the structure, read
+  on the metadata session the first time it is shown; both sides stay mounted, so each keeps its
+  scroll. The driver writes its `CREATE` statement, from the server's own text under an empty
+  `search_path`, and names in a comment what that leaves out.
 - A **query tab** streams results as today, each statement to its own result set, with a row cap
   setting and Stop.
 - **Formatting** (`format` in core) is built on the splitter's tokens, not on the `sqlformat` crate:
@@ -176,9 +185,12 @@ pub trait Session: Send {                // one live connection
     the server refuses before it reads rows, `tokio-postgres` still sends their end, which the server
     answers as well: every later answer would be taken for that of the statement after it, and
     errors reported on the wrong lines. The driver has no way back in step, and Quary does not patch
-    it. In a transaction that already failed the server would refuse the `COPY` as it does everything
-    else, so there it is not sent: a `SELECT 1` gets that answer without costing the connection, the
-    `COPY` counts as failed with it, and a run that continues passes over the rows and goes on.
+    it. The driver holds the end of the rows back until 5 ms after the server took the statement, so
+    that what it refuses at once keeps its own words. A refusal that comes later, from a slow trigger, can
+    lose them to the second answer: it is still reported as a refusal that saved nothing. In a
+    transaction that already failed the server would refuse the `COPY` as it does everything else, so
+    there it is not sent: a `SELECT 1` gets that answer without costing the connection, the `COPY`
+    counts as failed with it, and a run that continues passes over the rows and goes on.
   - After a cancel only an answer of the server counts as cancelled. A connection lost during a
     `COMMIT` is reported as unknown, never as rolled back.
   - The file's length and modification time, and the bytes read, are compared at its end, before the
@@ -233,8 +245,10 @@ in the project.
 ### Preferences and interface state
 
 - Settings live in `~/Library/Application Support/Quary/settings.json`: table page size (1,000),
-  query row cap (100,000), grid density, editor font size, keyword case for formatting (upper,
-  lower, keep), appearance (system, light, dark) and keymap overrides (command id to shortcut).
+  query row cap (100,000), grid density and stripes, editor font size, tab width and auto-close, keyword
+  case for formatting (upper, lower, keep), appearance (system, light, dark), accent (system or one of the
+  macOS colours) and keymap overrides (command id to shortcut). The settings window (⌘,) changes all but the
+  keymap, and lists only settings that something reads.
 - What the interface remembers per connection lives next to it in `ui-state.json`, keyed by
   connection id: column widths, hidden columns and column order per database and table, pinned and
   recent objects per database, and sidebar expansion.

@@ -1,6 +1,7 @@
 //! The root of the state tree: the open workspaces, the windows that show them, and the way from
 //! a handler back to one of them.
 
+use quary_core::connection::ConnectionConfig;
 use rune::{LiveRegion, Tx};
 use rune_kit::shell::{PaneState, TabDragState};
 use rune_kit::{SelectState, TableState, TreeModel};
@@ -11,6 +12,7 @@ use crate::grid::Copying;
 use crate::prefs::{News, Prefs, Problem};
 use crate::query_tab::QueryTab;
 use crate::session::Farewells;
+use crate::settings::SettingsWindow;
 use crate::sidebar::Node;
 use crate::source::Source;
 use crate::ui::Gallery;
@@ -28,6 +30,7 @@ pub struct AppState {
     next_workspace: u64,
     pub windows: Windows,
     pub welcome: Welcome,
+    pub settings: SettingsWindow,
     pub diagnostics: Diagnostics,
     pub detached: Detached,
     pub keymap: Keymap,
@@ -60,6 +63,7 @@ impl AppState {
             next_workspace: 0,
             windows: Windows::default(),
             welcome: Welcome::default(),
+            settings: SettingsWindow::default(),
             diagnostics: Diagnostics::default(),
             detached: Detached {
                 pane: PaneState::new(0.0),
@@ -118,6 +122,13 @@ impl AppState {
     /// their own threads, so nothing here waits for the server.
     pub fn close_workspace(&mut self, id: WorkspaceId) {
         self.workspaces.retain(|w| w.id != id);
+    }
+
+    /// Marks the open workspaces of a saved connection after an edit from `before` to `after`.
+    pub fn connection_edited(&mut self, before: &ConnectionConfig, after: &ConnectionConfig) {
+        for workspace in &mut self.workspaces {
+            workspace.source.follow(before, after);
+        }
     }
 
     /// The workspace of the focused window, which commands act on.

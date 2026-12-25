@@ -4,6 +4,8 @@
 use quary_core::driver::{Event, Finish};
 use quary_core::error::DbError;
 use quary_core::grid::Column;
+use quary_core::object::{ObjectKind, ObjectRef};
+use quary_core::prefs::{Appearance, Density, Settings};
 use quary_core::selection::{CellAt, Selection};
 use quary_core::split::{Flavor, RunScope};
 use quary_core::type_class::TypeClass;
@@ -42,13 +44,58 @@ impl Screen {
         let at = active(&s).expect("the query's tab is active");
         let grid = shown(&s, at).expect("the result is shown");
         assert_eq!(grid.grid.len(), rows);
-        let key = grid.key();
+        Screen::of(s)
+    }
+
+    /// The first page of the order lines in a table tab.
+    fn table() -> Screen {
+        let mut s = AppState::new(None);
+        let id = s.open(Source::demo());
+        s.windows.opened(windows::MAIN, windows::Role::Workspace(id));
+        let w = s.workspace_mut(id).expect("the workspace was just opened");
+        w.connect();
+        w.open_object(ObjectKind::Table, &ObjectRef::new(Some("public"), "order_lines"));
+        Screen::of(s)
+    }
+
+    fn of(s: AppState) -> Screen {
+        let grid = active(&s).and_then(|at| shown(&s, at));
+        let key = grid.expect("a grid is shown").key();
         let mut screen = Screen {
             rt: Runtime::new(s, crate::view::view, (1200.0, 800.0), Env::new(false, 2.0)),
             key,
         };
         screen.draw();
         screen
+    }
+
+    fn change(&mut self, set: impl FnOnce(&mut Settings) + 'static) {
+        self.rt.update(move |s, _| s.prefs.update(set));
+        self.draw();
+    }
+
+    /// Presses just inside the top and the bottom edge of row `row`, and checks that the row
+    /// found is that one and that the ring is drawn on it.
+    fn assert_presses_find(&mut self, row: usize, context: &str) {
+        let [_, top, _, height] = self.rect(&row.to_string());
+        let [x, _, width, _] = self.part(row, "c1");
+        for y in [top + 2.0, top + height - 2.0] {
+            self.select(None);
+            self.click(x + width / 2.0, y);
+            assert_eq!(self.selection(), Some(cell(row, 1)), "{context}, pressed at {y}");
+            self.assert_ring_on(row, context);
+        }
+    }
+
+    fn assert_ring_on(&self, row: usize, context: &str) {
+        let drawn = self.rect(&row.to_string());
+        for part in ["active-cell", "selected-cells"] {
+            let over = self.part(row, part);
+            assert!(
+                (over[1] - drawn[1]).abs() < SAME && (over[3] - drawn[3]).abs() < SAME,
+                "{context}: {part} is at {over:?} and the row at {drawn:?}"
+            );
+        }
     }
 
     fn viewport(&self) -> String {
@@ -273,6 +320,55 @@ fn the_highlight_and_presses_agree_with_the_cells_drawn() {
         screen.click(numbers[0] + numbers[2] - 1.0, numbers[1] + numbers[3] / 2.0);
         assert_eq!(screen.selection(), Some(Selection::row(row)), "{rows} rows, row number");
     }
+}
+
+#[test]
+fn a_press_far_down_finds_its_row_at_both_densities() {
+    for density in Density::ALL {
+        for (mut screen, of) in [(Screen::with(5_000), "a result"), (Screen::table(), "a table tab")] {
+            let context = format!("{of}, {density:?}");
+            screen.change(move |settings| settings.grid_density = density);
+            let height = screen.rect("0")[3];
+            screen.scroll(0.0, 900.0 * height);
+            screen.assert_presses_find(907, &context);
+        }
+    }
+}
+
+#[test]
+fn a_new_row_height_keeps_the_selection_on_its_row() {
+    let mut screen = Screen::with(50);
+    screen.select(Some(cell(6, 1)));
+    for density in [Density::Compact, Density::Regular] {
+        let before = screen.rect("6")[3];
+        screen.change(move |settings| settings.grid_density = density);
+        assert_ne!(screen.rect("6")[3], before, "{density:?}");
+        assert_eq!(screen.selection(), Some(cell(6, 1)), "{density:?}");
+        screen.assert_ring_on(6, density.label());
+        screen.assert_presses_find(12, density.label());
+        screen.select(Some(cell(6, 1)));
+    }
+}
+
+#[test]
+fn a_cell_takes_the_colours_of_the_theme_the_settings_change_to() {
+    let mut screen = Screen::with(5);
+    let ink = |screen: &Screen, row: usize| {
+        let path = format!("/{row}/c1/");
+        let drawn = screen.rt.elements();
+        let text = drawn
+            .iter()
+            .find(|e| format!("{}/", e.path).contains(&path) && e.text_color.is_some());
+        text.and_then(|e| e.text_color).expect("the cell shows a text")
+    };
+    let light = ink(&screen, 2);
+    screen.change(|settings| settings.appearance = Appearance::Dark);
+    screen.settle();
+    let dark = ink(&screen, 2);
+    assert!(dark.luminance() > light.luminance(), "{light:?} became {dark:?}");
+    screen.change(|settings| settings.appearance = Appearance::Light);
+    screen.settle();
+    assert_eq!(ink(&screen, 2), light);
 }
 
 #[test]

@@ -260,6 +260,25 @@ fn query(s: &mut AppState) {
     freeze_run_time(w);
 }
 
+/// A new window on a database without tables.
+fn no_tables(s: &mut AppState) {
+    open_in_main(s, Source::demo());
+    if let Some(w) = main_workspace(s) {
+        w.connect();
+        sidebar::scenes::no_tables(w);
+    }
+}
+
+/// A query that returned no rows.
+fn query_no_rows(s: &mut AppState) {
+    let Some(w) = script(s) else { return };
+    if let Some(q) = w.active_query_mut() {
+        q.sql = TextEdit::new("SELECT * FROM products LIMIT 0");
+    }
+    w.run_active(RunScope::Current);
+    freeze_run_time(w);
+}
+
 /// The statement under the caret is running, marked in the editor.
 fn running(s: &mut AppState) {
     let Some(w) = script(s) else { return };
@@ -518,11 +537,13 @@ fn main() {
                 connection(s, workspace::scenes::wide_sidebar)
             }),
             ("connection-info", |s| connection(s, workspace::scenes::info)),
+            ("no-tables", no_tables),
             ("connecting", connecting),
             ("from-url", from_url),
             ("unreachable", unreachable),
             ("failed", failed),
             ("query", query),
+            ("query-no-rows", query_no_rows),
             ("running", running),
             ("capped", capped),
             ("save-failed", save_failed),
@@ -541,6 +562,7 @@ fn main() {
             ("cells", |s| s.gallery = Some(ui::Gallery::Cells)),
             ("welcome", welcome::scenes::welcome),
             ("welcome-empty", welcome::scenes::empty),
+            ("welcome-first-run", welcome::scenes::first_run),
             ("welcome-search", welcome::scenes::searching),
             ("crash-report", diagnostics::scene),
             ("connection-new", connection_form::scenes::new),

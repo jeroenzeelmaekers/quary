@@ -111,6 +111,16 @@ fn everything_round_trips() {
 }
 
 #[test]
+fn a_dismissed_introduction_is_stored_and_nothing_says_so_before() {
+    let mut state = UiState::default();
+    assert_eq!(written(&state).get("intro_dismissed"), None);
+    state.intro_dismissed = true;
+    assert_eq!(written(&state)["intro_dismissed"], json!(true));
+    assert!(read(written(&state)).intro_dismissed);
+    assert!(!read(json!({"version": 1, "intro_dismissed": "later"})).intro_dismissed);
+}
+
+#[test]
 fn unknown_keys_survive_at_every_level() {
     let stored = json!({
         "version": 1,

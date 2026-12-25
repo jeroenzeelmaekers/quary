@@ -15,6 +15,8 @@ mod tabs;
 mod view;
 
 #[cfg(test)]
+mod catalog_tests;
+#[cfg(test)]
 pub mod disconnect_tests;
 #[cfg(test)]
 mod rune_exit_tests;

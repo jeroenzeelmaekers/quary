@@ -75,6 +75,7 @@ pub fn table_structure(client: &mut Client, table: &ObjectRef) -> Result<TableSt
     let found = &find_table(client, table)?;
     let oid: u32 = get(found, 0)?;
     let mut structure = TableStructure {
+        kind: decode::object_kind(&format!("r{}", get::<String>(found, 1)?)),
         estimated_rows: decode::count(get(found, 2)?),
         size_bytes: decode::count(get(found, 3)?),
         comment: get(found, 4)?,
@@ -101,16 +102,27 @@ pub fn table_structure(client: &mut Client, table: &ObjectRef) -> Result<TableSt
     Ok(structure)
 }
 
-/// The `CREATE` statement of a view, materialized view, function or procedure.
+/// The `CREATE` statement of a view, materialized view, function or procedure. A view is written as
+/// the kind of view it is now: it can have been replaced since it was listed.
 pub fn definition(client: &mut Client, object: &SchemaObject) -> Result<String, DbError> {
     let schema = object.object.schema.as_deref().unwrap_or("public");
     let name = &object.object.name;
-    let text: Option<String> = if let Some(relkind) = decode::view_relkind(object.kind) {
+    let text: Option<String> = if matches!(object.kind, ObjectKind::View | ObjectKind::MaterializedView) {
         let row = client
-            .query_opt(queries::VIEW_DEFINITION, &[&schema, name, &relkind])
+            .query_opt(queries::VIEW_DEFINITION, &[&schema, name])
             .map_err(describe)?;
-        let body: Option<String> = row.as_ref().map(|r| get(r, 0)).transpose()?.flatten();
-        body.map(|body| view_statement(object.kind, &PgDialect.qualified(&object.object), &body))
+        match row {
+            Some(row) => {
+                let kind = if get::<String>(&row, 0)? == "m" {
+                    ObjectKind::MaterializedView
+                } else {
+                    ObjectKind::View
+                };
+                let qualified = PgDialect.qualified(&object.object);
+                Some(view_statement(kind, &qualified, &get::<String>(&row, 1)?))
+            }
+            None => None,
+        }
     } else if matches!(object.kind, ObjectKind::Function | ObjectKind::Procedure) {
         let arguments = object.arguments.as_deref().unwrap_or_default();
         let row = client

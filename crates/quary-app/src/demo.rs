@@ -171,6 +171,7 @@ impl Session for DemoSession {
             columns: vec!["id".to_owned()],
         });
         Ok(TableStructure {
+            kind: Some(found.kind),
             columns,
             primary_key,
             estimated_rows: found.estimated_rows,

@@ -80,7 +80,8 @@ Everything else is the same SQL for every database, written through the `Dialect
 The suite reads what a database cannot do from its `Capabilities` and never from its kind. A case for
 something that is not claimed is skipped; one for something that is claimed has to pass, so a driver that
 claims too much fails. What has no capability is told by the fixture instead: missing type classes, error
-positions, cascades and triggers. The suite opens a second connection to see what was committed, so a
+positions, cascades and triggers. A driver whose `table_structure` gives no `kind` gets a
+note that this part was left out. The suite opens a second connection to see what was committed, so a
 database in memory has to be one that two connections can share. The report goes to the terminal also
 when the test passes:
 

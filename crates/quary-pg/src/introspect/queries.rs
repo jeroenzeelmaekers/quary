@@ -192,9 +192,9 @@ WHERE t.tgrelid = $1 AND NOT t.tgisinternal
 ORDER BY t.tgname";
 
 pub const VIEW_DEFINITION: &str = "\
-SELECT pg_get_viewdef(c.oid, true)
+SELECT c.relkind::text, pg_get_viewdef(c.oid, true)
 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind::text = $3";
+WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind IN ('v', 'm')";
 
 pub const ROUTINE_DEFINITION: &str = "\
 SELECT pg_get_functiondef(p.oid)

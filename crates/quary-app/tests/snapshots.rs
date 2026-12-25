@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use support::image::{Image, compare};
 use support::tree::{Node, Tree};
 
-const SCENES: [&str; 71] = [
+const SCENES: [&str; 72] = [
     "demo",
     "table",
     "table-loading",
@@ -72,6 +72,7 @@ const SCENES: [&str; 71] = [
     "crash-report",
     "connection-new",
     "connection-edit",
+    "connection-details",
     "connection-invalid",
     "connection-testing",
     "connection-passed",
@@ -1015,6 +1016,20 @@ fn the_edit_form_is_filled_from_the_saved_connection() {
         .find(|n| n["role"] == "text-input" && n["name"] == "URL")
         .expect("the URL field is named");
     assert_eq!(url["value"], "postgres://db.example.com/shop");
+}
+
+#[test]
+fn the_details_page_says_that_safe_mode_is_not_enforced() {
+    let tree = scene_tree("connection-details", "light");
+    let field = tree
+        .nodes()
+        .into_iter()
+        .find(|n| n["role"] == "group" && n["name"] == "Safe mode")
+        .expect("the picker has its field");
+    assert_eq!(
+        field["description"],
+        "Not enforced yet: statements still run without a check."
+    );
 }
 
 #[test]

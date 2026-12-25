@@ -1,7 +1,7 @@
 //! The connection form's headless scenes: generated connections on `localhost` and
 //! `example.com`, secrets in memory, nothing real.
 
-use quary_core::connection::{ConnectionStore, TextField};
+use quary_core::connection::{ConnectionStore, SafeMode, TextField};
 use rune::machine::Attempt;
 
 use crate::state::AppState;
@@ -44,6 +44,14 @@ pub fn new(s: &mut AppState) {
 
 pub fn edit(s: &mut AppState) {
     opened(s, populated(), Some("Shop production"));
+}
+
+/// The details page of a production connection that asks before it writes.
+pub fn details(s: &mut AppState) {
+    edit(s);
+    let Some(form) = form(s) else { return };
+    form.draft.safe_mode = SafeMode::ConfirmWrites;
+    form.pane = Pane::Details;
 }
 
 pub fn invalid(s: &mut AppState) {

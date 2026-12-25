@@ -299,14 +299,23 @@ Deleting rows names the tables whose foreign keys make the server delete or chan
 (`changes::Spread`), from the structure alone and one step far. Where the database has no `DEFAULT`
 among values (`Dialect::default_value`), an `INSERT` leaves such a column out, so rows with other
 columns left out get a statement of their own. Staged rows keep their columns by name, never by their
-place on screen. Each action of the user is one step of the change set's history, however many rows it
-touches. The history holds the last 1,000 steps or 1,000,000 rows and starts empty after a commit or a
-discard. A step keeps its column by name and its row by key, never by a place on screen. The grid takes
-⌘Z and ⇧⌘Z for it (`table_tab/edit/history.rs`), an open editor keeps them for its text, and nothing is
-undone while a commit runs or its outcome is unknown. There is one Undo and one Redo in the menu bar,
-the system's: they send their keys to what has the focus, and are renamed (`rune::set_labels`) while
-that is the grid. `ChangeSet -> Vec<Statement>` is a pure function per dialect and the most heavily
-unit-tested code in the project.
+place on screen. A paste is planned as a whole before anything is staged (`table_tab/edit/paste/`): each
+value is checked against its column as a typed one is, and one fault refuses all of it. Beside plain
+text a copy of cells puts a format of its own on the clipboard (`grid::CELLS`), in which an unquoted
+empty field is `NULL` and `""` is empty text; `quary_core::pasted` reads that one and the text of other
+programs, where an empty field does not say which it is and the column decides, also in a new row: it
+does not become `DEFAULT` there. The format's name follows the bundle id, since macOS refuses any other
+form of name and then copies nothing. Lines with commas and no tab can be a column of values or CSV,
+which the text alone does not tell, so the paste asks (`pasted::Reading`). The new rows a paste adds
+come after the page, so it asks first when the table goes on there. Each action of the user is one step
+of the change set's history, however many rows it touches, a paste too. The history holds the last 1,000
+steps or 1,000,000 rows and starts empty after a commit or a discard. A step keeps its column by name
+and its row by key, never by a place on screen. The grid takes ⌘Z and ⇧⌘Z for it
+(`table_tab/edit/history.rs`), an open editor keeps them for its text, and nothing is undone while a
+commit runs or its outcome is unknown. There is one Undo and one Redo in the menu bar, the system's:
+they send their keys to what has the focus, and are renamed (`rune::set_labels`) while that is the grid.
+`ChangeSet -> Vec<Statement>` is a pure function per dialect and the most heavily unit-tested code in
+the project.
 
 ### Connections and secrets
 

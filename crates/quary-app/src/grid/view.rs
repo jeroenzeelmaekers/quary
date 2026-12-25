@@ -146,6 +146,7 @@ fn item(s: &AppState, at: TabAt, command: &'static str) -> MenuItem {
     let title = commands::find(command).map_or(command, |c| c.title);
     let title = match command {
         COPY => "Copy",
+        edit::PASTE => "Paste",
         edit::DELETE if edit::restores(s) => "Restore Row",
         _ => title,
     };
@@ -163,6 +164,7 @@ fn item(s: &AppState, at: TabAt, command: &'static str) -> MenuItem {
     }
     match command {
         edit::EDIT => item = item.shortcut("↩"),
+        edit::PASTE => item = item.shortcut(if cfg!(target_os = "macos") { "⌘V" } else { "Ctrl+V" }),
         edit::DELETE => item = item.shortcut("⌫"),
         _ => {}
     }

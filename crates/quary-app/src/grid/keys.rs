@@ -1,7 +1,7 @@
 //! The keys of a focused grid: arrows and their ⇧ and ⌘ forms, Home, End, Page Up, Page Down,
-//! Tab, ⇧Space and ⌃Space, ⌘A, ⌘C and Escape. In a table tab ⌘Z and ⇧⌘Z undo and redo, Return,
-//! F2 and typing open the editor on the active cell, and ⌫ deletes the selected rows, once for each
-//! press.
+//! Tab, ⇧Space and ⌃Space, ⌘A, ⌘C and Escape. In a table tab ⌘Z and ⇧⌘Z undo and redo, ⌘V pastes,
+//! Return, F2 and typing open the editor on the active cell, and ⌫ deletes the selected rows, once
+//! for each press.
 
 use quary_core::selection::{CellAt, GridSize, Move, Selection};
 use rune::{Key, KeyEvent, LiveRegion, Mods, Tx};
@@ -18,6 +18,8 @@ use super::{GridUi, shown_mut, speech};
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Press {
     Copy,
+    /// Pastes from the selection on, in a grid whose cells can be edited.
+    Paste,
     /// Edits the active cell, in a grid whose cells can be.
     Edit(Begin),
     /// Deletes the selected rows, in a grid whose rows can be.
@@ -58,6 +60,7 @@ pub(super) fn on_key(s: &mut AppState, at: TabAt, layout: &Layout, ev: &KeyEvent
             commands::press(s, COPY, tx);
             true
         }
+        Some(Press::Paste) => edit::paste(s, at, tx),
         Some(Press::Edit(begin)) => edit::begin(s, at, begin, tx),
         Some(Press::Delete) => {
             let is_used = edit::delete(s, at, tx);
@@ -109,6 +112,9 @@ pub(super) fn pressed(ui: &GridUi, size: GridSize, page: usize, ev: &KeyEvent) -
         }
         if ev.is_command('c') {
             return current.map(|_| Press::Copy);
+        }
+        if ev.is_command('v') {
+            return current.map(|_| Press::Paste);
         }
     }
     match &ev.key {

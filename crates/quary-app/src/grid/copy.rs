@@ -7,10 +7,11 @@ use std::sync::Arc;
 use quary_core::dialect::Dialect;
 use quary_core::grid::Snapshot;
 use quary_core::object::ObjectRef;
+use quary_core::pasted::{self, Block, PasteError, Reading};
 use quary_core::row_format::{self, Delimited, Format, INSERT_BATCH, Insert, Json, JsonShape, Markdown};
 use quary_core::selection::Area;
 use rune::machine::{Attempt, Seq};
-use rune::{Tx, clipboard};
+use rune::{ClipboardOffer, CopyError, Tx, clipboard};
 
 use crate::state::AppState;
 
@@ -23,6 +24,48 @@ const INLINE_BYTES: usize = 1 << 20;
 
 /// The table an `INSERT` of a query's result names, since a result can come from anywhere.
 const UNKNOWN_TABLE: &str = "table_name";
+
+/// The clipboard format of copied cells that Quary pastes again, beside the text for other programs,
+/// which does not tell `NULL` from empty text.
+/// Its name is in the form of the app's bundle id, the only one macOS takes.
+pub const CELLS: &str = "dev.quary.app.cells";
+/// What that format starts with, so that a later version of it is not taken for this one.
+const CELLS_HEAD: &str = "quary-cells 1\n";
+
+/// The cells in `bytes`, which were read as [`CELLS`]; `None` when they are of another version.
+pub fn read_cells(bytes: &[u8]) -> Option<Result<Reading, PasteError>> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let cells = text.strip_prefix(CELLS_HEAD)?;
+    Some(Block::from_cells(cells).map(Reading::Block))
+}
+
+/// A copy as it goes on the clipboard.
+pub(super) struct Written {
+    text: String,
+    cells: Option<String>,
+}
+
+impl Written {
+    fn put(self, tx: &mut Tx) {
+        match self.cells {
+            Some(cells) => {
+                let offer = ClipboardOffer::new().text(self.text.clone()).mime(CELLS, cells);
+                tx.copy_formats_then(offer, move |_: &mut AppState, written, tx| {
+                    if is_refused(&written) {
+                        tx.copy(self.text);
+                    }
+                });
+            }
+            None => tx.copy(self.text),
+        }
+    }
+}
+
+/// Whether the clipboard did not take a copy, so that its text alone is tried. A copy that another one
+/// took the place of is not.
+pub(super) fn is_refused(written: &Result<(), CopyError>) -> bool {
+    matches!(written, Err(err) if *err != CopyError::Superseded)
+}
 
 /// What a copy command puts on the clipboard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +126,8 @@ pub(super) struct Job {
     rows: Snapshot,
     /// `None` for the value of a single cell.
     format: Option<Format>,
+    /// Whether the cells can be pasted again as they are.
+    is_cells: bool,
     dialect: &'static dyn Dialect,
 }
 
@@ -97,6 +142,24 @@ impl Job {
                 .and_then(|mut row| row.next().flatten())
                 .unwrap_or_default()
                 .to_owned(),
+        }
+    }
+
+    /// The cells as [`CELLS`], unless they are more than one paste takes.
+    pub(super) fn cells(&self) -> Option<String> {
+        let count = self.rows.len().saturating_mul(self.rows.columns.len());
+        if !self.is_cells || count > pasted::MAX_CELLS {
+            return None;
+        }
+        let format = Format::Delimited(Delimited::cells());
+        let cells = row_format::write(&format, &self.rows, self.dialect);
+        (cells.len() <= pasted::MAX_BYTES).then(|| format!("{CELLS_HEAD}{cells}"))
+    }
+
+    fn write(&self) -> Written {
+        Written {
+            text: self.text(),
+            cells: self.cells(),
         }
     }
 
@@ -174,6 +237,7 @@ pub(super) fn job(s: &AppState, what: Copied) -> Option<Job> {
     Some(Job {
         rows,
         format,
+        is_cells: what == Copied::Cells,
         dialect: s.workspace(at.workspace)?.source.driver.dialect(),
     })
 }
@@ -192,23 +256,23 @@ pub(super) fn copy(s: &mut AppState, what: Copied, tx: &mut Tx) {
     let app = s.host.as_ref().map(|host| host.app.clone());
     let Some(app) = app.filter(|_| !job.is_small()) else {
         s.copying.writing = None;
-        tx.copy(job.text());
+        job.write().put(tx);
         return;
     };
     let attempt = s.copying.start(clipboard::revision());
     let job = Arc::new(job);
     let written = Arc::clone(&job);
     let spawned = rune::task::spawn("quary.copy", move || {
-        let text = written.text();
+        let copy = written.write();
         app.update_if(move |s, tx| {
             if s.copying.arrived(attempt, clipboard::revision()) {
-                tx.copy(text);
+                copy.put(tx);
             }
             false
         });
     });
     if spawned.is_err() {
         s.copying.writing = None;
-        tx.copy(job.text());
+        job.write().put(tx);
     }
 }

@@ -173,8 +173,9 @@ impl TableTab {
         self.commits.flow.answer()
     }
 
+    /// Whether a sheet is open over the tab: one of its commits, or of a paste.
     pub fn has_sheet(&self) -> bool {
-        self.commits.sheet.is_some()
+        self.commits.sheet.is_some() || self.has_paste_sheet()
     }
 
     pub fn close_sheet(&mut self) {

@@ -269,7 +269,8 @@ the result grid and a status line.
   keys.
 - **Selecting and copying**: click a cell, a row number or, in a table tab, a column header; drag
   or <kbd>⇧</kbd>-click for a range, and click the corner over the row numbers for everything.
-  <kbd>⌘</kbd> <kbd>C</kbd> copies tab-separated text, and a single cell as it is. The context menu
+  <kbd>⌘</kbd> <kbd>C</kbd> copies tab-separated text, and a single cell as it is; Quary itself pastes
+  the cells back exactly, with `NULL` and empty text told apart. The context menu
   and the Edit menu copy as CSV, JSON, a Markdown table, a SQL `INSERT` or a SQL `IN (…)` list,
   with or without headers, and copy a row as JSON or a column's name. A large copy is written in
   the background.
@@ -284,6 +285,24 @@ the result grid and a status line.
   Revert Row takes back everything on the selected rows. A table without a key that tells its rows
   apart, a view, a column the server computes or numbers, and a value over 32 KB
   cannot be edited; the bottom bar says why when you try.
+- **Pasting cells**: <kbd>⌘</kbd> <kbd>V</kbd>, or Paste in the grid's menu, puts tab-separated text or
+  CSV over the cells of a table tab from the first selected one on, as edits you still commit; one
+  value fills the whole selection, and one Undo takes the whole paste back. A field in quotes can
+  hold tabs and line breaks; quotes around a value without them are part of it, unless every value of
+  a column is in quotes. A header row is pasted as a row like any other, and text on one line without
+  a tab is a single value, commas included. Several lines with commas can be CSV or one column of
+  values such as `1,5`: Quary asks which, and says what is wrong when they are no good CSV. It does
+  not ask for cells copied with their table, as a spreadsheet does, nor for two columns of good CSV
+  where only one can be pasted in. `\N` is pasted as those two characters, and semicolons separate
+  nothing. Values are kept as they are written and judged by the server at the commit, like typed
+  ones. A value another program left empty becomes empty text where the column takes that and `NULL`
+  elsewhere, and the bottom bar says which. A `DEFAULT` copied in Quary is pasted as `NULL`. When a
+  value has no place, such as an empty one in a column that needs a value or one on a row marked for
+  deletion, nothing is pasted and a sheet lists the first ones. Text with more columns than are left,
+  or over a column that cannot be edited, is refused too. Rows past the end of the page become new
+  rows; Quary asks first when the table goes on after the page or when they are more than 5. One paste
+  holds up to 100,000 cells and 8 MB, also when one value fills a selection. In an open editor
+  <kbd>⌘</kbd> <kbd>V</kbd> pastes text. In an empty table, add a row first.
 - **Adding, duplicating and deleting rows**: <kbd>⌘</kbd> <kbd>I</kbd> or the + button in the bottom bar
   adds a row after those of the page, with every column at its `DEFAULT`; it stays at the end of
   whichever page is shown until you commit. <kbd>⌘</kbd> <kbd>D</kbd> copies the selected rows as they
@@ -533,6 +552,7 @@ comma as well as a point for its decimals.
 | <kbd>⌘</kbd> <kbd>S</kbd> | In a table tab: commit the edited rows |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>P</kbd> · <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>⌫</kbd> | In a table tab: preview the SQL of the edits, or discard them after asking |
 | <kbd>↩</kbd> · <kbd>F2</kbd> · any character but a space | In a table tab's grid: edit the active cell, or replace its value |
+| <kbd>⌘</kbd> <kbd>V</kbd> | In a table tab's grid: paste cells from the first selected one on, or one value in all of them |
 | <kbd>⌘</kbd> <kbd>I</kbd> · <kbd>⌘</kbd> <kbd>D</kbd> | In a table tab: add a row, or duplicate the selected rows |
 | <kbd>⌫</kbd> · <kbd>⌦</kbd> | In a table tab's grid: delete the rows of the selected cells, or keep them when all are marked for deletion |
 | <kbd>↩</kbd> · <kbd>⇥</kbd> · <kbd>⇧</kbd> <kbd>⇥</kbd> · <kbd>⎋</kbd> | While editing a cell: keep the edit and move down, right or left, or drop it; <kbd>⌥</kbd> <kbd>↩</kbd> or <kbd>⇧</kbd> <kbd>↩</kbd> starts a new line |
@@ -569,10 +589,10 @@ Every action is also in the menu bar, with the keys it has now and disabled whil
   File, New View, New Function, Save Definition to Server, Keep Tab Open, Close Tab, Import
   Connections and Export Connections.
 - **Edit**, after the system's own items, of which Undo and Redo name the change while the grid of a
-  table has the focus: Edit Cell, Set NULL, Set Empty, Set Default, Revert Cell, Revert Row, Add
-  Row, Duplicate Row, Delete or Restore Row, Copy Name, Copy Qualified Name, Copy SELECT Statement,
-  Copy Cells, the Copy as formats, Include Headers in Copy As (checked while it is on), Copy Row as
-  JSON, Copy Column Name, Select Row and Select Column.
+  table has the focus: Edit Cell, Paste Cells, Set NULL, Set Empty, Set Default, Revert Cell, Revert
+  Row, Add Row, Duplicate Row, Delete or Restore Row, Copy Name, Copy Qualified Name, Copy SELECT
+  Statement, Copy Cells, the Copy as formats, Include Headers in Copy As (checked while it is on),
+  Copy Row as JSON, Copy Column Name, Select Row and Select Column.
 - **View**: Show or Hide Sidebar, Find in Sidebar, Show or Hide Query History, Refresh and Refresh
   All.
 - **Query**: Run, Run Selection, Run All, Stop, Continue on Error (checked while it is on), Jump to

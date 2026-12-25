@@ -1,11 +1,12 @@
 use quary_core::grid::Column;
+use quary_core::pasted::Reading;
 use quary_core::selection::{CellAt, GridSize, Move, Selection};
 use quary_core::split::{Flavor, RunScope};
 use quary_core::type_class::TypeClass;
-use rune::{Key, KeyEvent, Mods, Tx};
+use rune::{CopyError, Key, KeyEvent, Mods, Tx};
 
 use super::commands::{COPY, COPY_HEADERS, SELECT_COLUMN, SELECT_ROW};
-use super::copy::{Copied, column_names, job};
+use super::copy::{Copied, column_names, is_refused, job};
 use super::keys::{self, Press};
 use super::layout::Hit;
 use super::*;
@@ -144,6 +145,45 @@ fn return_f2_and_typing_edit_the_active_cell() {
     assert_eq!(on_cell(typed("a"), CMD), None);
     assert_eq!(on_cell(Key::Enter, CMD), None);
     assert_eq!(press(None, typed("a"), Mods::NONE), None);
+}
+
+#[test]
+fn command_v_pastes_where_something_is_selected() {
+    let paste = || Key::Command('v');
+    assert_eq!(press(Some(cell(3, 1)), paste(), CMD), Some(Press::Paste));
+    assert_eq!(press(Some(cell(3, 1)), paste(), Mods { shift: true, ..CMD }), None);
+    assert_eq!(press(None, paste(), CMD), None);
+}
+
+#[test]
+fn copied_cells_also_go_on_the_clipboard_as_quary_reads_them_again() {
+    let s = demo(cell(0, 0).extended_to(CellAt::new(1, 1)));
+    let copied = job(&s, Copied::Cells).expect("cells are selected").cells();
+    let copied = copied.expect("they are few enough");
+    let block = match read_cells(copied.as_bytes()) {
+        Some(Ok(Reading::Block(block))) => block,
+        other => panic!("it is read as {other:?}"),
+    };
+    assert_eq!((block.rows().len(), block.columns()), (2, 2));
+    assert!(read_cells(b"quary-cells 2\n1").is_none());
+    let csv = job(&s, Copied::Csv).expect("cells are selected");
+    assert_eq!(csv.cells(), None);
+}
+
+#[test]
+fn a_copy_the_clipboard_refused_is_tried_again_as_text() {
+    assert!(is_refused(&Err(CopyError::Failed("no such type".to_owned()))));
+    assert!(!is_refused(&Ok(())));
+    assert!(!is_refused(&Err(CopyError::Superseded)), "what replaced it stays");
+}
+
+#[test]
+fn the_format_of_copied_cells_has_a_name_that_macos_takes() {
+    let is_plain = |part: &str| !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    assert!(CELLS.contains('.') && CELLS.split('.').all(is_plain), "{CELLS}");
+    let info = include_str!("../../../../packaging/macos/Info.plist");
+    let (bundle, _) = CELLS.rsplit_once('.').expect("it is a name under the app's");
+    assert!(info.contains(&format!("<string>{bundle}</string>")), "{bundle}");
 }
 
 #[test]

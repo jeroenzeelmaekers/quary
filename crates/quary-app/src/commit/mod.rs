@@ -18,7 +18,7 @@ use rune::machine::{Effects, Seq};
 
 pub use machine::Phase;
 pub use preview::Preview;
-pub use view::{DiscardSheet, Item, PreviewSheet, Strip};
+pub use view::{DiscardSheet, Item, PreviewSheet, Strip, button};
 pub use words::{Cause, Words, sentence};
 
 use machine::{Effect, End, Event};

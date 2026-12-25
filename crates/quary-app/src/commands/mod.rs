@@ -163,7 +163,7 @@ pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     match chosen {
         Some(id) if is_held_back(s, id) => true,
         Some(id) => press(s, id, tx),
-        None => workspace::connection_key(s, ev, tx),
+        None => table_tab::edit::paste_key(s, ev, tx) || workspace::connection_key(s, ev, tx),
     }
 }
 

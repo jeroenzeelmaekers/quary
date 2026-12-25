@@ -3,7 +3,7 @@
 
 use quary_core::changes::CommitError;
 use quary_core::selection::{CellAt, Selection};
-use rune::{ElementInfo, Ime, Key, KeyEvent, Mods, Runtime};
+use rune::{ClipboardOffer, ElementInfo, Ime, Key, KeyEvent, Mods, Runtime};
 
 use quary_core::error::DbError;
 use quary_core::grid::{Column, Row};
@@ -705,4 +705,127 @@ fn undoing_scrolls_to_the_cell_it_changed() {
         screen.draw();
     }
     assert!(screen.element("2/c3").is_some() && screen.active() == Some(PRODUCT));
+}
+
+#[test]
+fn copied_cells_are_pasted_back_as_they_were() {
+    let mut screen = Screen::open();
+    let board = rune::clipboard::memory();
+    screen.rt.use_clipboard(&board);
+    for (row, what) in [(2, Assign::Null), (3, Assign::Empty)] {
+        screen.select(CellAt::new(row, 3));
+        screen.rt.update(move |s, _| {
+            let table = s.current_mut().and_then(|w| w.active_table_mut());
+            table.expect("a table is shown").assign(what).expect("it can be set");
+        });
+    }
+    screen.rt.update(|s, _| {
+        let table = s.current_mut().and_then(|w| w.active_table_mut());
+        let two = Selection::cell(PRODUCT).extended_to(CellAt::new(3, 3));
+        table.expect("a table is shown").ui.select(two);
+    });
+    screen.draw();
+    screen.key_with(Key::Command('c'), Mods::CMD);
+    assert_eq!(board.text().as_deref().map(String::as_str), Some("\n"));
+    screen.select(CellAt::new(6, 3));
+    screen.key_with(Key::Command('v'), Mods::CMD);
+    screen.draw();
+    let table = screen.table();
+    assert_eq!(table.cell(6, 3).value(), CellValue::Null);
+    assert_eq!(table.cell(7, 3).value(), CellValue::Text(""));
+    assert_eq!(table.edited_rows(), 4);
+}
+
+#[test]
+fn a_clipboard_that_refuses_the_cells_still_gets_their_text() {
+    let mut screen = Screen::open();
+    let board = rune::clipboard::memory();
+    screen.rt.use_clipboard(&board);
+    let text = screen.table().cell(PRODUCT.row, PRODUCT.column).value();
+    let text = text.text().expect("the product has a name").to_owned();
+    board.fail_writes(Some("no such type"));
+    screen.rt.key(KeyEvent {
+        key: Key::Command('c'),
+        mods: Mods::CMD,
+    });
+    screen.rt.frame(FRAME);
+    assert_eq!(board.text(), None);
+    board.fail_writes(None);
+    screen.draw();
+    assert_eq!(board.text().as_deref().map(String::as_str), Some(text.as_str()));
+}
+
+#[test]
+fn a_paste_goes_over_the_cells_or_in_the_open_editor() {
+    let mut screen = Screen::open();
+    let board = rune::clipboard::memory();
+    screen.rt.use_clipboard(&board);
+    board.set_text("Desk\t12\nLamp\t3\n");
+    screen.key_with(Key::Command('v'), Mods::CMD);
+    screen.draw();
+    assert_eq!(screen.staged(), Some(CellValue::Text("Desk")));
+    assert_eq!(screen.table().cell(3, 4).value(), CellValue::Text("3"));
+    board.set_text("wide");
+    screen.select(CellAt::new(5, 3));
+    screen.key(Key::Text("n".into()));
+    screen.key_with(Key::Command('v'), Mods::CMD);
+    screen.draw();
+    assert_eq!((screen.typed(), screen.table().edited_rows()), (Some("nwide"), 2));
+}
+
+#[test]
+fn a_paste_that_goes_past_the_page_waits_for_an_answer() {
+    let mut screen = Screen::open();
+    let board = rune::clipboard::memory();
+    screen.rt.use_clipboard(&board);
+    board.set_text("Desk\nLamp\n");
+    let last = screen.table().grid.len() - 1;
+    screen.select(CellAt::new(last, 3));
+    screen.key_with(Key::Command('v'), Mods::CMD);
+    screen.draw();
+    assert!(screen.table().has_sheet());
+    screen.key(Key::Escape);
+    assert_eq!((screen.table().has_sheet(), screen.table().edited_rows()), (false, 0));
+}
+
+#[test]
+fn lines_with_commas_are_asked_about_unless_they_came_with_a_table() {
+    let mut screen = Screen::open();
+    let board = rune::clipboard::memory();
+    screen.rt.use_clipboard(&board);
+    let copied = "Desk, oak\nLamp, brass\n";
+    let html = "<table><tr><td>Desk, oak</td></tr><tr><td>Lamp, brass</td></tr></table>";
+    board.set_offer(ClipboardOffer::new().text(copied).html(html));
+    screen.key_with(Key::Command('v'), Mods::CMD);
+    screen.draw();
+    assert_eq!(screen.staged(), Some(CellValue::Text("Desk, oak")));
+    board.set_text(copied);
+    screen.select(CellAt::new(5, 3));
+    screen.key_with(Key::Command('v'), Mods::CMD);
+    screen.draw();
+    assert_eq!((screen.table().has_sheet(), screen.table().edited_rows()), (true, 2));
+    screen.rt.click("paste/lines");
+    screen.draw();
+    assert!(!screen.table().has_sheet());
+    assert_eq!(screen.table().cell(6, 3).value(), CellValue::Text("Lamp, brass"));
+}
+
+#[test]
+fn a_paste_in_a_table_without_rows_says_to_add_one_first() {
+    let mut screen = Screen::open();
+    let asked = screen.ask(0);
+    screen.arrive(Asked {
+        rows: Vec::new(),
+        ..asked
+    });
+    assert!(screen.table().grid.is_empty());
+    screen.rt.update(|s, tx| {
+        let paste = KeyEvent {
+            key: Key::Command('v'),
+            mods: Mods::CMD,
+        };
+        assert!(registry::on_key(s, &paste, tx));
+    });
+    let said = screen.table().refusal().expect("the bottom bar says it");
+    assert!(said.starts_with("Add a row first ("), "{said}");
 }

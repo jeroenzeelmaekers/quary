@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use support::image::{Image, compare};
 use support::tree::{Node, Tree};
 
-const SCENES: [&str; 113] = [
+const SCENES: [&str; 117] = [
     "demo",
     "table",
     "table-loading",
@@ -45,6 +45,10 @@ const SCENES: [&str; 113] = [
     "rows-added",
     "rows-deleted",
     "rows-mixed",
+    "cells-pasted",
+    "paste-refused",
+    "paste-splitting",
+    "paste-adding",
     "sidebar",
     "sidebar-loading",
     "sidebar-filtered",
@@ -455,6 +459,7 @@ fn the_selection_scenes_mark_the_selected_rows_and_the_active_cell() {
     let menu = scene_tree("grid-menu", "light");
     for command in [
         "cell.edit",
+        "cell.paste",
         "cell.set_null",
         "grid.copy",
         "grid.copy_csv",
@@ -570,6 +575,33 @@ fn the_row_scenes_mark_new_and_deleted_rows_and_say_how_many_there_are() {
         .by_key("edit-refused")
         .expect("the bottom bar says what is repeated");
     assert!(tree.text_within(refused).contains("\"id\", which has to be unique"));
+}
+
+#[test]
+fn the_paste_scenes_show_what_was_pasted_refused_or_asked() {
+    let dump = tree_json("cells-pasted", "light");
+    let pasted: Vec<(usize, String)> = (2..5)
+        .flat_map(|row| (3..6).map(move |column| (row, format!("c{column}"))))
+        .collect();
+    assert_eq!(cells_with(&dump, "edited-bar"), pasted);
+    assert_eq!(rows_with(&dump, "selected-cells"), [2, 3, 4]);
+    let tree = Tree::parse(&dump);
+    let said = tree.by_key("edit-refused").expect("the bottom bar says what is empty");
+    assert!(tree.text_within(said).contains("NULL in \"unit_price\""));
+    let tree = scene_tree("paste-refused", "dark");
+    let faults = tree.by_key("paste/faults").expect("the sheet lists the faults");
+    let faults = tree.text_within(faults);
+    assert!(faults.contains("Pasted row 2: \"id\" cannot be empty"), "{faults}");
+    assert!(faults.contains("Pasted row 3: the row of the table is marked for deletion"));
+    let tree = scene_tree("paste-splitting", "light");
+    for (key, says) in [("paste/lines", "1 Column"), ("paste/csv", "2 Columns")] {
+        let button = tree.by_key(key).expect("both readings are offered");
+        assert!(tree.text_within(button).contains(says), "{key}");
+    }
+    let tree = scene_tree("paste-adding", "light");
+    for key in ["paste/cancel", "paste/confirm"] {
+        assert!(tree.by_key(key).is_some(), "{key} is not drawn");
+    }
 }
 
 #[test]

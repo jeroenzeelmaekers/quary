@@ -6,7 +6,7 @@ use quary_core::display::Shown;
 use quary_core::grid::thousands;
 use quary_core::selection::{CellAt, Selection};
 
-use super::TableTab;
+use super::{On, TableTab};
 
 /// The most characters of a column's name a step is called by.
 const NAME_CHARS: usize = 40;
@@ -133,10 +133,17 @@ impl TableTab {
 
     /// Says what became of a change that was made out of sight, aloud and in the bottom bar.
     fn remark(&mut self, what: String) {
-        self.notice(what);
+        let what = self.note(what);
+        self.tell(what);
+    }
+
+    /// Has the bottom bar say how a change went that was made as asked, and returns it to be announced.
+    pub(super) fn note(&mut self, what: String) -> String {
+        let what = self.refuse(On::Left, what);
         if let Some(refusal) = &mut self.edits.refusal {
             refusal.is_remark = true;
         }
+        what
     }
 
     /// Whether what [`TableTab::refusal`] says is that something could not be done.

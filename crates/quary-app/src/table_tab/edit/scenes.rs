@@ -1,6 +1,8 @@
 //! The states of editing the headless scenes show, set up on a demo whose active tab is a table
 //! on its first page.
 
+use std::ops::Range;
+
 use quary_core::object::{ObjectKind, ObjectRef};
 use quary_core::selection::{CellAt, Selection};
 
@@ -45,6 +47,51 @@ pub fn edited(s: &mut AppState) {
         table
             .ui
             .select(Selection::cell(CellAt::new(3, 3)).extended_to(CellAt::new(5, 4)));
+    });
+}
+
+/// A page of ten rows, so that the new rows after it are in sight.
+fn on_short_page(s: &mut AppState, change: impl FnOnce(&mut TableTab)) {
+    if let Some(w) = s.current_mut() {
+        w.active_table_do(|table, tab| table.set_page_size(tab, 10));
+    }
+    on_table(s, change);
+}
+
+fn deleted(table: &mut TableTab, rows: Range<usize>) {
+    let first = Selection::row(rows.start);
+    table.ui.select(first.extended_to(CellAt::new(rows.end - 1, 0)));
+    let _ = table.delete_rows();
+}
+
+/// Two new rows, the first with a few values and the second just added.
+pub fn rows_added(s: &mut AppState) {
+    on_short_page(s, |table| {
+        let _ = table.add_row();
+        typed(table, CellAt::new(10, 0), "100001");
+        typed(table, CellAt::new(10, 3), "Standing desk");
+        assigned(table, CellAt::new(10, 4), Assign::Null);
+        let _ = table.add_row();
+    });
+}
+
+/// Rows staged to be deleted, the last ones still selected.
+pub fn rows_deleted(s: &mut AppState) {
+    on_short_page(s, |table| {
+        deleted(table, 7..8);
+        deleted(table, 2..5);
+    });
+}
+
+/// An edited cell, a deleted row, a new one, and a copy of a row that repeats its key.
+pub fn rows_mixed(s: &mut AppState) {
+    on_short_page(s, |table| {
+        typed(table, CellAt::new(1, 4), "12");
+        deleted(table, 3..4);
+        let _ = table.add_row();
+        typed(table, CellAt::new(10, 3), "Standing desk");
+        table.ui.select(Selection::row(6));
+        let _ = table.duplicate_rows();
     });
 }
 

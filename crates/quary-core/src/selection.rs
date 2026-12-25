@@ -159,6 +159,11 @@ impl Selection {
         self.lead
     }
 
+    /// Whether it is of whole columns, which cover every row there is.
+    pub fn is_of_columns(&self) -> bool {
+        self.span == Span::Columns
+    }
+
     /// The selection from the active cell to `at`, whole rows or columns when it is of those.
     pub fn extended_to(self, at: CellAt) -> Selection {
         Selection { lead: at, ..self }
@@ -284,6 +289,14 @@ mod tests {
         assert_eq!(moved(Move::PageUp(20)), at(30, 2));
         assert_eq!(moved(Move::PageDown(20)), at(70, 2));
         assert_eq!(moved(Move::PageDown(usize::MAX)), at(99, 2));
+    }
+
+    #[test]
+    fn only_whole_columns_are_of_columns() {
+        let some = Selection::cell(at(1, 1)).extended_to(at(3, 2));
+        assert!(some.whole_columns().is_of_columns());
+        assert!(!some.is_of_columns() && !some.whole_rows().is_of_columns());
+        assert!(Selection::all(SIZE).is_some_and(|all| !all.is_of_columns()));
     }
 
     #[test]

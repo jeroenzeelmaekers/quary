@@ -26,6 +26,9 @@ pub struct Cells {
     edited: Mark,
     /// One the server refused.
     refused: Mark,
+    /// A cell of a new row, and one of a row staged to be deleted.
+    inserted: Mark,
+    deleted: Mark,
     style: TableStyle,
 }
 
@@ -39,9 +42,17 @@ pub struct Look {
     pub state: &'static str,
 }
 
+impl Look {
+    fn words(self) -> &'static str {
+        if self.refused { "refused" } else { self.state }
+    }
+}
+
 /// What stands out about a cell: the colour of its text and of the bar at its left, over a fill.
 #[derive(Clone, Copy)]
 struct Mark {
+    /// The keys of the fill and of the bar.
+    keys: [&'static str; 2],
     text: Color,
     fill: Color,
     /// The fill while the cell is selected.
@@ -49,8 +60,9 @@ struct Mark {
 }
 
 impl Mark {
-    fn new(tint: Tint, t: &Theme) -> Mark {
+    fn new(keys: [&'static str; 2], tint: Tint, t: &Theme) -> Mark {
         Mark {
+            keys,
             text: t.cell_text(tint),
             fill: tint.fill,
             selected: t.selected_over(tint.fill),
@@ -64,8 +76,10 @@ impl Cells {
         Cells {
             look: [u32::from(t.dark), r.to_bits(), g.to_bits(), b.to_bits()],
             types: t.types,
-            edited: Mark::new(t.change.modified, t),
-            refused: Mark::new(t.change.deleted, t),
+            edited: Mark::new(["edited-cell", "edited-bar"], t.change.modified, t),
+            refused: Mark::new(["edited-cell", "edited-bar"], t.change.deleted, t),
+            inserted: Mark::new(["new-cell", "new-bar"], t.change.inserted, t),
+            deleted: Mark::new(["deleted-cell", "deleted-bar"], t.change.deleted, t),
             style: TableStyle::from_kit(&t.kit),
         }
     }
@@ -90,8 +104,69 @@ impl Cells {
                 .draw_with(class, value, mark.text)
                 .label(edit_label(&shown, &before, look))
                 .help(format!("{}\nWas: {}", shown.text, before.text));
+            self.marked(mark, look.selected, class, cell).child(self.bar(mark))
+        }))
+    }
+
+    /// [`Cells::cell`] in a row that is not in the database yet.
+    pub fn inserted(&self, id: &str, class: TypeClass, value: CellValue<'_>, look: Look) -> Cell {
+        let version = ("new", class, value.fingerprint(), look, self.look);
+        let mark = if look.refused { self.refused } else { self.inserted };
+        Cell::el(rune::memo(id, version, || {
+            let shown = Shown::new(value, class);
+            let label = format!("{}, new, {}", words(&shown), look.words());
+            let cell = self.draw_with(class, value, mark.text).label(label);
             self.marked(mark, look.selected, class, cell)
         }))
+    }
+
+    /// [`Cells::cell`] in a row that is staged to be deleted: struck through.
+    pub fn deleted(&self, id: &str, class: TypeClass, value: CellValue<'_>, look: Look) -> Cell {
+        let version = ("deleted", class, value.fingerprint(), look, self.look);
+        Cell::el(rune::memo(id, version, || {
+            let shown = Shown::new(value, class);
+            let label = format!("{}, deleted, {}", words(&shown), look.words());
+            let cell = self
+                .draw_with(class, value, self.deleted.text)
+                .label(label)
+                .strike(0, shown.text.len(), None);
+            self.marked(self.deleted, look.selected, class, cell)
+        }))
+    }
+
+    /// The row number of the new row `number`, counted from 1 among those that are not in the database
+    /// yet, which have none: a plus sign. `state` says how its edits stand.
+    pub fn new_row(&self, id: &str, number: usize, state: &'static str) -> Cell {
+        Cell::el(rune::memo(id, ("new", number, state, self.look), || {
+            let sign = text("+")
+                .font(self.style.mono)
+                .label(format!("New row {number}, {state}"));
+            self.marked(self.inserted, false, TypeClass::Number, sign)
+                .child(self.bar(self.inserted))
+        }))
+    }
+
+    /// The row number `number` of a row that is staged to be deleted: struck through.
+    pub fn deleted_row(&self, id: &str, number: u64, state: &'static str) -> Cell {
+        Cell::el(rune::memo(id, ("deleted", number, state, self.look), || {
+            let shown = number.to_string();
+            let label = format!("Row {shown}, deleted, {state}");
+            let number = text(shown.as_str())
+                .font(self.style.mono)
+                .strike(0, shown.len(), None)
+                .label(label);
+            self.marked(self.deleted, false, TypeClass::Number, number)
+                .child(self.bar(self.deleted))
+        }))
+    }
+
+    /// The bar at the left edge of a cell with `mark`, for a child of [`Cells::marked`].
+    fn bar(&self, mark: Mark) -> El {
+        el().key(mark.keys[1])
+            .pin(Some(-self.style.cell_pad), Some(0.0), None, Some(0.0))
+            .w(MARK_BAR)
+            .fill(mark.text)
+            .a11y_hidden()
     }
 
     /// `cell`, the content of a cell of `class`, in the colours of `mark`, which fill the whole cell:
@@ -99,15 +174,9 @@ impl Cells {
     fn marked(&self, mark: Mark, selected: bool, class: TypeClass, cell: El) -> El {
         let edge = Some(-self.style.cell_pad);
         let fill = el()
-            .key("edited-cell")
+            .key(mark.keys[0])
             .pin(edge, Some(0.0), edge, Some(0.0))
             .fill(if selected { mark.selected } else { mark.fill })
-            .a11y_hidden();
-        let bar = el()
-            .key("edited-bar")
-            .pin(edge, Some(0.0), None, Some(0.0))
-            .w(MARK_BAR)
-            .fill(mark.text)
             .a11y_hidden();
         let content = row()
             .grow(1.0)
@@ -115,7 +184,6 @@ impl Cells {
             .min_w(0.0)
             .center_y()
             .child(fill)
-            .child(bar)
             .child(cell.color(mark.text));
         match align(class) {
             Align::End => content.justify_end(),
@@ -183,11 +251,13 @@ fn spoken(shown: &Shown) -> Option<String> {
     }
 }
 
+fn words(shown: &Shown) -> String {
+    spoken(shown).unwrap_or_else(|| shown.text.clone())
+}
+
 /// What VoiceOver reads for a cell with an edit.
 fn edit_label(shown: &Shown, before: &Shown, look: Look) -> String {
-    let state = if look.refused { "refused" } else { look.state };
-    let words = |shown: &Shown| spoken(shown).unwrap_or_else(|| shown.text.clone());
-    format!("{}, changed from {}, {state}", words(shown), words(before))
+    format!("{}, changed from {}, {}", words(shown), words(before), look.words())
 }
 
 /// What a column's header says beside its name.

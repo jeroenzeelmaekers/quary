@@ -115,7 +115,10 @@ impl Tab {
             TabKind::Table(table) if table.is_committing() => return vec![Risk::Committing],
             TabKind::Table(table) if table.is_probably_saved() => return vec![Risk::ProbablySaved],
             TabKind::Table(table) if table.is_commit_unconfirmed() => return vec![Risk::Unconfirmed],
-            TabKind::Table(table) => return table.holds_edits().then_some(Risk::Edited).into_iter().collect(),
+            TabKind::Table(table) => {
+                let edited = Risk::Edited(table.staged_counts());
+                return table.holds_edits().then_some(edited).into_iter().collect();
+            }
         };
         let mut risks = Vec::new();
         if query.is_dirty() {

@@ -8,7 +8,7 @@ use rune::{AppHandle, MenuItem, Shortcut, Tx};
 use quary_core::script::OnError;
 
 use crate::state::AppState;
-use crate::table_tab::{TableTab, commit};
+use crate::table_tab::{TableTab, commit, edit};
 use crate::{query_tab, sidebar, sql_file};
 
 use super::{Command, Keymap};
@@ -38,6 +38,7 @@ const MENUS: &[(&str, &[&[&str]])] = &[
                 "cell.revert",
                 "row.revert",
             ],
+            &["row.add", "row.duplicate", "row.delete"],
             &[
                 "sidebar.copy_name",
                 "sidebar.copy_qualified_name",
@@ -174,6 +175,7 @@ fn title(s: &AppState, command: &Command) -> &'static str {
         {
             "Unpin Result"
         }
+        edit::DELETE if edit::restores(s) => "Restore Row",
         _ => command.title,
     }
 }
@@ -285,6 +287,7 @@ mod tests {
     use super::*;
     use crate::settings;
     use crate::source::Source;
+    use quary_core::object::{ObjectKind, ObjectRef};
     use rune::{App, AppSpec, Env, MenuLocation};
 
     fn demo() -> AppState {
@@ -430,6 +433,17 @@ mod tests {
         assert!(super::super::invoke(&mut s, query_tab::RUN, &mut Tx::default()));
         assert!(find(&s, query_tab::PIN_RESULT).invoke(&mut s, &mut Tx::default()));
         assert_eq!(find(&s, query_tab::PIN_RESULT).title(), "Unpin Result");
+    }
+
+    #[test]
+    fn deleting_rows_that_are_all_deleted_already_turns_the_item_into_restore() {
+        let mut s = demo();
+        let w = s.current_mut().expect("the demo is open");
+        w.open_object_in_new_tab(ObjectKind::Table, &ObjectRef::new(Some("public"), "order_lines"));
+        edit::scenes::rows_deleted(&mut s);
+        assert_eq!(find(&s, edit::DELETE).title(), "Restore Row");
+        assert!(super::super::invoke(&mut s, edit::DELETE, &mut Tx::default()));
+        assert_eq!(find(&s, edit::DELETE).title(), "Delete Row");
     }
 
     #[test]

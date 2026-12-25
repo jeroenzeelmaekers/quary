@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use support::image::{Image, compare};
 use support::tree::{Node, Tree};
 
-const SCENES: [&str; 92] = [
+const SCENES: [&str; 95] = [
     "demo",
     "table",
     "table-loading",
@@ -42,6 +42,9 @@ const SCENES: [&str; 92] = [
     "commit-conflict",
     "commit-unknown",
     "commit-close",
+    "rows-added",
+    "rows-deleted",
+    "rows-mixed",
     "sidebar",
     "sidebar-loading",
     "sidebar-filtered",
@@ -509,6 +512,46 @@ fn the_commit_scenes_show_what_can_be_done_about_the_edits() {
     let unknown = scene_tree("commit-unknown", "light");
     let bar = unknown.by_key("edited").expect("the bar counts the rows");
     assert_eq!(unknown.text_within(bar), "3 rows changed, not confirmed");
+}
+
+#[test]
+fn the_row_scenes_mark_new_and_deleted_rows_and_say_how_many_there_are() {
+    let marked = |dump: &str, bar: &str| -> Vec<usize> {
+        let cells = cells_with(dump, bar).into_iter();
+        cells
+            .inspect(|(_, column)| assert_eq!(column, "#", "{bar}"))
+            .map(|(row, _)| row)
+            .collect()
+    };
+    let expected: [(&str, &[usize], &[usize], &str); 3] = [
+        ("rows-added", &[10, 11], &[], "2 rows added, not committed"),
+        ("rows-deleted", &[], &[2, 3, 4, 7], "4 rows deleted, not committed"),
+        (
+            "rows-mixed",
+            &[10, 11],
+            &[3],
+            "2 rows added, 1 deleted, 1 changed, not committed",
+        ),
+    ];
+    for (scene, new, deleted, counts) in expected {
+        let dump = tree_json(scene, "light");
+        assert_eq!(marked(&dump, "new-bar"), new, "{scene}");
+        assert_eq!(marked(&dump, "deleted-bar"), deleted, "{scene}");
+        let tree = Tree::parse(&dump);
+        let edited = tree.by_key("edited").expect("the bottom bar counts the rows");
+        assert_eq!(tree.text_within(edited), counts);
+        let names: Vec<&str> = tree.nodes().into_iter().filter_map(|n| n["name"].as_str()).collect();
+        for (rows, end) in [(new, ", new, not committed"), (deleted, ", deleted, not committed")] {
+            let is_read = names.iter().any(|name| name.ends_with(end));
+            assert_eq!(is_read, !rows.is_empty(), "{scene}: {end}");
+        }
+        assert!(tree.by_key("row.add").is_some(), "{scene}: the button is not drawn");
+    }
+    let tree = scene_tree("rows-mixed", "dark");
+    let refused = tree
+        .by_key("edit-refused")
+        .expect("the bottom bar says what is repeated");
+    assert!(tree.text_within(refused).contains("\"id\", which has to be unique"));
 }
 
 #[test]

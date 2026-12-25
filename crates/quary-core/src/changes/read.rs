@@ -8,7 +8,8 @@ use crate::grid::{Row, Value};
 use crate::query::{QueryError, RowIdentity, RowKey};
 
 use super::ChangeError;
-use super::staged::{Staged, Table};
+use super::staged::Staged;
+use super::table::Table;
 
 /// Where the rows of a page hold the columns of the table. Make it once for all rows of the page.
 #[derive(Clone, Debug)]

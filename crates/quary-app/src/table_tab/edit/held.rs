@@ -24,6 +24,22 @@ impl Edits {
         marked.find(|(_, marked)| marked.row == *row).map(|(&i, _)| i)
     }
 
+    /// Whether the page shown has `row` at the position `i`.
+    pub(in crate::table_tab) fn is_at(&self, row: &RowRef, i: usize) -> bool {
+        self.marked.get(&i).is_some_and(|marked| marked.row == *row)
+    }
+
+    /// Takes the `rows` rows shown for rows of the table, the new ones among them too.
+    pub(in crate::table_tab) fn all_are_read(&mut self, rows: usize) {
+        self.read = rows;
+    }
+
+    /// Where the page shown has rows staged to be deleted, in order.
+    pub(in crate::table_tab) fn deleted_here(&self) -> Vec<usize> {
+        let marked = self.marked.iter().filter(|(_, marked)| marked.is_deleted);
+        marked.map(|(&i, _)| i).collect()
+    }
+
     /// The rows with staged edits the page shown has.
     pub(in crate::table_tab) fn rows_here(&self) -> impl Iterator<Item = &RowRef> {
         self.marked.values().map(|marked| &marked.row)
@@ -38,6 +54,7 @@ impl Edits {
     pub(in crate::table_tab) fn forget_table(&mut self) {
         self.staging = None;
         self.keys = None;
+        self.copying = None;
     }
 
     /// The staged values of the cells of the page `grid`, without those only the server knows.

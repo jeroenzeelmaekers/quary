@@ -66,3 +66,34 @@ fn a_later_step_shares_the_other_edits_of_the_row() {
     edit(&mut changes, &row, "place", text("2"));
     assert!(Arc::ptr_eq(&name, &first(&changes)));
 }
+
+#[test]
+fn a_hundred_thousand_rows_are_deleted_and_kept_again_in_time() {
+    let changes = changes();
+    let rows: Vec<ReadRow> = (0..100_000)
+        .map(|id| {
+            let read = changes.read_row(key(&id.to_string()), [("name", Some("old".into()))]);
+            read.expect("the key fits the table")
+        })
+        .collect();
+    let mut changes = changes;
+    let started = Instant::now();
+    let deleted = changes.step("Delete 100,000 Rows", |staged| {
+        rows.iter().for_each(|row| staged.delete(row));
+        Ok(())
+    });
+    assert_eq!((deleted, changes.counts().deleted), (Ok(()), rows.len()));
+    let restored = changes.step("Restore 100,000 Rows", |staged| {
+        rows.iter().for_each(|row| staged.restore(row.key()));
+        Ok(())
+    });
+    let elapsed = started.elapsed();
+    println!("{} rows deleted and restored: {elapsed:?}", rows.len());
+    assert_eq!((restored, changes.is_empty()), (Ok(()), true));
+    let limit = if cfg!(debug_assertions) {
+        Duration::from_secs(30)
+    } else {
+        Duration::from_millis(500)
+    };
+    assert!(elapsed < limit, "deleting and restoring took {elapsed:?}");
+}

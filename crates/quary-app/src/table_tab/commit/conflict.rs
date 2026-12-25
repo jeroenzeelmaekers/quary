@@ -90,6 +90,12 @@ impl TableTab {
         self.problem().filter(|problem| problem.is_missed)?.row.as_ref()
     }
 
+    /// Whether that row was to be deleted.
+    fn missed_a_deletion(&self) -> bool {
+        let state = self.edits.staged().zip(self.missed_row());
+        state.is_some_and(|(staged, row)| staged.row_state(row) == RowState::Deleted)
+    }
+
     /// Asks what the row the last commit missed holds now.
     pub(super) fn look_again(&mut self, tab: TabId) -> Vec<TabJob> {
         let Some(RowRef::Read(key)) = self.missed_row().cloned() else {
@@ -180,16 +186,16 @@ impl TableTab {
             edits.rebase(&now);
             Ok(())
         });
-        let is_edited = staged.row_state(&row) != RowState::Unchanged;
+        let state = staged.row_state(&row);
         if let Err(error) = kept {
             self.tell(sentence(error));
             return Vec::new();
         }
         self.show_staged();
-        self.tell(if is_edited {
-            format!("Kept your edit of {name}. It is not committed yet")
-        } else {
-            format!("The server already has your edit of {name}")
+        self.tell(match state {
+            RowState::Unchanged => format!("The server already has your edit of {name}"),
+            RowState::Deleted => format!("Kept the deletion of {name}. It is not committed yet"),
+            _ => format!("Kept your edit of {name}. It is not committed yet"),
         });
         self.read_page_again(tab)
     }
@@ -223,16 +229,34 @@ impl TableTab {
     /// What became of the row, in place of what the server said, which cannot tell why it missed it.
     pub(super) fn conflict_line(&self) -> Option<String> {
         let has_key = self.edits.staged().is_some_and(|staged| staged.finds_changed_rows());
+        let is_deletion = self.missed_a_deletion();
+        let deletes_others = self.staged_counts().deleted > usize::from(is_deletion);
         Some(match &self.commits.conflict {
             Conflict::None => return None,
             Conflict::Reading { .. } => "The server did not find the row as it was read. Reading it again…".to_owned(),
+            Conflict::Read(Found::Theirs { .. }) if is_deletion => {
+                "Someone else changed this row. Keep My Edit deletes the row all the same at the next commit; Use Theirs \
+                 keeps it."
+                    .to_owned()
+            }
             Conflict::Read(Found::Theirs { .. }) => {
                 "Someone else changed this row. Keep My Edit saves your values over theirs at the next commit, in \
                  the columns you edited; Use Theirs drops your edit."
                     .to_owned()
             }
+            Conflict::Read(Found::Unchanged) if deletes_others => {
+                "The row is as you read it, but the server did not let it change. If this commit deletes rows it is \
+                 related to, take the deletions back, commit, and delete them after that."
+                    .to_owned()
+            }
+            Conflict::Read(Found::Unchanged) if is_deletion => {
+                "The row is as you read it, but the server does not let it be deleted.".to_owned()
+            }
             Conflict::Read(Found::Unchanged) => {
                 "The row is as you read it, but the server does not let it change.".to_owned()
+            }
+            Conflict::Read(Found::Gone) if has_key && is_deletion => {
+                "The row is no longer there, so there is nothing left to delete. Revert it to go on.".to_owned()
             }
             Conflict::Read(Found::Gone) if has_key => {
                 "The row is no longer there, so its edits cannot be saved.".to_owned()

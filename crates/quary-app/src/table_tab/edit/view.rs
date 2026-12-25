@@ -12,7 +12,7 @@ use crate::table_tab::{GRID, TableTab};
 use crate::ui::Theme;
 use crate::workspace::{Tab, TabAt};
 
-use super::{Begin, Field, Then};
+use super::{Begin, Field, RowMark, Then};
 
 /// The key of the editor's text field.
 pub const EDITOR: &str = "cell-input";
@@ -234,11 +234,10 @@ fn editor(table: &TableTab, field: &Field, at: TabAt, cell: CellAt, layout: &Lay
         .w_full()
         .color(look.ink)
         .placeholder(field.word, look.word)
-        .label(format!(
-            "{}, row {}",
-            column.name,
-            table.paging.offset() + cell.row as u64 + 1
-        ))
+        .label(match table.row_mark(cell.row) {
+            Some(RowMark::New) => format!("{}, new row {}", column.name, table.new_row_number(cell.row)),
+            _ => format!("{}, row {}", column.name, table.paging.offset() + cell.row as u64 + 1),
+        })
         .on_edit_opt(move |s: &mut AppState| editor_text(s, at))
         .on_focus_change(move |s: &mut AppState, focused: bool, tx: &mut Tx| {
             if !focused {

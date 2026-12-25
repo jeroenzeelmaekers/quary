@@ -124,18 +124,21 @@ fn button(
 /// The sheet open over the table tab at `at`, if any, into `layer`.
 pub fn sheet(tt: &TableTab, at: TabAt, t: &Theme, layer: &mut Vec<El>) {
     match &tt.commits.sheet {
-        Some(Sheet::Preview(preview)) => show_preview(preview, at, t, layer),
+        Some(Sheet::Preview(preview)) => show_preview(preview, tt.deletes_also(), at, t, layer),
         Some(Sheet::Discard { error }) => show_discard(tt, error.as_deref(), at, t, layer),
         None => {}
     }
 }
 
-fn show_preview(preview: &Preview, at: TabAt, t: &Theme, layer: &mut Vec<El>) {
+fn show_preview(preview: &Preview, also: Option<String>, at: TabAt, t: &Theme, layer: &mut Vec<El>) {
     let count = preview.statements;
     let s = if count == 1 { "" } else { "s" };
     let mut what = format!("{count} statement{s} in one transaction. Nothing is sent until you commit.");
     if preview.shown < count {
         what = format!("{what} The first {} are shown; Copy takes all of them.", preview.shown);
+    }
+    if let Some(also) = also {
+        what = format!("{what} {also}");
     }
     let sql = CodeEditor::new(&preview.text)
         .language("sql")

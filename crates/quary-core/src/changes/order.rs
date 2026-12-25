@@ -2,7 +2,8 @@
 
 use std::collections::HashMap;
 
-use super::staged::{Edited, NewValue, SelfReference, Table};
+use super::staged::{Edited, NewValue};
+use super::table::{SelfReference, Table};
 
 /// The indexes of `rows` in the order their statements run. When a row would take the key of one that
 /// runs after it, those two instead.

@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use serde::de::IgnoredAny;
 
 use crate::dialect::{Dialect, bool_value, is_plain_number};
+use crate::display::CellValue;
 use crate::grid::{Column, Snapshot};
 use crate::object::ObjectRef;
 use crate::type_class::TypeClass;
@@ -114,6 +115,10 @@ pub struct Writer<'a> {
     keys: Vec<String>,
     insert: String,
     lines: usize,
+    /// How many rows the `INSERT` being written has, and which columns it leaves to their default
+    /// without naming them.
+    in_statement: usize,
+    left_out: Vec<usize>,
 }
 
 impl<'a> Writer<'a> {
@@ -123,7 +128,8 @@ impl<'a> Writer<'a> {
             _ => Vec::new(),
         };
         let insert = match format {
-            Format::Insert(insert) => insert_head(insert, columns, dialect),
+            Format::Insert(insert) if insert.headers => insert_head(insert, columns, dialect),
+            Format::Insert(insert) => format!("INSERT INTO {} VALUES", dialect.qualified(&insert.table)),
             _ => String::new(),
         };
         Writer {
@@ -133,6 +139,8 @@ impl<'a> Writer<'a> {
             keys,
             insert,
             lines: 0,
+            in_statement: 0,
+            left_out: Vec::new(),
         }
     }
 
@@ -167,9 +175,13 @@ impl<'a> Writer<'a> {
         }
     }
 
-    /// One row, a value for each column.
-    pub fn row<'v>(&mut self, values: impl Iterator<Item = Option<&'v str>>, out: &mut String) {
-        let values = self.columns.iter().zip(values);
+    /// One row, a value for each column. Only an `INSERT` writes a default as one; the other formats
+    /// have no word for it and write what they do for `NULL`.
+    pub fn row<'v, V: Into<CellValue<'v>>>(&mut self, values: impl Iterator<Item = V>, out: &mut String) {
+        let values = self
+            .columns
+            .iter()
+            .zip(values.map(|value| -> CellValue<'v> { value.into() }));
         match self.format {
             Format::Delimited(delimited) => {
                 if self.lines > 0 {
@@ -179,7 +191,7 @@ impl<'a> Writer<'a> {
                     if i > 0 {
                         out.push(delimited.delimiter);
                     }
-                    delimited.write(value, out);
+                    delimited.write(value.text(), out);
                 }
             }
             Format::Json(json) => {
@@ -198,7 +210,7 @@ impl<'a> Writer<'a> {
                         out.push_str(key);
                         out.push_str(": ");
                     }
-                    out.push_str(&json_value(value, column.class));
+                    out.push_str(&json_value(value.text(), column.class));
                 }
                 out.push(if json.headers { '}' } else { ']' });
             }
@@ -206,38 +218,68 @@ impl<'a> Writer<'a> {
                 out.push_str("\n|");
                 for (_, value) in values {
                     out.push(' ');
-                    out.push_str(&value.map_or_else(|| "NULL".to_owned(), markdown_cell));
+                    out.push_str(&value.text().map_or_else(|| "NULL".to_owned(), markdown_cell));
                     out.push_str(" |");
                 }
             }
             Format::Insert(insert) => {
-                if self.lines.is_multiple_of(insert.batch.max(1)) {
-                    if self.lines > 0 {
-                        out.push_str(";\n");
+                let mut written = Vec::with_capacity(self.columns.len());
+                let mut left_out = Vec::new();
+                for (i, (column, value)) in values.enumerate() {
+                    match (value, self.dialect.default_value()) {
+                        (CellValue::Default, Some(word)) => written.push(word.to_owned()),
+                        (CellValue::Default, None) => left_out.push(i),
+                        _ => written.push(self.dialect.literal(value.text(), column.class)),
                     }
-                    out.push_str(&self.insert);
-                } else {
-                    out.push(',');
                 }
-                out.push_str("\n  ");
-                tuple(values, self.dialect, out);
+                self.insert_row(insert, written, left_out, out);
             }
             Format::InList => {
                 let mut values = values.peekable();
-                if self.columns.len() == 1 && !matches!(values.peek(), Some((_, Some(_)))) {
+                if self.columns.len() == 1 && !matches!(values.peek(), Some((_, CellValue::Text(_)))) {
                     return;
                 }
                 out.push_str(if self.lines == 0 { "(" } else { ", " });
+                let literals = values.map(|(column, value)| self.dialect.literal(value.text(), column.class));
                 if self.columns.len() == 1 {
-                    for (column, value) in values {
-                        out.push_str(&self.dialect.literal(value, column.class));
-                    }
+                    out.extend(literals);
                 } else {
-                    tuple(values, self.dialect, out);
+                    tuple(literals, out);
                 }
             }
         }
         self.lines += 1;
+    }
+
+    /// Adds a row to the `INSERT` being written, or starts another when that is full or names other
+    /// columns.
+    fn insert_row(&mut self, insert: &Insert, values: Vec<String>, left_out: Vec<usize>, out: &mut String) {
+        let is_empty = values.is_empty();
+        let follows =
+            !is_empty && self.in_statement > 0 && self.in_statement < insert.batch.max(1) && left_out == self.left_out;
+        if follows {
+            out.push(',');
+        } else {
+            if self.lines > 0 {
+                out.push_str(";\n");
+            }
+            self.in_statement = 0;
+            if is_empty {
+                let table = self.dialect.qualified(&insert.table);
+                out.push_str(&self.dialect.insert_defaults(&table));
+            } else if left_out.is_empty() {
+                out.push_str(&self.insert);
+            } else {
+                let named = self.columns.iter().enumerate().filter(|(i, _)| !left_out.contains(i));
+                out.push_str(&insert_head(insert, named.map(|(_, column)| column), self.dialect));
+            }
+        }
+        if !is_empty {
+            self.in_statement += 1;
+            out.push_str("\n  ");
+            tuple(values.into_iter(), out);
+        }
+        self.left_out = left_out;
     }
 
     /// What comes after the last row. No format ends in a line break.
@@ -258,30 +300,27 @@ pub fn write(format: &Format, rows: &Snapshot, dialect: &dyn Dialect) -> String 
     let mut out = String::new();
     let mut writer = Writer::new(format, &rows.columns, dialect);
     writer.start(&mut out);
-    for row in rows.rows() {
+    for row in rows.cells() {
         writer.row(row, &mut out);
     }
     writer.finish(&mut out);
     out
 }
 
-fn tuple<'c, 'v>(values: impl Iterator<Item = (&'c Column, Option<&'v str>)>, dialect: &dyn Dialect, out: &mut String) {
+fn tuple(values: impl Iterator<Item = String>, out: &mut String) {
     out.push('(');
-    for (i, (column, value)) in values.enumerate() {
+    for (i, value) in values.enumerate() {
         if i > 0 {
             out.push_str(", ");
         }
-        out.push_str(&dialect.literal(value, column.class));
+        out.push_str(&value);
     }
     out.push(')');
 }
 
-fn insert_head(insert: &Insert, columns: &[Column], dialect: &dyn Dialect) -> String {
+fn insert_head<'c>(insert: &Insert, columns: impl IntoIterator<Item = &'c Column>, dialect: &dyn Dialect) -> String {
     let table = dialect.qualified(&insert.table);
-    if !insert.headers {
-        return format!("INSERT INTO {table} VALUES");
-    }
-    let names: Vec<String> = columns.iter().map(|c| dialect.quote_ident(&c.name)).collect();
+    let names: Vec<String> = columns.into_iter().map(|c| dialect.quote_ident(&c.name)).collect();
     format!("INSERT INTO {table} ({}) VALUES", names.join(", "))
 }
 
@@ -392,6 +431,43 @@ mod tests {
 
     fn json(shape: JsonShape, headers: bool) -> Format {
         Format::Json(Json { shape, headers })
+    }
+
+    /// A database without `DEFAULT` in a list of values.
+    struct Wordless;
+
+    impl Dialect for Wordless {
+        fn default_value(&self) -> Option<&'static str> {
+            None
+        }
+
+        fn quote_ident(&self, name: &str) -> String {
+            AnsiDialect.quote_ident(name)
+        }
+
+        fn literal(&self, value: Option<&str>, class: TypeClass) -> String {
+            AnsiDialect.literal(value, class)
+        }
+
+        fn limit_offset(&self, limit: u64, offset: u64) -> String {
+            AnsiDialect.limit_offset(limit, offset)
+        }
+
+        fn placeholder(&self, position: usize) -> String {
+            AnsiDialect.placeholder(position)
+        }
+
+        fn as_text(&self, expr: &str, class: TypeClass) -> String {
+            AnsiDialect.as_text(expr, class)
+        }
+
+        fn comparable(&self, expr: &str, class: TypeClass, type_name: &str) -> String {
+            AnsiDialect.comparable(expr, class, type_name)
+        }
+
+        fn like_ignoring_case(&self, text: &str, pattern: &str) -> String {
+            AnsiDialect.like_ignoring_case(text, pattern)
+        }
     }
 
     fn insert(headers: bool, batch: usize) -> Format {
@@ -536,6 +612,45 @@ INSERT INTO "public"."notes" ("id", "say ""hi""", "ok", "doc", "raw") VALUES
             &[&[Some("1"), Some("ada")], &[Some("2"), None]],
         );
         assert_eq!(written(&Format::InList, &two), "((1, 'ada'), (2, NULL))");
+    }
+
+    #[test]
+    fn only_an_insert_has_a_word_for_a_default() {
+        let mut rows = snapshot(
+            &[("id", TypeClass::Number), ("name", TypeClass::Text)],
+            &[&[None, Some("ada")], &[Some("2"), None]],
+        );
+        rows.set_default(0, 0);
+        assert!(written(&insert(true, 10), &rows).ends_with("VALUES\n  (DEFAULT, 'ada'),\n  (2, NULL);"));
+        assert_eq!(written(&Format::InList, &rows), "((NULL, 'ada'), (2, NULL))");
+        assert_eq!(written(&Format::Delimited(Delimited::csv(false)), &rows), ",ada\n2,");
+        rows.set(0, 0, Some("1".into()));
+        assert!(written(&insert(true, 10), &rows).contains("(1, 'ada')"));
+    }
+
+    #[test]
+    fn an_insert_leaves_a_default_out_when_the_database_has_no_word_for_it() {
+        let mut rows = snapshot(
+            &[("id", TypeClass::Number), ("name", TypeClass::Text)],
+            &[
+                &[None, Some("ada")],
+                &[None, Some("alan")],
+                &[Some("3"), None],
+                &[None, None],
+                &[None, None],
+            ],
+        );
+        for (row, column) in [(0, 0), (1, 0), (3, 0), (3, 1), (4, 0), (4, 1)] {
+            rows.set_default(row, column);
+        }
+        let expected = r#"INSERT INTO "public"."notes" ("name") VALUES
+  ('ada'),
+  ('alan');
+INSERT INTO "public"."notes" VALUES
+  (3, NULL);
+INSERT INTO "public"."notes" DEFAULT VALUES;
+INSERT INTO "public"."notes" DEFAULT VALUES;"#;
+        assert_eq!(write(&insert(false, 10), &rows, &Wordless), expected);
     }
 
     #[test]

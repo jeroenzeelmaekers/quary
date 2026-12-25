@@ -4,7 +4,7 @@
 use quary_core::changes::Standing;
 use quary_core::grid::thousands;
 
-use super::{Phase, TableTab, rows_label};
+use super::{Phase, TableTab, changes_label};
 
 /// Why nobody knows whether a commit was saved.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -54,7 +54,7 @@ impl TableTab {
         Some(match self.commits.phase {
             Phase::Idle => return None,
             Phase::Running { stopping: true, .. } => "Stopping the commit…".to_owned(),
-            Phase::Running { .. } => format!("Committing {}…", rows_label(self.edited_rows())),
+            Phase::Running { .. } => format!("Committing: {}…", changes_label(self.staged_counts())),
             Phase::Refused => return self.refused_line(),
             Phase::Unknown => {
                 let failed = self.problem().map(|problem| format!("{} ", problem.why));

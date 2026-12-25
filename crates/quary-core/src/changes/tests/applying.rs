@@ -350,7 +350,7 @@ fn a_stop_that_arrives_as_a_statement_ends_is_a_cancel() {
 }
 
 #[test]
-fn a_refused_delete_says_to_commit_waiting_moves_first() {
+fn a_refused_delete_says_to_commit_waiting_moves_without_it() {
     let (delete, update) = (Change::Delete(key("1")), Change::Update(key("2")));
     for (sql, first, second, waits) in [
         ("held", &delete, &update, true),
@@ -363,7 +363,7 @@ fn a_refused_delete_says_to_commit_waiting_moves_first() {
         statements[1].change = second.clone();
         let result = apply(&mut Scripted::default(), &statements, &|| false, &mut |_| {});
         let message = result.expect_err("the first is refused").to_string();
-        assert_eq!(message.contains("commit that first"), waits, "{message}");
+        assert_eq!(message.contains("take the deletion back"), waits, "{message}");
     }
 }
 

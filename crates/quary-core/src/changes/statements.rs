@@ -1,5 +1,7 @@
 //! The staged edits as SQL.
 
+use std::collections::BTreeMap;
+
 use crate::dialect::Dialect;
 use crate::query::{RowKey, raw, table_name};
 
@@ -55,11 +57,11 @@ impl Staged {
     pub fn to_checks(&self, dialect: &dyn Dialect) -> Result<Checks, ChangeError> {
         let table = table_name(&self.table.object, dialect)?;
         let mut staged: Vec<(&RowKey, &Edited)> = self.rows.iter().map(|(key, row)| (&**key, &**row)).collect();
-        staged.sort_by_key(|(_, row)| (row.deleted, row.staged_at));
+        staged.sort_by_key(|(_, row)| (self.tells_by_staying(row), row.staged_at));
         let keys_moved = staged.iter().any(|(_, row)| row.writes(&self.table.key));
         let lock = dialect.row_lock();
         let queries = staged
-            .chunk_by(|(_, a), (_, b)| a.deleted == b.deleted)
+            .chunk_by(|(_, a), (_, b)| self.tells_by_staying(a) == self.tells_by_staying(b))
             .flat_map(|rows| rows.chunks(CHECKED_AT_ONCE))
             .map(|rows| {
                 let conditions = rows
@@ -82,7 +84,7 @@ impl Staged {
                     sql,
                     unheld,
                     rows: rows.len() as u64,
-                    deleted: rows.iter().all(|(_, row)| row.deleted),
+                    deleted: rows.iter().all(|(_, row)| self.tells_by_staying(row)),
                 })
             })
             .collect::<Result<Vec<Check>, ChangeError>>()?;
@@ -90,6 +92,20 @@ impl Staged {
             queries,
             has_new_rows: !self.inserted.is_empty(),
         })
+    }
+
+    /// Whether finding `row` shows that the commit did not go through: it is deleted, and no new row
+    /// can take its key and be found in its place.
+    fn tells_by_staying(&self, row: &Edited) -> bool {
+        let key = &self.table.key;
+        let takes = |values: &BTreeMap<usize, NewValue>| {
+            key.iter().any(|at| values.contains_key(at))
+                && key.iter().all(|at| match (values.get(at), row.held(*at)) {
+                    (Some(new), Some(held)) => new.may_equal(held.as_deref(), self.table.columns[*at].class),
+                    _ => true,
+                })
+        };
+        row.deleted && !self.inserted.values().any(|inserted| takes(&inserted.values))
     }
 
     /// One statement per staged row, in the order the [module](super) describes. Each has to touch
@@ -158,7 +174,10 @@ impl Staged {
             let value = match new {
                 NewValue::Value(text) => dialect.stored(text, column.class),
                 NewValue::Null => dialect.literal(None, column.class),
-                NewValue::Default => dialect.default_value().to_owned(),
+                NewValue::Default => match dialect.default_value() {
+                    Some(word) => word.to_owned(),
+                    None => dialect.literal(None, column.class),
+                },
                 NewValue::Expr(sql) => raw::wrapped(sql.trim()),
             };
             (dialect.quote_ident(&column.name), value)

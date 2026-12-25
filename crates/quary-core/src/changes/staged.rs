@@ -15,6 +15,9 @@ use crate::type_class::TypeClass;
 use super::ChangeError;
 use super::read::{Held, ReadRow};
 
+/// The most characters of a key value a message about its row shows.
+const NAMED_CHARS: usize = 40;
+
 /// What a cell is set to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NewValue {
@@ -37,7 +40,7 @@ impl NewValue {
         NewValue::Expr(sql.into())
     }
 
-    fn is(&self, read: Option<&str>, class: TypeClass) -> bool {
+    pub(super) fn is(&self, read: Option<&str>, class: TypeClass) -> bool {
         match (self, read) {
             (NewValue::Null, None) => true,
             (NewValue::Value(new), Some(read)) => {
@@ -349,7 +352,7 @@ impl Edited {
     }
 
     fn has_same_changes(&self, other: &Edited) -> bool {
-        self.deleted == other.deleted && self.edits == other.edits
+        self.deleted == other.deleted && self.edits == other.edits && self.read.is_same(&other.read)
     }
 }
 
@@ -589,6 +592,35 @@ impl Staged {
         self.rows.get(key)?.held(self.table.position(column)?)
     }
 
+    /// A number no other staged row has, now or later.
+    pub fn number_of(&self, row: &RowRef) -> Option<u64> {
+        match row {
+            RowRef::Read(key) => self.rows.get(key).map(|row| row.staged_at),
+            RowRef::Inserted(id) => self.inserted.contains_key(id).then_some(id.0),
+        }
+    }
+
+    /// What tells the row `key` apart, for a message: `id 42`. `None` when only its place does.
+    pub fn name_of(&self, key: &RowKey) -> Option<String> {
+        let RowIdentity::Key(columns) = &self.table.identity else {
+            return None;
+        };
+        let parts = columns.iter().zip(key.values()).map(|(column, value)| {
+            let shown: String = value.chars().take(NAMED_CHARS).collect();
+            let cut = if shown.len() < value.len() { "…" } else { "" };
+            format!("{} {shown}{cut}", column.name)
+        });
+        Some(parts.collect::<Vec<_>>().join(", "))
+    }
+
+    /// The rows with something staged: those of the table as they were first edited, then the new ones.
+    pub fn staged_rows(&self) -> Vec<RowRef> {
+        let mut read: Vec<(&Arc<RowKey>, &Arc<Edited>)> = self.rows.iter().collect();
+        read.sort_by_key(|(_, row)| row.staged_at);
+        let read = read.into_iter().map(|(key, _)| RowRef::Read(RowKey::clone(key)));
+        read.chain(self.inserted().map(RowRef::Inserted)).collect()
+    }
+
     /// The new rows, in the order they were added.
     pub fn inserted(&self) -> impl Iterator<Item = InsertId> + '_ {
         self.inserted.keys().copied()
@@ -694,7 +726,7 @@ impl Staged {
         }
     }
 
-    fn change(&mut self, key: &Arc<RowKey>, staged: Option<Edited>) {
+    pub(super) fn change(&mut self, key: &Arc<RowKey>, staged: Option<Edited>) {
         self.touch(key);
         self.touched_at(|| (RowRef::Read(RowKey::clone(key)), None));
         self.put(key, staged.map(Arc::new));

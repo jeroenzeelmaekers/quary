@@ -167,6 +167,14 @@ impl Grid {
         self.columns.truncate(shown);
     }
 
+    /// Replaces the value in the column `column` of the row shown at position `i`.
+    pub fn set(&mut self, i: usize, column: usize, value: Value) {
+        let row = self.order.get(i).and_then(|&row| self.rows.get_mut(row as usize));
+        if let Some(cell) = row.and_then(|row| Arc::make_mut(row).get_mut(column)) {
+            *cell = value;
+        }
+    }
+
     pub fn size(&self) -> GridSize {
         GridSize::new(self.len(), self.columns.len())
     }

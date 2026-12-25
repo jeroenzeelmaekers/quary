@@ -46,7 +46,7 @@ pub const COMMANDS: &[Command] = &[
         id: TOGGLE,
         title: "Toggle Sidebar",
         category: "View",
-        default_keys: "ctrl+mod+s, mod+shift+b",
+        default_keys: "ctrl+super+s, mod+shift+b",
         enabled: |s| s.current().is_some(),
         run: |s, _| {
             if let Some(w) = s.current_mut() {

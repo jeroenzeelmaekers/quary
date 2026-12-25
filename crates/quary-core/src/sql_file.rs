@@ -11,7 +11,7 @@ mod watched;
 use std::io::{self, Read, Write};
 
 use crate::driver::{Finish, Session};
-use crate::error::DbError;
+use crate::error::{DbError, ErrorPlace};
 use crate::script::error_offset;
 use crate::split::{Piece, StatementReader, Syntax, newlines};
 
@@ -538,7 +538,7 @@ fn shortened(error: DbError) -> DbError {
         message: cut(error.message),
         detail: error.detail.map(cut),
         hint: error.hint.map(cut),
-        internal: None,
+        at: error.at.map(|at| Box::new(ErrorPlace { internal: None, ..*at })),
         ..error
     }
 }
@@ -564,7 +564,7 @@ fn not_utf8(bytes: &[u8], line: u64) -> (u64, DbError) {
 
 /// The line the server points at, in the rows or in the statement, else where the statement starts.
 fn error_line(taken: &Taken, error: &DbError) -> u64 {
-    if let (Some(from), Some(row)) = (taken.rows_from, error.copy_line) {
+    if let (Some(from), Some(row)) = (taken.rows_from, error.copy_line()) {
         return from + u64::from(row.saturating_sub(1));
     }
     let before = error_offset(&taken.text, error).and_then(|at| taken.text.as_bytes().get(..at));

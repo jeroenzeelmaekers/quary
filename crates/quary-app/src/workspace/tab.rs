@@ -90,7 +90,15 @@ impl Tab {
     pub fn is_running(&self) -> bool {
         match &self.kind {
             TabKind::Query(query) => query.is_running(),
-            TabKind::Table(table) => table.is_loading(),
+            TabKind::Table(table) => table.is_loading() || table.waits_for_commit(),
+        }
+    }
+
+    /// Whether the server still has to answer what it was asked to stop, or a commit.
+    pub fn waits_for_an_answer(&self) -> bool {
+        match &self.kind {
+            TabKind::Query(query) => query.is_running(),
+            TabKind::Table(table) => table.waits_for_commit(),
         }
     }
 
@@ -104,6 +112,9 @@ impl Tab {
     pub fn risks(&self) -> Vec<Risk> {
         let query = match &self.kind {
             TabKind::Query(query) => query,
+            TabKind::Table(table) if table.is_committing() => return vec![Risk::Committing],
+            TabKind::Table(table) if table.is_probably_saved() => return vec![Risk::ProbablySaved],
+            TabKind::Table(table) if table.is_commit_unconfirmed() => return vec![Risk::Unconfirmed],
             TabKind::Table(table) => return table.holds_edits().then_some(Risk::Edited).into_iter().collect(),
         };
         let mut risks = Vec::new();
@@ -127,10 +138,13 @@ impl Tab {
         risks
     }
 
-    /// Whether its query in flight has to end when it closes, with the transaction it holds, which
-    /// the server only does when its connection ends.
+    /// Whether its query or commit in flight has to end when it closes, with the transaction it holds,
+    /// which the server only does when its connection ends.
     pub fn ends_with_the_tab(&self) -> bool {
-        self.as_query().is_some_and(QueryTab::ends_with_the_tab)
+        match &self.kind {
+            TabKind::Query(query) => query.ends_with_the_tab(),
+            TabKind::Table(table) => table.waits_for_commit(),
+        }
     }
 
     /// Closing it asks first, since it would lose something.

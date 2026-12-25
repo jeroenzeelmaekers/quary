@@ -3,14 +3,16 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use quary_core::capabilities::Capabilities;
+use quary_core::changes::{ChangeSet, Check, Checks, Commit, NewValue, Standing};
 use quary_core::dialect::{AnsiDialect, Dialect};
 use quary_core::driver::{Cancel, ConnectionTarget, Driver, DriverKind, Finish, RunOptions, Session, Transaction};
 use quary_core::grid::Column;
 use quary_core::object::{ObjectKind, ObjectRef};
+use quary_core::query::RowIdentity;
 use quary_core::script::OnError;
 use quary_core::type_class::TypeClass;
 
-use super::fake::Server;
+use super::fake::{Fault, Server, items};
 use super::*;
 
 /// Counts its connections and drops one when told to, like a server that ends a backend.
@@ -358,6 +360,206 @@ fn a_query_whose_transaction_was_lost_is_not_repeated_outside_it() {
     sessions.run(job(1, 1, "SELECT 1")).expect("runs in place");
     let lost = Some(Err(DbError::new("connection closed")));
     assert_eq!(outcome(&sessions.drain(), 1), (Vec::new(), lost));
+}
+
+/// A new row staged on the table `items`, to commit on the session of tab 1.
+fn new_row(job: u64, may_meet_users_transaction: bool) -> TabJob {
+    let (table, structure) = (ObjectRef::new(Some("public"), "items"), items());
+    let identity = RowIdentity::resolve(&structure, ObjectKind::Table, &AnsiDialect).expect("it has a key");
+    let mut changes = ChangeSet::new(table.clone(), &structure, identity);
+    let added = changes.step("Add Row", |staged| staged.insert([("name", NewValue::value("ada"))]));
+    assert!(added.is_ok());
+    let statements = changes.to_statements(&AnsiDialect).expect("the row can be written");
+    TabJob::Apply(Box::new(ApplyJob {
+        tab: TabId(1),
+        job,
+        commit: Commit {
+            table,
+            structure,
+            statements,
+        },
+        may_meet_users_transaction,
+        stop: Arc::default(),
+    }))
+}
+
+fn applied(reports: Vec<Report>) -> Option<Result<(), CommitError>> {
+    reports.into_iter().find_map(|report| match report {
+        Report::Applied { result, .. } => Some(result),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_transaction_open_before_a_commit_of_edits_is_ended_only_when_it_cannot_be_the_user_s() {
+    for may_be_users in [true, false] {
+        let server = Arc::new(Server::default());
+        server.state().structure = Some(items());
+        let mut sessions = Sessions::new(server.source(), None, WorkspaceId(0));
+        sessions.run(job(1, 0, "BEGIN")).expect("runs in place");
+        sessions.run(job(1, 1, "UPDATE t")).expect("runs in place");
+        sessions.drain();
+        sessions.submit(new_row(2, may_be_users)).expect("runs in place");
+        let refused = Err(CommitError::Failed(ApplyError::TransactionOpen));
+        assert_eq!(applied(sessions.drain()), Some(refused));
+        assert_eq!(server.state().connects, 1, "nothing asked for another connection yet");
+        assert_eq!(
+            server.state().ran,
+            ["BEGIN", "UPDATE t"],
+            "nothing of the commit is sent"
+        );
+
+        sessions.submit(commit(1, 3)).expect("runs in place");
+        let committed = commits(&sessions.drain(), 3);
+        assert_eq!(matches!(committed[..], [Ok(())]), may_be_users, "{committed:?}");
+        assert_eq!(server.state().saved.len(), usize::from(may_be_users));
+        assert_eq!(server.state().connects, if may_be_users { 1 } else { 2 });
+    }
+}
+
+#[test]
+fn a_transaction_a_commit_of_edits_began_itself_never_stays_on_a_session_of_the_user() {
+    let server = Arc::new(Server::default());
+    server.state().structure = Some(items());
+    server.state().fault = Some(("INSERT", Fault::Refused));
+    server.state().keeps_transactions = true;
+    let mut sessions = Sessions::new(server.source(), None, WorkspaceId(0));
+    sessions.submit(new_row(0, true)).expect("runs in place");
+    assert!(applied(sessions.drain()).is_some_and(|result| result.is_err()));
+    assert_eq!(server.state().connects, 1, "nothing asked for another connection yet");
+    sessions.run(job(1, 1, "UPDATE t")).expect("runs in place");
+    assert_eq!(ends(&sessions.drain(), 1), [Ok(())]);
+    let state = server.state();
+    assert_eq!((state.connects, state.read_only), (2, 0), "that run is no repeat");
+}
+
+fn comparing(job: u64) -> TabJob {
+    TabJob::Compare(CompareJob {
+        tab: TabId(1),
+        job,
+        checks: Checks {
+            queries: vec![Check {
+                unheld: None,
+                sql: "SELECT COUNT(*) FROM items".to_owned(),
+                rows: 1,
+                deleted: false,
+            }],
+            has_new_rows: false,
+        },
+        stop: Arc::default(),
+    })
+}
+
+#[test]
+fn comparing_leaves_a_session_without_a_transaction_also_when_it_fails() {
+    for (fault, standing) in [
+        (None, Some(Standing::AsRead)),
+        (Some(("SELECT COUNT(", Fault::Refused)), None),
+        (Some(("SELECT COUNT(", Fault::Panic)), None),
+        (Some(("ROLLBACK", Fault::Unanswered)), Some(Standing::AsRead)),
+    ] {
+        let server = Arc::new(Server::default());
+        server.state().structure = Some(items());
+        server.state().fault = fault;
+        let mut sessions = Sessions::new(server.source(), None, WorkspaceId(0));
+        sessions.submit(comparing(0)).expect("runs in place");
+        let told: Vec<Option<Standing>> = sessions
+            .drain()
+            .into_iter()
+            .filter_map(|report| match report {
+                Report::Compared { result, .. } => Some(result.ok()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(told, [standing], "{fault:?}");
+        server.state().fault = None;
+        sessions.run(job(1, 1, "SELECT 1")).expect("runs in place");
+        assert_eq!(ends(&sessions.drain(), 1), [Ok(())], "{fault:?}");
+    }
+}
+
+#[test]
+fn a_panic_while_a_row_is_read_again_is_told_and_replaces_the_session() {
+    let server = Arc::new(Server::default());
+    server.state().structure = Some(items());
+    server.state().fault = Some(("SELECT", Fault::Panic));
+    let mut sessions = Sessions::new(server.source(), None, WorkspaceId(0));
+    let look = TabJob::Look(LookJob {
+        tab: TabId(1),
+        job: 0,
+        sql: "SELECT id FROM items".to_owned(),
+        stop: Arc::default(),
+    });
+    sessions.submit(look).expect("runs in place");
+    let reports = sessions.drain();
+    let told = reports
+        .iter()
+        .any(|r| matches!(r, Report::Looked { result: Err(_), .. }));
+    assert!(told, "{reports:?}");
+    server.state().fault = None;
+    sessions.run(job(1, 1, "SELECT 1")).expect("runs in place");
+    assert_eq!(ends(&sessions.drain(), 1), [Ok(())]);
+    assert_eq!(server.state().connects, 2);
+}
+
+#[test]
+fn a_stop_during_a_commit_of_edits_cancels_it_and_keeps_the_connection() {
+    let server = Arc::new(Server::default());
+    server.state().structure = Some(items());
+    server.state().fault = Some(("INSERT", Fault::Held));
+    let (mut sessions, rx) = with_workers(server.source());
+    let commit = new_row(0, false);
+    let stop = commit.stop().clone();
+    sessions.submit(commit).expect("a worker starts");
+    server.until_waiting();
+    stop.request();
+    sessions.run(job(1, 1, "SELECT 1")).expect("the worker takes it");
+    let reports = until_ended(&rx, 1, Duration::from_secs(5));
+    let cancelled = Err(CommitError::Failed(ApplyError::Cancelled));
+    assert_eq!(applied(reports), Some(cancelled));
+    let state = server.state();
+    assert_eq!((state.cancels, state.connects), (1, 1));
+    assert!(state.ran.iter().any(|sql| sql == "ROLLBACK") && state.saved.is_empty());
+}
+
+#[test]
+fn a_commit_of_edits_that_waits_is_not_sent_once_its_tab_closed() {
+    for disconnects in [false, true] {
+        let server = Arc::new(Server::default());
+        server.state().structure = Some(items());
+        let (mut sessions, rx) = with_workers(server.source());
+        sessions.run(job(1, 0, "WAIT")).expect("a worker starts");
+        server.until_waiting();
+        sessions.submit(new_row(1, false)).expect("the worker takes it");
+        sessions.run(job(1, 2, "SELECT 1")).expect("the worker takes it");
+        if disconnects {
+            assert_eq!(disconnected(&mut sessions, 1), Ok(Disconnected::Ended));
+        } else {
+            sessions.close_tab(TabId(1));
+        }
+        drop(sessions);
+        let mut told = std::iter::from_fn(|| rx.recv_timeout(Duration::from_secs(5)).ok());
+        assert!(!told.any(|r| matches!(r, Report::Applied { result: Ok(()), .. })));
+        assert_eq!(server.state().ran, ["WAIT"], "disconnected: {disconnects}");
+    }
+}
+
+#[test]
+fn a_commit_of_edits_is_sent_again_only_when_its_connection_was_lost_before_it() {
+    for (statement, is_unconfirmed) in [("INSERT", false), ("COMMIT", true)] {
+        let server = Arc::new(Server::default());
+        server.state().structure = Some(items());
+        server.state().fault = Some((statement, Fault::Closed));
+        let mut sessions = Sessions::new(server.source(), None, WorkspaceId(0));
+        sessions.submit(new_row(0, false)).expect("runs in place");
+        let reports = sessions.drain();
+        let told = reports.iter().filter(|r| matches!(r, Report::Applied { .. })).count();
+        assert_eq!(told, 1);
+        let result = applied(reports).expect("it was answered");
+        assert_eq!(result.is_err_and(|error| error.is_unconfirmed()), is_unconfirmed);
+        let state = server.state();
+        assert_eq!(state.ran.iter().filter(|sql| *sql == "BEGIN").count(), 1, "{statement}");
+    }
 }
 
 /// Every way the run `job` was said to end.

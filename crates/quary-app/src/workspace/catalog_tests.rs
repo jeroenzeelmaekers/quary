@@ -5,10 +5,11 @@ use quary_core::dialect::Dialect;
 use quary_core::driver::{Cancel, ConnectionTarget, Driver, DriverKind, Event, RunOptions, ServerInfo, Session};
 use quary_core::error::DbError;
 use quary_core::object::{DbObject, ObjectKind, ObjectRef};
-use quary_core::schema::{SchemaInfo, SchemaObject};
+use quary_core::schema::{Load, SchemaInfo, SchemaObject};
 
 use super::*;
 use crate::demo::DemoDriver;
+use crate::session::fake::Server;
 
 /// A database that had no tables when it was connected to, and holds what the test puts in it.
 #[derive(Clone, Default)]
@@ -110,6 +111,16 @@ fn refreshing_finds_a_table_in_a_schema_that_is_closed_in_the_sidebar() {
     let mut shown = (0..w.sidebar.tree.visible_len()).filter_map(|row| w.sidebar.tree.visible_id(row));
     assert!(!shown.any(|id| id.ends_with("audit.events")), "audit is closed");
     assert!(!w.has_no_tables());
+}
+
+#[test]
+fn schemas_a_server_refuses_to_list_are_not_asked_for_again_at_once() {
+    let mut w = Workspace::new(WorkspaceId(0), Arc::new(Server::default()).source(), None);
+    w.connect();
+    assert!(matches!(w.conn, Conn::Ready(_)));
+    assert!(matches!(w.catalog.schemas(), Some(Load::Failed(_))));
+    w.sync_sidebar();
+    assert!(matches!(w.catalog.schemas(), Some(Load::Failed(_))));
 }
 
 #[test]

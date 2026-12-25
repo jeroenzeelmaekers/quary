@@ -8,7 +8,7 @@ use quary_core::error::DbError;
 use quary_core::grid::{Column, Row};
 use quary_core::prefs::Appearance;
 
-use super::commands::{REVERT, SET_NULL};
+use super::commands::{REVERT, REVERT_ROW, SET_NULL};
 use super::tests::{answer, run_of};
 use super::view::EDITOR;
 use super::*;
@@ -16,6 +16,7 @@ use crate::session::RunUpdate;
 use crate::source::Source;
 use crate::state::AppState;
 use crate::table_tab::GRID;
+use crate::table_tab::commit::{COMMIT, DISCARD, PREVIEW};
 use crate::{commands as registry, windows};
 
 const FRAME: f64 = 1.0 / 60.0;
@@ -475,12 +476,12 @@ fn the_editor_stays_on_screen_and_has_room_for_its_text() {
 }
 
 #[test]
-fn rows_behind_the_structure_cannot_be_edited() {
+fn rows_behind_the_structure_can_be_neither_edited_nor_committed() {
     let mut screen = Screen::open();
     screen.rt.update(|s, tx| {
         registry::press(s, SET_NULL, tx);
     });
-    let acts = [EDIT, SET_NULL, REVERT];
+    let acts = [EDIT, SET_NULL, REVERT, REVERT_ROW, COMMIT, PREVIEW, DISCARD];
     for id in acts {
         assert!(registry::is_enabled(&screen.rt.state, id), "{id}");
     }

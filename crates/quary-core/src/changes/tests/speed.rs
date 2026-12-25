@@ -43,7 +43,7 @@ fn a_hundred_thousand_cells_are_staged_without_copying_their_rows() {
     for row in &rows {
         let staged = changes.rows.get(row.key()).expect("the row is staged");
         assert_eq!(staged.edits.len(), COLUMNS);
-        assert!(Arc::ptr_eq(&staged.read, row.values()), "the values are shared");
+        assert!(staged.read.is_shared_with(&row.read), "the values are shared");
     }
     let limit = if cfg!(debug_assertions) {
         Duration::from_secs(30)

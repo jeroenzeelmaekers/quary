@@ -13,8 +13,9 @@ grid, sorts in memory, and runs other statements as written. Each tab keeps its 
 with a real cancel and reconnects. Each connection opens in a window of its own; without a URL the app
 opens a welcome window listing the saved connections, which its form adds, edits and tests. A window holds query
 tabs and table tabs, each with its own session; a table tab pages through a table or view built by
-`TableQuery`, without filter or sort yet, and its other side shows how it is built, read-only. There
-is no editing, and no other database.
+`TableQuery`, without filter or sort yet, and its other side shows how it is built, read-only. Its
+cells can be edited, but the edits stay in the tab and cannot be committed yet. There is no other
+database.
 
 ## Product principles
 
@@ -222,6 +223,9 @@ a row away from a deleted one then takes two commits. Rows that trade their keys
 once, nor can a changed key and a new reference within the table when the foreign key clears references
 to a changed key. The commit (#45) reads the table's structure again first, because these rules follow
 its foreign keys.
+A cell editor starts from the whole value the server sent, or the staged one, and stages its text
+under the row's key when it closes. A type the server prints but does not read back
+(`Dialect::reads_back`) and a value over 32 KB are not edited in the grid.
 `ChangeSet -> Vec<Statement>` is a pure function per dialect and the most heavily unit-tested code
 in the project.
 

@@ -8,7 +8,7 @@ use super::staged::{Edited, NewValue, SelfReference, Table};
 /// runs after it, those two instead.
 pub(super) fn sequence(table: &Table, rows: &[&Edited]) -> Result<Vec<usize>, (usize, usize)> {
     let mut before = vec![Vec::new(); rows.len()];
-    for reference in &table.self_references {
+    for reference in table.self_references.iter().filter(|reference| reference.is_complete) {
         for (parent, child) in releases(rows, reference, !table.deletes_spread) {
             before[parent].push(child);
         }
@@ -40,7 +40,8 @@ pub(super) fn sequence(table: &Table, rows: &[&Edited]) -> Result<Vec<usize>, (u
 
 /// A row that starts to reference another of the table and one whose key changes, which may be the
 /// same row, when the server clears references to a changed key. It would do so without a word. Their
-/// values are not compared, since only the server knows which of them are equal.
+/// values are not compared, since only the server knows which of them are equal. A key with columns
+/// the table does not have counts by the ones it has.
 pub(super) fn cleared(table: &Table, rows: &[&Edited]) -> Option<(usize, usize)> {
     let mut clearing = table.self_references.iter().filter(|reference| reference.clears);
     clearing.find_map(|reference| {

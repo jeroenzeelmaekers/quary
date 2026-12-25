@@ -170,13 +170,24 @@ the result grid and a status line.
   and the Edit menu copy as CSV, JSON, a Markdown table, a SQL `INSERT` or a SQL `IN (…)` list,
   with or without headers, and copy a row as JSON or a column's name. A large copy is written in
   the background.
+- **Editing cells**: in a table tab, press <kbd>↩</kbd> or <kbd>F2</kbd>, double-click a cell, or
+  type to replace its value (a space or an input method starts no edit by itself). <kbd>↩</kbd> keeps
+  the edit and moves down, <kbd>⇥</kbd> moves right and <kbd>⎋</kbd> drops it; <kbd>⌥</kbd>
+  <kbd>↩</kbd> or <kbd>⇧</kbd> <kbd>↩</kbd> starts a new line. The context menu and the Edit menu set
+  the selected cells to `NULL`, empty text or the column's default, and revert them. Text left as it
+  was is no edit, and a number, a date or another value that cannot be empty is not kept empty: use
+  Set NULL. Edited cells are tinted with a bar at their left, have the value before in their tooltip,
+  and stay with their row when you page or refresh. A refresh leaves an open editor as it is.
+  Edits are only kept in the tab: Quary cannot write them to the database yet, and closing the tab
+  loses them. A table without a key that tells its rows apart, a view, a column the server computes
+  or numbers, and a value over 32 KB cannot be edited; the bottom bar says why when you try.
 - **Status line**: row and column counts, how long the query took, and the server's error
   message when a query fails.
 - **Tabs**: each window holds query and table tabs, each with its own connection, and each query
   tab with its own SQL and results, so a query keeps streaming into a tab that is not in front. A
-  dot marks a tab whose SQL changed since it was opened, and a spinner one whose query or page is
-  loading; closing a query tab with either or with an open transaction asks first, and closing a
-  tab stops what it runs.
+  dot marks a tab whose SQL changed since it was opened or whose rows have edits, and a spinner one
+  whose query or page is loading. Closing a tab with a dot, a running query or an open transaction
+  asks first, and closing a tab stops what it runs.
   Closing the window or quitting asks once, listing every such tab and a SQL file that runs. Drag a
   tab to reorder it, and reopen the last ones closed. Closing the last tab closes the window, and
   asks as that does while a SQL file runs.
@@ -259,8 +270,8 @@ the result grid and a status line.
   the kinds of database that are open and the last 200 log lines without those names; Reveal Logs
   shows the log in the Finder. Nothing is sent anywhere.
 
-Not built yet: creating groups, testing or opening other databases than Postgres, editing cells
-and query history.
+Not built yet: creating groups, testing or opening other databases than Postgres, saving edited
+cells to the database, and query history.
 
 ## Run
 
@@ -369,6 +380,8 @@ comma as well as a point for its decimals.
 | <kbd>Page Up</kbd> <kbd>Page Down</kbd> | In a grid: move by a screen of rows |
 | <kbd>⇧</kbd> <kbd>Space</kbd> · <kbd>⌃</kbd> <kbd>Space</kbd> | In a grid: select the whole rows or columns of the selection |
 | <kbd>⌘</kbd> <kbd>A</kbd> · <kbd>⌘</kbd> <kbd>C</kbd> · <kbd>⎋</kbd> | In a grid: select everything, copy the selection, go back to one cell |
+| <kbd>↩</kbd> · <kbd>F2</kbd> · any character but a space | In a table tab's grid: edit the active cell, or replace its value |
+| <kbd>↩</kbd> · <kbd>⇥</kbd> · <kbd>⇧</kbd> <kbd>⇥</kbd> · <kbd>⎋</kbd> | While editing a cell: keep the edit and move down, right or left, or drop it; <kbd>⌥</kbd> <kbd>↩</kbd> or <kbd>⇧</kbd> <kbd>↩</kbd> starts a new line |
 | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>S</kbd> · <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>B</kbd> | Show or hide the sidebar |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>F</kbd> | Filter the sidebar's objects |
 | <kbd>↑</kbd> <kbd>↓</kbd> · <kbd>←</kbd> <kbd>→</kbd> · <kbd>↩</kbd> | In the sidebar: move, close or open a schema or group, open a table or view in the preview tab |
@@ -397,9 +410,10 @@ Every action is also in the menu bar, with the keys it has now and disabled whil
 - **File**: Welcome Window, New Connection, New Connection from URL, Open Demo Database, New Tab,
   Open in New Tab, Reopen Closed Tab, Run SQL File (Show SQL File while one is hidden), Cancel SQL
   File, Keep Tab Open, Close Tab, Import Connections and Export Connections.
-- **Edit**, after the system's own items: Copy Name, Copy Qualified Name, Copy SELECT Statement, Copy
-  Cells, the Copy as formats, Include Headers in Copy As (checked while it is on), Copy Row as JSON,
-  Copy Column Name, Select Row and Select Column.
+- **Edit**, after the system's own items: Edit Cell, Set NULL, Set Empty, Set Default, Revert Cell,
+  Copy Name, Copy Qualified Name, Copy SELECT Statement, Copy Cells, the Copy as formats, Include
+  Headers in Copy As (checked while it is on), Copy Row as JSON, Copy Column Name, Select Row and
+  Select Column.
 - **View**: Show or Hide Sidebar, Find in Sidebar, Refresh and Refresh All.
 - **Query**: Run, Run Selection, Run All, Stop, Continue on Error (checked while it is on), Jump to
   Error, Pin or Unpin Result, Format, Uppercase Keywords and Minify to One Line.
@@ -492,7 +506,7 @@ the build profiles that every crate shares.
 | `crates/quary-app/src/grid/` | Selecting in a grid and copying from it: keys, pointer, context menu, commands and scenes |
 | `crates/quary-core/src/sql_file.rs` | Running a SQL file from a stream: its modes, transactions, errors and what was saved |
 | `crates/quary-app/src/sql_file/` | Run SQL File: the run's state machine, its worker, the sheet and the line above the tabs, its commands and scenes |
-| `crates/quary-app/src/table_tab/` | The tab that pages through a table: its loading state machine, paging, counting, bottom bar, commands and scenes |
+| `crates/quary-app/src/table_tab/` | The tab that pages through a table: its loading state machine, paging, counting, bottom bar, commands and scenes; `edit/` edits its cells |
 | `crates/quary-app/src/table_tab/structure/` | A table tab's structure side: its loading state machine, sections, definition, commands and scenes |
 | `crates/quary-app/src/query_tab/` | The tab with the editor, result tabs, messages and status line: what each run command sends, the run's state machine, error marks, pinning, cancelling, sorting and its scenes |
 | `crates/quary-app/src/ui/` | What every view draws with: the design tokens, icons, shared view helpers, the component gallery and the fonts scenes render with |

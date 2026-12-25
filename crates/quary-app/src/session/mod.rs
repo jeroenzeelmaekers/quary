@@ -23,6 +23,7 @@ use rune::AppHandle;
 use crate::grid;
 use crate::source::Source;
 use crate::state::AppState;
+use crate::table_tab::edit;
 use crate::workspace::{self, TabId, WorkspaceId};
 
 pub use farewell::{Farewell, Farewells};
@@ -152,6 +153,7 @@ impl Sessions {
                         if let Some(workspace) = s.workspace_mut(id) {
                             grid::changing(workspace, tx, |w| w.receive(report));
                         }
+                        edit::announce(s, tx);
                         workspace::settle(s, tx);
                     })
                 });

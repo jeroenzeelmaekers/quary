@@ -53,6 +53,7 @@ pub(super) fn structure() -> TableStructure {
         base_type: None,
         has_equality: true,
         orderable: true,
+        ties_differ: false,
         nullable: false,
         default: None,
         identity: None,
@@ -181,6 +182,61 @@ fn a_page_that_failed_shows_why_and_refresh_retries_that_page() {
     let jobs = t.refresh(TAB);
     assert!(sql_of(&jobs).ends_with("OFFSET 2"));
     assert_eq!(t.error(), None);
+}
+
+#[test]
+fn a_page_that_missed_a_column_reads_the_structure_again_and_keeps_the_rest() {
+    let missing = || DbError {
+        sqlstate: Some("42703".to_owned()),
+        ..DbError::new("column \"total\" does not exist")
+    };
+    for refreshes in [true, false] {
+        let again = |t: &mut TableTab| if refreshes { t.refresh(TAB) } else { t.retry(TAB) };
+        let mut t = showing();
+        let job = job_of(&t.click_header(TAB, "id", false));
+        page(&mut t, job, &["1", "2"]);
+        let job = job_of(&t.next(TAB));
+        t.apply(TAB, job, RunUpdate::Ended(Err(missing())));
+        let jobs = again(&mut t);
+        assert!(matches!(jobs.as_slice(), [TabJob::Structure(_)]));
+        let mut changed = structure();
+        changed.columns.pop();
+        let jobs = t.described(TAB, job_of(&jobs), Ok(changed));
+        assert_eq!(
+            sql_of(&jobs),
+            "SELECT \"id\"\nFROM \"public\".\"orders\"\nORDER BY \"id\" ASC\nLIMIT 2 OFFSET 2"
+        );
+        t.apply(TAB, job_of(&jobs), RunUpdate::Ended(Err(DbError::new("timeout"))));
+        assert!(
+            matches!(again(&mut t).as_slice(), [TabJob::Run(_)]),
+            "nothing was missing now"
+        );
+    }
+}
+
+#[test]
+fn a_sort_by_a_column_that_went_says_so_until_it_is_cleared() {
+    let mut t = showing();
+    let job = job_of(&t.click_header(TAB, "total", false));
+    t.apply(
+        TAB,
+        job,
+        RunUpdate::Ended(Err(DbError {
+            sqlstate: Some("42703".to_owned()),
+            ..DbError::new("column \"total\" does not exist")
+        })),
+    );
+    let jobs = t.retry(TAB);
+    let mut changed = structure();
+    changed.columns.pop();
+    assert!(t.described(TAB, job_of(&jobs), Ok(changed)).is_empty());
+    assert!(t.error().is_some_and(|error| error.contains("total")));
+    assert!(
+        matches!(t.retry(TAB).as_slice(), [TabJob::Structure(_)]),
+        "it may be back"
+    );
+    t.stop_loading();
+    assert!(t.sort.len() == 1 && t.error().is_some());
 }
 
 #[test]

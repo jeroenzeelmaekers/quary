@@ -987,6 +987,35 @@ fn a_locked_table_fails_the_read_instead_of_holding_it_up() {
     assert_eq!(names(&read.expect("the lock is gone").columns), ["id"]);
 }
 
+#[test]
+#[ignore = "needs a Postgres server"]
+fn text_of_a_nondeterministic_collation_ties_without_being_the_same() {
+    let Some(mut session) = session() else { return };
+    let session = &mut *session;
+    let schema = "quary_ties";
+    exec(session, &format!("DROP SCHEMA IF EXISTS {schema} CASCADE"));
+    exec(
+        session,
+        &format!(
+            "CREATE SCHEMA {schema}; \
+             CREATE COLLATION {schema}.any_case (provider = icu, locale = 'und-u-ks-level2', deterministic = false); \
+             CREATE DOMAIN {schema}.word AS text COLLATE {schema}.any_case; \
+             CREATE VIEW {schema}.words AS SELECT 1 AS id, 'a'::text AS plain, 'a'::text COLLATE \"C\" AS c, \
+               'a'::text COLLATE {schema}.any_case AS folded, 'a'::{schema}.word AS word, \
+               ARRAY['a' COLLATE {schema}.any_case] AS list"
+        ),
+    );
+    let words = structure(session, &ObjectRef::new(Some(schema), "words"));
+    exec(session, &format!("DROP SCHEMA {schema} CASCADE"));
+    let ties: Vec<&str> = words
+        .columns
+        .iter()
+        .filter(|c| c.ties_differ)
+        .map(|c| c.name.as_str())
+        .collect();
+    assert_eq!(ties, ["folded", "word", "list"]);
+}
+
 fn find_kind<'a>(objects: &'a [SchemaObject], name: &str) -> &'a SchemaObject {
     objects
         .iter()

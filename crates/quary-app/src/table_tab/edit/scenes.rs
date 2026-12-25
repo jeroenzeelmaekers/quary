@@ -201,6 +201,7 @@ pub(super) fn accounts_structure() -> TableStructure {
         base_type: None,
         has_equality: true,
         orderable: true,
+        ties_differ: false,
         nullable: !["id", "name"].contains(&name),
         default: None,
         identity: None,

@@ -243,6 +243,11 @@ impl Staged {
         }
     }
 
+    /// What addresses the rows the edits are staged on.
+    pub fn identity(&self) -> &RowIdentity {
+        &self.table.identity
+    }
+
     /// Sets a cell of a row of the table. A cell set to the value `row` holds is no change. Any
     /// other is checked against the value the cell had when it was first edited, even when the row
     /// was read again since.

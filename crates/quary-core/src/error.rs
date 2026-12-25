@@ -9,6 +9,9 @@ const PASSWORD_NOT_SENT: &str = "The server asks for a password, and Quary sent 
 /// `read_only_sql_transaction`, in the SQL standard.
 const READ_ONLY: &str = "25006";
 
+/// `undefined_column`, as Postgres has it.
+const MISSING_COLUMN: &str = "42703";
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DbError {
     pub message: String,
@@ -90,6 +93,12 @@ impl DbError {
     /// Whether the server refused to change data because the statement ran read-only.
     pub fn is_read_only_refusal(&self) -> bool {
         self.sqlstate.as_deref() == Some(READ_ONLY)
+    }
+
+    /// Whether the statement names a column the server does not know, as one does that was written before
+    /// the table changed.
+    pub fn is_missing_column(&self) -> bool {
+        self.sqlstate.as_deref() == Some(MISSING_COLUMN)
     }
 
     pub fn is_password_not_sent(&self) -> bool {

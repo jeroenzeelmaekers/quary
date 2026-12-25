@@ -187,6 +187,7 @@ impl Session for DemoSession {
                 base_type: None,
                 has_equality: true,
                 orderable: table.name != KEYLESS || class != TypeClass::Json,
+                ties_differ: false,
                 nullable: name != "id",
                 default: None,
                 identity: None,

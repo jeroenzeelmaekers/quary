@@ -109,6 +109,7 @@ fn described(name: &str, type_name: &str, class: TypeClass) -> ColumnInfo {
         base_type: None,
         has_equality: true,
         orderable: true,
+        ties_differ: false,
         nullable: true,
         default: None,
         identity: None,

@@ -25,6 +25,7 @@ use quary_core::changes::{self, ApplyError, ChangeError, CommitError, Counts, Ro
 use quary_core::display::{CellValue, Shown};
 use quary_core::error::DbError;
 use quary_core::grid::{Grid, thousands};
+use quary_core::schema::TableStructure;
 use quary_core::selection::{CellAt, Selection};
 use quary_core::type_class::TypeClass;
 use rune::machine::Seq;
@@ -62,6 +63,9 @@ pub struct Committing {
     /// A commit found the table altered since its structure was read, so it has to be read again
     /// before anything can be saved.
     is_outdated: bool,
+    /// The structure the edits were staged on, once the table was read again as another one. A commit is
+    /// checked against this, so that the edits do not land in a table they were not made for.
+    staged_on: Option<Box<TableStructure>>,
     /// The page asked for is the one shown, read again after its rows may have changed, so the
     /// selection goes along with its row.
     pub(super) follows: bool,
@@ -131,6 +135,7 @@ impl Default for Committing {
             conflict: Conflict::default(),
             sheet: None,
             is_outdated: false,
+            staged_on: None,
             follows: false,
         }
     }
@@ -227,7 +232,8 @@ impl TableTab {
                 return Err(why);
             }
         };
-        let Some(structure) = self.structure.clone() else {
+        let staged_on = self.commits.staged_on.as_deref().or(self.structure.as_ref());
+        let Some(structure) = staged_on.cloned() else {
             return Err(NOTHING.to_owned());
         };
         let Some(begun) = self.commits.flow.begin() else {
@@ -260,7 +266,7 @@ impl TableTab {
                 self.commits.is_outdated = true;
                 self.structure_outdated();
             }
-            Ok(()) => self.commits.is_outdated = false,
+            Ok(()) => self.commits.is_outdated = self.commits.staged_on.is_some(),
             Err(_) => {}
         }
         if let Err(error) = &result
@@ -362,7 +368,8 @@ impl TableTab {
     }
 
     /// The edits are the table's rows now: shows them so at once, without the deleted ones, and reads
-    /// the page again under the keys the rows have by then.
+    /// the page again under the keys the rows have by then, or the whole table when the commit was for
+    /// another structure than the one the tab has.
     fn saved(&mut self, tab: TabId) -> Vec<TabJob> {
         let counts = self.staged_counts();
         let committed = format!("Committed: {}", changes_label(counts));
@@ -382,7 +389,11 @@ impl TableTab {
         self.drop_edits();
         let is_another_count = counts.inserted + counts.deleted > 0 || self.is_filtered();
         let recount = is_another_count && (self.counted.is_some() || self.is_counting());
-        let mut jobs = self.read_again(tab);
+        let mut jobs = if self.commits.is_outdated {
+            self.read_outdated(tab)
+        } else {
+            self.read_again(tab)
+        };
         if recount {
             jobs.extend(self.count(tab));
         }
@@ -479,9 +490,31 @@ impl TableTab {
         }
     }
 
+    /// What is staged from now on is for the table as its structure says.
+    pub(super) fn staged_on_this(&mut self) {
+        self.commits.is_outdated = false;
+        self.commits.staged_on = None;
+    }
+
+    /// The structure was read again as `read` while edits are staged: when it is another one, they stay
+    /// edits of the table of before, which has to be read once more without them.
+    pub(super) fn staged_before(&mut self, read: &TableStructure) {
+        let Some(before) = &self.structure else { return };
+        if self.commits.staged_on.is_none() && !changes::altered(before, read).is_empty() {
+            self.commits.staged_on = Some(Box::new(before.clone()));
+            self.commits.is_outdated = true;
+            self.structure_outdated();
+        }
+    }
+
+    /// The rows shown are of the table as it was before its structure was read again.
+    pub(super) fn rows_outdated(&mut self) {
+        self.commits.is_outdated = true;
+    }
+
     /// Reads the table's structure again, for what is staged from now on.
     fn reopen(&mut self, tab: TabId) -> Vec<TabJob> {
-        self.commits.is_outdated = false;
+        self.staged_on_this();
         self.structure_outdated();
         self.edits.forget_table();
         self.step(tab, load::Event::Reopen)

@@ -68,6 +68,8 @@ pub struct TableTab {
     /// Whether the rows shown are not yet in the order of [`TableTab::sort`], so that a page that does not
     /// arrive is the sort's doing before it is the filter's.
     is_sorting: bool,
+    /// Whether the last page failed on a column that is not there, so its structure may be out of date.
+    misses_column: bool,
     /// The page shown.
     pub grid: Grid,
     /// How many of the table's rows come before those in [`TableTab::grid`].
@@ -137,6 +139,7 @@ impl TableTab {
             paging: Paging::new(page_size),
             is_outdated: false,
             is_sorting: false,
+            misses_column: false,
             grid: Grid::default(),
             shown_from: 0,
             incoming: Grid::default(),
@@ -265,8 +268,15 @@ impl TableTab {
         self.go(tab, self.paging.page - 1)
     }
 
+    /// Asks again for what failed, and reads the structure first when a column was missing: the filter,
+    /// the sort and the page stay.
     pub fn retry(&mut self, tab: TabId) -> Vec<TabJob> {
-        self.step(tab, load::Event::Retry)
+        let event = if self.misses_column {
+            load::Event::Reread
+        } else {
+            load::Event::Retry
+        };
+        self.step(tab, event)
     }
 
     /// Loads the page shown again with the labels of its enums, and counts again a count that was asked
@@ -417,6 +427,7 @@ impl TableTab {
             RunUpdate::Event(Event::Failed(err)) | RunUpdate::Ended(Err(err)) => {
                 self.incoming = Grid::default();
                 self.finished = None;
+                self.misses_column = err.is_missing_column();
                 return self.step(
                     tab,
                     load::Event::Fetched {
@@ -565,6 +576,7 @@ impl TableTab {
                             usize::try_from(self.paging.size).ok(),
                         ))),
                         Err(err) => {
+                            self.misses_column = matches!(err, QueryError::UnknownColumn(_));
                             let error = Some(err.to_string());
                             jobs.extend(self.step(tab, load::Event::Fetched { attempt, error }));
                         }
@@ -583,6 +595,7 @@ impl TableTab {
         self.incoming = Grid::default();
         self.arriving_notices = Notices::default();
         self.finished = None;
+        self.misses_column = false;
     }
 }
 

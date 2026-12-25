@@ -167,7 +167,7 @@ pub(super) fn shown(value: &NewValue) -> CellValue<'_> {
 impl TableTab {
     /// Finds out how the rows of the table `structure` describes are addressed, so that the pages
     /// select what it takes. Edits staged before stay, and so does an open editor; without either, what
-    /// can be edited is judged anew.
+    /// can be edited is judged anew, and the rows shown, read before, take no edits until a page arrives.
     pub(super) fn prepare_edits(&mut self, structure: &TableStructure) {
         let identity = RowIdentity::resolve(structure, self.kind, self.dialect);
         self.query.identity = identity.as_ref().ok().cloned();
@@ -176,18 +176,22 @@ impl TableTab {
         if self.edits.staging.is_none() || is_idle {
             let staging = identity.map(|identity| ChangeSet::new(self.object.clone(), structure, identity));
             self.edits.staging = Some(staging);
+            self.edits.forget_keys();
+            self.staged_on_this();
+        } else {
+            self.staged_before(structure);
         }
     }
 
     /// Finds the columns that address a row in the page `grid`, and hides those the table's own
-    /// columns do not include.
+    /// columns do not include. Edits staged on the table of before keep the key they were staged with.
     pub(super) fn locate_rows(&mut self, grid: &mut Grid) {
         self.forget_paste();
-        self.edits.keys = self.query.identity.as_ref().map(|identity| {
-            let keys = identity.locate(|name| grid.columns.iter().rposition(|c| c.name == name));
+        let position = |name: &str| grid.columns.iter().rposition(|c| c.name == name);
+        self.edits.keys = self.edits.staged().map(|staged| staged.identity().locate(position));
+        if self.query.identity.is_some() {
             grid.show_first(self.query.columns.len());
-            keys
-        });
+        }
     }
 
     /// Finds the rows shown that have staged edits.

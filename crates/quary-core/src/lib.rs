@@ -15,6 +15,7 @@ pub mod grid;
 pub mod history;
 pub mod json;
 mod marks;
+pub mod number;
 pub mod object;
 pub mod pasted;
 pub mod prefs;

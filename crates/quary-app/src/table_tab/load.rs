@@ -8,9 +8,10 @@ use rune::machine::{Attempt, Effects, Seq};
 pub enum Phase {
     /// Nothing asked for yet.
     Idle,
-    /// Reading the table's structure, as `attempt`.
+    /// Reading the table's structure, as `attempt`, to load page `page` after it.
     Describing {
         attempt: Attempt,
+        page: u64,
     },
     /// Loading page `page`, as `attempt`.
     Fetching {
@@ -28,7 +29,8 @@ pub enum Phase {
 /// What a Retry repeats.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Retry {
-    Describe,
+    /// Reading the structure, and then the page.
+    Describe(u64),
     Page(u64),
 }
 
@@ -53,6 +55,8 @@ pub enum Event {
         error: Option<String>,
     },
     Retry,
+    /// Retry a page that failed because the table changed: read its structure first.
+    Reread,
     /// Give up what is loading, until Retry.
     Stop,
 }
@@ -89,7 +93,7 @@ impl Phase {
 
     pub fn describing(&self) -> Option<Attempt> {
         match self {
-            Phase::Describing { attempt } => Some(*attempt),
+            Phase::Describing { attempt, .. } => Some(*attempt),
             _ => None,
         }
     }
@@ -102,9 +106,9 @@ impl Phase {
     }
 }
 
-fn describe(seq: &mut Seq, phase: &mut Phase) -> Effects<Effect> {
+fn describe(seq: &mut Seq, phase: &mut Phase, page: u64) -> Effects<Effect> {
     let attempt = seq.next();
-    *phase = Phase::Describing { attempt };
+    *phase = Phase::Describing { attempt, page };
     Effects::one(Effect::Describe { attempt })
 }
 
@@ -122,14 +126,25 @@ fn fetch(seq: &mut Seq, phase: &mut Phase, page: u64) -> Effects<Effect> {
 
 pub fn step(seq: &mut Seq, phase: &mut Phase, event: Event) -> Effects<Effect> {
     match (&*phase, event) {
+        (Phase::Idle, Event::Open | Event::Retry) => describe(seq, phase, 0),
         (
-            Phase::Idle
-            | Phase::Failed {
-                retry: Retry::Describe, ..
+            Phase::Failed {
+                retry: Retry::Describe(page),
+                ..
             },
-            Event::Open | Event::Retry,
-        ) => describe(seq, phase),
-        (Phase::Fetching { .. } | Phase::Ready | Phase::Failed { .. }, Event::Reopen) => describe(seq, phase),
+            Event::Open | Event::Retry | Event::Reread,
+        )
+        | (
+            Phase::Failed {
+                retry: Retry::Page(page),
+                ..
+            },
+            Event::Reread,
+        ) => {
+            let page = *page;
+            describe(seq, phase, page)
+        }
+        (Phase::Fetching { .. } | Phase::Ready | Phase::Failed { .. }, Event::Reopen) => describe(seq, phase, 0),
         (
             Phase::Failed {
                 retry: Retry::Page(page),
@@ -148,16 +163,24 @@ pub fn step(seq: &mut Seq, phase: &mut Phase, event: Event) -> Effects<Effect> {
             },
             Event::Go { page },
         ) => fetch(seq, phase, page),
-        (Phase::Describing { attempt }, Event::Described { attempt: a, error }) if *attempt == a => match error {
-            None => fetch(seq, phase, 0),
-            Some(error) => {
-                *phase = Phase::Failed {
-                    error,
-                    retry: Retry::Describe,
-                };
-                Effects::none()
+        (Phase::Describing { attempt, .. }, Event::Go { page }) => {
+            let attempt = *attempt;
+            *phase = Phase::Describing { attempt, page };
+            Effects::none()
+        }
+        (Phase::Describing { attempt, page }, Event::Described { attempt: a, error }) if *attempt == a => {
+            let page = *page;
+            match error {
+                None => fetch(seq, phase, page),
+                Some(error) => {
+                    *phase = Phase::Failed {
+                        error,
+                        retry: Retry::Describe(page),
+                    };
+                    Effects::none()
+                }
             }
-        },
+        }
         (Phase::Fetching { attempt, page }, Event::Fetched { attempt: a, error }) if *attempt == a => {
             *phase = match error {
                 None => Phase::Ready,
@@ -168,10 +191,10 @@ pub fn step(seq: &mut Seq, phase: &mut Phase, event: Event) -> Effects<Effect> {
             };
             Effects::none()
         }
-        (Phase::Describing { .. }, Event::Stop) => {
+        (Phase::Describing { page, .. }, Event::Stop) => {
             *phase = Phase::Failed {
                 error: STOPPED.to_owned(),
-                retry: Retry::Describe,
+                retry: Retry::Describe(*page),
             };
             Effects::one(Effect::Cancel)
         }
@@ -327,6 +350,31 @@ mod tests {
         let again = m.phase.describing().expect("the structure loads again");
         assert_ne!(again, attempt);
         assert_eq!(effects, [Effect::Describe { attempt: again }]);
+    }
+
+    #[test]
+    fn a_page_of_a_table_that_changed_waits_for_the_structure_and_keeps_its_number() {
+        let mut m = Machine::ready();
+        m.step(Event::Go { page: 4 });
+        m.fetched(Some("column \"note\" does not exist"));
+        let effects = m.step(Event::Reread);
+        let attempt = m.phase.describing().expect("the structure loads again");
+        assert_eq!(effects, [Effect::Describe { attempt }]);
+        assert_eq!(m.step(Event::Stop), [Effect::Cancel]);
+        m.step(Event::Retry);
+        m.described();
+        assert_eq!(m.phase.fetching().map(|(_, page)| page), Some(4));
+    }
+
+    #[test]
+    fn the_page_asked_for_last_loads_once_the_structure_is_there() {
+        let mut m = Machine::ready();
+        m.step(Event::Go { page: 4 });
+        m.fetched(Some("column \"note\" does not exist"));
+        m.step(Event::Reread);
+        assert_eq!(m.step(Event::Go { page: 0 }), []);
+        m.described();
+        assert_eq!(m.phase.fetching().map(|(_, page)| page), Some(0));
     }
 
     #[test]

@@ -375,6 +375,9 @@ fn a_view_replaced_by_a_table_takes_edits_as_one() {
     now.structure.kind = Some(ObjectKind::Table);
     t.detailed(job.job, Ok(now));
     assert!(t.query.identity.is_some() && t.edits.staged().is_some());
+    assert!(!t.is_editable(), "the rows shown are of the view");
+    t.show_data();
+    assert!(t.is_due_again());
 }
 
 #[test]

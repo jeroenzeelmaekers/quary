@@ -34,6 +34,7 @@ fn structure(keyed: bool) -> TableStructure {
                 base_type: None,
                 has_equality: true,
                 orderable: true,
+                ties_differ: false,
                 nullable: name != "id",
                 default: None,
                 identity: (name == "serial").then_some(Identity::Always),

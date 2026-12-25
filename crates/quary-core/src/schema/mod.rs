@@ -204,6 +204,9 @@ pub struct ColumnInfo {
     /// [`Dialect::comparable`](crate::dialect::Dialect::comparable) where it needs a cast: an
     /// array only when its element type can be sorted.
     pub orderable: bool,
+    /// Whether `ORDER BY` leaves values in any order that are not the same, as it does with the text of a
+    /// collation that takes `a` and `A` for one.
+    pub ties_differ: bool,
     pub nullable: bool,
     /// The default expression, as the server prints it. `None` for identity and generated columns.
     pub default: Option<String>,

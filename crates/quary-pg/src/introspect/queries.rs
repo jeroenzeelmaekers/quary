@@ -153,7 +153,8 @@ SELECT a.attname::text, format_type(a.atttypid, a.atttypmod), a.attnotnull,
     WHERE e.oid = CASE WHEN b.typcategory = 'A' AND b.typelem <> 0 THEN b.typelem ELSE b.oid END
   ),
   CASE WHEN t.typtype = 'd' THEN format_type(b.oid, -1) END,
-  eq.has_operators
+  eq.has_operators,
+  EXISTS (SELECT 1 FROM pg_collation l WHERE l.oid = a.attcollation AND NOT l.collisdeterministic)
 FROM pg_attribute a
 JOIN pg_type t ON t.oid = a.atttypid
 CROSS JOIN LATERAL (

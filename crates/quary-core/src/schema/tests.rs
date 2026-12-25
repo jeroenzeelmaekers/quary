@@ -10,6 +10,7 @@ fn column(name: &str, nullable: bool) -> ColumnInfo {
         base_type: None,
         has_equality: true,
         orderable: true,
+        ties_differ: false,
         nullable,
         default: None,
         identity: None,

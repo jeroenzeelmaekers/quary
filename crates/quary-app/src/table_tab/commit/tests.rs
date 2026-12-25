@@ -1,4 +1,5 @@
 use quary_core::changes::{Change, script};
+use quary_core::grid::Row;
 use quary_core::object::{ObjectKind, ObjectRef};
 use quary_core::selection::Selection;
 use rune::{App, AppSpec, Env, Key, KeyEvent, Mods, Runtime, TextEdit};
@@ -252,6 +253,125 @@ fn a_table_that_was_altered_is_read_again_once_every_edit_is_taken_back() {
     let rows = t.edits.staged().expect("two rows are staged").staged_rows();
     t.revert_rows(&rows).expect("nothing holds the edits");
     assert!(t.is_due_again());
+}
+
+/// The next page misses a column, so Retry reads the structure first: the job that does.
+fn misses_a_column(t: &mut TableTab) -> u64 {
+    let missing = DbError {
+        sqlstate: Some("42703".to_owned()),
+        ..DbError::new("column \"name\" does not exist")
+    };
+    let page = run_of(&t.refresh(TAB)).0;
+    t.apply(TAB, page, RunUpdate::Ended(Err(missing)));
+    match t.retry(TAB).as_slice() {
+        [TabJob::Structure(read)] => read.job,
+        _ => panic!("the structure is read first"),
+    }
+}
+
+/// Reads the table again after its column `name` went.
+fn read_without_names(t: &mut TableTab) {
+    let read = misses_a_column(t);
+    let mut now = t.structure.clone().expect("the table is read");
+    now.columns.retain(|column| column.name != "name");
+    let page = run_of(&t.described(TAB, read, Ok(now.clone()))).0;
+    let (mut kept, mut first) = (columns(&[]), row("1", None).into_vec());
+    kept.remove(1);
+    first.remove(1);
+    answer(t, page, kept, vec![first.into_boxed_slice()]);
+    assert_eq!(t.structure.as_ref(), Some(&now));
+}
+
+/// Reads the structure again after `total` became the key: the job for the page.
+fn read_with_another_key(t: &mut TableTab) -> u64 {
+    let read = misses_a_column(t);
+    let mut now = t.structure.clone().expect("the table is read");
+    now.columns[2].nullable = false;
+    now.primary_key.as_mut().expect("it has a key").columns = vec!["total".to_owned()];
+    run_of(&t.described(TAB, read, Ok(now))).0
+}
+
+/// The rows `1` and `2`, whose totals are `first` and `second`.
+fn with_totals(first: &str, second: &str) -> Vec<Row> {
+    let (mut one, mut two) = (row("1", Some("ada")), row("2", None));
+    one[2] = Some(first.into());
+    two[2] = Some(second.into());
+    vec![one, two]
+}
+
+#[test]
+fn a_commit_checked_against_an_older_structure_reads_the_table_again() {
+    let mut t = edited();
+    let before = t.structure.clone().expect("the table is read");
+    read_without_names(&mut t);
+    let job = apply_of(&t.start_commit(TAB).expect("there is something to commit")).job;
+    let jobs = t.applied(TAB, job, Ok(()));
+    let [TabJob::Structure(read)] = jobs.as_slice() else {
+        panic!("the structure is read again, and nothing else")
+    };
+    let news = t.take_news().expect("it is said aloud");
+    assert!(
+        news.starts_with("Committed: 2 rows changed. ") && news.ends_with("read again."),
+        "{news}"
+    );
+    assert!(!t.is_editable() && !t.is_due_again());
+    let page = run_of(&t.described(TAB, read.job, Ok(before.clone()))).0;
+    answer(&mut t, page, columns(&[]), vec![row("1", Some("grace"))]);
+    edit(&mut t, at(0, 1), "ada");
+    let jobs = t.start_commit(TAB).expect("there is something to commit");
+    assert_eq!(apply_of(&jobs).commit.structure, before);
+}
+
+#[test]
+fn rows_read_before_the_key_became_another_column_take_no_edits() {
+    let mut t = showing();
+    let page = read_with_another_key(&mut t);
+    let not_loaded = Some("The rows are not loaded");
+    let begin = crate::table_tab::edit::Begin::Typed("grace".into());
+    assert_eq!(t.edit_cell(at(0, 1), begin).err().as_deref(), not_loaded);
+    t.ui.select(Selection::row(0));
+    assert_eq!(t.delete_rows().err().as_deref(), not_loaded);
+    assert_eq!(t.edited_rows(), 0);
+    answer(&mut t, page, columns(&[]), with_totals("7", "8"));
+    edit(&mut t, at(0, 1), "grace");
+    let rows = t.edits.staged().expect("it can be edited").staged_rows();
+    assert_eq!(rows.iter().map(|row| t.name_of(row)).collect::<Vec<_>>(), ["total 7"]);
+}
+
+#[test]
+fn an_edit_staged_before_the_key_became_another_column_stays_with_its_row() {
+    let mut t = showing();
+    edit(&mut t, at(0, 1), "grace");
+    let page = read_with_another_key(&mut t);
+    assert!(
+        t.changed(0, 1).is_some(),
+        "the rows shown keep the key they were read with"
+    );
+    answer(&mut t, page, columns(&[]), with_totals("2", "1"));
+    assert!(t.changed(0, 1).is_some() && t.changed(1, 1).is_none());
+    edit(&mut t, at(1, 1), "alan");
+    let rows = t.edits.staged().expect("it can be edited").staged_rows();
+    assert_eq!(
+        rows.iter().map(|row| t.name_of(row)).collect::<Vec<_>>(),
+        ["id 1", "id 2"]
+    );
+}
+
+#[test]
+fn edits_from_before_a_column_went_are_checked_against_the_table_they_were_staged_on() {
+    let mut t = edited();
+    let before = t.structure.clone().expect("the table is read");
+    read_without_names(&mut t);
+    assert_eq!(t.edited_rows(), 2);
+    let jobs = t.start_commit(TAB).expect("there is something to commit");
+    let apply = apply_of(&jobs);
+    assert_eq!(
+        apply.commit.structure, before,
+        "so that the commit finds the difference"
+    );
+    let gone = vec!["column \"name\" is gone".to_owned()];
+    t.applied(TAB, apply.job, Err(CommitError::Altered(gone)));
+    assert!(matches!(t.discard(TAB).as_slice(), [TabJob::Structure(_)]));
 }
 
 #[test]

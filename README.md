@@ -37,16 +37,18 @@ the result grid and a status line.
   columns. Without either it is ordered by every column the server can sort (arrays too, when
   their elements sort), then, for a table or materialized view, by the row's place
   (`tableoid, ctid`), so every row is on exactly one page; a row updated between two pages can
-  still move. A view with a column nothing sorts, or a table with a foreign partition, has no
-  such order, and a line under the rows says *Row order isn't stable — pages may repeat or skip
-  rows*. The bottom bar shows the rows on screen against the planner's estimate (`rows 1–1,000 of ~1.2M`), Count for the exact number
-  (asked for at once when the estimate is under 50,000 rows), counted on a second session so
-  paging never waits for it, with Stop while it runs, the column count and how long the page
-  took, the page size (100 to 10,000 rows), Refresh, and the previous and next page. The page
-  shown stays, faded, until the next one has arrived; an error shows in its place with Retry.
-  Stop gives up a page that takes too long, which then shows as an error does. Copy Page SQL and
-  Open SQL in Query Tab in the Table menu hand on the page's `SELECT`. Paging, sorting,
-  filtering or resizing a preview tab keeps it, as do double-clicking it and Keep Tab Open.
+  still move. A view with a column nothing sorts or with text whose collation takes different values
+  for equal, or a table with a foreign partition, has no such order, and a line under the rows says
+  *Row order isn't stable — pages may repeat or skip rows*. The bottom bar shows the rows on screen
+  against the planner's estimate (`rows 1–1,000 of ~1.2M`), Count for the exact number (asked for at
+  once when the estimate is under 50,000 rows), counted on a second session so paging never waits
+  for it, with Stop while it runs, the column count and how long the page took, the page size (100
+  to 10,000 rows), Refresh, and the previous and next page. The page shown stays, faded, until the
+  next one has arrived; an error shows in its place with Retry, which reads the table's columns
+  again when one was missing. Stop gives up a page that takes too long, which then shows as an error
+  does. Copy Page SQL and Open SQL in Query Tab in the Table menu hand on the page's `SELECT`.
+  Paging, sorting, filtering or resizing a preview tab keeps it, as do double-clicking it and Keep
+  Tab Open.
 - **Sorting a table**: click a column header in a table tab to sort the whole table on the server by it,
   ascending, then descending, then not at all; <kbd>⇧</kbd>-click adds the column to the ones sorted by
   already, and the headers show each direction and place. A new sort starts at the top of the first
@@ -68,18 +70,18 @@ the result grid and a status line.
   sent as written, without comments or semicolons; it replaces the filters while it is applied, and
   a setting it changes ends with the page. An error from the server shows under the bar, over the
   rows of before, and a notice it sends with a filtered page shows there too: the demo database says
-  that way that it does not look at the filter, or at a sort. A cell's context menu has Filter by This Value,
-  Exclude This Value and Filter NULL. They narrow the rows shown: they join the filters applied with
-  AND, filters that were not applied are no longer ticked, and conditions joined by OR or written in
-  SQL become SQL with the new condition after them. A table keeps its filter until its window
-  closes. Edits that are not committed stay with their rows when a filter leaves those out, and a
-  cell's filter goes by the value the cell shows, edited or not. `<>`, `not in` and `not like` leave
-  out rows that are `NULL`, as in SQL. `=` on a `real` or `double precision` column finds the value
-  the grid shows, so `0.1` finds `0.1`. A type without a usable equality, such as `point`, `xml`,
-  `money` or a composite that holds `json`, is compared by its text, and a domain like the type it
-  is over. Pages are read without letting them change data, so a view that writes when it is read
-  says so and opens from a query tab. A cell's filter is not written over SQL in the bar that was
-  typed and not applied: the bar asks to apply or clear it first.
+  that way that it does not look at the filter, or at a sort. A cell's context menu has Filter by
+  This Value, Exclude This Value and Filter NULL. They narrow the rows shown: they join the filters
+  applied with AND, filters that were not applied are no longer ticked, and conditions joined by OR
+  or written in SQL become SQL with the new condition after them. A table keeps its filter until its
+  window closes. Edits that are not committed stay with their rows when a filter leaves those out,
+  and a cell's filter goes by the value the cell shows, edited or not. `<>`, `not in` and `not like`
+  leave out rows that are `NULL`, as in SQL. `=` on a `real` or `double precision` column finds the
+  value the grid shows, so `0.1` finds `0.1`. A type without a usable equality, such as `point`,
+  `xml`, `money` or a composite that holds `json`, is compared by its text, and a domain like the
+  type it is over. Pages are read without letting them change data, so a view that writes when it is
+  read says so and opens from a query tab. A cell's filter is not written over SQL in the bar that
+  was typed and not applied: the bar asks to apply or clear it first.
 - **Table structure**: ⌃⌘], or Structure at the left of the bottom bar, turns a table tab over to
   how the table is built, read-only: its comment, row estimate and size, then a grid each for its
   columns, indexes, foreign keys, the keys of other tables that point at it, checks and triggers.
@@ -661,9 +663,10 @@ Every action is also in the menu bar, with the keys it has now and disabled whil
 - **Table**: Previous Page, Next Page, Refresh Rows, Stop Loading, Refresh Structure, Filter Rows,
   Filter with SQL (checked while it is on), Apply Filters, Apply All Filters, Clear Filters, Hide
   Filter Bar, Filter by This Value, Exclude This Value, Filter NULL, Sort Ascending, Sort Descending,
-  Clear Sort, Commit Changes, Preview Changes, Discard Changes, Stop Commit, Compare Rows, Show Refused Row, Keep My Edit, Use Theirs, Count Rows,
-  Stop Counting, Show Structure, Show Data, Edit Definition of Sidebar Selection, Edit Definition,
-  Edit Selected Trigger, Copy Page SQL, Copy CREATE Statement and Open SQL in Query Tab.
+  Clear Sort, Commit Changes, Preview Changes, Discard Changes, Stop Commit, Compare Rows, Show
+  Refused Row, Keep My Edit, Use Theirs, Count Rows, Stop Counting, Show Structure, Show Data, Edit
+  Definition of Sidebar Selection, Edit Definition, Edit Selected Trigger, Copy Page SQL, Copy
+  CREATE Statement and Open SQL in Query Tab.
 - **Connection**: Connection Info, Retry Connection, Cancel Connecting, Edit This Window's Connection,
   Find, Connect, Edit, Duplicate, Copy URL and Delete, and the form's Save, Save and Connect, Test, Stop
   Testing and Discard while it is open, and Save This Connection.

@@ -29,6 +29,7 @@ pub fn items() -> TableStructure {
         base_type: None,
         has_equality: true,
         orderable: true,
+        ties_differ: false,
         nullable: name != "id",
         default: None,
         identity: None,

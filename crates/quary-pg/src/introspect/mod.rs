@@ -178,6 +178,7 @@ fn columns(client: &mut Client, oid: u32) -> Result<Vec<ColumnInfo>, DbError> {
                 base_type: get(row, 11)?,
                 has_equality: decode::has_equality(type_class, get(row, 12)?),
                 orderable: decode::orderable(type_class, get(row, 10)?),
+                ties_differ: get(row, 13)?,
                 nullable: !not_null,
                 default: expression.filter(|_| generated.is_none() && identity.is_none()),
                 identity,

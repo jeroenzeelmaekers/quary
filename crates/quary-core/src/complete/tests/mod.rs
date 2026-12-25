@@ -65,6 +65,7 @@ fn structure(columns: &[&str], keys: &[(&str, &str, &str)]) -> TableStructure {
             base_type: None,
             has_equality: true,
             orderable: true,
+            ties_differ: false,
             nullable: true,
             default: None,
             identity: None,

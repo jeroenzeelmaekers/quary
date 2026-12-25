@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use crate::display::CellValue;
 use crate::driver::Finish;
+use crate::number;
 use crate::selection::{Area, GridSize};
 use crate::type_class::TypeClass;
 use crate::widths;
@@ -306,10 +307,7 @@ impl Snapshot {
 }
 
 fn compare(a: &str, b: &str, numeric: bool) -> Ordering {
-    if numeric && let (Ok(x), Ok(y)) = (a.parse::<f64>(), b.parse::<f64>()) {
-        return x.total_cmp(&y);
-    }
-    a.cmp(b)
+    if numeric { number::compare(a, b) } else { a.cmp(b) }
 }
 
 pub fn thousands(n: u64) -> String {
@@ -367,6 +365,16 @@ mod tests {
         assert_eq!(column(&g, 0), [Some("9"), Some("10"), Some("100"), None]);
         g.sort(0, SortDir::Descending);
         assert_eq!(column(&g, 0), [Some("100"), Some("10"), Some("9"), None]);
+    }
+
+    #[test]
+    fn big_numbers_that_an_f64_does_not_tell_apart_sort_by_value() {
+        let mut g = Grid::default();
+        g.begin(vec![Column::new(0, "id", "int8", TypeClass::Number)]);
+        let big = ["9007199254740993", "9007199254740992", "9007199254740994"];
+        g.push(big.iter().map(|value| row(&[Some(*value)])).collect());
+        g.sort(0, SortDir::Ascending);
+        assert_eq!(column(&g, 0), [Some(big[1]), Some(big[0]), Some(big[2])]);
     }
 
     #[test]

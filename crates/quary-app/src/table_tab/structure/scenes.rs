@@ -32,6 +32,7 @@ fn column(name: &str, type_name: &str, type_class: TypeClass, comment: Option<&s
         base_type: None,
         has_equality: true,
         orderable: true,
+        ties_differ: false,
         nullable: false,
         default: None,
         identity: None,

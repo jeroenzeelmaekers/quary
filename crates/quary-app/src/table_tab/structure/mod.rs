@@ -252,7 +252,7 @@ impl TableTab {
     }
 
     /// An object replaced by another kind since the tab opened, such as a view by a materialized
-    /// view, shows, pages and takes edits as what it is now.
+    /// view, shows, pages and takes edits as what it is now, once its rows are read again.
     fn adopt_kind(&mut self, structure: &TableStructure) {
         let Some(kind) = structure.kind.filter(|kind| *kind != self.kind) else {
             return;
@@ -263,6 +263,7 @@ impl TableTab {
             self.stable = stable_order(structure, kind, self.dialect);
             self.prepare_edits(structure);
             self.structure = Some(structure.clone());
+            self.rows_outdated();
         }
     }
 

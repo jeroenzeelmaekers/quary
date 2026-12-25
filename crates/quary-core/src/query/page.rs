@@ -18,7 +18,8 @@
 //!   the remote server's and need not be unique, and its order is never total.
 //! - else, when every column is sorted, by nothing more: rows that tie then hold the same value
 //!   in every column, so a page may show one where its twin belongs and no one can tell.
-//! - else (a view with a column the server cannot sort) no order is total, and
+//! - else (a view with a column the server cannot sort, or whose ties are not the same:
+//!   [`ColumnInfo::ties_differ`](crate::schema::ColumnInfo::ties_differ)) no order is total, and
 //!   [`StableOrder::total`] is false so the tab can say that pages may repeat or skip rows.
 
 use crate::dialect::{Dialect, RowLocator};
@@ -75,7 +76,11 @@ pub fn stable_order(structure: &TableStructure, kind: ObjectKind, dialect: &dyn 
     StableOrder {
         sort,
         tiebreak: None,
-        total: !structure.has_foreign_parts && structure.columns.iter().all(|column| column.orderable),
+        total: !structure.has_foreign_parts
+            && structure
+                .columns
+                .iter()
+                .all(|column| column.orderable && !column.ties_differ),
     }
 }
 
@@ -290,6 +295,7 @@ pub(super) mod tests {
             base_type: None,
             has_equality: true,
             orderable: class != TypeClass::Other,
+            ties_differ: false,
             nullable,
             default: None,
             identity: None,
@@ -396,6 +402,21 @@ pub(super) mod tests {
         nothing_sorts.columns.retain(|c| !c.orderable);
         let none = order(&nothing_sorts, ObjectKind::View, &AnsiDialect);
         assert!(none.sort.is_empty() && !none.total);
+    }
+
+    #[test]
+    fn a_view_whose_text_ties_without_being_the_same_has_no_total_order() {
+        let mut table = structure();
+        table.columns.retain(|c| c.orderable);
+        table.columns[2].ties_differ = true;
+        let of_a_view = order(&table, ObjectKind::View, &Located);
+        assert!(!of_a_view.total && names(&of_a_view.sort).contains(&"email"));
+        assert!(
+            order(&table, ObjectKind::Table, &Located).total,
+            "a place tells them apart"
+        );
+        table.primary_key = Some(key(&["id"]));
+        assert!(order(&table, ObjectKind::View, &Located).total);
     }
 
     #[test]

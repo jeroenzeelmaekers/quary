@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use quary_core::alter::{NewColumn, Unsupported, enclosed};
-use quary_core::dialect::is_plain_number;
+use quary_core::dialect::{Dialect, is_plain_number};
 use quary_core::split::{Flavor, Token, TokenKind, tokens};
 
 use super::plain_string;

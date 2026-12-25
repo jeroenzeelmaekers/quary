@@ -1,29 +1,33 @@
-//! A workspace's sessions, kept open between runs: one for metadata and one for each tab that
-//! runs SQL. Each has a worker thread that takes its jobs in order and posts what comes back to
-//! the window; a driver that answers at once, or a workspace with no window, runs them in place.
+//! A workspace's sessions, kept open between runs: one for metadata, one for the table structures
+//! the editor's suggestions read, and one for each tab that runs SQL. Each has a worker thread that
+//! takes its jobs in order and posts what comes back to the window; a driver that answers at once,
+//! or a workspace with no window, runs them in place.
 
 mod course;
 mod drops;
 mod farewell;
 mod machine;
 mod runner;
+mod spare;
 
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::time::Duration;
 
 use quary_core::changes::{ApplyError, CommitError, Standing};
 use quary_core::driver::{Disconnected, Event, OnDisconnected, ServerInfo};
 use quary_core::error::DbError;
 use quary_core::grid::Row;
-use quary_core::object::DbObject;
+use quary_core::object::{DbObject, ObjectRef};
 use quary_core::schema::{SchemaInfo, SchemaObject, TableStructure, Ticket};
 use quary_core::session::{Health, Stop};
 use rune::AppHandle;
 
 use crate::grid;
+use crate::query_tab::suggest;
 use crate::source::Source;
 use crate::state::AppState;
 use crate::table_tab::edit;
@@ -35,7 +39,8 @@ pub use runner::{
 };
 
 use drops::{Drops, Link};
-use runner::Runner;
+use runner::{Runner, Task};
+use spare::Spare;
 
 /// What a session sends back to its workspace. Health and the opening carry the
 /// [`Sessions::generation`] they came from, so sessions that were replaced change nothing.
@@ -113,11 +118,14 @@ pub enum Report {
     },
 }
 
-/// A piece of the catalog read on the metadata session, with the ticket it was asked for under.
+/// A piece of the catalog, with the ticket it was asked for under.
 #[derive(Debug)]
 pub enum Described {
     Schemas(Ticket, Result<Vec<SchemaInfo>, DbError>),
     Objects(Ticket, Option<String>, Result<Vec<SchemaObject>, DbError>),
+    Structure(Ticket, ObjectRef, Result<Box<TableStructure>, DbError>),
+    /// A structure whose read was stopped, so another session could have its connection.
+    Unread(Ticket, ObjectRef),
 }
 
 impl Described {
@@ -125,6 +133,8 @@ impl Described {
         match self {
             Described::Schemas(_, result) => result.as_ref().err(),
             Described::Objects(_, _, result) => result.as_ref().err(),
+            Described::Structure(_, _, result) => result.as_ref().err(),
+            Described::Unread(..) => None,
         }
     }
 }
@@ -145,11 +155,20 @@ pub type Deliver = Arc<dyn Fn(Report) + Send + Sync>;
 /// Counts every set of sessions ever made, so a generation is never given twice.
 static GENERATIONS: AtomicU64 = AtomicU64::new(0);
 
+/// How long the session for the editor's suggestions keeps its connection without being used.
+const IDLE: Duration = Duration::from_secs(30);
+
 pub struct Sessions {
     generation: u64,
     source: Source,
     mode: Mode,
     metadata: Option<Lane>,
+    /// The session that reads table structures for the editor, opened for the first one. Its
+    /// health is not reported: losing it takes only suggestions away. It closes when it is idle
+    /// and when another session needs its connection.
+    structures: Option<Lane>,
+    spare: Arc<Spare>,
+    idle: Duration,
     tabs: HashMap<TabId, Lane>,
     /// The second session a table tab counts its rows on, opened for its first count.
     counts: HashMap<TabId, Lane>,
@@ -193,7 +212,7 @@ impl Lane {
 }
 
 enum LaneKind {
-    Worker(Sender<Job>),
+    Worker(Sender<Task>),
     InPlace(Box<Runner>),
 }
 
@@ -214,6 +233,7 @@ impl Sessions {
                     handle.update(move |s, tx| {
                         if let Some(workspace) = s.workspace_mut(id) {
                             announce_return(workspace, tx, |w, tx| grid::changing(w, tx, |w| w.receive(report)));
+                            suggest::say(workspace, tx);
                         }
                         edit::announce(s, tx);
                         workspace::settle(s, tx);
@@ -254,6 +274,9 @@ impl Sessions {
             source,
             mode,
             metadata: None,
+            structures: None,
+            spare: Arc::default(),
+            idle: IDLE,
             tabs: HashMap::new(),
             counts: HashMap::new(),
             forgotten: HashSet::new(),
@@ -272,9 +295,24 @@ impl Sessions {
         self.metadata(Job::Open)
     }
 
-    /// Reads a piece of the catalog on the metadata session, after whatever it was given before.
+    /// Reads a piece of the catalog on the metadata session, after whatever it was given before. A
+    /// table's structure is read on a session of its own, so the sidebar never waits for one.
     pub fn describe(&mut self, describe: Describe) -> std::io::Result<()> {
-        self.metadata(Job::Describe(describe))
+        if !matches!(describe, Describe::Structure(..)) {
+            return self.metadata(Job::Describe(describe, Arc::default()));
+        }
+        let lane = match self.structures.take() {
+            Some(lane) => lane,
+            None => self.spare_lane()?,
+        };
+        let lane = self.structures.insert(lane);
+        let stop = self.spare.stop();
+        lane.given = vec![Arc::downgrade(&stop)];
+        let submitted = submit(lane, Job::Describe(describe, stop));
+        if submitted.is_err() {
+            self.structures = None;
+        }
+        submitted
     }
 
     /// Reads what the structure side of a table tab shows on the metadata session, so it never
@@ -397,6 +435,7 @@ impl Sessions {
     #[cfg(test)]
     pub fn lose_workers(&mut self, lost: bool) {
         self.metadata = None;
+        self.structures = None;
         self.tabs.clear();
         self.counts.clear();
         self.has_no_workers = lost;
@@ -424,18 +463,61 @@ impl Sessions {
         }
         let link = Arc::<Link>::default();
         let (deliver, drops) = (self.deliver(), self.drops.clone());
-        let mut runner = Runner::new(self.source.clone(), deliver, self.generation, drops, link.clone());
+        let spare = Some(self.spare.clone());
+        let mut runner = Runner::new(
+            self.source.clone(),
+            deliver,
+            self.generation,
+            drops,
+            link.clone(),
+            spare,
+        );
         if forgets {
             runner.forget();
         }
         let kind = match &self.mode {
             Mode::Workers(_) => {
-                let (jobs, queue) = mpsc::channel();
-                rune::task::serve(name, queue, move |job: Job| {
-                    runner.handle(&job);
+                let (tasks, queue) = mpsc::channel();
+                rune::task::serve(name, queue, move |task: Task| {
+                    runner.take(task);
                     ControlFlow::Continue(())
                 })?;
-                LaneKind::Worker(jobs)
+                LaneKind::Worker(tasks)
+            }
+            Mode::InPlace(_) => LaneKind::InPlace(Box::new(runner)),
+        };
+        Ok(Lane {
+            kind,
+            given: Vec::new(),
+            link,
+        })
+    }
+
+    /// The session for the editor's suggestions. It keeps its health to itself, and a drop of its own
+    /// says nothing to the others, which then would wait for it.
+    fn spare_lane(&self) -> std::io::Result<Lane> {
+        #[cfg(test)]
+        if self.has_no_workers {
+            return Err(worker_stopped());
+        }
+        let deliver = self.deliver();
+        let quiet: Deliver = Arc::new(move |report: Report| {
+            if !matches!(report, Report::Health { .. } | Report::TunnelOpened { .. }) {
+                deliver(report);
+            }
+        });
+        let link = Arc::<Link>::default();
+        let drops = Drops::default();
+        let runner = Runner::new(self.source.clone(), quiet, self.generation, drops, link.clone(), None);
+        let kind = match &self.mode {
+            Mode::Workers(_) => {
+                let (tasks, queue) = mpsc::channel();
+                let idle = self.idle;
+                std::thread::Builder::new()
+                    .name("quary.session.structures".into())
+                    .spawn(move || serve_until_idle(runner, &queue, idle))?;
+                self.spare.opened(tasks.clone());
+                LaneKind::Worker(tasks)
             }
             Mode::InPlace(_) => LaneKind::InPlace(Box::new(runner)),
         };
@@ -451,9 +533,27 @@ fn worker_stopped() -> std::io::Error {
     std::io::Error::other("the session's worker thread stopped")
 }
 
+/// Gives `runner` the tasks of `queue` and closes its connection when none came for `idle`.
+fn serve_until_idle(mut runner: Runner, queue: &Receiver<Task>, idle: Duration) {
+    loop {
+        let next = if runner.is_open() {
+            queue.recv_timeout(idle)
+        } else {
+            queue.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        };
+        match next {
+            Ok(task) => runner.take(task),
+            Err(RecvTimeoutError::Timeout) => {
+                runner.rest();
+            }
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+    }
+}
+
 fn submit(lane: &mut Lane, job: Job) -> std::io::Result<()> {
     match &mut lane.kind {
-        LaneKind::Worker(jobs) => jobs.send(job).map_err(|_| worker_stopped()),
+        LaneKind::Worker(tasks) => tasks.send(Task::Job(job)).map_err(|_| worker_stopped()),
         LaneKind::InPlace(runner) => {
             runner.handle(&job);
             Ok(())

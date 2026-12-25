@@ -6,6 +6,7 @@ mod output;
 mod results;
 mod run;
 pub mod scenes;
+pub mod suggest;
 mod view;
 
 use std::fmt::Display;
@@ -38,6 +39,7 @@ pub use view::view;
 
 use output::Failure;
 use run::{Effect, Phase};
+use suggest::Suggest;
 
 /// What a query tab is called until it opens a table.
 pub const TITLE: &str = "Query";
@@ -69,6 +71,8 @@ pub struct QueryTab {
     lost_transaction: Option<&'static str>,
     /// The number of the last loss its session told it of, which its next run gives back.
     heard: u64,
+    /// The names and keywords offered at the caret.
+    suggest: Suggest,
 }
 
 /// What is known of the last connection the tab dropped with a transaction open on it.
@@ -121,6 +125,7 @@ impl Default for QueryTab {
             parting: Parting::Over,
             lost_transaction: None,
             heard: 0,
+            suggest: Suggest::default(),
         }
     }
 }
@@ -341,6 +346,7 @@ impl QueryTab {
         if self.refuse_left_out(&sql, base, &statements) {
             return None;
         }
+        self.suggest.ran(&sql);
         let mut job = None;
         for effect in run::step(&mut self.seq, &mut self.phase, run::Event::Start { ran }) {
             match effect {

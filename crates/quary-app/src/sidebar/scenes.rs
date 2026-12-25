@@ -54,6 +54,7 @@ fn only_public(w: &mut Workspace, objects: Vec<SchemaObject>) {
         name: "public".to_owned(),
         owner: None,
         comment: None,
+        search_order: Some(1),
     }];
     if let Some(ticket) = w.catalog.load_schemas() {
         w.catalog.store_schemas(ticket, Ok(schemas));

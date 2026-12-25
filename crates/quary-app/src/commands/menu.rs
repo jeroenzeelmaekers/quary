@@ -62,6 +62,7 @@ const MENUS: &[(&str, &[&[&str]])] = &[
             &["query.continue_on_error", "query.jump_to_error"],
             &["query.pin_result"],
             &["query.format", "query.uppercase_keywords", "query.minify"],
+            &["query.suggest"],
             &["history.insert", "history.open", "history.delete"],
             &["history.record", "history.clear"],
         ],

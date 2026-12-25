@@ -117,6 +117,7 @@ from average advances per script.
 | `sidebar_row` | 28 | A table row in the sidebar |
 | `editor` | 132 | The SQL editor's height |
 | `message` | 520 | The widest a centred message runs |
+| `suggestions`, `suggestions_height` | 380, 224 | The suggestions under the caret: their width, and the height they scroll beyond |
 | `column_min` | 48 | The narrowest a result column resizes to |
 | `mono_digit` | 7.5 | One digit of the monospaced cell face |
 | `grid_compact`, `grid_regular` | 22, 26 | Grid rows at each `Density`; `ui::cells::table_style` gives them to a table and to `grid::layout::Layout` |

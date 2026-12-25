@@ -241,6 +241,7 @@ fn each_piece_loads_once_until_it_fails() {
         name: "public".to_owned(),
         owner: None,
         comment: None,
+        search_order: None,
     };
     cache.store_schemas(retry, Ok(vec![public.clone()]));
     assert_eq!(cache.schemas().and_then(Load::loaded), Some(&vec![public]));
@@ -359,4 +360,19 @@ fn a_statement_that_changes_the_schema_refreshes_the_cache() {
     assert!(cache.schemas().is_some());
     assert!(cache.after_statement("CREATE SCHEMA hr", Flavor::Postgres));
     assert!(cache.schemas().is_none());
+}
+
+#[test]
+fn a_failed_structure_is_loaded_again_only_once_it_is_forgotten() {
+    let mut cache = SchemaCache::default();
+    let table = ObjectRef::new(Some("public"), "orders");
+    assert!(!cache.is_loading());
+    let ticket = cache.load_structure(&table).expect("nothing loaded it yet");
+    assert!(cache.is_loading());
+    cache.forget_failed_structures();
+    assert!(cache.is_loading(), "one on its way is kept");
+    cache.store_structure(ticket, &table, Err(DbError::new("permission denied")));
+    assert!(!cache.is_loading() && cache.structure(&table).is_some());
+    cache.forget_failed_structures();
+    assert!(cache.structure(&table).is_none());
 }

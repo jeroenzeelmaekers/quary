@@ -33,6 +33,7 @@ pub fn schemas(client: &mut Client) -> Result<Vec<SchemaInfo>, DbError> {
                 name: get(row, 0)?,
                 owner: get(row, 1)?,
                 comment: get(row, 2)?,
+                search_order: get::<Option<i32>>(row, 3)?.and_then(|at| u32::try_from(at).ok()),
             })
         })
         .collect()

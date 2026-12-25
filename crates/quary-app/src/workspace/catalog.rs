@@ -1,10 +1,12 @@
 //! What the workspace reads of its database's catalog for the sidebar, on the metadata session,
 //! and which sidebar row opens in a tab.
 
+use quary_core::complete::Wanted;
 use quary_core::error::DbError;
 use quary_core::object::{ObjectKind, ObjectRef};
 use quary_core::schema::Load;
 
+use crate::query_tab::suggest;
 use crate::session::{Describe, Described};
 use crate::sidebar::Node;
 
@@ -58,19 +60,61 @@ impl Workspace {
     fn describe(&mut self, describe: Describe) {
         if let Err(err) = self.sessions.describe(describe.clone()) {
             self.store(describe.failed(DbError::new(err.to_string())));
+            suggest::loaded(self);
         }
     }
 
-    /// Stores what the metadata session read and shows it.
+    /// Starts the loads the editor's suggestions lack. A table's structure is read on a session of
+    /// its own, so the sidebar never waits for one.
+    pub fn load_for_suggestions(&mut self, wanted: Vec<Wanted>) {
+        if !self.conn.is_ready() {
+            return;
+        }
+        for wanted in wanted {
+            let describe = match wanted {
+                Wanted::Objects(schema) => self
+                    .catalog
+                    .load_objects(schema.as_deref())
+                    .map(|ticket| Describe::Objects(ticket, schema)),
+                Wanted::Structure(table) => self
+                    .catalog
+                    .load_structure(&table)
+                    .map(|ticket| Describe::Structure(ticket, table)),
+            };
+            if let Some(describe) = describe {
+                self.describe(describe);
+            }
+        }
+        self.drain();
+    }
+
+    /// Stores what was read of the catalog and shows it, in the sidebar and in open suggestions. A
+    /// structure whose read was stopped counts as failed until those were looked up again, so that
+    /// they don't ask for it at once.
     pub(super) fn described(&mut self, answer: Described) {
+        let is_unread = matches!(answer, Described::Unread(..));
+        let is_listed = matches!(answer, Described::Schemas(..) | Described::Objects(..));
         self.store(answer);
-        self.sync_sidebar();
+        if is_listed {
+            self.sync_sidebar();
+        }
+        suggest::loaded(self);
+        if is_unread {
+            self.catalog.forget_failed_structures();
+        }
     }
 
     fn store(&mut self, answer: Described) {
         match answer {
             Described::Schemas(ticket, result) => self.catalog.store_schemas(ticket, result),
             Described::Objects(ticket, schema, result) => self.catalog.store_objects(ticket, schema.as_deref(), result),
+            Described::Structure(ticket, table, result) => {
+                self.catalog.store_structure(ticket, &table, result.map(|read| *read))
+            }
+            Described::Unread(ticket, table) => {
+                let stopped = DbError::new("another session took the connection");
+                self.catalog.store_structure(ticket, &table, Err(stopped));
+            }
         }
     }
 
@@ -78,6 +122,7 @@ impl Workspace {
     pub(super) fn reconnected(&mut self) {
         self.catalog.forget_failures();
         self.sync_sidebar();
+        suggest::loaded(self);
     }
 
     /// The filter field changed: every schema loads while it holds a name to look for.

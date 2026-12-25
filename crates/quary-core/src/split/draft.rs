@@ -24,7 +24,7 @@ enum Previous {
     Colon,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct RowFilter {
     mentions_write: bool,
     unfiltered_write_depth: Option<u32>,
@@ -60,6 +60,7 @@ impl RowFilter {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Draft {
     pub start: Option<usize>,
     pub end: usize,

@@ -1,12 +1,15 @@
 //! The query tab's headless scenes of a script's run: several result sets, the messages with a
-//! notice and a failure, and the place the server pointed at. The server's replies are generated
-//! here, so the scenes need no database and never change with the machine.
+//! notice and a failure, and the place the server pointed at; and of the suggestions under the
+//! caret. The server's replies are generated here, so the scenes need no database and never change
+//! with the machine.
 
 use std::time::Duration;
 
 use quary_core::driver::{Event, Finish, Transaction};
 use quary_core::error::DbError;
 use quary_core::grid::{Column, Row};
+use quary_core::object::ObjectRef;
+use quary_core::schema::{ForeignKey, ReferentialAction, TableStructure};
 use quary_core::script::OnError;
 use quary_core::split::{Flavor, RunScope};
 use quary_core::type_class::TypeClass;
@@ -15,7 +18,7 @@ use rune::TextEdit;
 use crate::session::RunUpdate;
 use crate::workspace::Workspace;
 
-use super::{QueryTab, Shown};
+use super::{QueryTab, Shown, suggest};
 
 /// Two queries, an update, a block that raises a notice, a query on a table that does not
 /// exist, and a query the failure leaves unrun.
@@ -194,6 +197,52 @@ pub fn transaction(w: &mut Workspace) {
         q.apply(job.job, RunUpdate::Event(event));
     }
     q.apply(job.job, RunUpdate::Ended(Ok(())));
+}
+
+/// A query tab that holds `sql`, where the user asked for suggestions at byte `caret`.
+fn suggesting(w: &mut Workspace, sql: &str, caret: usize) {
+    w.open_query_tab();
+    if let Some(q) = w.active_query_mut() {
+        q.sql = TextEdit::new(sql);
+        q.mark_saved();
+        q.sql.set_caret(caret);
+    }
+    suggest::ask(w);
+}
+
+/// The tables, views and schemas that fit `ord` after `FROM`.
+pub fn suggest_tables(w: &mut Workspace) {
+    let sql = "SELECT *\nFROM ord";
+    suggesting(w, sql, sql.len());
+}
+
+/// The columns of the relation behind an alias, in the middle of a statement.
+pub fn suggest_columns(w: &mut Workspace) {
+    let before = "SELECT o.id, o.";
+    suggesting(w, &format!("{before}\nFROM public.orders o"), before.len());
+}
+
+/// The condition a foreign key gives a join, before the keywords that may follow.
+pub fn suggest_join(w: &mut Workspace) {
+    let orders = ObjectRef::new(Some("public"), "orders");
+    if let Some(ticket) = w.catalog.load_structure(&orders) {
+        let key = ForeignKey {
+            name: "orders_customer_id_fkey".to_owned(),
+            table: orders.clone(),
+            columns: vec!["customer_id".to_owned()],
+            referenced_table: ObjectRef::new(Some("public"), "customers"),
+            referenced_columns: vec!["id".to_owned()],
+            on_update: ReferentialAction::NoAction,
+            on_delete: ReferentialAction::NoAction,
+        };
+        let structure = TableStructure {
+            foreign_keys: vec![key],
+            ..TableStructure::default()
+        };
+        w.catalog.store_structure(ticket, &orders, Ok(structure));
+    }
+    let sql = "SELECT *\nFROM public.orders o\nJOIN public.customers c ";
+    suggesting(w, sql, sql.len());
 }
 
 #[cfg(test)]

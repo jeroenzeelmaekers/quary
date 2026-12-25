@@ -2,6 +2,7 @@
 
 pub mod capabilities;
 pub mod changes;
+pub mod complete;
 pub mod connection;
 pub mod diagnostics;
 pub mod dialect;

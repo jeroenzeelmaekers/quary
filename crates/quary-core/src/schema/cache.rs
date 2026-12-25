@@ -102,6 +102,18 @@ impl SchemaCache {
         }
     }
 
+    /// Forgets the structures that failed to load, so each may be tried once more.
+    pub fn forget_failed_structures(&mut self) {
+        self.structures.retain(|_, load| is_kept(load));
+    }
+
+    /// Whether any piece is still on its way.
+    pub fn is_loading(&self) -> bool {
+        self.schemas.as_ref().is_some_and(is_loading)
+            || self.objects.values().any(is_loading)
+            || self.structures.values().any(is_loading)
+    }
+
     /// Forgets everything, so each piece loads again when next asked for.
     pub fn refresh(&mut self) {
         self.generation += 1;

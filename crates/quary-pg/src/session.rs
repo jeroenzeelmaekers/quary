@@ -40,8 +40,8 @@ const LIST_OBJECTS: &str = "SELECT n.nspname, c.relname, c.relkind, c.reltuples:
       AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_toast' \
     ORDER BY n.nspname, c.relname";
 
-/// How long a read of the structure side waits for a table another session has locked. It shares
-/// its connection with the sidebar, which would wait with it.
+/// How long a read of a table's structure waits for a table another session has locked, before the
+/// reads behind it on the same connection go on, such as the sidebar's.
 const SHORT_WAIT: &str = "SET LOCAL lock_timeout = '3s'";
 
 /// Where a cancel request that comes after its statement ended may land without failing the
@@ -539,8 +539,17 @@ impl Session for PgSession {
         introspect::table_structure(self.client()?, table)
     }
 
+    /// A cancel request stops the read, as it does a run.
     fn table_structure_unless_locked(&mut self, table: &ObjectRef) -> Result<TableStructure, DbError> {
-        self.with_settings("", |client| introspect::table_structure(client, table))
+        let token = self.client()?.cancel_token();
+        if !self.runs.start(token) {
+            return Err(DbError::new("the session was let go of"));
+        }
+        let read = self.with_settings("", |client| introspect::table_structure(client, table));
+        if self.runs.end() {
+            self.client = None;
+        }
+        read
     }
 
     fn definition(&mut self, object: &SchemaObject) -> Result<String, DbError> {

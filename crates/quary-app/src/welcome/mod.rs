@@ -29,6 +29,7 @@ use crate::source::Source;
 use crate::state::AppState;
 use crate::transfer::Transfer;
 use crate::windows;
+use crate::workspace::{Again, WorkspaceId};
 
 #[cfg(test)]
 pub(crate) use commands::EDIT;
@@ -342,8 +343,44 @@ pub fn flush_then(s: &AppState, done: impl FnOnce() + Send + 'static) {
     });
 }
 
-/// Opens a window on a saved connection, with its password read from the Keychain on the way.
+/// Opens a window on a saved connection.
 pub fn connect(s: &mut AppState, id: &ConnectionId) {
+    with_source(s, id, |s, source| {
+        windows::open_workspace(s, source);
+    });
+}
+
+/// Connects the window of `workspace` again as the saved connection `id` now says, under the tabs
+/// it has. When it closed, came back or holds a transaction meanwhile, it is left alone, and
+/// `or_open` says whether a window of its own opens instead.
+pub fn reconnect(s: &mut AppState, id: &ConnectionId, workspace: WorkspaceId, or_open: bool) {
+    with_source(s, id, move |s, source| {
+        let taken = s.workspace(workspace).map(|w| w.takes(&source));
+        if let Some(w) = s.workspace_mut(workspace).filter(|_| taken == Some(true)) {
+            w.connect_again(Again::With(Box::new(source)));
+            windows::show_workspace(s, workspace);
+            return;
+        }
+        let name = source.name.clone();
+        if or_open {
+            windows::open_workspace(s, source);
+        }
+        if taken == Some(false) {
+            let instead = if or_open {
+                "The changed connection opened in a window of its own."
+            } else {
+                "Connect again to use what changed."
+            };
+            s.welcome.notice = Some(format!(
+                "{name} was saved, but the window it was edited from is in use and kept its connection. {instead}"
+            ));
+        }
+    });
+}
+
+/// Hands `then` what a saved connection connects through, with its password read from the
+/// Keychain on the way.
+fn with_source(s: &mut AppState, id: &ConnectionId, then: impl FnOnce(&mut AppState, Source) + Send + 'static) {
     let Some(config) = s.welcome.store().and_then(|store| store.connection(id)).cloned() else {
         return;
     };
@@ -375,7 +412,7 @@ pub fn connect(s: &mut AppState, id: &ConnectionId) {
                     Some(reason) => source.with_unread_password(reason),
                     None => source,
                 };
-                windows::open_workspace(s, source);
+                then(s, source);
             }
         },
     );

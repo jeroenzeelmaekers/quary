@@ -29,7 +29,22 @@ impl ConnectionConfig {
         self.destination() == other.destination()
     }
 
+    /// Whether `other` reaches the same database the same way, also as another user: what was read
+    /// or changed there means the same. Without a database a server opens the one named after the
+    /// user.
+    pub fn same_database(&self, other: &ConnectionConfig) -> bool {
+        let database = |config: &ConnectionConfig| match &config.database {
+            Some(database) => (Some(database.clone()), None),
+            None => (None, config.user.clone()),
+        };
+        self.way() == other.way() && database(self) == database(other)
+    }
+
     fn destination(&self) -> impl PartialEq + '_ {
+        (self.way(), &self.user, &self.database)
+    }
+
+    fn way(&self) -> impl PartialEq + '_ {
         let tunnel = self
             .ssh
             .as_ref()
@@ -39,8 +54,6 @@ impl ConnectionConfig {
             &self.host,
             self.options.get("hostaddr"),
             self.effective_port(),
-            &self.user,
-            &self.database,
             tunnel,
         )
     }
@@ -229,6 +242,31 @@ mod tests {
             edit(&mut edited);
             assert!(!tunnelled.same_destination(&edited), "{what}");
         }
+    }
+
+    #[test]
+    fn another_user_reaches_the_same_database_unless_the_user_names_it() {
+        let mut shop = shop();
+        shop.user = Some("app".into());
+        shop.database = Some("shop".into());
+        shop.ssh = Some(bastion());
+        let changed = |edit: fn(&mut ConnectionConfig)| {
+            let mut other = shop.clone();
+            edit(&mut other);
+            shop.same_database(&other)
+        };
+        assert!(changed(|c| c.user = Some("owner".into())));
+        assert!(changed(|c| c.name = "Orders".into()));
+        assert!(!changed(|c| c.host = "/var/run/postgresql".into()));
+        assert!(!changed(|c| c.port = Some(6432)));
+        assert!(!changed(|c| c.database = Some("orders".into())));
+        assert!(!changed(|c| c.database = None));
+        assert!(!changed(|c| c.ssh = None));
+        assert!(!changed(|c| edit_ssh(c, |ssh| ssh.host = "gateway".into())));
+        shop.database = None;
+        let mut other = shop.clone();
+        other.user = Some("owner".into());
+        assert!(!shop.same_database(&other), "each user has a database of its own");
     }
 
     fn edit_ssh(config: &mut ConnectionConfig, edit: impl FnOnce(&mut SshSettings)) {

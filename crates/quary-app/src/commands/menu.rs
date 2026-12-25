@@ -89,6 +89,7 @@ const MENUS: &[(&str, &[&[&str]])] = &[
         "Connection",
         &[
             &["connection.info"],
+            &["connection.retry", "connection.cancel", "connection.edit"],
             &["welcome.find", "welcome.connect"],
             &["welcome.edit", "welcome.duplicate", "welcome.copy_url"],
             &["welcome.delete"],

@@ -5,7 +5,7 @@ use rune::{Chord, KeyEvent, Tx};
 
 use crate::commands::{self, Command};
 use crate::state::AppState;
-use crate::workspace::{Conn, Workspace};
+use crate::workspace::Workspace;
 use quary_core::schema::SchemaObject;
 
 use super::Node;
@@ -173,8 +173,7 @@ fn openable(s: &AppState) -> Option<&SchemaObject> {
 }
 
 fn connected(s: &AppState) -> bool {
-    s.current()
-        .is_some_and(|w: &Workspace| matches!(w.conn, Conn::Ready(_)))
+    s.current().is_some_and(|w: &Workspace| w.conn.is_ready())
 }
 
 /// The sidebar's commands for a row, in the order its context menu lists them; `None` stands for

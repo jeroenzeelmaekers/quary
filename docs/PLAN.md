@@ -97,8 +97,10 @@ pub trait Session: Send {                // one live connection
 - A **workspace** owns a small set of sessions for one saved connection: one for metadata, one per
   tab that is running something. Sessions are reused, kept alive, and reconnected on failure.
 - **Cancel** is real: Postgres cancel request, `sqlite3_interrupt`, `KILL QUERY`. A driver retires
-  the connection a cancelled run used, unless a transaction is open on it: Postgres then waits until
-  the cancel request has landed, in a savepoint when the statement had already ended. Stopping again
+  the connection a cancelled run used, unless a transaction is open on it or the request is known to
+  have landed. Inside a transaction Postgres waits until it has, in a savepoint when the statement had
+  already ended. Outside one a statement that sleeps catches it, and only a single request, without a
+  `statement_timeout`, counts as landed. Stopping again
   sends the request again. `Cancel::disconnect` is the way out when the server does not answer:
   Postgres runs a statement on after its client is gone, so a second connection ends the backend
   (`pg_terminate_backend`), only while it still holds that same transaction. A cancel request goes
@@ -121,7 +123,7 @@ pub trait Session: Send {                // one live connection
   longer list moves the dialog's edge.
   While the user's own `COMMIT` may be
   running, nothing promises a rollback. A
-  command that reconnects or edits the connection of an open window has to ask the same way.
+  command that reconnects or edits the connection of an open window is refused meanwhile.
   Force Quit, a crash and a forced shutdown cannot ask.
 - **Staged edits** are committed by `Workspace::request_commit`, the one way in for the shortcut, the
   preview and the closing question; what holds a commit back for a question belongs there. The tab's
@@ -143,6 +145,32 @@ pub trait Session: Send {                // one live connection
   bar and the cells take their words from there; the closing question has its own for the same phases
   (`workspace/confirm.rs`). Closing a tab during a commit ends its connection. After a commit the page
   is read again, and the selection goes along with its row.
+- A window's connection is one state machine (`workspace/connection/`): opening in stages (tunnel,
+  server, schema), ready, reconnecting, lost, failed or cancelled. Retry keeps the sessions that still
+  work. Cancel and a changed connection replace them all, so both are refused while a tab holds a
+  transaction open, commits edits or runs a query on a connection that still works, and while a SQL
+  file runs. Staged edits never go to another server than they were made on: with some, a changed
+  connection is only taken when it reaches the same database the same way
+  (`ConnectionConfig::same_database`). A part of the catalog that failed to load waits for a refresh or
+  for the connection to come back.
+- After a drop, a run that can write is **never** sent by itself on the new connection, because that
+  one lost the tab's `search_path`, role, other settings, temporary tables and transaction, and the
+  same statement could reach another table. It stops, says that the connection was replaced, and Run
+  sends it again. Only a single query that just reads, in a tab whose session had no changed settings
+  as far as its SQL shows, waits for the new connection and runs on it, read-only and once at most;
+  a commit of staged edits of which nothing was sent yet waits as well;
+  when that cannot be known, as after a call to an unknown function, Quary asks too. This narrows
+  issue #23, where every run waited. A tab gives the number of the last loss it showed back with each
+  run, so a run asked for before the tab heard of it is refused, not run outside its transaction.
+  A read that replaces a waiting one takes over its wait.
+- A connection given up after a Stop counts as a lost one. When it cut off a `COMMIT` that got no answer, the tab says that the transaction can have
+  been saved or not, never that it was rolled back (`session/course.rs`).
+- An idle connection is looked at after another one dropped: with an empty query and a time limit, or,
+  when it may hold a transaction, by listening only, since a query would take the transaction's
+  snapshot. Where a transaction stands always comes from the driver's report. TCP keepalives notice a
+  silent connection within a minute, but not while data sent on it is unanswered: there the system's
+  own retransmission limit applies, which macOS offers no safe way to shorten. Stop frees the tab, and
+  its next run waits behind the old one.
 - `Event` stays a stream (`Begin(columns)`, `Rows`, `Notice`, `Finished(status)`), and a script can
   produce several result sets. A script runs one statement at a time on its tab's session
   (`quary_core::script`), which adds `Statement(index)` before each statement's events and

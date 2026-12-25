@@ -335,6 +335,7 @@ fn cancelling_stops_a_streaming_query_at_the_next_fetch() {
     };
     let mut rows = 0;
     let mut finishes = Vec::new();
+    let mut transaction = None;
     session
         .run(
             "SELECT generate_series(1, 100000)",
@@ -345,11 +346,13 @@ fn cancelling_stops_a_streaming_query_at_the_next_fetch() {
                     canceller.cancel();
                 }
                 Event::Finished(finish) => finishes.push(finish),
+                Event::Transaction(now) => transaction = Some(now),
                 _ => {}
             },
         )
         .expect("a cancelled run is not a failure");
     assert_eq!(rows, 10);
+    assert_eq!(transaction, Some(Transaction::Idle));
     assert_eq!(finishes, [Finish::Cancelled]);
     assert_eq!(run(&mut *session, "SELECT generate_series(1, 30)").rows.len(), 30);
 }
@@ -782,6 +785,42 @@ fn a_terminated_backend_closes_the_session() {
     std::thread::sleep(Duration::from_millis(100));
     assert!(run_with(&mut *victim, "SELECT 1", &RunOptions::default()).is_err());
     assert!(victim.is_closed());
+}
+
+/// Runs `sql` and stops it once it is under way, then tells whether its connection was given up.
+fn stopped(session: &mut dyn Session, sql: &str) -> bool {
+    let canceller = session.canceller();
+    let stopper = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        canceller.cancel();
+    });
+    let outcome = run_with(session, sql, &RunOptions::default());
+    assert!(stopper.join().is_ok(), "the stopping thread panicked");
+    assert!(outcome.is_ok_and(|o| o.finishes == [Finish::Cancelled]), "{sql}");
+    session.is_closed()
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_stopped_run_keeps_its_connection_and_settings_when_the_server_answers() {
+    let Some(mut session) = session() else { return };
+    let backend = single(&mut *session, "SELECT pg_backend_pid()");
+    run(&mut *session, "SET search_path = staging");
+    for sql in ["SELECT pg_sleep(30)", "DO 'BEGIN PERFORM pg_sleep(30); END'"] {
+        assert!(!stopped(&mut *session, sql), "{sql}");
+        assert_eq!(single(&mut *session, "SELECT pg_backend_pid()"), backend, "{sql}");
+        assert_eq!(single(&mut *session, "SHOW search_path").as_deref(), Some("staging"));
+    }
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_stopped_run_gives_its_connection_up_when_a_request_may_still_come() {
+    let Some(mut session) = session() else { return };
+    let backend = single(&mut *session, "SELECT pg_backend_pid()");
+    run(&mut *session, "SET statement_timeout = '1min'");
+    assert!(stopped(&mut *session, "SELECT pg_sleep(30)"));
+    assert_ne!(single(&mut *session, "SELECT pg_backend_pid()"), backend);
 }
 
 #[test]

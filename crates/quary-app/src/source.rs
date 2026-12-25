@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use quary_core::connection::{
-    ConnectPlan, ConnectionConfig, ConnectionDraft, DriverKind, Environment, Password, environment_after_edit,
-    format_connection_url, parse_connection_url,
+    ConnectPlan, ConnectionConfig, ConnectionDraft, ConnectionId, DriverKind, Environment, Password,
+    environment_after_edit, format_connection_url, parse_connection_url,
 };
 use quary_core::diagnostics::Redactor;
 use quary_core::driver::{ConnectionTarget, Driver, Session};
@@ -189,7 +189,8 @@ impl Source {
     /// Marks this as the saved connection it was opened from says after an edit from `before` to
     /// `after`; another connection changes nothing. The name and colour are taken over while the
     /// connection still reaches what was opened, and [`environment_after_edit`] decides on the
-    /// environment. Where the sessions connect never changes, a reconnect included.
+    /// environment. Where the sessions connect never changes, a reconnect included: only
+    /// Edit Connection in a window that is not connected gives it another source.
     pub fn follow(&mut self, before: &ConnectionConfig, after: &ConnectionConfig) {
         let Some(opened) = self.saved.as_ref().filter(|opened| opened.id == after.id) else {
             return;
@@ -224,14 +225,20 @@ impl Source {
         driver_for(config.driver).is_some()
     }
 
-    /// Opens a session, through the tunnel when there is one, opening or restarting it first.
-    /// Blocks: call it off the UI thread.
+    /// [`Source::connect_noting`] with nothing to call.
     pub fn connect(&self) -> Result<Box<dyn Session>, DbError> {
+        self.connect_noting(&|| {})
+    }
+
+    /// Opens a session, through the tunnel when there is one, opening or restarting it first and
+    /// calling `tunnel_open` once it is. Blocks: call it off the UI thread.
+    pub fn connect_noting(&self, tunnel_open: &dyn Fn()) -> Result<Box<dyn Session>, DbError> {
         let session = match &self.route {
             Route::Direct(target) => self.driver.connect(target),
             Route::Tunnel(tunnelled) => tunnelled
                 .tunnel
                 .connect(|endpoint| {
+                    tunnel_open();
                     let config = tunnelled
                         .plan
                         .through(Some(endpoint))
@@ -263,6 +270,42 @@ impl Source {
         }
     }
 
+    pub fn has_tunnel(&self) -> bool {
+        matches!(self.route, Route::Tunnel(_))
+    }
+
+    /// The saved connection it was opened from.
+    pub fn saved_id(&self) -> Option<&ConnectionId> {
+        self.saved.as_ref().map(|config| &config.id)
+    }
+
+    /// The saved connection as it was when this was opened from it.
+    pub fn saved_config(&self) -> Option<&ConnectionConfig> {
+        self.saved.as_ref()
+    }
+
+    /// Whether `other` goes through this source's own tunnel, or neither has one.
+    pub fn shares_tunnel(&self, other: &Source) -> bool {
+        match (&self.route, &other.route) {
+            (Route::Tunnel(own), Route::Tunnel(other)) => Arc::ptr_eq(own, other),
+            (own, other) => !matches!(own, Route::Tunnel(_)) && !matches!(other, Route::Tunnel(_)),
+        }
+    }
+
+    /// The same source with a tunnel not opened yet, for after [`Source::close`].
+    pub fn renewed(&self) -> Source {
+        let route = match &self.route {
+            Route::Direct(target) => Route::Direct(target.clone()),
+            Route::Refused(why) => Route::Refused(why.clone()),
+            Route::Tunnel(tunnelled) => Route::Tunnel(Arc::new(Tunnelled {
+                tunnel: tunnelled.tunnel.renewed(),
+                plan: tunnelled.plan.clone(),
+                password: tunnelled.password.clone(),
+            })),
+        };
+        Source { route, ..self.clone() }
+    }
+
     /// What takes this source's password, and any other credential, out of a message about it.
     pub fn redactor(&self) -> Redactor {
         match &self.route {
@@ -276,7 +319,6 @@ impl Source {
     }
 
     /// Why the saved password could not be read.
-    #[cfg(test)]
     pub fn password_unread(&self) -> Option<&str> {
         self.password_unread.as_deref()
     }

@@ -8,8 +8,11 @@ mod commands;
 mod field;
 mod held;
 mod history;
+mod large;
 mod machine;
+pub mod orders;
 mod paste;
+mod reference;
 mod rows;
 pub mod scenes;
 mod typed;
@@ -17,6 +20,8 @@ mod view;
 
 #[cfg(test)]
 mod history_tests;
+#[cfg(test)]
+mod orders_tests;
 #[cfg(test)]
 mod screen_tests;
 #[cfg(test)]
@@ -47,12 +52,14 @@ pub use commands::{
 };
 pub use field::Begin;
 pub use history::Walk;
+pub use large::large;
 pub use machine::Then;
 pub use paste::{key as paste_key, paste, sheet};
 pub use view::{after_edits, announce, begin, cancel, choices, decorate, keeps_selection, refused_cell, toggle};
 
 use field::Field;
 use history::edit_of;
+use large::Apart;
 use machine::{Effect, Event, Phase};
 use typed::Outcome;
 
@@ -446,6 +453,9 @@ impl TableTab {
     /// since it is in use. An editor open on another cell is settled first. The error says why the
     /// cell cannot be edited.
     pub fn edit_cell(&mut self, at: CellAt, begin: Begin) -> Result<(), String> {
+        if begin == Begin::Large && self.enlarge(at) {
+            return Ok(());
+        }
         self.settle_edit()?;
         self.ui.select(Selection::cell(at));
         let is_leaving = self.is_leaving_page();
@@ -470,7 +480,7 @@ impl TableTab {
     /// Closes the editor with its text staged and moves on, unless an input method is composing.
     /// Whether it closed, or why its text was refused.
     pub fn finish_edit(&mut self, then: Then) -> Result<bool, String> {
-        let at = self.edits.phase.at();
+        let at = self.edits.phase.at().filter(|_| !self.is_row_gone());
         let gone = self.drive(Event::Done(then))?;
         if let (Some(at), Some(then)) = (at, gone) {
             let (cell, size) = (Selection::cell(at), self.grid.size());
@@ -498,10 +508,11 @@ impl TableTab {
 
     /// For a page that was just asked for. When it is another one, the editor closes before its page
     /// goes: with its text staged, or without it when the column cannot hold it, which the bottom bar
-    /// then says.
+    /// then says. A larger editor with something typed stays.
     pub(super) fn page_asked(&mut self) {
         self.edits.refusal = self.edits.refusal.take().filter(|refusal| refusal.on != On::Left);
         if self.is_leaving_page()
+            && !self.edits.field.as_ref().is_some_and(Field::is_large_work)
             && let Err(why) = self.close_edit()
         {
             self.notice(why);
@@ -509,9 +520,13 @@ impl TableTab {
     }
 
     /// A failure takes the place of the page: the editor closes with it, and the bottom bar says what
-    /// became of its text, which may be only half of what was meant.
+    /// became of its text, which may be only half of what was meant. A larger editor with something
+    /// typed stays and says it itself.
     pub(super) fn page_failed(&mut self) {
         self.forget_paste();
+        if self.stays_open(Apart::Failed) {
+            return;
+        }
         let Some(field) = &self.edits.field else { return };
         let typed = field.is_changed();
         match self.close_edit() {
@@ -530,12 +545,15 @@ impl TableTab {
     }
 
     /// After the page was read again: moves the editor along with its row, with what is typed in it
-    /// left alone. When the row is gone the editor closes, and the bottom bar says so.
+    /// left alone. When the row is gone the editor closes, and the bottom bar says so; a larger editor
+    /// with something typed stays and says it itself.
     pub(super) fn follow_edit(&mut self) {
-        let Some(field) = &self.edits.field else {
+        let Some(field) = &mut self.edits.field else {
             self.edits.refusal = self.edits.refusal.take().filter(|refusal| refusal.on == On::Left);
             return;
         };
+        field.apart = None;
+        let Some(field) = &self.edits.field else { return };
         let row = self.place_of(&field.row);
         let column = self.grid.columns.iter().position(|c| c.name == field.column);
         if let (Some(row), Some(column)) = (row, column) {
@@ -548,6 +566,10 @@ impl TableTab {
             return;
         }
         let typed = field.is_changed();
+        if self.stays_open(Apart::Gone) {
+            self.ui.clear();
+            return;
+        }
         let why = match self.close_edit() {
             Err(why) => format!("{ROW_GONE} {why}"),
             Ok(()) if typed => format!("{ROW_GONE} Its edit is kept."),
@@ -568,6 +590,14 @@ impl TableTab {
         if let Some(field) = &mut self.edits.field {
             field.fitted = Some((at, growth));
         }
+    }
+
+    /// Whether the open editor stayed although its row left the page.
+    fn is_row_gone(&self) -> bool {
+        self.edits
+            .field
+            .as_ref()
+            .is_some_and(|field| field.apart == Some(Apart::Gone))
     }
 
     fn drive(&mut self, event: Event) -> Result<Option<Then>, String> {
@@ -592,7 +622,9 @@ impl TableTab {
                 Ok(Outcome::Keep) => {}
                 Ok(Outcome::Stage(value)) => new = Some(value),
                 Err(why) => {
-                    self.ui.select(Selection::cell(at));
+                    if !self.is_row_gone() {
+                        self.ui.select(Selection::cell(at));
+                    }
                     return Err(self.refuse(On::Cell(at), why));
                 }
             }

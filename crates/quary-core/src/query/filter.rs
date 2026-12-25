@@ -274,13 +274,23 @@ fn on_column(column: &QueryColumn, filter: &Filter, dialect: &dyn Dialect) -> Re
 
 /// `text` found in the column as plain characters, whatever its case.
 fn found_in(column: &QueryColumn, op: FilterOp, text: &str, dialect: &dyn Dialect) -> Result<String, QueryError> {
-    let name = dialect.quote_ident(checked_name(&column.name)?);
-    let escaped = like_escaped(text);
-    let pattern = match op {
-        FilterOp::StartsWith => format!("{escaped}%"),
-        FilterOp::EndsWith => format!("%{escaped}"),
-        _ => format!("%{escaped}%"),
+    let around = match op {
+        FilterOp::StartsWith => ("", "%"),
+        FilterOp::EndsWith => ("%", ""),
+        _ => ("%", "%"),
     };
+    like_plain(column, around, text, dialect)
+}
+
+/// The column is `text` as plain characters, whatever its case, with the patterns `around` it.
+pub(super) fn like_plain(
+    column: &QueryColumn,
+    around: (&str, &str),
+    text: &str,
+    dialect: &dyn Dialect,
+) -> Result<String, QueryError> {
+    let name = dialect.quote_ident(checked_name(&column.name)?);
+    let pattern = format!("{}{}{}", around.0, like_escaped(text), around.1);
     Ok(format!(
         "{} ESCAPE {}",
         dialect.like_ignoring_case(

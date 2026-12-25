@@ -7,7 +7,9 @@ use quary_core::form::Form;
 use quary_core::type_class::TypeClass;
 use quary_pg::PgDriver;
 
-const TYPES: [&str; 14] = [
+const TYPES: [&str; 16] = [
+    "json",
+    "jsonb",
     "bool",
     "int2",
     "int4",
@@ -106,6 +108,24 @@ const TEXTS: &[&str] = &[
     "2026-07-01T10:75Z",
     "2026-07-01 25:00:00+02",
     "2026-07-01 12:00 America/New_York",
+    "{}",
+    "[1, 2]",
+    "[1 2]",
+    "[1,]",
+    "[1",
+    "{a: 1}",
+    "{'a': 1}",
+    "{\"a\" 1}",
+    "{\"a\": 1,}",
+    "{\"a\": 1} 2",
+    "True",
+    "01",
+    "-",
+    "\"open",
+    "\"\\x\"",
+    "\"\\u12g4\"",
+    "\"a\nb\"",
+    "\u{a0}1",
 ];
 
 /// The class the driver gives a column of the type `ty`.

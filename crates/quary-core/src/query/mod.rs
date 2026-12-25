@@ -23,6 +23,7 @@
 mod error;
 mod filter;
 pub mod identity;
+mod lookup;
 pub mod page;
 pub mod raw;
 #[cfg(test)]
@@ -37,6 +38,7 @@ use crate::type_class::TypeClass;
 pub use error::QueryError;
 pub use filter::{Combine, Filter, FilterColumn, FilterOp, FilterValue, LIKE_ESCAPE, Operands, like_escaped};
 pub use identity::{KeyReader, ReadOnly, RowIdentity, RowKey};
+pub use lookup::Lookup;
 pub use raw::RawWhereError;
 
 /// A column of the table: its name, how its values are written, and the server's type name.

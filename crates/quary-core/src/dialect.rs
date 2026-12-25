@@ -104,6 +104,11 @@ pub trait Dialect: Send + Sync {
     /// either, as far as the database can. Both are finished SQL; an `ESCAPE` clause may follow.
     fn like_ignoring_case(&self, text: &str, pattern: &str) -> String;
 
+    /// The first `count` characters of `text`, which is SQL for a text.
+    fn first_chars(&self, text: &str, count: usize) -> String {
+        format!("SUBSTRING({text}, 1, {count})")
+    }
+
     /// The predicate that `expr`, a column of a key, equals `value`, which it was read with, in the
     /// form an index on the column can answer. `type_name` is the column's type as SQL, the way
     /// [`TableStructure`](crate::schema::TableStructure) has it, or empty when it is not known.

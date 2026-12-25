@@ -55,6 +55,17 @@ impl Field {
                 });
             }
         }
+        let key = self
+            .reference
+            .as_ref()
+            .and_then(|reference| reference.key(typed, self.form, settling));
+        if let Some(key) = key {
+            return Ok(if key == self.before && !key.is_empty() {
+                Outcome::Keep
+            } else {
+                Outcome::Stage(NewValue::value(key))
+            });
+        }
         let Some(typed) = typed else {
             return Ok(Outcome::Keep);
         };

@@ -4,27 +4,39 @@
 use quary_core::display::Face;
 use quary_core::selection::CellAt;
 use rune::{
-    Align, AutoComplete, Color, El, HasPopup, Key, KeyEvent, LiveRegion, Side, TextEdit, Tx, auto_grow, col, text_input,
+    Align, AutoComplete, Color, El, HasPopup, Key, KeyEvent, LiveRegion, Side, TextEdit, Tx, auto_grow, col, el, icon,
+    row, text, text_input,
 };
-use rune_kit::{PopupItem, PopupList, TableStyle};
+use rune_kit::{Placement, PopupItem, PopupList, TableStyle, glyphs, popover};
 
+use crate::commands;
 use crate::grid::Layout;
 use crate::state::AppState;
 use crate::table_tab::{GRID, TableTab};
 use crate::ui::Theme;
 use crate::workspace::{Tab, TabAt};
 
+use super::commands::EDIT_LARGE;
+use super::large::{self, LARGE};
+use super::reference::Reference;
 use super::{Assign, Begin, Field, RowMark, Then};
 
 /// The key of the editor's text field.
 pub const EDITOR: &str = "cell-input";
 /// The key of the list of the values a cell can have.
 const CHOICES: &str = "cell-choices";
+/// The key of what the box of a foreign key says in place of rows.
+pub(super) const SAID: &str = "cell-choices-said";
+/// The id of the line that says why a search failed under a row that was gone to. No key has a NUL.
+const FAILED: &str = "\0failed";
+/// How far a list is from its editor, as [`PopupList`] has it.
+const GAP: f32 = 4.0;
 /// The most lines the editor grows to before it scrolls.
 const LINES: usize = 6;
 const RING: f32 = 1.5;
 /// The least width of the editor, for a column that leaves its text no room.
 const NARROWEST: f32 = 120.0;
+const ENLARGE_SIZE: f32 = 12.0;
 /// The most the list of values grows to for a long one.
 const WIDEST: f32 = 360.0;
 
@@ -69,12 +81,14 @@ pub fn begin(s: &mut AppState, at: TabAt, begin: Begin, tx: &mut Tx) -> bool {
     let Some(cell) = selection.map(|s| s.active()) else {
         return false;
     };
-    match table.edit_cell(cell, begin) {
+    let edited = table.edit_cell(cell, begin);
+    let input = if table.is_editing_large() { LARGE } else { EDITOR };
+    match edited {
         Ok(()) => {
             if let Some(layout) = table.ui.layout() {
                 layout.scroll_to(cell, tx);
             }
-            tx.focus_when_shown(EDITOR, false);
+            tx.focus_when_shown(input, false);
         }
         Err(why) => {
             tx.announce(why, LiveRegion::Polite);
@@ -83,11 +97,21 @@ pub fn begin(s: &mut AppState, at: TabAt, begin: Begin, tx: &mut Tx) -> bool {
                 layout.scroll_to(open.unwrap_or(cell), tx);
             }
             if open.is_some() {
-                tx.focus_when_shown(EDITOR, false);
+                tx.focus_when_shown(input, false);
             }
         }
     }
+    look_up(s, at, tx);
     true
+}
+
+/// Searches the rows the key in the editor can point at, when it is a foreign key with another text
+/// than before.
+fn look_up(s: &mut AppState, at: TabAt, tx: &mut Tx) {
+    if let Some(w) = s.workspace_mut(at.workspace) {
+        w.table_do(at.tab, |table, tab| table.look_up(tab));
+    }
+    announce(s, tx);
 }
 
 /// Sets the selected booleans of the table tab at `at` to their next value and says it aloud;
@@ -167,7 +191,7 @@ pub fn announce(s: &mut AppState, tx: &mut Tx) {
 
 /// After the editor was asked to close: gives the grid the focus back, or says why the text was
 /// refused, which keeps the editor open.
-fn leave(table: &TableTab, finished: Result<bool, String>, layout: &Layout, tx: &mut Tx) {
+pub(super) fn leave(table: &TableTab, finished: Result<bool, String>, layout: &Layout, tx: &mut Tx) {
     match finished {
         Ok(false) => return,
         Ok(true) => {}
@@ -186,9 +210,17 @@ fn leave(table: &TableTab, finished: Result<bool, String>, layout: &Layout, tx: 
 
 /// Handles `ev` for the open editor: Return and Tab stage its text and move on, Escape drops it, and
 /// the arrow keys go through the values it lists.
+/// The key of the larger editor says so where there is none, and is no new line of the text.
 /// Every other key is the text field's, and while an input method composes all but Tab are, which
 /// would leave the composition behind.
 fn on_key(s: &mut AppState, at: TabAt, layout: &Layout, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let enlarges = s.keymap.command_for(|chord| chord.matches_tx(ev, tx)) == Some(EDIT_LARGE);
+    if enlarges {
+        if !commands::press(s, EDIT_LARGE, tx) {
+            tx.announce(large::NONE, LiveRegion::Polite);
+        }
+        return true;
+    }
     let mods = ev.mods;
     if mods.cmd || mods.ctrl || mods.alt || mods.logo {
         return false;
@@ -264,7 +296,7 @@ where
     move |s, i, row| {
         let row = selection(s, i, row);
         let editor = table(s, at).and_then(|table| {
-            let (cell, field) = table.editing().filter(|(cell, _)| cell.row == i)?;
+            let (cell, field) = table.editing().filter(|(cell, field)| cell.row == i && !field.large)?;
             editor(table, field, at, cell, &layout, look)
         });
         match editor {
@@ -285,7 +317,7 @@ fn editor(table: &TableTab, field: &Field, at: TabAt, cell: CellAt, layout: &Lay
         Face::Mono => style.mono,
     };
     let id = field.id;
-    let marked = field.choices.as_ref().and_then(|choices| choices.marked(field.typed()));
+    let is_listed = field.choices.is_some() || field.reference.is_some();
     let input = text_input(&field.text, font)
         .key(EDITOR)
         .w_full()
@@ -296,22 +328,23 @@ fn editor(table: &TableTab, field: &Field, at: TabAt, cell: CellAt, layout: &Lay
             _ => format!("{}, row {}", column.name, table.paging.offset() + cell.row as u64 + 1),
         })
         .on_edit_opt(move |s: &mut AppState| editor_text(s, at))
+        .on_input_change(move |s: &mut AppState, tx: &mut Tx| look_up(s, at, tx))
         .on_focus_change(move |s: &mut AppState, focused: bool, tx: &mut Tx| {
             if !focused {
                 on_blur(s, at, id, tx);
             }
         });
-    let input = match &field.choices {
-        Some(_) => input
+    let input = match is_listed {
+        true => input
             .role("combobox")
             .has_popup(HasPopup::Listbox)
             .auto_complete(AutoComplete::List)
             .controls(CHOICES)
             .expanded(field.seen),
-        None => input,
+        false => input,
     };
-    let input = match marked {
-        Some(marked) => input.active_descendant(format!("{CHOICES}-option-{marked}")),
+    let input = match marked(field) {
+        Some(id) => input.active_descendant(format!("{CHOICES}-option-{id}")),
         None => input,
     };
     let above = ((layout.row_height() - font.line_px()) / 2.0).max(0.0);
@@ -342,50 +375,138 @@ fn editor(table: &TableTab, field: &Field, at: TabAt, cell: CellAt, layout: &Lay
                 }
             })
             .on_layout_tx(move |s: &mut AppState, _: [f32; 4], tx: &mut Tx| fit(s, at, &place, [wide, tallest], tx))
-            .child(auto_grow(input, 1, LINES)),
+            .child(
+                row()
+                    .w_full()
+                    .gap(style.cell_pad)
+                    .child(auto_grow(input, 1, LINES).grow(1.0).min_w(0.0))
+                    .children(field.can_be_large().then(|| enlarge(font.line_px(), look.word))),
+            ),
     )
 }
 
-/// The list of the values the cell being edited can have, in `layer` under its editor, while that is on
-/// screen.
+/// The button in the editor that opens the larger one. Pressing it keeps the focus where it is, since
+/// an editor that loses it closes.
+fn enlarge(side: f32, color: Color) -> El {
+    el().key("cell-enlarge")
+        .w(side)
+        .h(side)
+        .center()
+        .role("button")
+        .label("Edit in Larger Editor")
+        .focusable(false)
+        .preserve_focus_on_press(true)
+        .on_press(|s: &mut AppState, tx: &mut Tx| {
+            commands::press(s, EDIT_LARGE, tx);
+        })
+        .child(icon(&glyphs::FIT, ENLARGE_SIZE).color(color))
+}
+
+/// The id of what Return takes from the list of the editor.
+fn marked(field: &Field) -> Option<String> {
+    let typed = field.typed();
+    match (&field.choices, &field.reference) {
+        (Some(choices), _) => choices.marked(typed).map(|at| at.to_string()),
+        (None, Some(reference)) => {
+            let at = reference.marked(typed, field.form)?;
+            Some(reference.targets().get(at)?.key.clone())
+        }
+        (None, None) => None,
+    }
+}
+
+/// The list of the values the cell being edited can have, or of the rows it can point at, in `layer`
+/// under its editor, while that is on screen.
 pub fn choices(table: &TableTab, at: TabAt, t: &Theme, layer: &mut Vec<El>) {
     let Some((cell, field)) = table.editing().filter(|(_, field)| field.seen) else {
         return;
     };
-    let Some(choices) = &field.choices else { return };
+    let (label, longest, items): (_, _, Vec<PopupItem>) = match (&field.choices, &field.reference) {
+        (Some(choices), _) => {
+            let listed = choices.listed(field.typed()).into_iter().map(|at| {
+                let item = PopupItem::new(at.to_string(), choices.label(at));
+                if choices.is_null(at) {
+                    item.description("no value")
+                } else {
+                    item
+                }
+            });
+            ("Values", choices.longest(), listed.collect())
+        }
+        (None, Some(reference)) => {
+            let label = if reference.is_searching() {
+                "Rows for the text before"
+            } else {
+                "Rows"
+            };
+            (label, reference.longest(), rows(reference, t))
+        }
+        (None, None) => return,
+    };
+    let marked = marked(field);
     let span = table.ui.layout().and_then(|l| l.span(cell.column..cell.column + 1));
-    let longest = choices.longest() as f32 * t.size.mono_digit + 2.0 * t.space.xxl;
+    let longest = longest as f32 * t.size.mono_digit + 2.0 * t.space.xxl;
     let least = longest.clamp(NARROWEST, WIDEST);
     let width = span.map_or(least, |(_, width)| width.max(least));
-    let listed = choices.listed(field.typed());
-    let marked = choices.marked(field.typed());
-    let items = listed.iter().map(|&at| {
-        let item = PopupItem::new(at.to_string(), choices.label(at));
-        if choices.is_null(at) {
-            item.description("no value")
-        } else {
-            item
-        }
-    });
+    if let Some(said) = field.reference.as_ref().and_then(Reference::said)
+        && items.is_empty()
+    {
+        layer.push(message(said, width, t));
+        return;
+    }
     PopupList::new(CHOICES, "cell-editor")
         .side(Side::Bottom)
         .align(Align::Start)
         .width(width)
-        .active(marked.and_then(|marked| listed.iter().position(|&at| at == marked)))
-        .label("Values")
+        .active(marked.and_then(|marked| items.iter().position(|item| item.id() == marked)))
+        .label(label)
         .empty_message("No such value")
         .items(items)
         .on_choose(move |s: &mut AppState, id: &str, tx: &mut Tx| choose(s, at, id, tx))
         .build(&t.kit, layer);
 }
 
+/// The rows the box of a foreign key lists, dimmed while they are those of the text before, and why the
+/// search failed when a row that was gone to is still among them.
+fn rows(reference: &Reference, t: &Theme) -> Vec<PopupItem> {
+    let is_old = reference.is_searching();
+    let found = reference.targets().iter().map(|target| {
+        let label = target.label.as_deref().unwrap_or_default();
+        let item = PopupItem::new(target.key.as_str(), target.key.as_str()).description(label);
+        if is_old {
+            item.label_with(text(&target.key).font(t.kit.ty.ui_compact).color(t.kit.c.text_weak))
+        } else {
+            item
+        }
+    });
+    let failed = reference.said().filter(|_| !reference.targets().is_empty());
+    let failed = failed.map(|why| PopupItem::new(FAILED, why).disabled(true));
+    found.chain(failed).collect()
+}
+
+/// What the box of a foreign key says in place of rows, on as many lines as it needs.
+fn message(said: &str, width: f32, t: &Theme) -> El {
+    let said = text(said)
+        .key(SAID)
+        .font(t.kit.ty.ui_compact)
+        .color(t.kit.c.text_weak)
+        .wrap()
+        .w_full();
+    let surface = col()
+        .key("cell-choices-message")
+        .w(width)
+        .padding(t.space.md)
+        .child(said);
+    let surface = popover::raised(&t.kit, surface, t.kit.radius.md);
+    popover::anchored(&t.kit, surface, "cell-editor", Placement::BottomStart, GAP)
+}
+
 /// Takes the value `id` of the list for the cell being edited.
 fn choose(s: &mut AppState, at: TabAt, id: &str, tx: &mut Tx) {
     if let Some(table) = table_mut(s, at)
         && let Some(layout) = table.ui.layout()
-        && let Ok(choice) = id.parse()
     {
-        let finished = table.choose(choice);
+        let finished = table.choose(id);
         leave(table, finished, &layout, tx);
     }
     after_edits(s, tx);

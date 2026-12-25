@@ -290,13 +290,23 @@ reference within the table when the foreign key clears references to a changed k
 reads the table's structure again first, because these rules follow its foreign keys. A cell editor
 starts from the whole value the server sent, or the staged one, and stages its text under the row's key
 when it closes. A type the server prints but does not read back (`Dialect::reads_back`) and a value over
-32 KB are not edited in the grid. The text is checked against the column's type before it is staged
-(`Dialect::form`, by the type behind a domain). Only what every supported server refuses is refused; a
-spelling that is in doubt is the server's to judge, and what was typed is never rewritten. A boolean
-and an enum are chosen from a list, so a boolean is staged as `true` or `false`; an enum value that was
-added after the table was read needs a refresh, which reads the labels again. A type is known by its
-name and its class, so an enum that is called `date` is not checked as one. "Now" is written as the
-value it is, so the staged edit shows what will be saved. Random UUIDs are version 4 from
+32 KB are not edited in the grid; text and JSON up to 256 KB open in a larger editor, a dialog over the
+same edit, because a row can scroll away or be read again under a popover. JSON is checked by a reader
+in core (`quary_core::json`) that names the first fault and never rewrites the text. The box of a
+foreign key of one column searches the referenced table (`query::Lookup`), with literals the dialect
+writes, at most 20 rows, in a read-only run on one session that all tabs of a workspace share. A new text
+or a closed editor stops the search before it. The rows that are the text come first, then those that
+start with it, then those that contain it, and only the start of a long text is read. What is typed stays
+a key. For a text that cannot be one, Return takes a row only when its key or text is that text or starts
+with it; any other row has to be gone to, and stays chosen while answers arrive. The session is extra:
+when it gets no connection the box says so and the window stays as it is. A larger editor with something
+typed is never closed by a page that fails or no longer has its row. The text is checked against the
+column's type before it is staged (`Dialect::form`, by the type behind a domain). Only what every
+supported server refuses is refused; a spelling that is in doubt is the server's to judge, and what was
+typed is never rewritten. A boolean and an enum are chosen from a list, so a boolean is staged as `true`
+or `false`; an enum value that was added after the table was read needs a refresh, which reads the labels
+again. A type is known by its name and its class, so an enum that is called `date` is not checked as one.
+"Now" is written as the value it is, so the staged edit shows what will be saved. Random UUIDs are version 4 from
 `/dev/urandom`, without a dependency. A new row has an id of its own instead of a key and is shown
 after the rows of whichever page is shown, since the server has given it no place yet. A copy takes the
 values as shown, except numbered and generated columns, types that do not read back, and the part of a key that

@@ -549,6 +549,8 @@ fn main() {
             ("cell-boolean", |s| selected(s, table_tab::edit::scenes::boolean)),
             ("cell-choosing", |s| selected(s, table_tab::edit::scenes::choosing)),
             ("cell-refused", |s| selected(s, table_tab::edit::scenes::refused)),
+            ("cell-reference", |s| selected(s, table_tab::edit::orders::reference)),
+            ("cell-large", |s| selected(s, table_tab::edit::orders::large)),
             ("tabs", tabs),
             ("tab-overflow", tab_overflow),
             ("close-tab", close_tab),

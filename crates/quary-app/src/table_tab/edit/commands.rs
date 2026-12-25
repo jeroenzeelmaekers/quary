@@ -12,9 +12,10 @@ use crate::table_tab::GRID;
 use crate::table_tab::commands::on_rows;
 use crate::workspace::{Tab, TabAt};
 
-use super::{Assign, Begin, RowMark, TableTab, Walk, begin, paste};
+use super::{Assign, Begin, RowMark, TableTab, Walk, begin, large, paste};
 
 pub const EDIT: &str = "cell.edit";
+pub const EDIT_LARGE: &str = "cell.edit_large";
 pub const PASTE: &str = "cell.paste";
 pub const SET_NULL: &str = "cell.set_null";
 pub const SET_EMPTY: &str = "cell.set_empty";
@@ -49,6 +50,18 @@ pub const COMMANDS: &[Command] = &[
             begin(s, at, Begin::Value, tx);
         }
     }),
+    Command {
+        id: EDIT_LARGE,
+        title: "Edit in Larger Editor",
+        category: "Edit",
+        default_keys: "alt+enter",
+        enabled: |s| selected(s).is_some_and(TableTab::has_large_editor),
+        run: |s, tx| {
+            if let Some(at) = grid::active(s) {
+                begin(s, at, Begin::Large, tx);
+            }
+        },
+    },
     setting(PASTE, "Paste Cells", |s, tx| {
         if let Some(at) = grid::active(s) {
             paste(s, at, tx);
@@ -140,6 +153,7 @@ pub const COMMANDS: &[Command] = &[
 /// separator.
 pub const MENU: &[Option<&str>] = &[
     Some(EDIT),
+    Some(EDIT_LARGE),
     Some(PASTE),
     Some(SET_NULL),
     Some(SET_EMPTY),
@@ -196,6 +210,7 @@ fn moment(at: LocalTime) -> Moment {
 pub fn is_offered(s: &AppState, id: &str) -> bool {
     let has_only = |is: fn(Form) -> bool| in_front(s).is_some_and(|table| table.has_selected_only(is));
     match id {
+        EDIT_LARGE => in_front(s).is_some_and(TableTab::has_large_editor),
         SET_NOW => has_only(Form::has_now),
         GENERATE_UUID => has_only(is_uuid),
         _ => true,
@@ -216,6 +231,7 @@ pub fn missing(s: &AppState, id: &str) -> Option<String> {
         Err(why) => Some(why),
         Ok(_) => {
             let why = match id {
+                EDIT_LARGE if !table.has_large_editor() => large::NONE,
                 REVERT if !table.has_edit_selected() => "No selected cell has an edit",
                 REVERT_ROW if !table.has_edited_row_selected() => "No selected row has an edit",
                 SET_NOW if !table.has_selected_only(Form::has_now) => "Only a date or a time can be set to now",

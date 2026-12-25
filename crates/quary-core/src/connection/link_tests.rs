@@ -242,6 +242,19 @@ fn a_file_is_saved_only_when_that_file_is() {
     };
     assert_eq!(is_saved("sqlite:///tmp/shop.db"), (true, true));
     assert_eq!(is_saved("sqlite:///tmp/other.db"), (false, false));
+    assert_eq!(is_saved("duckdb:///tmp/shop.db"), (false, false));
+    let duckdb = store("duckdb:///tmp/shop.duckdb");
+    assert!(database("duckdb:///tmp/shop.duckdb").is_server_saved(&duckdb));
+    assert!(!database("duckdb:///tmp/other.duckdb").is_server_saved(&duckdb));
+}
+
+#[test]
+fn a_file_has_no_host_or_user_to_show() {
+    for url in ["sqlite:///tmp/shop.db", "duckdb:///tmp/shop.duckdb"] {
+        let details = connection_details(database(url).config());
+        let labels: Vec<&str> = details.iter().map(|detail| detail.label).collect();
+        assert_eq!(labels, ["Type", "File"], "{url}");
+    }
 }
 
 #[test]

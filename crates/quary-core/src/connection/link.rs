@@ -217,8 +217,8 @@ impl DatabaseLink {
     }
 
     fn is_server_of(&self, saved: &ConnectionConfig) -> bool {
-        if self.config.driver == DriverKind::Sqlite {
-            return saved.driver == DriverKind::Sqlite && saved.database == self.config.database;
+        if self.config.driver.form().database.is_file() {
+            return saved.driver == self.config.driver && saved.database == self.config.database;
         }
         saved.ssh.is_none()
             && saved.driver == self.config.driver
@@ -251,14 +251,16 @@ pub fn connection_details(config: &ConnectionConfig) -> Vec<Detail> {
             "Not given, so the name of your Mac account is sent",
             "Not given, so the one named after the user",
         ),
-        DriverKind::MySql | DriverKind::MariaDb | DriverKind::Sqlite | DriverKind::Demo => ("Not given", "Not given"),
+        DriverKind::MySql | DriverKind::MariaDb | DriverKind::Sqlite | DriverKind::DuckDb | DriverKind::Demo => {
+            ("Not given", "Not given")
+        }
     };
     let shown = |text: &Option<String>, none: &str| match text.as_deref() {
         None | Some("") => none.to_owned(),
         Some(text) => one_line(text, BESIDE_HOST_LENGTH),
     };
     let mut details = vec![detail("Type", config.driver.label())];
-    if config.driver == DriverKind::Sqlite {
+    if config.driver.form().database.is_file() {
         let path = config.database.as_deref().unwrap_or_default();
         details.push(detail("File", shown_path(Path::new(path))));
         return details;

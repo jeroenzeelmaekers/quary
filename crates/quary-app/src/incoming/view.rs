@@ -1,9 +1,7 @@
 //! The window that asks about one link or file at a time, with everything the link says that the
 //! user needs to decide.
 
-use quary_core::connection::{
-    ConnectionConfig, ConnectionStore, DatabaseLink, Detail, DriverKind, Link, connection_details,
-};
+use quary_core::connection::{ConnectionConfig, ConnectionStore, DatabaseLink, Detail, Link, connection_details};
 use rune::{Cx, El, Tx, col, el, row, text};
 use rune_kit::shell::Page;
 use rune_kit::{Button, ButtonVariant, Dialog};

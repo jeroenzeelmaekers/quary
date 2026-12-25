@@ -233,7 +233,6 @@ fn columns(rows: &Rows<'_>, table: &ObjectRef) -> Result<Vec<ColumnInfo>, DbErro
                 loses_type: loses_its_type(&type_name),
                 type_name,
                 orderable: true,
-                loses_type: false,
                 nullable,
                 default,
                 identity: None,

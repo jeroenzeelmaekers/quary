@@ -1,6 +1,7 @@
 //! How one database spells SQL. Every identifier and literal that goes into generated SQL is
 //! written by a [`Dialect`], never by hand.
 
+use crate::complete::needs_quotes;
 use crate::object::{ObjectKind, ObjectRef};
 use crate::split::Flavor;
 use crate::type_class::TypeClass;
@@ -50,6 +51,17 @@ pub trait Dialect: Send + Sync {
         Flavor::Generic
     }
     fn quote_ident(&self, name: &str) -> String;
+
+    /// `name` for SQL a person reads and goes on typing: quoted only when it would mean something
+    /// else without quotes, because it has capitals, spaces or signs or is a keyword. Generated SQL
+    /// that nobody edits uses [`quote_ident`](Dialect::quote_ident).
+    fn ident(&self, name: &str) -> String {
+        if is_plain_name(name) && !needs_quotes(name) {
+            name.to_owned()
+        } else {
+            self.quote_ident(name)
+        }
+    }
 
     /// A value as the server printed it, or `None` for `NULL`, written as a literal for a
     /// column of `class`.
@@ -193,6 +205,16 @@ impl Dialect for AnsiDialect {
     }
 }
 
+/// Whether `name` stays the same without quotes, keywords aside: a lower-case ASCII letter or `_`,
+/// then more of them and digits.
+fn is_plain_name(name: &str) -> bool {
+    let starts = name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_');
+    starts
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
 /// `name` between double quotes, with the quotes inside it doubled.
 pub fn double_quoted(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
@@ -247,6 +269,16 @@ mod tests {
         assert_eq!(AnsiDialect.quote_ident("Order Lines"), "\"Order Lines\"");
         assert_eq!(AnsiDialect.quote_ident("we\"ird"), "\"we\"\"ird\"");
         assert_eq!(AnsiDialect.quote_ident(""), "\"\"");
+    }
+
+    #[test]
+    fn a_name_for_a_person_is_quoted_only_where_it_has_to_be() {
+        for plain in ["orders", "order_lines", "_tmp", "t2", "name", "status"] {
+            assert_eq!(AnsiDialect.ident(plain), plain);
+        }
+        for quoted in ["Orders", "order", "user", "2fast", "a b", "étage", "a$b", "x\"y", ""] {
+            assert_eq!(AnsiDialect.ident(quoted), AnsiDialect.quote_ident(quoted));
+        }
     }
 
     #[test]

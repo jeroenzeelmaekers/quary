@@ -2,6 +2,7 @@ use super::scan;
 
 const LONGEST: usize = 15;
 
+#[derive(Clone)]
 pub(super) struct Delimiter {
     text: Vec<u8>,
     starts_word: bool,

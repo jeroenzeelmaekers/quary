@@ -9,7 +9,7 @@ use rune::machine::{Attempt, Effects, Seq};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum State {
-    /// Nothing opened yet.
+    /// Nothing opened yet, or closed because no job came.
     Idle,
     Connecting {
         attempt: Attempt,
@@ -60,10 +60,12 @@ pub enum Event {
     Due {
         attempt: Attempt,
     },
-    /// The job was stopped while it waited to reconnect.
+    /// The job was stopped while it waited to reconnect, or for room on the server.
     Stopped {
         attempt: Attempt,
     },
+    /// No job came for a while, or another session needs the connection.
+    Rest,
     /// The job returned, with the connection still open.
     Returned,
     /// The connection under the job is gone.
@@ -89,6 +91,8 @@ pub enum Effect {
     },
     /// Run the job on the open connection.
     Run,
+    /// Let the open connection go.
+    Close,
     /// End the job with this failure, without running it.
     Fail(DbError),
     Report(Health),
@@ -104,6 +108,15 @@ pub fn step(seq: &mut Seq, state: &mut State, event: Event) -> Effects<Effect> {
         (State::Ready, Event::Job { .. }) => {
             *state = State::Running;
             Effects::one(Effect::Run)
+        }
+        (State::Ready, Event::Rest) => {
+            *state = State::Idle;
+            Effects::one(Effect::Close)
+        }
+        (State::Connecting { attempt, .. }, Event::Stopped { attempt: a }) if *attempt == a => {
+            *state = State::Idle;
+            let stopped = DbError::new("stopped before there was a connection");
+            Effects::two(Effect::Report(Health::NoRoom), Effect::Fail(stopped))
         }
         (State::Connecting { attempt, .. }, Event::Opened { attempt: a }) if *attempt == a => {
             *state = State::Running;
@@ -283,6 +296,32 @@ mod tests {
             assert_eq!(m.step(Event::Returned), []);
         }
         assert_eq!(m.state, State::Ready);
+    }
+
+    #[test]
+    fn a_session_at_rest_closes_and_the_next_job_connects_again() {
+        let mut m = Machine::ready();
+        assert_eq!(m.step(Event::Rest), [Effect::Close]);
+        assert_eq!(m.state, State::Idle);
+        assert_eq!(m.step(Event::Rest), []);
+        assert_eq!(
+            m.step(Event::Job { patient: false })[0],
+            Effect::Report(Health::Connecting)
+        );
+        assert_eq!(m.step(Event::Rest), [], "it is not at rest while it connects");
+    }
+
+    #[test]
+    fn a_job_stopped_before_there_is_room_loses_nothing() {
+        let mut m = Machine::new();
+        m.step(Event::Job { patient: false });
+        let attempt = m.attempt();
+        let stopped = Effect::Fail(DbError::new("stopped before there was a connection"));
+        assert_eq!(
+            m.step(Event::Stopped { attempt }),
+            [Effect::Report(Health::NoRoom), stopped]
+        );
+        assert_eq!(m.state, State::Idle);
     }
 
     #[test]

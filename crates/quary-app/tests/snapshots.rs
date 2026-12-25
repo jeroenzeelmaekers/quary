@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use support::image::{Image, compare};
 use support::tree::{Node, Tree};
 
-const SCENES: [&str; 105] = [
+const SCENES: [&str; 108] = [
     "demo",
     "table",
     "table-loading",
@@ -60,6 +60,9 @@ const SCENES: [&str; 105] = [
     "messages",
     "error-position",
     "transaction",
+    "suggest-tables",
+    "suggest-columns",
+    "suggest-join",
     "history",
     "history-search",
     "history-empty",

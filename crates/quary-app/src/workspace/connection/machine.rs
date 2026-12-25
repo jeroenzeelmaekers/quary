@@ -156,7 +156,7 @@ fn heard(state: &mut Conn, health: Health) -> Effects<Effect> {
             *state = Conn::Connecting(Stage::Schema);
             return Effects::one(Effect::Open);
         }
-        (Conn::Reconnecting { database } | Conn::Lost { database, .. }, Health::Connected) => {
+        (Conn::Reconnecting { database } | Conn::Lost { database, .. }, Health::Connected | Health::NoRoom) => {
             *state = Conn::Ready(database.clone());
             return Effects::one(Effect::Resume);
         }
@@ -324,6 +324,17 @@ mod tests {
         assert_eq!(after(reconnecting(), stopped()), (lost(), vec![]));
         for state in [ready(), Conn::Connecting(Stage::Server), Conn::Cancelled] {
             assert_eq!(after(state.clone(), stopped()), (state, vec![]));
+        }
+    }
+
+    #[test]
+    fn a_server_without_room_for_another_session_is_not_lost() {
+        for state in [reconnecting(), lost()] {
+            let after = after(state, Event::Health(Health::NoRoom));
+            assert_eq!(after, (ready(), vec![Effect::Resume]));
+        }
+        for state in [ready(), Conn::Connecting(Stage::Server), Conn::Cancelled] {
+            assert_eq!(after(state.clone(), Event::Health(Health::NoRoom)), (state, vec![]));
         }
     }
 

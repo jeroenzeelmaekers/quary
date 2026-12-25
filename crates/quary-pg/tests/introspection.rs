@@ -2,7 +2,7 @@
 //! Ignored by default and skipped when the fixture server is absent:
 //! `docker compose up -d --wait && cargo test -p quary-pg --test introspection -- --ignored`.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use quary_core::driver::{Driver, Event, RunOptions, Session};
 use quary_core::object::{ObjectKind, ObjectRef};
@@ -984,6 +984,59 @@ fn find_kind<'a>(objects: &'a [SchemaObject], name: &str) -> &'a SchemaObject {
         .iter()
         .find(|o| o.object.name == name)
         .unwrap_or_else(|| panic!("{name} is listed"))
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn the_search_path_of_a_new_session_orders_the_schemas() {
+    let Some(mut session) = session() else { return };
+    let schema = "quary_search_path";
+    exec(&mut *session, &format!("DROP SCHEMA IF EXISTS {schema} CASCADE"));
+    exec(&mut *session, &format!("CREATE SCHEMA {schema}"));
+    exec(&mut *session, &format!("SET search_path = {schema}, nowhere, public"));
+    let listed = session.schemas();
+    exec(&mut *session, &format!("DROP SCHEMA {schema} CASCADE"));
+    let mut path: Vec<(u32, String)> = listed
+        .expect("schemas")
+        .into_iter()
+        .filter_map(|schema| Some((schema.search_order?, schema.name)))
+        .collect();
+    path.sort();
+    assert_eq!(path, [(1, schema.to_owned()), (2, "public".to_owned())]);
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_read_that_waits_for_a_lock_stops_when_asked_and_the_session_goes_on() {
+    let (Some(mut session), Some(mut other)) = (session(), session()) else {
+        return;
+    };
+    let schema = "quary_stopped_read";
+    exec(&mut *session, &format!("DROP SCHEMA IF EXISTS {schema} CASCADE"));
+    exec(
+        &mut *session,
+        &format!("CREATE SCHEMA {schema}; CREATE TABLE {schema}.busy (id int)"),
+    );
+    exec(
+        &mut *other,
+        &format!("BEGIN; LOCK TABLE {schema}.busy IN ACCESS EXCLUSIVE MODE"),
+    );
+    let table = ObjectRef::new(Some(schema), "busy");
+    let canceller = session.canceller();
+    let stopping = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        canceller.cancel();
+    });
+    let started = Instant::now();
+    let stopped = session.table_structure_unless_locked(&table);
+    let took = started.elapsed();
+    stopping.join().expect("the stopping thread does not panic");
+    exec(&mut *other, "ROLLBACK");
+    let read = session.table_structure_unless_locked(&table);
+    exec(&mut *session, &format!("DROP SCHEMA {schema} CASCADE"));
+    assert!(stopped.is_err());
+    assert!(took < Duration::from_secs(2), "took {took:?}");
+    assert_eq!(names(&read.expect("the lock is gone").columns), ["id"]);
 }
 
 const MANY_TABLES: usize = 5_000;

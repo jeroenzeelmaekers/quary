@@ -28,6 +28,9 @@ pub struct SchemaInfo {
     pub name: String,
     pub owner: Option<String>,
     pub comment: Option<String>,
+    /// Its place among the schemas a new session looks a name without one up in, counted from 1.
+    /// `None` for a schema that has to be named.
+    pub search_order: Option<u32>,
 }
 
 /// One object a schema lists, cheap enough to read for thousands at once.

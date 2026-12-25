@@ -205,7 +205,7 @@ pub fn disconnected(what: Disconnected) {
 /// Logs a change in how a session's connection is doing.
 pub fn health(health: &Health) {
     let (level, message) = match health {
-        Health::Connecting => return,
+        Health::Connecting | Health::NoRoom => return,
         Health::Connected => (Level::Info, "A session connected"),
         Health::Reconnecting => (Level::Warn, "A session's connection dropped; reconnecting"),
         Health::Lost(_) => (Level::Error, "A session gave up on its connection"),

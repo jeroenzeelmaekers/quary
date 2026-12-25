@@ -198,7 +198,7 @@ the result grid and a status line.
   or with "Don't save in the Keychain" stays in memory until Quary quits. A password in a pasted
   URL moves to the password field and out of the URL. A URL with `sslpassword` is refused: Quary
   reads only unencrypted client keys, so decrypt the key and drop the passphrase. Cancel drops the edits; closing the sheet
-  with edits asks first.
+  with edits asks first, and so does quitting.
 - **Opening a URL**: a connection opened from the command line or `DATABASE_URL` is temporary, and
   its window offers to save it. Save…, or Save This Connection in the Connection menu, opens the
   form filled from the URL, with the password in its own field. New Connection from URL (⇧⌘N)

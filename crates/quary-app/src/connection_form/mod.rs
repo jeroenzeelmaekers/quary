@@ -12,13 +12,14 @@ use std::sync::Arc;
 
 use quary_core::connection::{ConnectionConfig, ConnectionDraft, ConnectionId, DriverKind, Password, TextField};
 use quary_core::secrets::{Persistence, SecretKind};
-use rune::TextEdit;
 use rune::machine::Seq;
+use rune::{TextEdit, Tx};
 use rune_kit::SelectState;
 
 use crate::state::AppState;
 use crate::unsaved::{self, Unsaved};
 use crate::welcome::{self, Vault};
+use crate::windows;
 use crate::workspace::WorkspaceId;
 
 pub use commands::{COMMANDS, missing};
@@ -150,6 +151,8 @@ pub struct ConnectionForm {
     probe: Probe,
     /// Which form this is, so a test answered after its form closed reaches no other.
     generation: u64,
+    /// Whether the app quits once the user lets the edits go.
+    quits: bool,
 }
 
 impl ConnectionForm {
@@ -176,6 +179,7 @@ impl ConnectionForm {
             notice: None,
             probe: probe::run,
             generation,
+            quits: false,
         };
         form.refill();
         if let Some(name) = form.fields.get_mut(&TextField::Name) {
@@ -521,6 +525,38 @@ pub fn request_close(s: &mut AppState) {
         Some(_) => discard(s),
         None => {}
     }
+}
+
+/// Asks about the edits of the open form before the app quits; `false` when there are none.
+pub fn ask_to_quit(s: &mut AppState) -> bool {
+    let Some(form) = form_mut(s).filter(|form| form.is_dirty()) else {
+        return false;
+    };
+    form.confirm_discard = true;
+    form.quits = true;
+    true
+}
+
+/// The question about the edits goes, as when the user keeps editing or its window closes: the form
+/// keeps them, and the app does not quit.
+pub fn keep_editing(s: &mut AppState, tx: &mut Tx) {
+    with_form(s, |form| {
+        form.confirm_discard = false;
+        if std::mem::take(&mut form.quits) {
+            tx.cancel_quit();
+        }
+    });
+}
+
+/// The user lets the edits go. When the app quits they go with it, so the form is still there if a
+/// window with something to lose keeps the app running.
+fn give_up(s: &mut AppState, tx: &mut Tx) {
+    let Some(form) = form_mut(s).filter(|form| form.quits) else {
+        return discard(s);
+    };
+    form.confirm_discard = false;
+    form.quits = false;
+    windows::quit(s, tx);
 }
 
 /// Where the password for a test comes from: the field, or the Keychain when it is untouched.

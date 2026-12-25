@@ -6,7 +6,7 @@ use rune::{
 };
 
 use quary_core::changes::ApplyError;
-use quary_core::connection::ConnectionStore;
+use quary_core::connection::{ConnectionStore, TextField};
 use quary_core::driver::{Event, Transaction};
 use quary_core::error::DbError;
 use quary_core::split::{Flavor, RunScope};
@@ -291,6 +291,65 @@ fn quitting_asks_while_any_window_has_edited_sql() {
     }
     assert_eq!(rt.request_quit(QuitReason::User), QuitResponse::Quit);
     assert!(rt.quitted());
+}
+
+#[test]
+fn quitting_asks_about_an_edited_connection_form_and_then_about_the_tabs() {
+    let (mut rt, id) = app();
+    let s = &mut rt.state;
+    s.windows.opened(MAIN, Role::Welcome);
+    s.windows.opened(&workspace_key(id), Role::Workspace(id));
+    s.welcome.saved = crate::welcome::Saved::Loaded(ConnectionStore::new());
+    connection_form::open(s, None);
+    assert!(!connection_form::ask_to_quit(s), "nothing was typed in it");
+    connection_form::with_form(s, |form| form.set_field(TextField::Name, "Draft".to_owned()));
+    edit(s, id);
+    let asked = |rt: &Runtime<AppState>| {
+        let form = connection_form::form(&rt.state).expect("the form is kept");
+        (form.confirm_discard, question(&rt.state, id))
+    };
+
+    assert_eq!(rt.request_quit(QuitReason::User), QuitResponse::Defer);
+    assert_eq!(asked(&rt), (true, None));
+    rt.click("connection-form/keep-editing");
+    assert_eq!(asked(&rt), (false, None));
+    rt.frame(1.0);
+
+    assert_eq!(rt.request_quit(QuitReason::User), QuitResponse::Defer);
+    rt.click("connection-form/discard");
+    assert_eq!(asked(&rt), (false, Some(Question::Quit)));
+    assert_ne!(rt.take_shell_request(), Some(Shell::Quit));
+    rt.frame(2.0);
+
+    if let Some(w) = rt.state.workspace_mut(id) {
+        w.cancel_close();
+        if let Some(q) = w.active_query_mut() {
+            q.mark_saved();
+        }
+    }
+    assert_eq!(rt.request_quit(QuitReason::User), QuitResponse::Defer);
+    rt.click("connection-form/discard");
+    assert_eq!(rt.take_shell_request(), Some(Shell::Quit));
+}
+
+#[test]
+fn closing_the_welcome_window_takes_the_question_about_the_form_back() {
+    let mut s = welcome();
+    s.welcome.saved = crate::welcome::Saved::Loaded(ConnectionStore::new());
+    connection_form::open(&mut s, None);
+    connection_form::with_form(&mut s, |form| form.set_field(TextField::Name, "Draft".to_owned()));
+    let asks = |s: &AppState| connection_form::form(s).map(|form| form.confirm_discard);
+    assert_eq!(on_quit_request(&mut s, &mut tx()), QuitResponse::Defer);
+    assert_eq!(asks(&s), Some(true));
+    closed(&mut s, MAIN, &mut tx());
+    assert_eq!(asks(&s), Some(false), "the form is kept and no longer asks");
+
+    show_welcome(&mut s, &mut tx());
+    connection_form::request_close(&mut s);
+    let mut rt = Runtime::new(s, crate::view::view, SIZE, Env::new(false, 2.0));
+    rt.click("connection-form/discard");
+    assert_eq!(asks(&rt.state), None);
+    assert_eq!(rt.take_shell_request(), None, "the app does not quit any more");
 }
 
 #[test]

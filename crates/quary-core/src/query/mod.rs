@@ -14,9 +14,15 @@
 //! there is no `ORDER BY`, and with an order that does not tell every row apart ties come in any
 //! order, so `LIMIT`/`OFFSET` pages may repeat or miss rows. [`page`] chooses an order that
 //! does.
+//!
+//! # Editing
+//!
+//! [`TableQuery::identity`] adds the columns that address each row to the result, after the
+//! columns shown; see [`identity`].
 
 mod error;
 mod filter;
+pub mod identity;
 pub mod page;
 pub mod raw;
 #[cfg(test)]
@@ -30,6 +36,7 @@ use crate::type_class::TypeClass;
 
 pub use error::QueryError;
 pub use filter::{Combine, Filter, FilterColumn, FilterOp, FilterValue, LIKE_ESCAPE, Operands, like_escaped};
+pub use identity::{KeyReader, ReadOnly, RowIdentity, RowKey};
 pub use raw::RawWhereError;
 
 /// A column of the table: its name, how its values are written, and the server's type name.
@@ -48,6 +55,19 @@ impl QueryColumn {
             class,
             ty: ty.to_owned(),
         }
+    }
+
+    /// The condition that the column still has the `value` it was read with, `None` for `NULL`.
+    /// Joined to [`RowIdentity::predicate`], it keeps a statement from overwriting a value that
+    /// someone else changed since.
+    pub fn unchanged(&self, value: Option<&str>, dialect: &dyn Dialect) -> Result<String, QueryError> {
+        if value.is_some_and(|value| value.contains('\0')) {
+            return Err(QueryError::NulInValue {
+                column: self.name.clone(),
+            });
+        }
+        let name = dialect.quote_ident(checked_name(&self.name)?);
+        Ok(dialect.unchanged(&name, value, self.class, &self.ty))
     }
 }
 
@@ -69,9 +89,12 @@ impl Sort {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TableQuery {
     pub table: ObjectRef,
-    /// The table's columns, selected in this order; `SELECT *` when empty. A filter or a sort
-    /// can only name a column listed here.
+    /// The columns shown, selected first and in this order; `SELECT *` when empty. A filter can
+    /// only name a column listed here, and a sort one listed here or in the identity's key.
     pub columns: Vec<QueryColumn>,
+    /// What addresses a row. Its columns that are not among the ones shown are selected after
+    /// them, and [`RowIdentity::locate`] finds them by name.
+    pub identity: Option<RowIdentity>,
     pub filters: Vec<Filter>,
     /// Whether a row has to pass every filter or any one of them.
     pub combine: Combine,
@@ -92,6 +115,7 @@ impl TableQuery {
         TableQuery {
             table,
             columns,
+            identity: None,
             filters: Vec::new(),
             combine: Combine::And,
             raw_where: None,
@@ -114,7 +138,7 @@ impl TableQuery {
         keys.extend(
             self.tiebreak
                 .and_then(|kind| dialect.row_locator(kind))
-                .map(str::to_owned),
+                .map(|locator| locator.place.join(", ")),
         );
         if !keys.is_empty() {
             sql.push_str("\nORDER BY ");
@@ -139,24 +163,42 @@ impl TableQuery {
     }
 
     fn selected(&self, dialect: &dyn Dialect) -> Result<String, QueryError> {
-        if self.columns.is_empty() {
-            return Ok("*".to_owned());
-        }
-        let names = self
+        let every_column = self.columns.is_empty();
+        let hidden = self
+            .identity_key()
+            .iter()
+            .filter(|column| !every_column && !self.columns.iter().any(|shown| shown.name == column.name));
+        let mut names = self
             .columns
             .iter()
+            .chain(hidden)
             .map(|column| checked_name(&column.name).map(|name| dialect.quote_ident(name)))
             .collect::<Result<Vec<String>, QueryError>>()?;
+        if every_column {
+            names.push("*".to_owned());
+        }
+        if let Some(RowIdentity::Locator(locator)) = &self.identity {
+            names.extend(locator.columns.iter().map(|column| {
+                if column.sql == column.name {
+                    column.sql.to_owned()
+                } else {
+                    format!("{} AS {}", column.sql, dialect.quote_ident(column.name))
+                }
+            }));
+        }
         Ok(names.join(", "))
     }
 
-    fn push_source_and_conditions(&self, sql: &mut String, dialect: &dyn Dialect) -> Result<(), QueryError> {
-        if let Some(schema) = &self.table.schema {
-            checked_name(schema)?;
+    fn identity_key(&self) -> &[QueryColumn] {
+        match &self.identity {
+            Some(RowIdentity::Key(columns)) => columns,
+            _ => &[],
         }
-        checked_name(&self.table.name)?;
+    }
+
+    fn push_source_and_conditions(&self, sql: &mut String, dialect: &dyn Dialect) -> Result<(), QueryError> {
         sql.push_str("\nFROM ");
-        sql.push_str(&dialect.qualified(&self.table));
+        sql.push_str(&table_name(&self.table, dialect)?);
         let filters = filter::predicates(&self.filters, self.combine, &self.columns, dialect)?;
         let raw = match &self.raw_where {
             Some(raw) => raw::contained(raw)?.map(raw::wrapped),
@@ -173,7 +215,7 @@ impl TableQuery {
     }
 
     fn sort_key(&self, sort: &Sort, dialect: &dyn Dialect) -> Result<String, QueryError> {
-        let column = column(&self.columns, &sort.column)?;
+        let column = column(&self.columns, &sort.column).or_else(|_| column(self.identity_key(), &sort.column))?;
         let name = dialect.quote_ident(checked_name(&column.name)?);
         let direction = match sort.dir {
             SortDir::Ascending => "ASC",
@@ -191,6 +233,15 @@ fn column<'a>(columns: &'a [QueryColumn], name: &str) -> Result<&'a QueryColumn,
         .iter()
         .find(|column| column.name == name)
         .ok_or_else(|| QueryError::UnknownColumn(name.to_owned()))
+}
+
+/// The qualified name of `table` as SQL.
+pub(crate) fn table_name(table: &ObjectRef, dialect: &dyn Dialect) -> Result<String, QueryError> {
+    if let Some(schema) = &table.schema {
+        checked_name(schema)?;
+    }
+    checked_name(&table.name)?;
+    Ok(dialect.qualified(table))
 }
 
 /// No database takes an empty name, and none can be sent one that holds a NUL character.

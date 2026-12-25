@@ -10,9 +10,9 @@ use crate::query_tab::QueryTab;
 use crate::state::AppState;
 use crate::ui::icons::Icon;
 use crate::ui::{self, Theme};
-use crate::{query_tab, sidebar, table_tab, windows};
+use crate::{diagnostics, query_tab, sidebar, table_tab, unsaved, windows};
 
-use super::{Tab, TabAt, TabKind, Workspace, pill, strip};
+use super::{Tab, TabAt, TabKind, Workspace, confirm, pill, strip};
 
 /// Below this width of the main pane the toolbar's button is an icon, so the connection pill
 /// keeps room for its environment tag.
@@ -24,7 +24,7 @@ fn tab_pane(s: &AppState, w: &Workspace, tab: &Tab, cx: &mut Cx<AppState>, t: &T
         tab: tab.id,
     };
     match &tab.kind {
-        TabKind::Query(query) => query_tab::view(s, w, query, at, cx, t),
+        TabKind::Query(query) => query_tab::view(s, w, query, at, cx, t, layer),
         TabKind::Table(table) => table_tab::view(s, w, table, at, t, layer),
     }
 }
@@ -42,6 +42,9 @@ fn command_button(s: &AppState, id: &'static str, k: &rune_kit::Kit) -> El {
         });
     if !shortcut.is_empty() {
         button = button.shortcut(shortcut);
+    }
+    if let Some(reason) = commands::missing(s, id) {
+        button = button.help(reason);
     }
     button.build(k)
 }
@@ -74,20 +77,32 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
         Some(tab) => tab_pane(s, w, tab, cx, &t, &mut layer).key(Tab::key(tab.id)),
         None => col().key("empty").w_full().grow(1.0).min_h(0.0),
     };
-    let main = col()
+    let mut main = col()
         .key("main")
         .w_full()
         .h_full()
         .min_h(0.0)
         .child_exit_motion(rune::Anim::INSTANT)
-        .children(pill::production_edge(w, &t))
+        .children(pill::production_edge(w, &t));
+    if let Some(problem) = s.prefs_notice() {
+        let notice = ui::notice(
+            "workspace/prefs",
+            &problem,
+            "Dismiss the preferences message",
+            |s| s.prefs_problems.clear(),
+            &t,
+        );
+        main = main.child(notice.px(t.space.lg).py(t.space.sm)).child(ui::rule(&t));
+    }
+    let main = main
         .child(strip::view(s, w, cx, &t))
         .child(ui::rule(&t))
+        .children(unsaved::offer(s, w, &t))
         .child(pane);
     let title = tab.map_or("", |t| t.title.as_str());
     let loading = w.active_query().is_some_and(QueryTab::is_running);
-    let (command, key, icon) = if w.active_table().is_some() {
-        (table_tab::REFRESH, "refresh", Icon::Refresh)
+    let (command, key, icon) = if let Some(table) = w.active_table() {
+        (table.refresh_command(), "refresh", Icon::Refresh)
     } else if loading {
         (query_tab::STOP, "stop", Icon::Stop)
     } else {
@@ -101,7 +116,8 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
     .key(key);
     let connection = pill::view(w, &t);
     pill::info(w, &t, &mut layer);
-    strip::confirm(w, &t, &mut layer);
+    diagnostics::prompt(s, cx.window_key(), &t, &mut layer);
+    confirm::view(w, &t, &mut layer);
     let sidebar = sidebar::view(s, w, &t, &mut layer);
     let window = SplitView::new(main)
         .sidebar(

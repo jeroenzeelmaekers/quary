@@ -1,0 +1,40 @@
+name: Bundle
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/bundle.yml
+      - Cargo.toml
+      - crates/quary-app/Cargo.toml
+      - packaging/macos/**
+      - rust-toolchain.toml
+      - scripts/bundle
+      - scripts/bundle-check
+      - scripts/check
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: bundle-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_RELEASE_LTO: "off"
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+
+jobs:
+  bundle:
+    name: app bundle
+    runs-on: macos-26
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - run: scripts/check bundle

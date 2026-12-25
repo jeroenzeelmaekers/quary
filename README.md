@@ -37,19 +37,57 @@ the result grid and a status line.
   their elements sort), then, for a table or materialized view, by the row's place
   (`tableoid, ctid`), so every row is on exactly one page; a row updated between two pages can
   still move. A view with a column nothing sorts, or a table with a foreign partition, has no
-  such order, and the bottom bar says *Row order isn't stable — pages may repeat or skip rows*. The bottom bar shows the rows on
-  screen against the planner's estimate (`rows 1–1,000 of ~1.2M`), Count for the exact number
+  such order, and a line under the rows says *Row order isn't stable — pages may repeat or skip
+  rows*. The bottom bar shows the rows on screen against the planner's estimate (`rows 1–1,000 of ~1.2M`), Count for the exact number
   (asked for at once when the estimate is under 50,000 rows), counted on a second session so
   paging never waits for it, with Stop while it runs, the column count and how long the page
   took, the page size (100 to 10,000 rows), Refresh, and the previous and next page. The page
   shown stays, faded, until the next one has arrived; an error shows in its place with Retry.
   Copy Page SQL and Open SQL in Query Tab in the Table menu hand on the page's `SELECT`. Paging
   or resizing a preview tab keeps it, as do double-clicking it and Keep Tab Open.
+- **Table structure**: ⌃⌘], or Structure at the left of the bottom bar, turns a table tab over to
+  how the table is built, read-only: its comment, row estimate and size, then a grid each for its
+  columns, indexes, foreign keys, the keys of other tables that point at it, checks and triggers.
+  An index that is not finished is marked *invalid*. A view shows its columns and its definition.
+  Types, defaults and trigger text in the grids leave out schemas that are on the connection's
+  `search_path`; the definition and the copied SQL name them. A table that another session keeps
+  locked gives an error with Retry after 3 seconds. For a view that is locked, the columns still
+  show, its definition and its `CREATE` statement show the error in place, and Refresh tries again.
+  ⌃⌘[ goes back to the rows, and each side stays where it was scrolled to.
+- **Copy CREATE Statement**, on the structure side, copies the SQL that makes the table or view
+  again, from the server's own text: columns with their collations and identity options, every
+  constraint, indexes, triggers, storage parameters, view options, comments and the sequence behind
+  a `serial` column. Names outside `pg_catalog` carry their schema, so it means the same whatever
+  the `search_path`. What the table or view has that the SQL leaves out is named in a comment at its
+  top:
+  - an owner other than you, grants, security labels, row-level security and its policies, rules;
+  - inheritance, being a partition, made from a type, temporary or part of an extension;
+  - invalid indexes, storage parameters of a key's index, tablespaces, the access method, the index
+    it is clustered on, foreign key checks that are switched off;
+  - storage and statistics settings of columns and indexes, extended statistics, replica identity,
+    publications, column defaults of a view, whether a sequence is logged when its table is not;
+  - comments on constraints, indexes and triggers, grants and comments on the sequence of a `serial`
+    or identity column, and sequences a default reads but no column owns.
+
+  Three things it does not detect: the types, functions and other tables the SQL refers to, which
+  have to exist already; the keys of other tables that point here; and how far a sequence has
+  counted. The rows are never in it. Copying is off, with the reason as its tooltip, while the
+  structure loads or could not be read again, and for partitioned and foreign tables.
 - **Editor**: SQL with syntax highlighting and line numbers. ⌘↩ runs the selection, or the
   statement under the caret when nothing is selected; the statement splitter finds it, so
   semicolons in strings, comments and dollar quotes don't end it. ⇧⌘↩ runs the whole script, and
   Run Selection in the Query menu runs only the selection. A script runs one statement at a time,
   and the statement that is running is marked in the editor.
+- **Formatting**: Format (⌃⌥F) lays the selection, or the whole editor when nothing is selected,
+  out with one clause per line, indented lists and subqueries, and keywords in capitals, or as the
+  `keyword_case` setting says. Uppercase
+  Keywords changes only the keywords, and Minify to One Line puts each statement on one line, all
+  in the Query menu and each one undo step. A `CASE`, a list in parentheses or an
+  `ALTER TABLE` of more than 100 characters gets several lines. Names, strings and comments stay as they are, except that minifying
+  turns `--` comments into `/* … */`. MySQL and SQLite name a result column without an alias after
+  its text, so that name follows the new spacing and case. A statement whose meaning a new layout
+  could change is left alone, a routine body with a `;` in it keeps its lines, and a selection that
+  starts inside a word, a string or a comment changes nothing.
 - **Streaming results**: a single `SELECT`, `WITH`, `VALUES` or `TABLE` query that changes no data
   is read through a server-side cursor in a transaction that commits when the run ends, so
   `FOR UPDATE` and functions such as `nextval()` behave as they would on their own. The first 500
@@ -59,6 +97,13 @@ the result grid and a status line.
 - **Stop**: sends the server a cancel request, which stops the statement it is running (a query or
   a script), and keeps the rows that have already loaded. The tab's next run opens a new connection,
   so a late cancel can never reach it. Running a new query replaces the one in flight.
+  Inside an open transaction Stop keeps the connection, so the transaction stays, and Postgres marks
+  it as failed, which the status line shows. There Run is unavailable until the query in flight has
+  ended, since replacing it would fail the transaction: the status line says to stop it first.
+  When the server does not answer, Stop again sends the request again and offers to disconnect:
+  Quary then asks the server, over a second connection, to end the first one, which rolls back. When
+  the server does not confirm that within 2.5 seconds, the status line says that the transaction may
+  still be open.
 - **Sessions**: each tab keeps its own connection open between runs, beside one for the sidebar.
   When a connection drops, Quary opens a new one after 0.25 s, 1 s and 4 s, runs the query again,
   read-only, if it was a single query, and shows the connection as lost once every try has failed.
@@ -77,25 +122,55 @@ the result grid and a status line.
 - **Transactions**: statements of a script share the tab's connection, so `BEGIN` … `COMMIT`
   spans them, and a query inside the script's transaction reads through its cursor without
   ending it. A "Transaction open" badge in the status line shows a transaction a run left open
-  until a `COMMIT` or `ROLLBACK` ends it, and a `COMMIT` of a failed transaction reads as
-  ROLLBACK in Messages, as the server rolled it back.
-- **Grid**: sort by clicking a column header (numbers sort as numbers), select cells,
-  and see `NULL` shown apart from empty text. Values are shown as the text the server sends.
+  until a `COMMIT` or `ROLLBACK` ends it, and a `COMMIT` or `PREPARE TRANSACTION` of a failed
+  transaction reads as ROLLBACK in Messages, as the server rolled it back. Closing a tab or a
+  window, or quitting, asks about every open transaction first: Commit, Roll Back and Close (or Quit), or Cancel, which
+  <kbd>↩</kbd> and <kbd>esc</kbd> press too. When what would be lost changes while it asks, it shows
+  that and ignores the buttons for a moment, so a click never answers a question it was not meant
+  for. Commit closes only once the server has confirmed every commit; when one is refused, or its
+  connection drops so that nobody knows, everything stays open and the dialog says which of the two
+  it was. Stop Waiting ends the wait for a server that does not answer. A transaction that failed or
+  whose query still runs can only be rolled back, and while a script runs that commits it, closing
+  leaves unknown whether it was saved. When its connection is lost under a run, the tab says that
+  the transaction is gone and the run is not repeated. Closing asks the server to end a query that
+  still runs, with its transaction: an SSH tunnel stays open until it has answered, and quitting
+  waits up to 3 seconds. When it does not answer, that is only noted in the log. Logging out or
+  shutting down is stopped while Quary asks; do it again after you answer. A forced shutdown, Force
+  Quit or a crash cannot ask: the server then rolls the transaction back.
+- **Grid**: sort a query's result by clicking a column header (numbers sort as numbers), and see
+  `NULL`, empty text and values told apart. JSON is shown on one line, a boolean as `true` or
+  `false`, and a binary value as its size and first bytes. A long value is cut short with `…`. A
+  line break shows as `↵`, a tab as `⇥`, a carriage return as `␍`, and other characters that show as
+  nothing or as a space, such as a zero-width or a no-break space, as their code. These marks are
+  dimmed, which tells them from the same text typed out. Joiners and variation selectors that a
+  script or an emoji uses are not marked. A table tab marks the columns of its primary and foreign
+  keys.
+- **Selecting and copying**: click a cell, a row number or, in a table tab, a column header; drag
+  or <kbd>⇧</kbd>-click for a range, and click the corner over the row numbers for everything.
+  <kbd>⌘</kbd> <kbd>C</kbd> copies tab-separated text, and a single cell as it is. The context menu
+  and the Edit menu copy as CSV, JSON, a Markdown table, a SQL `INSERT` or a SQL `IN (…)` list,
+  with or without headers, and copy a row as JSON or a column's name. A large copy is written in
+  the background.
 - **Status line**: row and column counts, how long the query took, and the server's error
   message when a query fails.
 - **Tabs**: each window holds query and table tabs, each with its own connection, and each query
   tab with its own SQL and results, so a query keeps streaming into a tab that is not in front. A
   dot marks a tab whose SQL changed since it was opened, and a spinner one whose query or page is
-  loading; closing a query tab with either asks first, and closing a tab stops what it runs. Drag
-  a tab to reorder it, and reopen the last ones closed. Closing the last tab closes the window.
+  loading; closing a query tab with either or with an open transaction asks first, and closing a
+  tab stops what it runs.
+  Closing the window or quitting asks once, listing every such tab. Drag a tab to reorder it, and
+  reopen the last ones closed. Closing the last tab closes the window.
 - **Saved connections**: the welcome window lists them by group, each with its database, host and
   environment tag. Type to filter, move with the arrow keys, press <kbd>↩</kbd> or double-click to
   connect, and right-click to connect, duplicate, copy its URL or delete it. Drag a connection to
   reorder it within its group. A connection's password is read from the Keychain when it connects
-  and deleted from it with the connection. A connection with an SSH tunnel opens the tunnel before
-  its sessions connect and connects only through it: if the tunnel fails, the window shows why and
-  never falls back to the database host. The tunnel restarts when ssh dies and stops when the
-  window closes.
+  and deleted from it with the connection. When a server asks for a password and none could be sent,
+  the window says so, and whether the connection has none or the Keychain refused it. Quary does not
+  read `~/.pgpass` or `PGPASSWORD`. A connection with an SSH tunnel opens the tunnel before its
+  sessions connect and connects only through it: if the tunnel fails, the window shows why and never
+  falls back to the database host. The tunnel restarts when ssh dies and stops when the window
+  closes. A database the SSH server refuses to reach is named as the reason, and opening a tunnel
+  removes the private socket folders a killed Quary left behind.
 - **The connection pill**: the toolbar names the window's connection with its colour, database and
   environment tag. The window's title gives the connection and its database (`Orders — shop`).
   Clicking the pill, or choosing Connection Info in the Connection menu, shows the driver and the
@@ -115,17 +190,51 @@ the result grid and a status line.
 - **The connection form**: New Connection and Edit Connection open a sheet with the name and kind,
   a URL that fills the fields as it is pasted (and follows them as they change), host, port, user,
   password and database; colour, environment, group and safe mode; the TLS mode with CA,
-  certificate and key files; and an SSH tunnel. Problems show beside their fields when saving.
+  certificate and key files; and an SSH tunnel. Problems show beside their fields when saving, and
+  a URL that is refused has to be put right before the form saves or tests.
   Test Connection connects on a worker, through the tunnel when there is one, and shows the server
   version or the error; Stop drops a test still running. The password goes only to the Keychain,
   or with "Don't save in the Keychain" stays in memory until Quary quits. A password in a pasted
   URL moves to the password field and out of the URL. A URL with `sslpassword` is refused: Quary
   reads only unencrypted client keys, so decrypt the key and drop the passphrase. Cancel drops the edits; closing the sheet
   with edits asks first.
+- **Opening a URL**: a connection opened from the command line or `DATABASE_URL` is temporary, and
+  its window offers to save it. Save…, or Save This Connection in the Connection menu, opens the
+  form filled from the URL, with the password in its own field. New Connection from URL (⇧⌘N)
+  opens the form ready to paste into, and pasting a URL in the welcome window's search field, or
+  typing one there and pressing <kbd>↩</kbd>, opens it filled. When you change the server, user,
+  database or tunnel while saving, the window stays on the old one, so it keeps its name and the
+  offer. Options such as `sslmode` fill their fields. One that Quary has no field for and that could
+  send the connection elsewhere, such as `hostaddr`, can't be saved. A saved connection that has one
+  doesn't connect until you edit it and remove the option from its URL.
+- **Export and import**: Export Connections in the File menu writes the connections you tick, with
+  their groups, to a JSON file that never holds passwords or passphrases. Import Connections adds
+  the ones you don't have, matched by id, from a file of at most 1 MB. When a saved connection has
+  other settings than the file, Quary asks first. It lists the old and the new address of each and
+  every other setting that changes, and says for how many the TLS checks, the SSH tunnel, the safe
+  mode or the channel binding would get weaker. Those come first. Of the extra options it shows the
+  names, and the values only of a few known ones, such as `connect_timeout`. Keep Saved changes
+  nothing, Keep Both adds the file's as a copy, and Replace takes over the file's settings but keeps
+  the password in the Keychain. The answer goes for every connection that differs, and Cancel
+  imports nothing. The question shows names and paths from the file on one line, without their
+  middle when they are long and with a `?` for characters that hide or turn text around. Of an
+  address and an SSH tunnel it always shows the whole host and port. A name is
+  saved as the file has it, with a space for a line break.
+- **The demo database**: generated tables to look around in without a server. It returns sample rows
+  and does not run SQL, which the Messages tab says once for every run.
 - **Windows**: a welcome window lists the saved connections and opens the demo database, and
   every connection opened from it gets a window of its own, with its own sessions. Closing a
-  connection's window stops its queries and closes its sessions; closing the last one brings the
-  welcome window back. The menu bar and shortcuts act on the window in front.
+  connection's window stops its queries and closes its sessions, after asking when that would lose
+  something; closing the last one brings the welcome window back. The menu bar and shortcuts act
+  on the window in front, and wait while a dialog or a menu is open over it.
+- **Diagnostics**: Quary keeps a log in `~/Library/Logs/Quary/quary.log` of when it starts, its
+  connections and what fails, moving on to a new file at 1 MB and keeping three older ones. If it
+  panics it writes a crash report with a backtrace beside the log, and offers to reveal it on the
+  next launch. Neither holds passwords, connection URLs with credentials, SQL or rows: a failed
+  statement is logged by its SQLSTATE alone. In the log and in a crash report, a failed connection's
+  message can name the server and the user. Copy Diagnostics in the Help menu copies the version,
+  the kinds of database that are open and the last 200 log lines without those names; Reveal Logs
+  shows the log in the Finder. Nothing is sent anywhere.
 
 Not built yet: creating groups, testing or opening other databases than Postgres, editing cells
 and query history.
@@ -141,20 +250,36 @@ cargo run --release -- --url postgres://user:password@localhost:5432/mydb
 cargo run --release -- --demo     # generated data, no database needed
 ```
 
+`scripts/bundle` builds the same binary into `target/bundle/Quary.app`, an app to double-click or
+move to `/Applications`. It needs macOS 13 or later.
+
 ## Connecting
 
-Quary opens a window on the first of these that is set:
+Quary opens a window on the first of these that is given:
 
 | Source | Example |
 | --- | --- |
 | `--demo` | Generated tables (`customers`, `orders`, `order_lines`, …) instead of a database |
-| `--url <url>` | `--url postgres://user:password@host:5432/db` |
+| `<url>` or `--url <url>` | `quary postgres://user:password@host:5432/db` |
 | `DATABASE_URL` | `DATABASE_URL=postgres://… cargo run` |
+
+The URL can also be a libpq connection string, such as `"host=localhost dbname=shop"`. That opens without
+the offer to save it, and so does a URL with an option like `hostaddr`.
+
+A URL on the command line that can't be opened, such as one with an option Quary doesn't know, or an
+unknown flag ends the program with an error and exit status 2. A `DATABASE_URL` that can't be opened
+leaves a notice in the welcome window. Neither message repeats the URL, which may hold a password.
 
 With none of them, it opens the welcome window. That lists the saved connections in
 `~/Library/Application Support/Quary/connections.json` and opens the demo database. A saved
 connection connects with the password stored for it in the Keychain, if any. New Connection adds
 one there.
+
+Quary reads its settings from `settings.json` in the same folder when it starts. `table_page_size`
+(1,000) is the rows a new table tab loads per page, `query_row_cap` (100,000) the most rows a
+query keeps per result set, and `keyword_case` (`upper`, `lower` or `keep`) how Format writes
+keywords. An edit made while Quary runs is kept and takes effect at the next start.
+If the settings cannot be read or saved, every window says why.
 
 The URL is a standard
 [libpq connection URI](https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING-URIS).
@@ -189,10 +314,17 @@ Example: `postgres://app@db.example.com/app?sslmode=verify-full&sslrootcert=/etc
 | --- | --- |
 | <kbd>⌘</kbd> <kbd>↩</kbd> · <kbd>⌘</kbd> <kbd>R</kbd> | Run the selection, or the statement under the caret |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>↩</kbd> | Run every statement in the editor |
-| <kbd>⌘</kbd> <kbd>.</kbd> | Stop the query that is running |
+| <kbd>⌘</kbd> <kbd>.</kbd> | Stop the query that is running; again, inside a transaction the server does not answer for, disconnect |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>E</kbd> | Put the caret where the last run failed |
+| <kbd>⌃</kbd> <kbd>⌥</kbd> <kbd>F</kbd> | Format the selection, or the whole editor |
 | <kbd>⌘</kbd> <kbd>[</kbd> · <kbd>⌘</kbd> <kbd>]</kbd> | In a table tab: show the previous or the next page |
-| <kbd>⌘</kbd> <kbd>R</kbd> (table tab in front) | Load the table tab's page again |
+| <kbd>⌘</kbd> <kbd>R</kbd> (table tab in front) | Load the table tab's page again, or its structure while that is shown |
+| <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>]</kbd> · <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>[</kbd> | In a table tab: show its structure or its data |
+| <kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd> · <kbd>⇥</kbd> | In a grid: move by a cell, or to the next cell; with <kbd>⇧</kbd> the arrows extend the selection and <kbd>⇥</kbd> goes back |
+| <kbd>⌘</kbd> <kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd> · <kbd>Home</kbd> <kbd>End</kbd> | In a grid: move to the edge, or to the start or end of the row; <kbd>⌘</kbd> <kbd>Home</kbd> and <kbd>⌘</kbd> <kbd>End</kbd> go to the first and last cell |
+| <kbd>Page Up</kbd> <kbd>Page Down</kbd> | In a grid: move by a screen of rows |
+| <kbd>⇧</kbd> <kbd>Space</kbd> · <kbd>⌃</kbd> <kbd>Space</kbd> | In a grid: select the whole rows or columns of the selection |
+| <kbd>⌘</kbd> <kbd>A</kbd> · <kbd>⌘</kbd> <kbd>C</kbd> · <kbd>⎋</kbd> | In a grid: select everything, copy the selection, go back to one cell |
 | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>S</kbd> · <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>B</kbd> | Show or hide the sidebar |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>F</kbd> | Filter the sidebar's objects |
 | <kbd>↑</kbd> <kbd>↓</kbd> · <kbd>←</kbd> <kbd>→</kbd> · <kbd>↩</kbd> | In the sidebar: move, close or open a schema or group, open a table or view in the preview tab |
@@ -206,6 +338,7 @@ Example: `postgres://app@db.example.com/app?sslmode=verify-full&sslrootcert=/etc
 | <kbd>⌘</kbd> <kbd>1</kbd> … <kbd>⌘</kbd> <kbd>8</kbd> | Show that tab |
 | <kbd>⌘</kbd> <kbd>9</kbd> | Show the last tab |
 | <kbd>⌘</kbd> <kbd>N</kbd> | Show the welcome window |
+| <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>N</kbd> | Start a connection from a URL |
 | <kbd>⌘</kbd> <kbd>`</kbd> | Move to the next window |
 | <kbd>⌘</kbd> <kbd>F</kbd> | Search the saved connections (welcome window) |
 | <kbd>↑</kbd> <kbd>↓</kbd> · <kbd>↩</kbd> | Select a saved connection, connect to it (welcome window) |
@@ -214,19 +347,23 @@ Example: `postgres://app@db.example.com/app?sslmode=verify-full&sslrootcert=/etc
 
 Every action is also in the menu bar, with the keys it has now and disabled while it cannot run:
 
-- **File**: Welcome Window, New Connection, New Tab, Open in New Tab, Reopen Closed Tab, Keep Tab
-  Open and Close Tab.
-- **Edit**, after the system's own items: Copy Name, Copy Qualified Name and Copy SELECT Statement.
+- **File**: Welcome Window, New Connection, New Connection from URL, New Tab, Open in New Tab,
+  Reopen Closed Tab, Keep Tab Open, Close Tab, Import Connections and Export Connections.
+- **Edit**, after the system's own items: Copy Name, Copy Qualified Name, Copy SELECT Statement, Copy
+  Cells, the Copy as formats, Include Headers in Copy As (checked while it is on), Copy Row as JSON,
+  Copy Column Name, Select Row and Select Column.
 - **View**: Show or Hide Sidebar, Find in Sidebar, Refresh and Refresh All.
 - **Query**: Run, Run Selection, Run All, Stop, Continue on Error (checked while it is on), Jump to
-  Error, and Pin or Unpin Result.
-- **Table**: Previous Page, Next Page, Refresh Rows, Count Rows, Stop Counting, Copy Page SQL and
-  Open SQL in Query Tab.
-- **Connection**: Find, Connect, Edit, Duplicate, Copy URL and Delete, and the form's Save, Save and
-  Connect, Test, Stop Testing and Discard while it is open.
-- **Window**, between the system's own items and the list of open windows: Cycle Through Windows,
-  Show Next Tab, Show Previous Tab and Show Tab 1 to Show Last Tab.
-- **Help**: Quary Help opens this page, and Report an Issue opens a new issue on GitHub.
+  Error, Pin or Unpin Result, Format, Uppercase Keywords and Minify to One Line.
+- **Table**: Previous Page, Next Page, Refresh Rows, Refresh Structure, Count Rows, Stop Counting,
+  Show Structure, Show Data, Copy Page SQL, Copy CREATE Statement and Open SQL in Query Tab.
+- **Connection**: Connection Info, Find, Connect, Edit, Duplicate, Copy URL and Delete, and the form's
+  Save, Save and Connect, Test, Stop Testing and Discard while it is open, and Save This Connection.
+- **Window**, between the system's own items and the list of open windows, except that the system's
+  Bring All to Front comes after them: Cycle Through Windows, Show Next Tab, Show Previous Tab and
+  Show Tab 1 to Show Last Tab.
+- **Help**: Quary Help opens this page, Report an Issue opens a new issue on GitHub, and Copy
+  Diagnostics and Reveal Logs help to describe a problem.
 
 Each acts on the window in front; the sidebar's act on the row its cursor is on. In the form
 <kbd>↩</kbd> saves and <kbd>⎋</kbd> closes it.
@@ -259,7 +396,9 @@ cargo test --workspace -- --ignored
 docker compose --profile tls down
 ```
 
-An ignored test skips itself with a message when its fixture server is absent. To use another
+`scripts/check integration` starts servers of its own on free ports and stops them when it ends, so
+several checkouts can run it at once. An ignored test skips itself with a message when its fixture
+server is absent. To use another
 server, name it in `QUARY_TEST_POSTGRES_URL`; a named server that refuses fails the test.
 
 The code is a Cargo workspace. The root `Cargo.toml` holds the dependency versions, the lints and
@@ -270,13 +409,22 @@ the build profiles that every crate shares.
 | `crates/quary-core` | The domain, with no interface and no database driver |
 | `crates/quary-pg` | The Postgres driver |
 | `crates/quary-app` | The `quary` binary: the interface and its state |
-| `crates/quary-testkit` | Test-only helpers that open sessions on the fixture servers |
+| `crates/quary-testkit` | Test-only helpers that open sessions on the fixture servers, and the conformance suite every driver has to pass ([docs/drivers.md](docs/drivers.md)) |
 
 | File | What it holds |
 | --- | --- |
-| `crates/quary-core/src/grid.rs` | The result set: columns, rows, sorting and column widths |
-| `crates/quary-core/src/query/` | The `TableQuery` behind a table tab, and in `page.rs` the order that keeps its pages stable and what it knows of the row count |
+| `crates/quary-core/src/grid.rs` | The result set: columns, rows and sorting |
+| `crates/quary-core/src/display.rs` | How a cell writes a value of each type on one line |
+| `crates/quary-core/src/marks.rs` | The marks for characters that would not show |
+| `crates/quary-core/src/widths.rs` | How wide a column starts out |
+| `crates/quary-core/src/selection.rs` | What is selected in a grid, and how keys and clicks move it |
+| `crates/quary-core/src/row_format.rs` | Rows written as tab-separated text, CSV, JSON, Markdown, `INSERT` statements and `IN` lists |
+| `crates/quary-core/src/query/` | The `TableQuery` behind a table tab, and in `page.rs` the order that keeps its pages stable and what it knows of the row count, and in `identity.rs` how a row is addressed |
+| `crates/quary-core/src/schema/create.rs` | The `CREATE` statements of a table or view, from the server's text for each part |
+| `crates/quary-pg/src/introspect/source.rs` | That text, read from Postgres as `pg_dump` reads it, and what the statements leave out |
+| `crates/quary-core/src/changes/` | The `ChangeSet`: edits staged on a table with their undo history, the SQL they become, and committing it in one transaction |
 | `crates/quary-core/src/sql.rs` | SQL text helpers: quoting identifiers, telling queries from other statements |
+| `crates/quary-core/src/format/` | Formatting SQL: which words are keywords, where lines break, and the check that a new layout reads the same |
 | `crates/quary-core/src/session.rs` | What keeps sessions open: their health, reconnect waits, the stop handle of a run |
 | `crates/quary-pg/src/lib.rs` | Postgres access on worker threads: listing tables, streaming results |
 | `crates/quary-pg/src/tls.rs` | TLS through rustls: the certificate checks each `sslmode` asks for, and handshake errors |
@@ -286,16 +434,22 @@ the build profiles that every crate shares.
 | `crates/quary-app/src/windows/` | The welcome window and one window per workspace: opening, closing, focus and the workspace commands act on |
 | `crates/quary-app/src/welcome/` | The welcome window: the saved connections, their commands, the Keychain reads and deletes, and its scenes |
 | `crates/quary-app/src/connection_form/` | The sheet that creates, edits and tests a connection, its commands and its scenes |
-| `crates/quary-core/src/connection/draft.rs` | A connection as the form edits it: the driver's fields, the checks, and the URL both ways |
+| `crates/quary-core/src/connection/draft.rs` | A connection as the form edits it: the checks, and the URL both ways |
+| `crates/quary-core/src/connection/form.rs` | What the form asks for each kind of database: its fields, defaults and examples |
+| `crates/quary-core/src/capabilities.rs` | What a database supports, which decides what the interface offers |
 | `crates/quary-app/src/commands/` | The command registry, the keymap from shortcuts to commands, and the menu bar built from both |
 | `crates/quary-app/src/workspace/` | One open connection: connecting, its tables, its tabs and their commands, the tab strip, and the toolbar around the active tab |
 | `crates/quary-app/src/sidebar/` | The object tree: its outline of the catalog, filter, context menu and commands |
 | `crates/quary-core/src/script.rs` | Running a script one statement at a time, and mapping a server's error position into it |
+| `crates/quary-app/src/grid/` | Selecting in a grid and copying from it: keys, pointer, context menu, commands and scenes |
 | `crates/quary-app/src/table_tab/` | The tab that pages through a table: its loading state machine, paging, counting, bottom bar, commands and scenes |
+| `crates/quary-app/src/table_tab/structure/` | A table tab's structure side: its loading state machine, sections, definition, commands and scenes |
 | `crates/quary-app/src/query_tab/` | The tab with the editor, result tabs, messages and status line: what each run command sends, the run's state machine, error marks, pinning, cancelling, sorting and its scenes |
 | `crates/quary-app/src/ui/` | What every view draws with: the design tokens, icons, shared view helpers, the component gallery and the fonts scenes render with |
 | `crates/quary-app/snapshots/` | The reference PNG of every headless scene, in light and dark |
 | `crates/quary-app/tests/snapshots.rs` | Renders every scene and compares it with its reference, and replays the input scripts in `tests/scripts/` |
+| `crates/quary-core/src/diagnostics/` | Taking credentials out of text, the rotating log file, and crash reports |
+| `crates/quary-app/src/diagnostics/` | What is logged, the panic hook, the Help commands and the question after a crash |
 | `crates/quary-app/src/source.rs` | Where a workspace's data comes from: a driver and its target |
 | `crates/quary-app/src/session/` | A workspace's open sessions: a worker and a state machine each, cancel and reconnect |
 | `crates/quary-app/src/demo.rs` | The generated data behind `--demo` |

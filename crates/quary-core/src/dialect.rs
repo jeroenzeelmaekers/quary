@@ -5,8 +5,34 @@ use crate::object::{ObjectKind, ObjectRef};
 use crate::split::Flavor;
 use crate::type_class::TypeClass;
 
+/// One value of a [`RowLocator`]: the SQL that reads it and the name its result column has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocatorColumn {
+    pub name: &'static str,
+    pub sql: &'static str,
+}
+
+impl LocatorColumn {
+    /// A column the server names itself.
+    pub const fn system(name: &'static str) -> LocatorColumn {
+        LocatorColumn { name, sql: name }
+    }
+}
+
+/// Where the server keeps a row, for a relation without a key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowLocator {
+    /// The `ORDER BY` keys that tell apart any two rows of a relation within one snapshot.
+    pub place: &'static [&'static str],
+    /// What addresses a row read earlier: the place and whatever else changes when the place is
+    /// given to another row. Together they match the row as it was read or nothing, but for the case
+    /// the docs of [`query::identity`](crate::query::identity) describe.
+    pub columns: &'static [LocatorColumn],
+}
+
 pub trait Dialect: Send + Sync {
-    /// How the statement splitter reads this dialect's scripts.
+    /// How the statement splitter reads this dialect's scripts under the server's default
+    /// settings; a [`Syntax`](crate::split::Syntax) made from it can be told of others.
     fn flavor(&self) -> Flavor {
         Flavor::Generic
     }
@@ -15,6 +41,23 @@ pub trait Dialect: Send + Sync {
     /// A value as the server printed it, or `None` for `NULL`, written as a literal for a
     /// column of `class`.
     fn literal(&self, value: Option<&str>, class: TypeClass) -> String;
+
+    /// `value` as an `INSERT` or `UPDATE` gives it to a column of `class`, so that the column's own
+    /// type reads the text. The server may still round or cut the value to what the column holds, as
+    /// `numeric(10,2)` does.
+    fn stored(&self, value: &str, class: TypeClass) -> String {
+        self.literal(Some(value), class)
+    }
+
+    /// What an `UPDATE` sets a column to for its default.
+    fn default_value(&self) -> &'static str {
+        "DEFAULT"
+    }
+
+    /// The statement that adds a row of nothing but defaults to `table`, a name already written as SQL.
+    fn insert_defaults(&self, table: &str) -> String {
+        format!("INSERT INTO {table} DEFAULT VALUES")
+    }
 
     /// The clause that returns `limit` rows after skipping `offset`.
     fn limit_offset(&self, limit: u64, offset: u64) -> String;
@@ -34,10 +77,27 @@ pub trait Dialect: Send + Sync {
     /// either, as far as the database can. Both are finished SQL; an `ESCAPE` clause may follow.
     fn like_ignoring_case(&self, text: &str, pattern: &str) -> String;
 
-    /// The columns that tell apart any two rows of a relation of `kind` within one snapshot,
-    /// written as `ORDER BY` keys, when the database has them: Postgres's `tableoid, ctid`. A row
-    /// that is updated gets a new one, so it can still move between two reads.
-    fn row_locator(&self, _kind: ObjectKind) -> Option<&'static str> {
+    /// The predicate that `expr`, a column of a key, equals `value`, which it was read with, in the
+    /// form an index on the column can answer. `type_name` is the column's type as SQL, the way
+    /// [`TableStructure`](crate::schema::TableStructure) has it, or empty when it is not known.
+    fn holds(&self, expr: &str, value: &str, class: TypeClass, _type_name: &str) -> String {
+        format!("{expr} = {}", self.literal(Some(value), class))
+    }
+
+    /// The predicate that `expr`, any column, still has the `value` it was read with, `None` for
+    /// `NULL`. It works for a type without an equality operator, and never passes for a value the
+    /// server prints differently.
+    fn unchanged(&self, expr: &str, value: Option<&str>, class: TypeClass, type_name: &str) -> String {
+        match value {
+            Some(value) => self.holds(expr, value, class, type_name),
+            None => format!("{expr} IS NULL"),
+        }
+    }
+
+    /// Where the server keeps a row of a relation of `kind`, when the database can tell:
+    /// Postgres's `tableoid, ctid`. A row that is updated gets a new place, so it can still move
+    /// between two reads.
+    fn row_locator(&self, _kind: ObjectKind) -> Option<RowLocator> {
         None
     }
 
@@ -257,5 +317,12 @@ mod tests {
             AnsiDialect.like_ignoring_case("\"name\"", "'%a%'"),
             "LOWER(\"name\") LIKE LOWER('%a%')"
         );
+    }
+
+    #[test]
+    fn a_value_read_as_null_is_looked_for_with_is_null() {
+        let unchanged = |value| AnsiDialect.unchanged("c", value, TypeClass::Number, "int");
+        assert_eq!(unchanged(Some("7")), "c = 7");
+        assert_eq!(unchanged(None), "c IS NULL");
     }
 }

@@ -8,6 +8,36 @@ use postgres::config::SslMode;
 use quary_core::connection::{DriverKind, TlsMode, TlsSettings, format_connection_url, parse_connection_url};
 use quary_core::error::DbError;
 
+/// The options a `key=value` string may give, which an error may name: anything else could be
+/// part of an unquoted password.
+const CONNINFO_OPTIONS: [&str; 23] = [
+    "host",
+    "hostaddr",
+    "port",
+    "user",
+    "password",
+    "dbname",
+    "options",
+    "application_name",
+    "connect_timeout",
+    "tcp_user_timeout",
+    "keepalives",
+    "keepalives_idle",
+    "keepalives_interval",
+    "keepalives_retries",
+    "target_session_attrs",
+    "channel_binding",
+    "load_balance_hosts",
+    "sslmode",
+    "sslnegotiation",
+    "sslrootcert",
+    "sslcert",
+    "sslkey",
+    "sslpassword",
+];
+
+const UNKNOWN_URL_OPTION: &str = "the URL has an option Quary does not know, or one with a value it cannot read";
+
 pub(crate) struct Target {
     pub config: Config,
     pub tls: TlsSettings,
@@ -44,7 +74,7 @@ fn from_url(target: &str) -> Result<(Config, TlsSettings, bool), DbError> {
     plain.tls = TlsSettings::default();
     let config = format_connection_url(&plain, parsed.password.as_ref())
         .parse()
-        .map_err(|err: postgres::Error| DbError::new(err.to_string()))?;
+        .map_err(|_: postgres::Error| DbError::new(UNKNOWN_URL_OPTION))?;
     Ok((config, parsed.config.tls, parsed.client_key_passphrase.is_some()))
 }
 
@@ -69,6 +99,12 @@ fn from_conninfo(target: &str) -> Result<(Config, TlsSettings, bool), DbError> {
             "sslcert" => tls.client_cert = path(),
             "sslkey" => tls.client_key = path(),
             "sslpassword" => key_passphrase = !value.is_empty(),
+            key if !CONNINFO_OPTIONS.contains(&key) => {
+                return Err(DbError::new(
+                    "the connection string has an option Quary does not know; write it as key=value pairs, with \
+                     single quotes around a value with spaces",
+                ));
+            }
             _ => rest.push(format!("{key}='{}'", value.replace('\\', "\\\\").replace('\'', "\\'"))),
         }
     }
@@ -105,9 +141,10 @@ fn conninfo_pairs(text: &str) -> Result<Vec<(String, String)>, DbError> {
         }
         while chars.next_if(|c| c.is_whitespace()).is_some() {}
         if chars.next() != Some('=') {
-            return Err(DbError::new(format!(
-                "the connection string has no '=' after '{key}'; write it as key=value"
-            )));
+            return Err(DbError::new(
+                "the connection string has a word without '='; write it as key=value pairs, with single quotes \
+                 around a value with spaces",
+            ));
         }
         while chars.next_if(|c| c.is_whitespace()).is_some() {}
         let quoted = chars.next_if_eq(&'\'').is_some();
@@ -119,9 +156,7 @@ fn conninfo_pairs(text: &str) -> Result<Vec<(String, String)>, DbError> {
                 Some(c) if !quoted && c.is_whitespace() => break,
                 Some(c) => value.push(c),
                 None if quoted => {
-                    return Err(DbError::new(format!(
-                        "the value of '{key}' in the connection string has no closing quote"
-                    )));
+                    return Err(DbError::new("a value in the connection string has no closing quote"));
                 }
                 None => break,
             }
@@ -166,6 +201,17 @@ mod tests {
         for text in ["host", "host localhost", "password='hunter2"] {
             let err = conninfo_pairs(text).err().unwrap_or_else(|| panic!("{text} parsed"));
             assert!(!err.message.contains("hunter2"), "{}", err.message);
+        }
+    }
+
+    #[test]
+    fn an_unknown_option_in_a_url_is_an_error_that_does_not_repeat_it() {
+        for url in [
+            "postgres://app:secret@localhost/shop?schema=public",
+            "postgres://app:secret@localhost/shop?connect_timeout=soon",
+        ] {
+            let err = parse(url).err().unwrap_or_else(|| panic!("{url} parsed"));
+            assert_eq!(err.message, UNKNOWN_URL_OPTION);
         }
     }
 
@@ -249,6 +295,11 @@ mod tests {
             "host=localhost password=hunter2 sslmode=sometimes",
             "mysql://app:hunter2@localhost/app",
             "host=localhost password=hunter2 nonsense=1",
+            "host=localhost password=correct hunter2",
+            "host=localhost password=correct hunter2=horse",
+            "host=localhost password=correct hunter2='horse",
+            "host=localhost password=correct hunter2 = horse",
+            "app:hunter2@tcp(localhost:3306)/shop?parseTime=true",
         ] {
             let err = parse(text).err().unwrap_or_else(|| panic!("{text} parsed"));
             assert!(!err.message.contains("hunter2"), "{}", err.message);

@@ -5,8 +5,8 @@ use serde_json::{Map, Value};
 
 use super::config::{ConnectionConfig, ConnectionGroup, UnknownFields};
 use super::id::{ConnectionId, GroupId, Timestamp};
-use super::storage::{Storage, StorageError};
 use crate::driver::DriverKind;
+use crate::storage::{Storage, StorageError, without_byte_order_mark};
 
 /// Rewrites a document from one schema version to the next.
 pub type Migration = fn(&mut Map<String, Value>) -> Result<(), String>;
@@ -74,6 +74,8 @@ pub enum StoreError {
         connection: ConnectionId,
         field: String,
     },
+    /// An extra option names something the connection has a field for.
+    OverridingOption(&'static str),
 }
 
 fn unrecognised(reason: String) -> StoreError {
@@ -119,6 +121,11 @@ impl fmt::Display for StoreError {
                 f,
                 "'{field}' of connection {connection} holds a secret; secrets belong in the keychain"
             ),
+            Self::OverridingOption(option) => write!(
+                f,
+                "the option {option} could send the connection elsewhere than its fields say; remove it from \
+                 the URL"
+            ),
         }
     }
 }
@@ -163,7 +170,8 @@ impl ConnectionStore {
     }
 
     pub fn from_bytes_with(bytes: &[u8], schema: &Schema) -> Result<Self, StoreError> {
-        let value: Value = serde_json::from_slice(bytes).map_err(|error| corrupt(error.to_string()))?;
+        let value: Value =
+            serde_json::from_slice(without_byte_order_mark(bytes)).map_err(|error| corrupt(error.to_string()))?;
         let Value::Object(mut document) = value else {
             return Err(corrupt("the top level is not a JSON object".to_string()));
         };
@@ -311,7 +319,10 @@ impl ConnectionStore {
                 connection: config.id.clone(),
                 field: field.to_string(),
             }),
-            None => Ok(()),
+            None => match config.overriding_option() {
+                Some(option) => Err(StoreError::OverridingOption(option)),
+                None => Ok(()),
+            },
         }
     }
 

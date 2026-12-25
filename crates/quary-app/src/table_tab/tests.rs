@@ -2,9 +2,13 @@ use quary_core::dialect::AnsiDialect;
 use quary_core::driver::Finish;
 use quary_core::grid::Column;
 use quary_core::type_class::TypeClass;
+use quary_core::widths;
+use rune::{Env, Runtime};
 
 use super::*;
 use crate::source::Source;
+use crate::state::AppState;
+use crate::windows;
 use crate::workspace::{Tab, Workspace, WorkspaceId};
 
 const TAB: TabId = TabId(7);
@@ -69,7 +73,7 @@ fn job_of(jobs: &[TabJob]) -> u64 {
     match jobs.first() {
         Some(TabJob::Run(run) | TabJob::Count(run)) => run.job,
         Some(TabJob::Structure(structure)) => structure.job,
-        None => panic!("a job was asked for"),
+        Some(TabJob::Commit(_)) | None => panic!("a job was asked for"),
     }
 }
 
@@ -368,14 +372,10 @@ fn a_closed_table_tab_reopens_kept_and_loaded() {
     assert_eq!(active(&w).grid.len(), 1_000);
 }
 
-/// Needs a server: `QUARY_TEST_POSTGRES_URL=postgres://… cargo test -- --ignored`.
 #[test]
 #[ignore = "needs a Postgres server"]
 fn a_table_tab_pages_the_fixture_s_big_table_and_its_keyless_table() {
-    let Ok(url) = std::env::var("QUARY_TEST_POSTGRES_URL") else {
-        eprintln!("QUARY_TEST_POSTGRES_URL is not set: skipped");
-        return;
-    };
+    let Some(url) = quary_testkit::pg_url() else { return };
     let mut w = Workspace::new(WorkspaceId(0), Source::postgres(url), None);
     w.connect();
     w.open_object(ObjectKind::Table, &table("public", "big_table"));
@@ -394,4 +394,111 @@ fn a_table_tab_pages_the_fixture_s_big_table_and_its_keyless_table() {
     assert!(active(&w).sql().is_some_and(|sql| sql.contains("tableoid, ctid")));
     assert_eq!(active(&w).grid.len(), 3);
     assert_eq!(active(&w).paging.count, RowCount::Exact(3));
+}
+
+/// Every element of a window of `width` points that shows `audit.events`, which has no stable order.
+fn drawn(width: f32, setup: fn(&mut Workspace)) -> Vec<rune::ElementInfo> {
+    let mut s = AppState::new(None);
+    let id = s.open(Source::demo());
+    s.windows.opened(windows::MAIN, windows::Role::Workspace(id));
+    if let Some(w) = s.workspace_mut(id) {
+        w.connect();
+        w.open_object(ObjectKind::Table, &table("audit", "events"));
+        setup(w);
+    }
+    let mut rt = rune::Runtime::new(s, crate::view::view, (width, 720.0), rune::Env::new(false, 2.0));
+    rt.frame(0.0);
+    rt.frame(1.0);
+    rt.elements()
+}
+
+fn element_reading<'a>(elements: &'a [rune::ElementInfo], text: &str) -> &'a rune::ElementInfo {
+    let found = elements.iter().find(|e| e.text.as_deref() == Some(text));
+    found.unwrap_or_else(|| panic!("{text:?} is drawn"))
+}
+
+#[test]
+fn the_side_switch_and_the_row_order_warning_read_whole_at_every_width() {
+    for width in [windows::SIZE.0, windows::MIN_SIZE.0] {
+        let elements = drawn(width, |_| {});
+        for text in ["Data", "Structure", view::UNSTABLE] {
+            let shown = element_reading(&elements, text);
+            assert!(!shown.text_cut, "{text:?} is cut at {width}: {:?}", shown.rect);
+        }
+        let warning = element_reading(&elements, view::UNSTABLE);
+        assert!(
+            warning
+                .help
+                .as_deref()
+                .is_some_and(|help| help.starts_with(view::UNSTABLE))
+        );
+        assert!(warning.description.as_deref().is_some_and(|why| why.contains("No key")));
+        let elements = drawn(width, |w| w.active_structure_do(TableTab::show_structure));
+        assert!(!element_reading(&elements, "Structure").text_cut, "cut at {width}");
+    }
+}
+
+/// A window on the demo's `orders`, which has a primary key.
+fn window() -> Runtime<AppState> {
+    let mut s = AppState::new(None);
+    let id = s.open(Source::demo());
+    s.windows.opened(windows::MAIN, windows::Role::Workspace(id));
+    let w = s.workspace_mut(id).expect("the workspace was just opened");
+    w.connect();
+    w.open_object(ObjectKind::Table, &table("public", "orders"));
+    let mut rt = Runtime::new(s, crate::view::view, (1200.0, 800.0), Env::new(false, 2.0));
+    draw(&mut rt);
+    rt
+}
+
+fn draw(rt: &mut Runtime<AppState>) {
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+fn is_read(rt: &Runtime<AppState>, name: &str) -> bool {
+    rt.elements()
+        .iter()
+        .any(|e| !e.exiting && e.accessible_name.as_deref() == Some(name))
+}
+
+#[test]
+fn the_header_of_a_key_column_says_so_and_has_room_for_its_glyph() {
+    let rt = window();
+    let headers: Vec<String> = rt
+        .elements()
+        .iter()
+        .filter(|e| e.role == "columnheader")
+        .filter_map(|e| e.accessible_name.clone())
+        .collect();
+    assert!(headers.iter().any(|h| h == "id, primary key"), "{headers:?}");
+    assert!(headers.iter().any(|h| h == "order_id"), "{headers:?}");
+    let grid = rt.state.current().and_then(|w| w.active_table()).map(|t| &t.grid);
+    let id = grid.and_then(|g| g.columns.first()).expect("the page has columns");
+    assert!(id.name == "id" && id.width >= widths::header("id", 1));
+}
+
+#[test]
+fn a_cell_that_was_drawn_follows_its_value() {
+    let mut rt = window();
+    let mut before = None;
+    for (value, read) in [
+        (Some("first value"), "first value"),
+        (Some("other value"), "other value"),
+        (Some(""), "empty text"),
+        (None, "null value"),
+    ] {
+        rt.update(|s, _| {
+            let t = s.current_mut().and_then(|w| w.active_table_mut());
+            let t = t.expect("the table's tab is active");
+            t.grid.begin(vec![Column::new(0, "note", "text", TypeClass::Text)]);
+            t.grid.push(vec![Box::from([value.map(Box::from)])]);
+        });
+        draw(&mut rt);
+        assert!(is_read(&rt, read), "{read} is not drawn");
+        if let Some(before) = before.replace(read) {
+            assert!(!is_read(&rt, before), "{before} is still drawn");
+        }
+    }
 }

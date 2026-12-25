@@ -4,14 +4,16 @@
 use std::sync::Arc;
 
 use quary_core::connection::{
-    ConnectPlan, ConnectionConfig, DriverKind, Environment, Password, environment_after_edit, format_connection_url,
-    parse_connection_url,
+    ConnectPlan, ConnectionConfig, ConnectionDraft, DriverKind, Environment, Password, environment_after_edit,
+    format_connection_url, parse_connection_url,
 };
+use quary_core::diagnostics::Redactor;
 use quary_core::driver::{ConnectionTarget, Driver, Session};
 use quary_core::error::DbError;
 use quary_core::ssh::{SharedTunnel, TunnelOptions};
 
 use crate::demo::DemoDriver;
+use crate::unsaved::Unsaved;
 
 /// Its name, colour and environment are the one place to read what marks a window's connection:
 /// [`Source::follow`] keeps them in step with the saved connection.
@@ -31,12 +33,18 @@ pub struct Source {
     pub server: Option<String>,
     /// The database asked for, until the server says which one it is.
     pub database: Option<String>,
+    /// What to save it from, while a URL is all there is of it.
+    pub unsaved: Option<Unsaved>,
+    /// Why the saved password could not be read, when that is why there is none.
+    password_unread: Option<String>,
 }
 
 #[derive(Clone)]
 enum Route {
     Direct(ConnectionTarget),
     Tunnel(Arc<Tunnelled>),
+    /// Nowhere, and why.
+    Refused(String),
 }
 
 /// A saved connection behind its tunnel, shared by every session of the workspace.
@@ -44,6 +52,23 @@ struct Tunnelled {
     tunnel: SharedTunnel,
     plan: ConnectPlan,
     password: Option<Password>,
+}
+
+/// The driver for each kind of database Quary can connect to.
+fn drivers() -> [Arc<dyn Driver>; 1] {
+    [Arc::new(quary_pg::PgDriver)]
+}
+
+fn driver_for(kind: DriverKind) -> Option<Arc<dyn Driver>> {
+    drivers().into_iter().find(|driver| driver.kind() == kind)
+}
+
+/// Why connections of `kind` cannot open; `None` when Quary has a driver for them.
+pub fn no_driver(kind: DriverKind) -> Option<String> {
+    match driver_for(kind) {
+        Some(_) => None,
+        None => Some(format!("Quary cannot connect to {} databases yet.", kind.label())),
+    }
 }
 
 impl Source {
@@ -61,7 +86,40 @@ impl Source {
             environment: None,
             server: None,
             database: None,
+            unsaved: None,
+            password_unread: None,
         }
+    }
+
+    /// The server a URL from outside the app names, as a temporary connection that can be saved.
+    /// A `key=value` connection string opens as it is but can't be saved, and neither can a URL
+    /// with an option that could send the connection elsewhere than its fields say. The error says
+    /// what is wrong, also with an option the driver doesn't know, without repeating the URL.
+    pub fn from_url(url: &Password) -> Result<Source, String> {
+        let text = url.expose().trim();
+        let sends_elsewhere = |url: &str| {
+            parse_connection_url(url).is_ok_and(|parsed| {
+                parsed.config.driver == DriverKind::Postgres && parsed.config.overriding_option().is_some()
+            })
+        };
+        let check = || quary_pg::check(&ConnectionTarget::new(text)).map_err(|err| err.message);
+        if (!text.contains("://") && text.contains('=')) || sends_elsewhere(text) {
+            check()?;
+            return Ok(Source::postgres(text.to_owned()));
+        }
+        let mut draft = ConnectionDraft::new(DriverKind::Postgres);
+        let password = draft.apply_url(text).map_err(|err| err.message)?;
+        if draft.driver != DriverKind::Postgres {
+            return Err(format!("Quary cannot open {} databases yet", draft.driver.label()));
+        }
+        check()?;
+        let mut source = Source::postgres(text.to_owned());
+        source.unsaved = Some(Unsaved {
+            draft,
+            password,
+            dismissed: false,
+        });
+        Ok(source)
     }
 
     /// The server at `url`, named after its database, else its host.
@@ -93,10 +151,7 @@ impl Source {
         password: Option<&Password>,
         options: TunnelOptions,
     ) -> Option<Source> {
-        if !Source::supports(config) {
-            return None;
-        }
-        let driver: Arc<dyn Driver> = Arc::new(quary_pg::PgDriver);
+        let driver = driver_for(config.driver)?;
         let plan = ConnectPlan::of(config);
         let route = match &plan {
             ConnectPlan::Direct(config) => {
@@ -112,6 +167,10 @@ impl Source {
                 plan: plan.clone(),
                 password: password.cloned(),
             })),
+            ConnectPlan::Refused { option } => Route::Refused(format!(
+                "Quary did not connect: this connection has the option {option}, which could send it elsewhere \
+                 than its fields say. Edit the connection and remove the option from its URL."
+            )),
         };
         Some(Source {
             driver,
@@ -122,6 +181,8 @@ impl Source {
             environment: Some(config.environment),
             server: config.server(),
             database: config.database.clone(),
+            unsaved: None,
+            password_unread: None,
         })
     }
 
@@ -140,29 +201,84 @@ impl Source {
         self.environment = environment_after_edit(self.environment, opened, before, after);
     }
 
+    /// Makes this the saved connection `config`, which goes where this does.
+    pub fn become_saved(&mut self, config: &ConnectionConfig) {
+        self.unsaved = None;
+        self.saved = Some(config.clone());
+        self.name = config.name.clone();
+        self.colour = config.colour.clone();
+        self.environment = Some(config.environment);
+    }
+
+    /// The same source, which connects without its saved password because reading it failed for
+    /// `reason`.
+    pub fn with_unread_password(self, reason: String) -> Source {
+        Source {
+            password_unread: Some(reason),
+            ..self
+        }
+    }
+
     /// Whether Quary has a driver for a saved connection's database.
     pub fn supports(config: &ConnectionConfig) -> bool {
-        config.driver == DriverKind::Postgres
+        driver_for(config.driver).is_some()
     }
 
     /// Opens a session, through the tunnel when there is one, opening or restarting it first.
     /// Blocks: call it off the UI thread.
     pub fn connect(&self) -> Result<Box<dyn Session>, DbError> {
-        match &self.route {
+        let session = match &self.route {
             Route::Direct(target) => self.driver.connect(target),
-            Route::Tunnel(tunnelled) => {
-                let endpoint = tunnelled
-                    .tunnel
-                    .endpoint()
-                    .map_err(|err| DbError::new(err.to_string()))?;
-                let config = tunnelled
-                    .plan
-                    .through(Some(&endpoint))
-                    .ok_or_else(|| DbError::new("the SSH tunnel has no socket to connect to"))?;
-                let target = ConnectionTarget::new(format_connection_url(&config, tunnelled.password.as_ref()));
-                self.driver.connect(&target)
-            }
+            Route::Tunnel(tunnelled) => tunnelled
+                .tunnel
+                .connect(|endpoint| {
+                    let config = tunnelled
+                        .plan
+                        .through(Some(endpoint))
+                        .ok_or_else(|| DbError::new("the SSH tunnel has no socket to connect to"))?;
+                    let target = ConnectionTarget::new(format_connection_url(&config, tunnelled.password.as_ref()));
+                    self.driver.connect(&target)
+                })
+                .map_err(|err| DbError::new(err.to_string()))?,
+            Route::Refused(why) => Err(DbError::new(why.clone())),
+        };
+        session.map_err(|err| self.explained(err))
+    }
+
+    /// Says why no password was sent, when the server asked for one.
+    fn explained(&self, err: DbError) -> DbError {
+        if !err.is_password_not_sent() {
+            return err;
         }
+        let why = match &self.password_unread {
+            Some(reason) => format!(
+                "the saved one could not be read from the Keychain ({})",
+                reason.trim_end_matches('.')
+            ),
+            None => "this connection has none".to_owned(),
+        };
+        DbError {
+            message: format!("{err}: {why}."),
+            ..err
+        }
+    }
+
+    /// What takes this source's password, and any other credential, out of a message about it.
+    pub fn redactor(&self) -> Redactor {
+        match &self.route {
+            Route::Direct(target) => Redactor::for_target(target.as_str()),
+            Route::Tunnel(tunnelled) => match &tunnelled.password {
+                Some(password) => Redactor::default().password(password),
+                None => Redactor::default(),
+            },
+            Route::Refused(_) => Redactor::default(),
+        }
+    }
+
+    /// Why the saved password could not be read.
+    #[cfg(test)]
+    pub fn password_unread(&self) -> Option<&str> {
+        self.password_unread.as_deref()
     }
 
     /// The target a direct source connects to; `None` behind a tunnel.
@@ -170,7 +286,7 @@ impl Source {
     pub fn target(&self) -> Option<&ConnectionTarget> {
         match &self.route {
             Route::Direct(target) => Some(target),
-            Route::Tunnel(_) => None,
+            Route::Tunnel(_) | Route::Refused(_) => None,
         }
     }
 
@@ -178,7 +294,7 @@ impl Source {
     #[cfg(test)]
     pub fn tunnel_pid(&self) -> Option<u32> {
         match &self.route {
-            Route::Direct(_) => None,
+            Route::Direct(_) | Route::Refused(_) => None,
             Route::Tunnel(tunnelled) => tunnelled.tunnel.pid(),
         }
     }

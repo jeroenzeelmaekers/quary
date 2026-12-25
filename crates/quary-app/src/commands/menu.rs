@@ -18,9 +18,10 @@ const MENUS: &[(&str, &[&[&str]])] = &[
     (
         "File",
         &[
-            &["window.welcome", "welcome.new"],
+            &["window.welcome", "welcome.new", "welcome.new_from_url"],
             &["tab.new", "sidebar.open", "tab.reopen"],
             &["table.keep_open", "tab.close"],
+            &["transfer.import", "transfer.export"],
         ],
     ),
     (
@@ -44,19 +45,27 @@ const MENUS: &[(&str, &[&[&str]])] = &[
             &["query.run", "query.run_selection", "query.run_all", "query.stop"],
             &["query.continue_on_error", "query.jump_to_error"],
             &["query.pin_result"],
+            &["query.format", "query.uppercase_keywords", "query.minify"],
         ],
     ),
     (
         "Table",
         &[
-            &["table.previous_page", "table.next_page", "table.refresh"],
+            &[
+                "table.previous_page",
+                "table.next_page",
+                "table.refresh",
+                "structure.refresh",
+            ],
             &["table.count", "table.stop_count"],
-            &["table.copy_sql", "table.open_sql"],
+            &["structure.show", "structure.show_data"],
+            &["table.copy_sql", "structure.copy_create", "table.open_sql"],
         ],
     ),
     (
         "Connection",
         &[
+            &["connection.info"],
             &["welcome.find", "welcome.connect"],
             &["welcome.edit", "welcome.duplicate", "welcome.copy_url"],
             &["welcome.delete"],
@@ -67,6 +76,7 @@ const MENUS: &[(&str, &[&[&str]])] = &[
                 "connection_form.stop_test",
                 "connection_form.cancel",
             ],
+            &["workspace.save_connection"],
         ],
     ),
     (
@@ -87,7 +97,13 @@ const MENUS: &[(&str, &[&[&str]])] = &[
             ],
         ],
     ),
-    ("Help", &[&["help.guide", "help.report_issue"]]),
+    (
+        "Help",
+        &[
+            &["help.guide", "help.report_issue"],
+            &["help.copy_diagnostics", "help.reveal_logs"],
+        ],
+    ),
 ];
 
 /// The menus the system's own items come first in.
@@ -111,7 +127,7 @@ impl Shown {
         Shown {
             title: title(s, command),
             checked: checked(s, command.id),
-            enabled: (command.enabled)(s),
+            enabled: super::can_run(s, command.id),
             keys: key_equivalent(&s.keymap, command.id),
         }
     }
@@ -138,11 +154,11 @@ fn title(s: &AppState, command: &Command) -> &'static str {
 
 /// Whether the command `id` shows a checkmark, for a command that switches a setting.
 fn checked(s: &AppState, id: &str) -> Option<bool> {
-    (id == query_tab::CONTINUE_ON_ERROR).then(|| {
-        s.current()
-            .and_then(|w| w.active_query())
-            .is_some_and(|q| q.on_error == OnError::Continue)
-    })
+    if id != query_tab::CONTINUE_ON_ERROR {
+        return super::checked(s, id);
+    }
+    let query = s.current().and_then(|w| w.active_query());
+    Some(query.is_some_and(|q| q.on_error == OnError::Continue))
 }
 
 /// The key equivalent a menu shows for `id`: its first keys, when the menu bar can show them.
@@ -296,7 +312,10 @@ mod tests {
         };
         assert_eq!(
             ids(grouped("Help", &[&["help.report_issue"], &["help.nothing"]])),
-            [["help.report_issue"], ["help.guide"]]
+            [
+                vec!["help.report_issue"],
+                vec!["help.guide", "help.copy_diagnostics", "help.reveal_logs"]
+            ]
         );
     }
 

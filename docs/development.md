@@ -34,7 +34,8 @@ in a workflow, so it runs the same locally and in CI.
 | `test` | `cargo test --workspace` |
 | `snapshots` | `cargo test -p quary-app --test snapshots`: renders every headless scene and compares it with its reference PNG (see [Snapshots](#snapshots)) |
 | `audit` | `cargo audit`; outside the Nix shell it is skipped when `cargo-audit` isn't installed (`cargo install cargo-audit`) |
-| `integration` | Not run by default. `scripts/tls-fixture` and `docker compose --profile tls up -d --wait`, then `cargo test --workspace -- --ignored` once against each Postgres fixture; off macOS it leaves out `quary-app`, which needs the Keychain |
+| `integration` | Not run by default. `scripts/integration`: starts the fixture servers on free ports, writes their dumps with `scripts/fixture-dumps`, runs `cargo test --workspace -- --ignored` once against each Postgres fixture, runs `scripts/fixture-dumps restore` and stops the servers; off macOS it leaves out `quary-app`, which needs the Keychain |
+| `bundle` | Not run by default. `scripts/bundle`, then `scripts/bundle-check --launch`, which opens the built app (see [App bundle](#app-bundle)) |
 
 `.github/workflows/ci.yml` runs the same steps on every pull request and push to `main`, as
 parallel jobs:
@@ -60,8 +61,47 @@ CI sets `QUARY_CHECK_PROFILE=ci`, which builds with `[profile.ci]` from `Cargo.t
 optimization and no debug info, so a cold build is quicker. The cargo cache is keyed on
 `Cargo.lock`, so a run that changes no dependency skips compiling Rune.
 
+`.github/workflows/bundle.yml` runs the `bundle` step on a macOS runner, only for a pull request that
+changes `packaging/macos/`, `scripts/bundle`, `scripts/bundle-check`, `scripts/check`, the root or
+`quary-app` `Cargo.toml`, `rust-toolchain.toml` or the workflow itself, or when started by hand. It turns the release profile's optimizer and LTO off through `CARGO_PROFILE_RELEASE_*`
+to keep that build short, so it checks the bundle, not the optimized binary.
+
 `.github/workflows/audit.yml` runs the `audit` step every Monday, so an advisory published
 against a dependency shows up without waiting for a pull request.
+
+## App bundle
+
+```sh
+scripts/bundle                 # target/bundle/Quary.app, from an arm64 release build
+```
+
+`scripts/bundle` builds the release binary for the macOS version in `LSMinimumSystemVersion`, puts it
+with `packaging/macos/Info.plist` and `AppIcon.icns` into `Quary.app`, takes the version from
+`Cargo.toml`, signs the bundle ad hoc and runs `scripts/bundle-check` on it. That fails when the
+binary is not arm64, needs a newer macOS than the `Info.plist` says, links anything outside
+`/usr/lib` and `/System/Library` (so a `/nix/store` path fails it), when an icon size or the version
+is missing, or when the links and file types differ from the table below. With `--launch` it also
+opens the app, waits for its first window and checks its name and that macOS lists it for each URL
+scheme. It then quits the copy it opened, also when no window appeared.
+
+An ad-hoc signature is enough to run the app on the Mac that built it. It is no developer identity:
+Gatekeeper stops a copy downloaded elsewhere, and the Keychain asks again after each rebuild.
+
+`Info.plist` declares:
+
+| What | Values |
+| --- | --- |
+| Bundle id | `dev.quary.app` |
+| Minimum macOS | 13.0, the oldest Rune's Metal backend runs on |
+| URL schemes | `quary`; `postgres`, `postgresql` and `mysql` as an alternate handler, so another client that claims them by default comes first |
+| File types | `.sql` (`org.iso.sql`); `.sqlite`, `.sqlite3`, `.db`, `.db3` (`org.sqlite.sqlite`), both as an alternate handler, so Quary shows under Open With without becoming the default |
+
+The app is listed for those links and files but does not act on them yet: opening one only brings
+Quary up ([#88](https://github.com/jeroenzeelmaekers/quary/issues/88)).
+
+The icon is drawn in `packaging/macos/AppIcon.svg`, and without the rows in `AppIcon-small.svg` for
+16 and 32 pt. After changing either, run `scripts/app-icon`, which renders every size into
+`AppIcon.icns`, and commit all of them.
 
 ## Snapshots
 
@@ -106,42 +146,75 @@ the accessibility tree by key, role or text. Behaviour that takes key presses or
 from Rune input scripts in `crates/quary-app/tests/scripts/` (`--script <file> --at 3 --tree …`),
 and the test asserts on the tree it ends with: `tab-keys.json` opens, switches, closes and reopens
 tabs from the keyboard, `run-statement.json` types a three-statement script, moves the caret
-into the second statement and runs it with ⌘↩, and `table-paging.json` opens a table from the
-sidebar and pages forward and back with ⌘], the next-page button and ⌘[.
+into the second statement and runs it with ⌘↩, `close-window-*.json` and `quit-*.json` send the
+close button's and the system's quit request (`close_request`, `quit_request`), `transaction-*.json`
+begin a transaction and close the tab, the window or the app over it, and `table-paging.json` opens a table from the
+sidebar and pages forward and back with ⌘], the next-page button and ⌘[. The scripts `structure-data`,
+`structure-scroll` and `structure-return` scroll a table tab's data and structure and switch between
+them with ⌃⌘] and ⌃⌘[; the three `structure-cursor-*` scripts check that the page follows the cursor.
+
+Rune at the pinned `rev` panics when a scroll viewport fades out after its commit shrank the layout,
+so the workspace's `main` column drops a removed tab at once (`child_exit_motion`) and the sidebar's
+context menu closes in an instant commit. `crates/quary-app/src/workspace/rune_exit_tests.rs` is the
+smallest reproduction; it fails once a newer Rune no longer panics, and names what to remove.
 
 ## Fixture servers
 
-The tests that need a database server are `#[ignore]`d, so `cargo test` needs none.
+The tests that need a database server are `#[ignore]`d, so `cargo test` needs none, and
+`-- --ignored` asks for them. They are not behind a cargo feature: ignored tests still compile, so
+`clippy` and `test` catch one that a change breaks, `cargo test` lists what it left out, and one
+build serves both kinds.
+
 `docker-compose.yml` runs one server per supported database on loopback ports a local install
 doesn't use, each with user, password and database `quary`:
 
 | Service | Image | Port | Variable |
 | --- | --- | --- | --- |
 | `postgres` | newest supported Postgres | 55432 | `QUARY_TEST_POSTGRES_URL` |
-| `postgres-oldest` | oldest supported Postgres | 55433 | `QUARY_TEST_POSTGRES_OLDEST_URL` |
+| `postgres-oldest` | oldest supported Postgres | 55433 | `QUARY_TEST_POSTGRES_URL` |
 | `mysql` | MySQL LTS | 53306 | `QUARY_TEST_MYSQL_URL` |
 | `mariadb` | MariaDB LTS | 53307 | `QUARY_TEST_MARIADB_URL` |
 | `postgres-tls` | Postgres 17 with TLS, under the `tls` profile | 55434 | `QUARY_TEST_POSTGRES_TLS_URL`, `QUARY_TEST_POSTGRES_TLS_CERTS` |
+
+The ports are the defaults of `QUARY_FIXTURE_POSTGRES_PORT`, `QUARY_FIXTURE_POSTGRES_OLDEST_PORT`,
+`QUARY_FIXTURE_POSTGRES_TLS_PORT`, `QUARY_FIXTURE_MYSQL_PORT` and `QUARY_FIXTURE_MARIADB_PORT`; an
+empty value takes any free port. `scripts/check integration` sets them all empty and names its
+compose project after the checkout's path, so two worktrees can run it side by side and next to
+servers started by hand. It removes its servers when it ends, and on CI prints their logs first
+when it failed.
 
 Each loads `fixtures/<dialect>/` on start and keeps its data in memory, so a restart starts from
 the fixture again. A fixture that fails to load stops its server, and `docker compose up --wait`
 fails. Every schema has a table of each common column type (with a row of extremes and a row of
 `NULL`s), `event_log` without a primary key, `customers`, `orders` and `order_lines` with foreign
-keys and a composite key, the `customer_orders` view, the `order_totals` materialized view, the
+keys and a composite key, the `customer_orders` view (in Postgres with a
+rule of two statements), the `order_totals` materialized view, the
 `order_total` function, the `orders_touch_updated_at` trigger, tables with quoted and unicode
 names, and `big_table`, whose 100,000 rows the server generates. MySQL and MariaDB have no
 materialized views, so theirs is the table `order_totals_materialized`, filled by the
 `refresh_order_totals` procedure. Postgres also has the partitioned tables `regions` and
 `region_visits`, each with partitions, the second referencing the first.
 
+`scripts/fixture-dumps` writes real `pg_dump`, `mysqldump` and `mariadb-dump` output of these
+schemas to `target/fixture-dumps/`. `crates/quary-pg/tests/dump.rs` splits the Postgres dumps in
+`QUARY_TEST_POSTGRES_DUMPS` and runs every statement into an empty database.
+`crates/quary-core/tests/mysql_dumps.rs` splits those in `QUARY_TEST_MYSQL_DUMPS`; there is no
+MySQL driver yet, so `scripts/fixture-dumps restore` then has the servers' own clients run the
+split statements and compares a dump of the result with one of the fixture.
+
 Tests get a session from `quary-testkit`: `quary_testkit::pg()` connects to the server in
 `QUARY_TEST_POSTGRES_URL`, or to the compose server when it is unset. When the compose server is
-absent it prints how to start it and returns `None`, and the test returns early; a server named in
+absent it prints how to start it and returns `None`, and the test returns early; `pg_url()` does the
+same for a test that opens its own sessions, and `ssh::ssh_server()` for an sshd. A server named in
 the variable that refuses fails the test, so CI can't pass by skipping. `scripts/check integration`
 starts the servers and runs the ignored tests once against each Postgres major; the CI job
 `driver integration tests` runs that step on Linux, where `quary-app` doesn't build (it uses the
-macOS Keychain), so its one server test runs only locally on a Mac. Stop the servers with
+macOS Keychain), so its server tests run only locally on a Mac. Stop servers you started by hand with
 `docker compose --profile tls down`; without the profile, `postgres-tls` keeps running.
+
+`crates/quary-pg/tests/conformance.rs` runs the conformance suite every driver has to pass and prints which
+cases it skipped, also when it passes. [Adding a driver](drivers.md) describes the suite. A check that
+any database should pass belongs there; the other files in `crates/quary-pg/tests/` are for Postgres alone.
 
 The TLS tests in `crates/quary-pg/tests/tls.rs` use `postgres-tls`. It starts only with
 `--profile tls`, after `scripts/tls-fixture` has written a throwaway CA's `ca.pem`, a `server.pem`
@@ -160,4 +233,6 @@ one. Name it with `QUARY_TEST_SSH_CONFIG` (an ssh config with the key, user, por
 database's `host:port` as the sshd sees it), then run the ignored tests in
 `crates/quary-core/tests/ssh_tunnel.rs`, `crates/quary-testkit/tests/ssh_tunnel.rs` and
 `crates/quary-app/src/source_tests.rs`, which opens a saved connection through the tunnel as the
-welcome window does. Without the variables they skip.
+welcome window does. Without the variables they skip. Give the sshd `PerSourcePenalties no`: the tests
+fail logins on purpose, and since OpenSSH 9.8 sshd then drops every connection from that address for
+15 seconds or more. `quary-core`'s tests wait that out; the others fail.

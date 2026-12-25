@@ -3,6 +3,7 @@
 
 mod decode;
 mod queries;
+mod source;
 
 use postgres::types::FromSql;
 use postgres::{Client, Row};
@@ -16,6 +17,8 @@ use quary_core::schema::{
 
 use crate::dialect::PgDialect;
 use crate::session::describe;
+
+pub use source::{PORTABLE, create_statement};
 
 const UNDEFINED_TABLE: &str = "42P01";
 const UNDEFINED_OBJECT: &str = "42704";
@@ -53,20 +56,23 @@ pub fn schema_objects(client: &mut Client, schema: &str) -> Result<Vec<SchemaObj
     Ok(objects)
 }
 
-pub fn table_structure(client: &mut Client, table: &ObjectRef) -> Result<TableStructure, DbError> {
+/// The row of [`queries::TABLE`] for `table`.
+fn find_table(client: &mut Client, table: &ObjectRef) -> Result<Row, DbError> {
     let schema = table.schema.as_deref().unwrap_or("public");
-    let rows = client
-        .query(queries::TABLE, &[&schema, &table.name])
-        .map_err(describe)?;
-    let Some(found) = rows.first() else {
-        return Err(DbError {
+    client
+        .query_opt(queries::TABLE, &[&schema, &table.name])
+        .map_err(describe)?
+        .ok_or_else(|| DbError {
             sqlstate: Some(UNDEFINED_TABLE.to_owned()),
             ..DbError::new(format!(
                 "no table, view or materialized view {}",
                 PgDialect.qualified(table)
             ))
-        });
-    };
+        })
+}
+
+pub fn table_structure(client: &mut Client, table: &ObjectRef) -> Result<TableStructure, DbError> {
+    let found = &find_table(client, table)?;
     let oid: u32 = get(found, 0)?;
     let mut structure = TableStructure {
         estimated_rows: decode::count(get(found, 2)?),
@@ -78,10 +84,20 @@ pub fn table_structure(client: &mut Client, table: &ObjectRef) -> Result<TableSt
     constraints(client, oid, &mut structure)?;
     structure.indexes = indexes(client, oid)?;
     structure.triggers = triggers(client, oid)?;
-    structure.has_foreign_parts = client
-        .query_one(queries::FOREIGN_PARTS, &[&oid])
-        .map_err(describe)
-        .and_then(|row| get(&row, 0))?;
+    for part in client.query(queries::PARTS, &[&oid]).map_err(describe)? {
+        structure.parts.push(ObjectRef::new(
+            Some(&get::<String>(&part, 0)?),
+            &get::<String>(&part, 1)?,
+        ));
+        structure.has_foreign_parts |= get::<String>(&part, 2)? == "f";
+    }
+    structure.has_inheriting_tables = !structure.parts.is_empty() && get::<String>(found, 1)? != "p";
+    for parent in client.query(queries::PARTITION_OF, &[&oid]).map_err(describe)? {
+        structure.partition_of.push(ObjectRef::new(
+            Some(&get::<String>(&parent, 0)?),
+            &get::<String>(&parent, 1)?,
+        ));
+    }
     Ok(structure)
 }
 
@@ -203,6 +219,7 @@ fn indexes(client: &mut Client, oid: u32) -> Result<Vec<Index>, DbError> {
                 columns: get(row, 4)?,
                 predicate: get(row, 5)?,
                 definition: get(row, 6)?,
+                valid: get(row, 7)?,
             })
         })
         .collect()

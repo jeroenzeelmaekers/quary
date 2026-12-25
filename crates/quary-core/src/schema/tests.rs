@@ -46,6 +46,29 @@ fn the_primary_key_addresses_a_row() {
 }
 
 #[test]
+fn a_column_knows_the_keys_it_is_part_of() {
+    let table = TableStructure {
+        columns: vec![column("order_id", false), column("sku", false), column("note", true)],
+        primary_key: Some(key("t_pkey", &["order_id", "sku"])),
+        foreign_keys: vec![ForeignKey {
+            name: "t_order_fkey".to_owned(),
+            columns: vec!["order_id".to_owned()],
+            table: ObjectRef::new(Some("public"), "t"),
+            referenced_table: ObjectRef::new(Some("public"), "orders"),
+            referenced_columns: vec!["id".to_owned()],
+            on_update: ReferentialAction::NoAction,
+            on_delete: ReferentialAction::NoAction,
+        }],
+        ..TableStructure::default()
+    };
+    let keys = |name| (table.in_primary_key(name), table.in_foreign_key(name));
+    assert_eq!(keys("order_id"), (true, true));
+    assert_eq!(keys("sku"), (true, false));
+    assert_eq!(keys("note"), (false, false));
+    assert_eq!(["order_id", "sku", "note"].map(|name| table.keys_of(name)), [2, 1, 0]);
+}
+
+#[test]
 fn without_a_primary_key_a_unique_key_over_not_null_columns_addresses_a_row() {
     let table = TableStructure {
         columns: vec![column("a", true), column("b", false), column("c", false)],
@@ -286,6 +309,20 @@ fn refreshing_one_schema_keeps_the_others_and_restarts_loads_in_flight() {
     assert!(cache.structure(&ObjectRef::new(Some("hr"), "t")).is_some());
     assert!(cache.objects(Some("ops")).is_none());
     assert!(cache.load_objects(Some("ops")).is_some());
+}
+
+#[test]
+fn a_refresh_remembers_that_the_database_has_no_schemas() {
+    let mut cache = SchemaCache::default();
+    assert!(cache.has_schemas());
+    cache.set_has_schemas(false);
+    let Some(ticket) = cache.load_objects(None) else {
+        panic!("the objects load");
+    };
+    cache.store_objects(ticket, None, Ok(Vec::new()));
+    assert!(cache.objects(None).is_some());
+    cache.refresh();
+    assert!(!cache.has_schemas() && cache.objects(None).is_none());
 }
 
 #[test]

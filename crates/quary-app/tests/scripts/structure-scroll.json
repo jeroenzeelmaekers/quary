@@ -1,0 +1,7 @@
+[
+  {"t": 0.10, "type": "key", "name": "[", "cmd": true, "ctrl": true},
+  {"t": 0.40, "type": "wheel", "x": 700, "y": 400, "dy": -2000},
+  {"t": 0.90, "type": "key", "name": "]", "cmd": true, "ctrl": true},
+  {"t": 1.20, "type": "wheel", "x": 700, "y": 120, "dy": -2000},
+  {"t": 1.70, "type": "key", "name": "[", "cmd": true, "ctrl": true}
+]

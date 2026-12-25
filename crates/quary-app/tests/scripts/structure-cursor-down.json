@@ -1,0 +1,5 @@
+[
+  {"t": 0.10, "focus_key": "triggers"},
+  {"t": 0.30, "type": "wheel", "x": 700, "y": 200, "dy": 4000},
+  {"t": 1.20, "type": "key", "name": "Down"}
+]

@@ -35,6 +35,12 @@ pub enum QueryError {
     NulInValue {
         column: String,
     },
+    /// A row without a value in a column that addresses it.
+    NullInRowKey {
+        column: String,
+    },
+    /// A row key read for another identity than the one it is used with.
+    WrongRowKey,
     /// An offset on a query without a limit.
     OffsetWithoutLimit,
     RawWhere(RawWhereError),
@@ -69,6 +75,10 @@ impl fmt::Display for QueryError {
             QueryError::NulInValue { column } => {
                 write!(f, "the value for \"{}\" holds a NUL character", shortened(column))
             }
+            QueryError::NullInRowKey { column } => {
+                write!(f, "the row has no value in \"{}\" to find it by", shortened(column))
+            }
+            QueryError::WrongRowKey => f.write_str("the row's key does not fit the table's"),
             QueryError::OffsetWithoutLimit => f.write_str("an offset needs a limit"),
             QueryError::RawWhere(err) => write!(f, "the SQL filter {err}"),
         }

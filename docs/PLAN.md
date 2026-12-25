@@ -13,8 +13,8 @@ grid, sorts in memory, and runs other statements as written. Each tab keeps its 
 with a real cancel and reconnects. Each connection opens in a window of its own; without a URL the app
 opens a welcome window listing the saved connections, which its form adds, edits and tests. A window holds query
 tabs and table tabs, each with its own session; a table tab pages through a table or view built by
-`TableQuery`, without filter or sort yet. There is no editing, no structure view, and no other
-database.
+`TableQuery`, without filter or sort yet, and its other side shows how it is built, read-only. There
+is no editing, and no other database.
 
 ## Product principles
 
@@ -55,6 +55,7 @@ Drivers are blocking and run on worker threads, as today. No async runtime in th
 pub trait Driver {                       // one per database kind
     fn kind(&self) -> DriverKind;
     fn dialect(&self) -> &'static dyn Dialect;
+    fn capabilities(&self) -> Capabilities;
     fn connect(&self, cfg: &ConnectionConfig, secrets: &Secrets) -> Result<Box<dyn Session>, DbError>;
 }
 pub trait Session: Send {                // one live connection
@@ -65,6 +66,7 @@ pub trait Session: Send {                // one live connection
     fn schema_objects(&mut self, schema: Option<&str>) -> Result<Vec<SchemaObject>, DbError>;
     fn table_structure(&mut self, t: &ObjectRef) -> Result<TableStructure, DbError>;
     fn definition(&mut self, o: &SchemaObject) -> Result<String, DbError>; // CREATE text
+    fn create_statement(&mut self, o: &SchemaObject) -> Result<String, DbError>; // a table's or view's, whole
     fn run(&mut self, sql: &str, opts: RunOptions, sink: &mut dyn FnMut(Event)) -> Result<(), DbError>;
     fn canceller(&self) -> Box<dyn Cancel>;                           // usable from another thread
 }
@@ -76,21 +78,70 @@ pub trait Session: Send {                // one live connection
   extensions), then one table's full structure when it is opened. A `SchemaCache` per workspace
   holds what is loaded and drops it on refresh or after a statement that changes the schema.
   Postgres reads `pg_catalog` with bound parameters, and every name comes back as stored.
+- **`Capabilities`** says what a database supports (schemas, several databases, cancel,
+  transactions, transactional DDL, explain formats, result column origin and which structure
+  changes). The interface reads it and never matches on `DriverKind`: what a database lacks is
+  hidden, or disabled with the reason in its tooltip. It asks `Workspace::capabilities()`, not the
+  driver, so what a session learns of its server after connecting can narrow the answer in one
+  place. A driver with `schemas: false` is asked for `schema_objects(None)` and never for
+  `schemas()`; one whose top level is its databases, as MySQL's is, lists those as schemas.
+- The connection form reads a **`FormDescriptor`** (fields, defaults, examples, and whether there is
+  TLS, or a file instead of a server) from the `DriverKind`, since a connection can be saved before
+  Quary has a driver for it. What addresses a row without a key is not a capability: only
+  `Dialect::row_locator` says it, since one column's name is not enough (Postgres's `ctid` repeats
+  across partitions).
 - A **workspace** owns a small set of sessions for one saved connection: one for metadata, one per
   tab that is running something. Sessions are reused, kept alive, and reconnected on failure.
-- **Cancel** is real: Postgres cancel request, `sqlite3_interrupt`, `KILL QUERY`.
+- **Cancel** is real: Postgres cancel request, `sqlite3_interrupt`, `KILL QUERY`. A driver retires
+  the connection a cancelled run used, unless a transaction is open on it: Postgres then waits until
+  the cancel request has landed, in a savepoint when the statement had already ended. Stopping again
+  sends the request again. `Cancel::disconnect` is the way out when the server does not answer:
+  Postgres runs a statement on after its client is gone, so a second connection ends the backend
+  (`pg_terminate_backend`), only while it still holds that same transaction. A cancel request goes
+  out beside it, since that needs no free connection. The session sends nothing after that and
+  closes its connection once the statement returns. Within 2.5 seconds the driver says whether the
+  connection ended or nobody knows, which the tab shows, or the log when the tab is gone. It ended
+  when the server answered the statement or no longer lists the backend with that transaction: the
+  signal alone says nothing of a backend that hangs.
+- Closing a query tab or a window, and quitting, disconnect the editor's queries in flight, except
+  a `COMMIT` in flight. The tunnel closes only after these requests were answered
+  (`session/farewell.rs` counts them), and the quit hooks wait for them as they do for the files.
+- **An open transaction** ends only when the user says so. Whatever would drop its session asks
+  first (`workspace/confirm.rs`), and a commit from there (`changes::commit_open`) has three
+  answers: committed, not committed, and unconfirmed when the connection dropped under it. Nothing
+  closes unless every commit is confirmed, there is no timeout, and the user can stop waiting. An
+  answer counts only for what the question showed (`workspace/asking.rs`): when something is at risk
+  that it had not shown, it is asked again and read aloud, and presses are ignored for a moment.
+  Whatever else changes only updates the text. A button keeps its place from left to right, but a
+  longer list moves the dialog's edge.
+  While the user's own `COMMIT` may be
+  running, nothing promises a rollback. A
+  command that reconnects or edits the connection of an open window has to ask the same way.
+  Force Quit, a crash and a forced shutdown cannot ask.
 - `Event` stays a stream (`Begin(columns)`, `Rows`, `Notice`, `Finished(status)`), and a script can
   produce several result sets. A script runs one statement at a time on its tab's session
   (`quary_core::script`), which adds `Statement(index)` before each statement's events and
   `Failed(error)` for a statement that fails, and stops there or goes on as the run asked. Error
   positions count characters in the statement as it was given, and map back into the editor
   through the splitter's spans. A driver that can tell sends `Transaction(state)` after each
-  statement (idle, open or failed), and finishes a `COMMIT` of a failed transaction as
-  `RolledBack`, since the server rolls it back.
+  statement (idle, open or failed), and finishes a `COMMIT` or `PREPARE TRANSACTION` of a failed
+  transaction as `RolledBack`, since the server rolls it back. The Postgres library does not pass on
+  the state the server reports, so the driver asks for it, and never with a query before the
+  transaction's first one: that would fix its snapshot and refuse `SET TRANSACTION`. It therefore
+  learns which backend holds a transaction right before the first statement known to take a
+  snapshot. While another one comes first, such as a `LOCK TABLE` that waits, a disconnect can only
+  cancel that statement, not end the backend.
+- `quary_core::split` reads a script in memory or from a stream (`StatementReader`), keeps the rows
+  after a Postgres `COPY … FROM stdin` with their statement, marks a statement that may update
+  or delete every row (when unsure, it does), and gives a statement's tokens (`tokens`). The `Dialect` names the flavor, and a
+  `Syntax` adds the server settings that change what a quote or backslash means.
 - **Values stay text** as the server prints them (`Option<Box<str>>`), which is what keeps large
   grids cheap. Each column carries a `TypeClass` (number, text, bool, date-time, json, binary,
   uuid, enum, array, other) plus the server's type name, and that drives alignment, rendering,
   editors and how a literal is written back.
+- Rows are found again by their printed values, so the Postgres driver sets `extra_float_digits`,
+  `DateStyle`, `IntervalStyle` and `bytea_output` on each connection to forms that lose nothing,
+  over the defaults of the role and the connection's `options`. A `SET` in a query tab still works.
 - A `Dialect` owns identifier quoting, literals and casts, `LIMIT`/`OFFSET`, and DDL text. Shared
   SQL generation takes a `&dyn Dialect`; nothing outside a dialect concatenates quotes by hand.
 
@@ -102,18 +153,44 @@ pub trait Session: Send {                // one live connection
   sortable column and the dialect's row locator (Postgres's `tableoid, ctid`), so pages hold
   still; a relation with neither key nor locator and a column nothing sorts shows that its pages
   may repeat or skip rows (`query::page`). Opening an object shows it in a preview
-  tab that the next open replaces until it is kept.
+  tab that the next open replaces until it is kept. The tab's other side shows the structure, read
+  on the metadata session the first time it is shown; both sides stay mounted, so each keeps its
+  scroll. The driver writes its `CREATE` statement, from the server's own text under an empty
+  `search_path`, and names in a comment what that leaves out.
 - A **query tab** streams results as today, each statement to its own result set, with a row cap
   setting and Stop.
+- **Formatting** (`format` in core) is built on the splitter's tokens, not on the `sqlformat` crate:
+  (0.5) reads `#` as a comment in every dialect, which breaks Postgres's `#>`, lays out the text
+  inside dollar quotes, knows no nested comments and takes `'\'` for an open string. Quary compares
+  the tokens before and after and drops a rewrite that would read differently. Lines break on the
+  width of a list's text, never on where it was typed, so formatting twice gives the same text. It
+  is the exception to "Nothing blocks the UI thread": an ordinary script is far below a megabyte,
+  and a worker needs a phase, a stop and a rule for text edited meanwhile. So a whole script of
+  several megabytes makes the window wait, until later work moves it to a worker.
 
 ### Editing: the change set
 
-Edits never run on keystroke. `ChangeSet` in core records cell updates, inserted rows, deleted rows
-and structure changes for one table tab. The grid paints them (modified, inserted, deleted), ⌘S
+Edits never run on keystroke. `ChangeSet` in core records cell updates, inserted rows and deleted
+rows for one table tab; structure changes are kept apart from it and commit through the same
+`apply`, where each statement says how many rows it has to report. The grid paints them (modified, inserted, deleted), ⌘S
 commits them in one transaction, ⇧⌘⌫ discards them, and ⇧⌘P previews the SQL. Rows are addressed
-by primary key, else a unique not-null key, else a driver row id (`ctid`, `rowid`). A table with
-none of these is read-only. `ChangeSet -> Vec<Statement>` is a pure function per dialect and the
-most heavily unit-tested code in the project.
+by primary key, else a unique not-null key, else a driver row id: `rowid`, and in Postgres `ctid`
+with `tableoid`, `xmin` and the table's file node, because `VACUUM` gives a freed `ctid` to a newer
+row and `VACUUM FULL` or `CLUSTER` moves rows to a new file. A Postgres table that others inherit
+from uses the row id even when it has a key, which does not cover their rows. A table with none of
+these is read-only, as is a materialized view, and says why (`query::identity`).
+An update also requires the columns it writes to hold the values they were read with, and a delete
+every column that was read, so a commit never overwrites someone else's change: a row edit that does
+not touch exactly one row rolls everything back. Deletes run first, then updates, then inserts, except
+that a row gives up a key, a unique value or a reference before another statement needs it gone
+(`quary_core::changes`). When deleting a row can delete or change others of the table through foreign
+keys, every delete runs before the updates, so a delete never silently takes an edited row along; moving
+a row away from a deleted one then takes two commits. Rows that trade their keys cannot be committed at
+once, nor can a changed key and a new reference within the table when the foreign key clears references
+to a changed key. The commit (#45) reads the table's structure again first, because these rules follow
+its foreign keys.
+`ChangeSet -> Vec<Statement>` is a pure function per dialect and the most heavily unit-tested code
+in the project.
 
 ### Connections and secrets
 
@@ -126,21 +203,46 @@ most heavily unit-tested code in the project.
   name, so with the public roots anyone holding a publicly signed certificate could pose as the
   server. Only `verify-full` uses the macOS trust store, where libpq asks for `sslrootcert=system`.
 - SSH tunnels by running the system `ssh -N -L` as a child process, so `~/.ssh/config`, agents and
-  hardware keys work unchanged. Password auth over SSH comes later.
+  hardware keys work unchanged. Password auth over SSH comes later. The tunnel's socket lives in a
+  private temporary folder that its process holds a lock on; a free lock marks a folder to sweep.
 
 ### Preferences and interface state
 
 - Settings live in `~/Library/Application Support/Quary/settings.json`: table page size (1,000),
-  query row cap (100,000), grid density, editor font size, appearance (system, light, dark) and
-  keymap overrides (command id to shortcut).
+  query row cap (100,000), grid density, editor font size, keyword case for formatting (upper,
+  lower, keep), appearance (system, light, dark) and keymap overrides (command id to shortcut).
 - What the interface remembers per connection lives next to it in `ui-state.json`, keyed by
-  connection id: column widths, hidden columns and column order per table, pinned and recent
-  objects, and sidebar expansion.
+  connection id: column widths, hidden columns and column order per database and table, pinned and
+  recent objects per database, and sidebar expansion.
 - Both are versioned JSON read leniently by `quary_core::prefs`: a missing or mistyped value takes
-  its default on its own, numbers are clamped, unknown keys are written back, and a file that is
-  not JSON is renamed to `<name>.corrupt-<time>` rather than overwritten.
+  its default on its own, numbers are clamped, unknown keys and values this build cannot read are
+  written back until they are changed, and a file that is not JSON is renamed to
+  `<name>.corrupt-<time>` rather than overwritten.
 - The app reads both off the UI thread at start-up and writes them off the UI thread, atomically,
-  half a second after the last change and when it quits.
+  half a second after the last change and when it quits. Quitting waits up to 3 seconds for these
+  files, `connections.json` and the servers asked to end a connection, and a logout or shutdown half
+  a second. A save that fails is
+  reported once, until a save works, and tried again after a second, then ever less often, up to
+  five minutes apart. Scenes keep
+  preferences in memory, and a headless run leaves the real folder alone.
+- A save first reads the file again and changes only what changed in this run, so edits made by hand
+  or by a second running copy are normally kept, and take effect at the next start. When both
+  changed the same value the last save wins; a list, such as the pinned objects of a database, is
+  one value. Nothing locks the file, so when two copies save at the same moment one change can be
+  lost. `connections.json` is saved whole: the last save wins.
+- These files and `connections.json` share `quary_core::storage`: it writes through a symlink and
+  removes partial files older than an hour that a crash left behind. A symlink into a missing folder
+  is an error, not an empty file, as its disk may not be mounted.
+
+### Diagnostics
+
+- A log in `~/Library/Logs/Quary/` rotates at 1 MB, and a panic writes a crash report beside it.
+  Both stay on the Mac: nothing is sent.
+- Only `Redacted` text can be logged: text fixed in the source, or cleaned by a `Redactor` that
+  knows the connection's password. SQL, server messages about a statement and panic messages with
+  values in them are never written, since they can quote a row.
+- Release builds keep their symbol table (`strip = "debuginfo"`), so a crash report's backtrace
+  names functions.
 
 ### App structure
 
@@ -183,7 +285,9 @@ App
 - Unit tests in `quary-core` for everything pure.
 - Driver integration tests against servers from `docker-compose.yml` (Postgres, MySQL, MariaDB)
   with one shared fixture schema; SQLite uses a temp file. They run in CI and are skipped locally
-  when the server is absent.
+  when the server is absent. One conformance suite in `quary-testkit` runs against every driver; what a
+  database cannot do comes from its `Capabilities`, and a new driver is done when it passes
+  ([Adding a driver](drivers.md)).
 - Headless scenes with PNG snapshots and element-tree assertions for UI.
 - A `perf` example that loads a million rows and fails on a frame-time regression.
 

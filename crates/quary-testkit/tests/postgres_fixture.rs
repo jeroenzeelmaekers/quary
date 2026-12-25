@@ -1,10 +1,11 @@
-//! The Postgres fixture holds every object the driver tests rely on, on both supported majors.
-//! Ignored by default: `docker compose up -d --wait && cargo test -p quary-testkit -- --ignored`.
+//! The Postgres fixture holds every object the driver tests rely on, whichever supported major it
+//! runs. Ignored by default and skipped when the fixture server is absent:
+//! `docker compose up -d --wait && cargo test -p quary-testkit -- --ignored`.
 
 use quary_core::driver::{Driver, Session};
 use quary_core::object::{ObjectKind, ObjectRef};
 use quary_pg::PgDriver;
-use quary_testkit::{BIG_TABLE_ROWS, pg, pg_oldest, rows, scalar};
+use quary_testkit::{BIG_TABLE_ROWS, pg, rows, scalar};
 
 fn count(session: &mut dyn Session, sql: &str) -> usize {
     scalar(session, sql)
@@ -12,7 +13,10 @@ fn count(session: &mut dyn Session, sql: &str) -> usize {
         .unwrap_or_else(|| panic!("{sql} did not return a count"))
 }
 
-fn the_fixture_is_complete(mut session: Box<dyn Session>) {
+#[test]
+#[ignore = "needs the Postgres fixture server"]
+fn the_postgres_fixture_is_complete() {
+    let Some(mut session) = pg() else { return };
     let d = PgDriver.dialect();
     let session = &mut *session;
     assert_eq!(count(session, "SELECT count(*) FROM big_table"), BIG_TABLE_ROWS);
@@ -81,18 +85,4 @@ fn the_fixture_is_complete(mut session: Box<dyn Session>) {
     assert_eq!(kind("big_table"), Some(ObjectKind::Table));
     assert_eq!(kind("café_menü"), Some(ObjectKind::Table));
     assert_eq!(kind("customer_orders"), Some(ObjectKind::View));
-}
-
-#[test]
-#[ignore = "needs the Postgres fixture server"]
-fn the_newest_postgres_fixture_is_complete() {
-    let Some(session) = pg() else { return };
-    the_fixture_is_complete(session);
-}
-
-#[test]
-#[ignore = "needs the Postgres fixture server"]
-fn the_oldest_postgres_fixture_is_complete() {
-    let Some(session) = pg_oldest() else { return };
-    the_fixture_is_complete(session);
 }

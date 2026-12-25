@@ -3,6 +3,8 @@ use std::fmt;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
+use crate::storage::without_byte_order_mark;
+
 /// A JSON object, with its keys in sorted order.
 pub type Object = Map<String, Value>;
 
@@ -21,7 +23,8 @@ pub trait Document: Default {
     /// and keeping the keys it does not know.
     fn from_object(object: Object) -> Self;
 
-    /// The value with its unknown keys, without the version.
+    /// The value with its unknown keys, without the version. A key set to null asks to remove
+    /// everything under it from the file, also what this build could not read.
     fn to_object(&self) -> Object;
 
     /// The version this build writes.
@@ -48,13 +51,49 @@ pub struct Decoded<T> {
     pub value: T,
     /// The older version the bytes were written in, when they had to be upgraded.
     pub migrated_from: Option<u64>,
+    pub stored: Stored,
+}
+
+/// A document as it is in its file, beside what this build read in it. The two differ where the
+/// file holds something this build cannot read, such as a choice a newer version added.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Stored {
+    original: Object,
+    read_as: Object,
+    /// Whether there is no file yet, so the first save writes every key.
+    is_new: bool,
+}
+
+impl Stored {
+    /// Nothing in the file yet, and the defaults in use.
+    pub fn fresh<T: Document>() -> Stored {
+        Stored {
+            original: Object::new(),
+            read_as: T::default().to_object(),
+            is_new: true,
+        }
+    }
+
+    /// What this run knew when it read the file before, over what the file holds `now`.
+    pub(super) fn reread(&self, now: Stored) -> Stored {
+        Stored {
+            original: now.original,
+            read_as: self.read_as.clone(),
+            is_new: false,
+        }
+    }
+
+    /// Whether the file holds something under `outer`, `inner`, readable or not.
+    pub(super) fn holds(&self, outer: &str, inner: &str) -> bool {
+        self.original.get(outer).and_then(|value| value.get(inner)).is_some()
+    }
 }
 
 /// Reads a document. A missing or unusable version counts as version 1. A version newer than
 /// this build's is read for what this build understands and kept, so [`encode`] does not
 /// relabel a newer document as an older one.
 pub fn decode<T: Document>(bytes: &[u8]) -> Result<Decoded<T>, NotADocument> {
-    let Ok(Value::Object(mut object)) = serde_json::from_slice::<Value>(bytes) else {
+    let Ok(Value::Object(mut object)) = serde_json::from_slice::<Value>(without_byte_order_mark(bytes)) else {
         return Err(NotADocument);
     };
     let current = T::current_version();
@@ -70,18 +109,56 @@ pub fn decode<T: Document>(bytes: &[u8]) -> Result<Decoded<T>, NotADocument> {
     if found <= current {
         object.remove(VERSION);
     }
+    let original = object.clone();
+    let value = T::from_object(object);
+    let read_as = value.to_object();
     Ok(Decoded {
-        value: T::from_object(object),
+        value,
         migrated_from: (found < current).then_some(found),
+        stored: Stored {
+            original,
+            read_as,
+            is_new: false,
+        },
     })
 }
 
 /// Writes a document as indented JSON with its version.
 pub fn encode<T: Document>(value: &T) -> Vec<u8> {
-    let mut object = value.to_object();
+    encode_onto(value, &Stored::fresh::<T>()).0
+}
+
+/// Writes a document over what it was read from, changing only what differs from what was read:
+/// a value this build could not read keeps its original until it is set to something else or an
+/// entry holding it is removed as a whole. A key missing from an existing file stays missing until
+/// it changes, as it may have been removed by hand. Also returns what is stored once the bytes are
+/// written.
+pub fn encode_onto<T: Document>(value: &T, stored: &Stored) -> (Vec<u8>, Stored) {
+    let now = value.to_object();
+    let mut object = stored.original.clone();
+    carry(&stored.read_as, &now, &mut object, Nulls::Remove);
+    for (key, value) in &now {
+        if stored.is_new && !object.contains_key(key) {
+            object.insert(key.clone(), without_nulls(value));
+        }
+    }
+    put_version::<T>(&mut object);
+    let bytes = text_of(&object);
+    let stored = Stored {
+        original: object,
+        read_as: now,
+        is_new: false,
+    };
+    (bytes, stored)
+}
+
+fn put_version<T: Document>(object: &mut Object) {
     let kept = object.get(VERSION).and_then(Value::as_u64).unwrap_or(0);
     object.insert(VERSION.to_owned(), Value::from(T::current_version().max(kept)));
-    format!("{:#}\n", Value::Object(object)).into_bytes()
+}
+
+fn text_of(object: &Object) -> Vec<u8> {
+    format!("{:#}\n", Value::Object(object.clone())).into_bytes()
 }
 
 /// Carries the changes made between `base` and `edited` over to `loaded`, key by key, so that
@@ -89,13 +166,20 @@ pub fn encode<T: Document>(value: &T) -> Vec<u8> {
 /// rest of the file.
 pub fn rebase<T: Document>(base: &T, edited: &T, loaded: &T) -> T {
     let mut onto = loaded.to_object();
-    carry(&base.to_object(), &edited.to_object(), &mut onto);
+    carry(&base.to_object(), &edited.to_object(), &mut onto, Nulls::Keep);
     T::from_object(onto)
 }
 
-fn carry(base: &Object, edited: &Object, onto: &mut Object) {
-    for key in base.keys().filter(|key| !edited.contains_key(*key)) {
-        onto.remove(key);
+/// What to do with a key set to null, which asks to remove everything under it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Nulls {
+    Keep,
+    Remove,
+}
+
+fn carry(base: &Object, edited: &Object, onto: &mut Object, nulls: Nulls) {
+    for (key, read) in base.iter().filter(|(key, _)| !edited.contains_key(*key)) {
+        remove_read(key, read, onto);
     }
     let nothing = Object::new();
     for (key, now) in edited {
@@ -104,17 +188,50 @@ fn carry(base: &Object, edited: &Object, onto: &mut Object) {
             continue;
         }
         match (now, onto.get_mut(key)) {
-            (Value::Object(now), Some(Value::Object(under))) => {
-                let was = match was {
-                    Some(Value::Object(was)) => was,
-                    _ => &nothing,
-                };
-                carry(was, now, under);
+            (Value::Null, _) if nulls == Nulls::Remove => {
+                onto.remove(key);
+            }
+            (Value::Object(now), under) => {
+                let was = was.and_then(Value::as_object).unwrap_or(&nothing);
+                if let Some(Value::Object(under)) = under {
+                    carry(was, now, under, nulls);
+                    continue;
+                }
+                let mut changed = Object::new();
+                carry(was, now, &mut changed, nulls);
+                if !changed.is_empty() {
+                    onto.insert(key.clone(), Value::Object(changed));
+                }
             }
             _ => {
                 onto.insert(key.clone(), now.clone());
             }
         }
+    }
+}
+
+/// Removes what was read under `key`, and the key itself once nothing unread is left there.
+fn remove_read(key: &str, read: &Value, onto: &mut Object) {
+    if let (Value::Object(read), Some(Value::Object(under))) = (read, onto.get_mut(key)) {
+        for (key, read) in read {
+            remove_read(key, read, under);
+        }
+        if !under.is_empty() {
+            return;
+        }
+    }
+    onto.remove(key);
+}
+
+fn without_nulls(value: &Value) -> Value {
+    match value {
+        Value::Object(fields) => fields
+            .iter()
+            .filter(|(_, value)| !value.is_null())
+            .map(|(key, value)| (key.clone(), without_nulls(value)))
+            .collect::<Object>()
+            .into(),
+        _ => value.clone(),
     }
 }
 

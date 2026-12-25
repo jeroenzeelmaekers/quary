@@ -141,6 +141,15 @@ fn starts_with_ignoring_case(text: &str, prefix: &str) -> bool {
         .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
 }
 
+/// Whether `text` starts as a connection URL with something after its `scheme://`, whether or
+/// not the rest is right.
+pub fn looks_like_connection_url(text: &str) -> bool {
+    text.trim().split_once("://").is_some_and(|(scheme, rest)| {
+        let known = ["postgres", "postgresql", "mysql", "mariadb", "sqlite"];
+        !rest.is_empty() && known.iter().any(|name| scheme.eq_ignore_ascii_case(name))
+    })
+}
+
 /// Reads a `postgres://`, `postgresql://`, `mysql://` or `mariadb://` URL, a `sqlite:` URL or
 /// a plain SQLite file path. Secrets come back beside the config, never inside it.
 pub fn parse_connection_url(input: &str) -> Result<ParsedUrl, UrlError> {

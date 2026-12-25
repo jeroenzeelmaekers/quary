@@ -13,7 +13,7 @@ literal of their own.
 | `faint_text` | The kit's `text_faint` held to AA, for secondary text that carries information |
 | `change` | Staged edits: `modified`, `inserted`, `deleted`, each a `Tint` (`fill`, `text`) |
 | `environment` | Connection environments: `local`, `development`, `staging`, `production`, each a `Tint` |
-| `types` | Cell text colour per `TypeClass` (`types.of(class)`), and `null` |
+| `types` | Cell text colour per `TypeClass` (`types.of(class)`), `null` and `empty` |
 | `space`, `size`, `radius`, `ty` | The spacing, size, radius and type scales below |
 | `row_height(density)` | Grid row height for the user's `Density` setting |
 
@@ -46,16 +46,43 @@ Values for the default (blue) accent, in sRGB.
 | `environment.staging` fill / text | `#fff0db` / `#a25d00` | `#533c1b` / `#ff9f0a` |
 | `environment.production` fill / text | `#ffe4e2` / `#c82c23` | `#532726` / `#ff6e5f` |
 | `types` number, text, other | `#1a1c1f` | `#eff0f2` |
-| `types` bool | `#8f42b6` | `#ce82f7` |
-| `types` date and time | `#1b6f7e` | `#40cbe0` |
-| `types` json, array | `#965600` | `#ff9f0a` |
-| `types` uuid | `#5655d3` | `#919bf4` |
-| `types` enum | `#c4203f` | `#ff7684` |
-| `types` binary | `#656569` | `#a1a1a6` |
-| `types.null` | `#606369` | `#a2a5aa` |
+| `types` bool | `#8b3fb0` | `#d28df8` |
+| `types` date and time | `#1a6b7a` | `#40cbe0` |
+| `types` json, array | `#925300` | `#ff9f0a` |
+| `types` uuid | `#5452cc` | `#99a3f5` |
+| `types` enum | `#be1f3d` | `#ff838e` |
+| `types` binary | `#626265` | `#a8a8ad` |
+| `types.null` | `#5f6268` | `#a6a9ae` |
+| `types.empty` | `#606266` | `#a7a9ac` |
 
-Cell colours are held to AA on a plain row, a striped row and a selected row. `ui::cells::value` draws a cell from them: `NULL` in `types.null`, numbers in the
-monospaced face, every other value in its class's colour. The table tab draws its cells with it.
+Cell colours are held to AA on a plain row, a striped row, and either of them selected. `ui::cells::Cells` draws a
+cell from them, for table tabs and query results alike; what it writes comes from `quary_core::display`:
+
+| Value | Shown as |
+| --- | --- |
+| Number | Monospaced, on the right |
+| Boolean | `true` or `false`, in its class's colour |
+| Date and time, array, enum | As sent, in its class's colour |
+| JSON | On one line, its punctuation in `types.null` |
+| UUID | Monospaced |
+| Binary | Its size and first 8 bytes in hex, monospaced: `16 bytes 89504e470d0a1a0a…` |
+| Text | On one line, cut with `…` after 240 characters. A line break is `↵`, a tab `⇥`, a carriage return `␍`, and any other character that shows as nothing or as a space its code: `<U+00A0>`, `<U+200B>` |
+| `NULL` | Italic `NULL`, in `types.null` |
+| Empty text | Italic `EMPTY`, in `types.empty` |
+| A default to be filled in | Italic `DEFAULT`, in `types.null` |
+
+The marks and the `…` of a cut text are in `types.null`, so a real tab does not look like a typed `⇥`. A joiner or a
+variation selector stays unmarked where a script or an emoji uses it (`quary_core::marks`).
+The marks do not cover trailing plain spaces (Postgres pads `char(n)` with them), a composed letter against
+the same letter decomposed, or a joiner or variation selector that changes nothing where it stands.
+
+VoiceOver reads the last three as "null value", "empty text" and "default value", and says "with marks for hidden
+characters" after a value that has them.
+
+A cell is drawn once and reused (`rune::memo`) until its value changes. `ui::cells::Header` draws a column's
+header: its name, a glyph for a primary and for a foreign key, and its type underneath when asked for (only the
+`cells` scene does). `quary_core::widths` sizes the columns for what the cells and headers write,
+from average advances per script.
 
 ## Spacing
 
@@ -81,6 +108,7 @@ monospaced face, every other value in its class's colour. The table tab draws it
 | `column_min` | 48 | The narrowest a result column resizes to |
 | `mono_digit` | 7.5 | One digit of the monospaced cell face |
 | `grid_compact`, `grid_regular` | 22, 26 | Grid rows at each `Density` (`theme.row_height`) |
+| `grid_typed_header` | 42 | A grid's header with each column's type under its name |
 | `icon` | 16 | An icon's square |
 
 ## Radius
@@ -119,6 +147,9 @@ Rune draws SF Symbols only in native menus (`MenuItem::symbol`); an element in a
 `ui/icons.rs` as Quary's own work, under the repository's licence, and nothing third-party is bundled. Each
 icon also names the SF Symbol that means the same (`icon.sf_symbol()`), for native menus to use.
 
+The app's own icon is `packaging/macos/AppIcon.svg`: a Q that is also a magnifier over result rows, in the
+dark theme's neutrals with the default accent, on the macOS icon grid (an 824 pt tile in 1024).
+
 ## Connections
 
 `ui::connection` marks a connection the same way wherever it is named: `environment_tag` draws its environment on
@@ -136,6 +167,9 @@ its states. Its snapshots are the rendered swatches, checked by `scripts/check s
 | Light | Dark |
 | --- | --- |
 | ![The gallery in light](../crates/quary-app/snapshots/gallery-light.png) | ![The gallery in dark](../crates/quary-app/snapshots/gallery-dark.png) |
+
+The `cells` scene (`crates/quary-app/src/ui/cell_gallery.rs`) shows a data cell of every type class and state,
+and the column headers, at both densities.
 
 Render it yourself with `cargo run -- --scene gallery --theme light|dark --snap target/scenes/gallery.png`.
 Scenes draw with Inter and IBM Plex Mono, so a snapshot is the same on every Mac; the app itself draws with the

@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::capabilities::Capabilities;
 use crate::dialect::Dialect;
 use crate::error::DbError;
 use crate::grid::{Column, Row};
@@ -50,6 +51,8 @@ impl fmt::Debug for ConnectionTarget {
 pub trait Driver: Send + Sync {
     fn kind(&self) -> DriverKind;
     fn dialect(&self) -> &'static dyn Dialect;
+    /// What the database supports, which the interface reads instead of matching on the kind.
+    fn capabilities(&self) -> Capabilities;
     fn connect(&self, target: &ConnectionTarget) -> Result<Box<dyn Session>, DbError>;
     /// Whether every call answers at once from memory, so its sessions can run on the calling
     /// thread and need no worker.
@@ -64,12 +67,13 @@ pub trait Session: Send {
     fn databases(&mut self) -> Result<Vec<String>, DbError>;
     /// Tables and views outside the system's own schemas, ordered by schema then name.
     fn objects(&mut self) -> Result<Vec<DbObject>, DbError>;
-    /// The schemas of the connected database outside the system's own, ordered by name.
+    /// The schemas of the connected database outside the system's own, ordered by name. Not
+    /// called for a driver whose [`Capabilities::schemas`] is `false`.
     fn schemas(&mut self) -> Result<Vec<SchemaInfo>, DbError> {
         Err(not_described())
     }
-    /// Everything `schema` holds, in one round trip, ordered by name. `None` for a database
-    /// without namespaces.
+    /// Everything `schema` holds, in one round trip, ordered by name. `None` asks a database
+    /// without namespaces for everything it holds.
     fn schema_objects(&mut self, _schema: Option<&str>) -> Result<Vec<SchemaObject>, DbError> {
         Err(not_described())
     }
@@ -77,18 +81,45 @@ pub trait Session: Send {
     fn table_structure(&mut self, _table: &ObjectRef) -> Result<TableStructure, DbError> {
         Err(not_described())
     }
+    /// [`Session::table_structure`], but where the server can wait for a table another session has
+    /// locked, an error after a short while instead.
+    fn table_structure_unless_locked(&mut self, table: &ObjectRef) -> Result<TableStructure, DbError> {
+        self.table_structure(table)
+    }
     /// The text that creates a view, materialized view, function or procedure, as the server
     /// writes it.
     fn definition(&mut self, _object: &SchemaObject) -> Result<String, DbError> {
         Err(not_described())
     }
+    /// The statements that create a table, view or materialized view again, which mean the same on
+    /// every connection, led by a comment that names what the object has that they leave out. They
+    /// fit what the server holds under that name now, or this fails, whatever kind `object` says.
+    fn create_statement(&mut self, _object: &SchemaObject) -> Result<String, DbError> {
+        Err(not_described())
+    }
+    /// A script starts: every [`Session::run`] up to the next call is one of its statements. For a
+    /// driver with something to say once per script instead of after each statement.
+    fn begin_script(&mut self) {}
     /// Runs `sql` and streams what it returns to `sink`. Every result set ends with
     /// [`Event::Finished`], and a script can send several; the run ends when this returns, with
     /// a failure if there was one, even after a [`Event::Begin`].
+    ///
+    /// The events of one statement come in this order: [`Event::Begin`] when it returns rows, its
+    /// [`Event::Rows`], [`Event::Transaction`] from a driver that knows, and [`Event::Finished`]
+    /// last. An [`Event::Notice`] can come anywhere before that. A statement that fails sends no
+    /// [`Event::Finished`]: its error is what this returns, after its [`Event::Transaction`].
+    /// [`Event::Statement`] and [`Event::Failed`] are [`run_script`](crate::script::run_script)'s,
+    /// never the driver's.
     fn run(&mut self, sql: &str, options: &RunOptions, sink: &mut dyn FnMut(Event)) -> Result<(), DbError>;
     /// A handle that stops the run in flight, usable from another thread. A cancel while nothing
-    /// runs does nothing, so it never reaches a later run.
+    /// runs does nothing, so it never reaches a later run. A run cancelled inside a transaction
+    /// keeps the connection that holds it, so the transaction ends only when it is told to.
     fn canceller(&self) -> Box<dyn Cancel>;
+    /// Where the transaction stands after the last run, [`Transaction::Idle`] when the run lost its
+    /// connection. [`apply`](crate::changes::apply) refuses a driver that does not report an open one.
+    fn transaction_state(&self) -> Transaction {
+        Transaction::Idle
+    }
     /// Whether the connection is gone, so the session can never answer again.
     fn is_closed(&self) -> bool {
         false
@@ -100,8 +131,56 @@ fn not_described() -> DbError {
 }
 
 pub trait Cancel: Send + Sync {
-    /// Asks the session to stop the run in flight. Returns at once.
+    /// Asks the session to stop the run in flight, again when it was asked before, since the first
+    /// request may never have arrived. Returns at once.
     fn cancel(&self);
+    /// Asks the server to end the session's connection with the transaction it holds, also while
+    /// a statement does not answer. The session is not used again. Returns at once, and `heard`
+    /// learns within [`DISCONNECT_LIMIT`] what is known of it.
+    fn disconnect(&self, heard: OnDisconnected) {
+        self.cancel();
+        heard.say(Disconnected::Unconfirmed);
+    }
+}
+
+/// How long a disconnect waits for the server before it counts as unconfirmed.
+pub const DISCONNECT_LIMIT: Duration = Duration::from_millis(2_500);
+
+/// What became of a request to end a connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Disconnected {
+    /// The connection ended, or nothing ran on it any more: a transaction still open on it is rolled
+    /// back.
+    Ended,
+    /// The server could not be asked or did not answer: a transaction stays open, with its locks,
+    /// until its statement ends.
+    Unconfirmed,
+}
+
+/// Hears once what became of a disconnect. One dropped without a word hears
+/// [`Disconnected::Unconfirmed`], so whoever waits for it always gets an answer.
+pub struct OnDisconnected(Option<Box<dyn FnOnce(Disconnected) + Send>>);
+
+impl OnDisconnected {
+    pub fn new(hear: impl FnOnce(Disconnected) + Send + 'static) -> OnDisconnected {
+        OnDisconnected(Some(Box::new(hear)))
+    }
+
+    pub fn say(mut self, what: Disconnected) {
+        self.tell(what);
+    }
+
+    fn tell(&mut self, what: Disconnected) {
+        if let Some(hear) = self.0.take() {
+            hear(what);
+        }
+    }
+}
+
+impl Drop for OnDisconnected {
+    fn drop(&mut self) {
+        self.tell(Disconnected::Unconfirmed);
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -149,7 +228,8 @@ pub enum Event {
     Statement(usize),
     /// The statement in flight failed, and the script goes on or stops as the run asked.
     Failed(DbError),
-    /// Where the session's transaction stands after the statement, for a driver that knows.
+    /// Where the session's transaction stands after the statement, for a driver that knows. It
+    /// comes before the statement's [`Event::Finished`].
     Transaction(Transaction),
 }
 
@@ -175,7 +255,8 @@ pub enum Finish {
     Capped(Duration),
     /// A statement that returns no rows: how many it changed.
     Changed(u64, Duration),
-    /// A `COMMIT` of a failed transaction, which the server rolled back instead.
+    /// A `COMMIT` or `PREPARE TRANSACTION` of a failed transaction, which the server rolled back
+    /// instead.
     RolledBack(Duration),
     Cancelled,
 }
@@ -189,6 +270,19 @@ mod tests {
         let target = ConnectionTarget::new("postgres://app:hunter2@localhost/app");
         assert_eq!(target.as_str(), "postgres://app:hunter2@localhost/app");
         assert!(!format!("{target:?}").contains("hunter2"));
+    }
+
+    #[test]
+    fn a_disconnect_is_heard_of_exactly_once_even_when_nobody_answers() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let hearing = || {
+            let tx = tx.clone();
+            OnDisconnected::new(move |what| tx.send(what).expect("the test listens"))
+        };
+        hearing().say(Disconnected::Ended);
+        drop(hearing());
+        let heard: Vec<Disconnected> = rx.try_iter().collect();
+        assert_eq!(heard, [Disconnected::Ended, Disconnected::Unconfirmed]);
     }
 
     #[test]

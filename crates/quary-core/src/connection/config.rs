@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use super::id::{ConnectionId, GroupId, Timestamp};
+use super::percent;
 use crate::driver::DriverKind;
 
 /// JSON fields this version does not know, kept so that saving does not drop them.
@@ -12,15 +13,6 @@ pub type UnknownFields = BTreeMap<String, serde_json::Value>;
 impl DriverKind {
     /// The kinds a saved connection can have.
     pub const SAVEABLE: [DriverKind; 4] = [Self::Postgres, Self::MySql, Self::MariaDb, Self::Sqlite];
-
-    /// The port a server of this kind listens on by default; none where there is no server.
-    pub fn default_port(self) -> Option<u16> {
-        match self {
-            Self::Postgres => Some(5432),
-            Self::MySql | Self::MariaDb => Some(3306),
-            Self::Sqlite | Self::Demo => None,
-        }
-    }
 
     /// The URL scheme written when formatting a connection URL.
     pub fn scheme(self) -> &'static str {
@@ -200,6 +192,17 @@ impl ConnectionConfig {
         self.port.or(self.driver.default_port())
     }
 
+    /// The first extra option that names something the connection has a field for, or that would
+    /// send or secure it otherwise than its fields say; see [`OVERRIDING_OPTIONS`]. A connection
+    /// with one is neither saved, imported nor opened. A name escaped too often to read could be
+    /// any of them, and comes back as [`OVERESCAPED`].
+    pub fn overriding_option(&self) -> Option<&'static str> {
+        self.options.keys().find_map(|key| match canonical_name(key) {
+            Some(name) => OVERRIDING_OPTIONS.into_iter().find(|option| *option == name),
+            None => Some(OVERESCAPED),
+        })
+    }
+
     /// The first option or unknown field whose name says it carries a secret, which a config
     /// must not hold.
     pub fn secret_field(&self) -> Option<&str> {
@@ -223,34 +226,88 @@ pub struct ConnectionGroup {
     pub unknown: UnknownFields,
 }
 
-const SECRET_OPTIONS: [&str; 17] = [
-    "accesstoken",
-    "apikey",
-    "clientsecret",
-    "hexkey",
-    "key",
-    "keypassphrase",
+/// What a secret's name contains, in the spelling of [`canonical_name`].
+const SECRET_PARTS: [&str; 8] = [
     "pass",
-    "passphrase",
-    "passwd",
-    "password",
     "pwd",
     "secret",
-    "sshpassphrase",
-    "sshpassword",
-    "sslpassword",
-    "textkey",
     "token",
+    "credential",
+    "bearer",
+    "jwt",
+    "privatekey",
 ];
 
-/// Whether an option name is, ignoring case, `-` and `_`, exactly one that carries a secret.
+/// Names that read like a secret's and hold none: a file's path, or a switch.
+const HARMLESS_OPTIONS: [&str; 3] = ["allowcleartextpasswords", "passfile", "sslkey"];
+
+/// Names that say where a connection goes, as whom, or how it is secured, in the spelling of
+/// [`canonical_name`]. A connection has fields of its own for these, or Quary does not support
+/// them, so as an extra option each could only contradict what the connection shows. They are
+/// libpq's, with the other spellings that connection URLs use.
+pub(super) const OVERRIDING_OPTIONS: [&str; 26] = [
+    "host",
+    "hostname",
+    "hostaddr",
+    "port",
+    "socket",
+    "unixsocket",
+    "user",
+    "username",
+    "password",
+    "passfile",
+    "dbname",
+    "database",
+    "service",
+    "servicefile",
+    "ssl",
+    "sslmode",
+    "requiressl",
+    "sslrootcert",
+    "sslca",
+    "sslcapath",
+    "sslcert",
+    "sslcertmode",
+    "sslkey",
+    "sslpassword",
+    "sslcrl",
+    "sslcrldir",
+];
+
+/// How many times over a name may be percent-escaped and still be read.
+const MAX_ESCAPES: usize = 8;
+
+/// What an error calls an option whose name is escaped more than [`MAX_ESCAPES`] times over.
+pub(super) const OVERESCAPED: &str = "%25…";
+
+/// An option name in the one spelling every reader of it could take it for: percent-escapes
+/// undone, and only its letters and digits, in lower case. `None` when it is escaped more than
+/// [`MAX_ESCAPES`] times over.
+fn canonical_name(name: &str) -> Option<String> {
+    let mut name = name.to_owned();
+    for _ in 0..=MAX_ESCAPES {
+        match percent::decode(&name) {
+            Ok(decoded) if decoded != name => name = decoded,
+            _ => {
+                let plain = name.chars().filter(char::is_ascii_alphanumeric);
+                return Some(plain.map(|c| c.to_ascii_lowercase()).collect());
+            }
+        }
+    }
+    None
+}
+
+/// Whether an option name could be a secret's: it contains a word that names one, or ends in
+/// `key` or `pw`. A doubtful name counts as one, except the few known to hold none. One escaped
+/// too often to read is left to [`ConnectionConfig::overriding_option`], which refuses it.
 pub fn is_secret_option(key: &str) -> bool {
-    let normalised: String = key
-        .chars()
-        .filter(|c| !matches!(c, '-' | '_'))
-        .map(|c| c.to_ascii_lowercase())
-        .collect();
-    SECRET_OPTIONS.contains(&normalised.as_str())
+    let Some(name) = canonical_name(key) else {
+        return false;
+    };
+    if HARMLESS_OPTIONS.contains(&name.as_str()) || name.ends_with("publickey") {
+        return false;
+    }
+    SECRET_PARTS.iter().any(|part| name.contains(part)) || name.ends_with("key") || name.ends_with("pw")
 }
 
 #[cfg(test)]
@@ -327,7 +384,7 @@ mod tests {
     }
 
     #[test]
-    fn secret_option_names_are_matched_whole() {
+    fn secret_option_names_are_told_by_what_they_contain() {
         let cases = [
             ("password", true),
             ("Password", true),
@@ -339,6 +396,14 @@ mod tests {
             ("key", true),
             ("hexkey", true),
             ("token", true),
+            ("oauth_client_secret", true),
+            ("db_password", true),
+            ("DbPass", true),
+            ("db_pw", true),
+            ("awsSecretAccessKeyId", true),
+            ("session-token-v2", true),
+            ("pass%77ord", true),
+            ("pass word", true),
             ("allowCleartextPasswords", false),
             ("passfile", false),
             ("sslkey", false),
@@ -352,6 +417,54 @@ mod tests {
         for (key, secret) in cases {
             assert_eq!(is_secret_option(key), secret, "{key}");
         }
+    }
+
+    #[test]
+    fn options_that_name_a_field_are_found_however_they_are_spelled() {
+        let mut config = ConnectionConfig::new("x", DriverKind::Postgres);
+        for (key, value) in [
+            ("application_name", "quary"),
+            ("options", "-c search_path=shop"),
+            ("connect_timeout", "5"),
+            ("keepalives", "1"),
+            ("target_session_attrs", "any"),
+        ] {
+            config.options.insert(key.into(), value.into());
+        }
+        assert_eq!(config.overriding_option(), None);
+        for name in OVERRIDING_OPTIONS {
+            let escaped = format!("%{:02x}{}", name.as_bytes()[0], &name[1..]);
+            let twice = escaped.replace('%', "%25");
+            let split = format!("{}_{}", &name[..2], &name[2..]);
+            for spelled in [
+                name.to_owned(),
+                name.to_uppercase(),
+                escaped,
+                twice,
+                split,
+                format!(" {name}"),
+            ] {
+                let mut config = config.clone();
+                config.options.insert(spelled.clone(), "x".into());
+                assert_eq!(config.overriding_option(), Some(name), "{spelled:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_escaped_too_often_is_refused_without_undoing_it_all() {
+        let escaped = |times: usize| format!("%{}6Fptions", "25".repeat(times - 1));
+        let refused = |name: String| {
+            let mut config = ConnectionConfig::new("x", DriverKind::Postgres);
+            config.options.insert(name, "x".into());
+            config.overriding_option()
+        };
+        assert_eq!(refused(escaped(1)), None);
+        assert_eq!(refused(escaped(MAX_ESCAPES)), None);
+        assert_eq!(refused(escaped(MAX_ESCAPES + 1)), Some(OVERESCAPED));
+        let started = std::time::Instant::now();
+        assert_eq!(refused(escaped(400_000)), Some(OVERESCAPED));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[test]

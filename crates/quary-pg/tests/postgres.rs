@@ -1,16 +1,20 @@
 //! The driver against a real server, through the core traits only. Ignored by default and
-//! skipped when no server is named:
-//! `QUARY_TEST_POSTGRES_URL=postgres://… cargo test -p quary-pg -- --ignored`.
+//! skipped when the fixture server is absent:
+//! `docker compose up -d --wait && cargo test -p quary-pg -- --ignored`.
 
 use std::time::{Duration, Instant};
 
+use quary_core::connection::{Password, format_connection_url, parse_connection_url};
 use quary_core::dialect::Dialect;
-use quary_core::driver::{ConnectionTarget, Driver, Event, Finish, RunOptions, Session};
+use quary_core::driver::{
+    Cancel, ConnectionTarget, Disconnected, Driver, Event, Finish, OnDisconnected, RunOptions, Session, Transaction,
+};
 use quary_core::error::DbError;
 use quary_core::grid::{Column, Row};
-use quary_core::object::{ObjectKind, ObjectRef};
 use quary_core::type_class::TypeClass;
 use quary_pg::PgDriver;
+use quary_testkit::conformance::HOSTILE_TEXT;
+use quary_testkit::tls::with_options;
 
 fn session() -> Option<Box<dyn Session>> {
     quary_testkit::pg()
@@ -74,40 +78,6 @@ fn the_server_describes_itself_and_lists_its_databases() {
     let databases = session.databases().expect("databases");
     assert!(databases.contains(&info.database));
     assert!(!databases.iter().any(|d| d == "template0"));
-}
-
-#[test]
-#[ignore = "needs a Postgres server"]
-fn tables_and_views_are_listed_and_selected_by_their_quoted_names() {
-    let Some(mut session) = session() else { return };
-    let schema = "quary \"it\" objects";
-    let table = ObjectRef::new(Some(schema), "Order; Lines--");
-    let view = ObjectRef::new(Some(schema), "recent's");
-    let d = dialect();
-    run(
-        &mut *session,
-        &format!("DROP SCHEMA IF EXISTS {} CASCADE", d.quote_ident(schema)),
-    );
-    run(
-        &mut *session,
-        &format!(
-            "CREATE SCHEMA {schema}; CREATE TABLE {table} (id int, {column} text); \
-             INSERT INTO {table} VALUES (1, 'a'), (2, 'b'); CREATE VIEW {view} AS SELECT * FROM {table}",
-            schema = d.quote_ident(schema),
-            table = d.qualified(&table),
-            view = d.qualified(&view),
-            column = d.quote_ident("select \"x\""),
-        ),
-    );
-    let objects = session.objects().expect("objects");
-    let kind = |object: &ObjectRef| objects.iter().find(|o| &o.object == object).map(|o| o.kind);
-    assert_eq!(kind(&table), Some(ObjectKind::Table));
-    assert_eq!(kind(&view), Some(ObjectKind::View));
-    assert!(!objects.iter().any(|o| o.object.schema.as_deref() == Some("pg_catalog")));
-    let selected = run(&mut *session, &d.select_all(&view));
-    assert_eq!(selected.rows.len(), 2);
-    assert_eq!(selected.columns[1].name, "select \"x\"");
-    run(&mut *session, &format!("DROP SCHEMA {} CASCADE", d.quote_ident(schema)));
 }
 
 #[test]
@@ -347,12 +317,7 @@ fn a_failure_carries_the_servers_message_code_and_position() {
 }
 
 #[test]
-#[ignore = "needs a Postgres server"]
 fn an_unreachable_server_is_an_error_not_a_panic() {
-    if std::env::var("QUARY_TEST_POSTGRES_URL").is_err() {
-        eprintln!("QUARY_TEST_POSTGRES_URL is not set: skipped");
-        return;
-    }
     let refused = PgDriver.connect(&ConnectionTarget::new("postgres://nobody@127.0.0.1:1/none"));
     assert!(refused.is_err_and(|err| !err.message.is_empty()));
 }
@@ -415,14 +380,303 @@ fn cancelled_within_a_second(sql: &str) {
 
 #[test]
 #[ignore = "needs a Postgres server"]
-fn cancelling_stops_a_long_query_on_the_server() {
-    cancelled_within_a_second("SELECT pg_sleep(30)");
+fn cancelling_stops_a_long_script_on_the_server() {
+    cancelled_within_a_second("SELECT pg_sleep(30); SELECT 1");
+}
+
+const BACKEND: &str = "SELECT pg_backend_pid()";
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn cancelling_inside_a_transaction_fails_it_on_the_same_connection() {
+    let Some(mut session) = session() else { return };
+    let backend = single(&mut *session, BACKEND);
+    run(&mut *session, "BEGIN");
+    let canceller = session.canceller();
+    let stopper = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        canceller.cancel();
+    });
+    let sleeping = run(&mut *session, "SELECT pg_sleep(30)");
+    stopper.join().expect("the stopping thread does not panic");
+    assert_eq!(sleeping.finishes, [Finish::Cancelled]);
+    assert_eq!(session.transaction_state(), Transaction::Failed);
+    let ended = run(&mut *session, "COMMIT");
+    assert!(
+        matches!(ended.finishes[..], [Finish::RolledBack(_)]),
+        "{:?}",
+        ended.finishes
+    );
+    assert_eq!(single(&mut *session, BACKEND), backend);
+}
+
+/// Runs `sql` while another thread does `meanwhile` with the session's canceller after 300 ms.
+fn run_during(
+    session: &mut dyn Session,
+    sql: &str,
+    meanwhile: fn(&dyn Cancel),
+    sink: &mut dyn FnMut(Event),
+) -> Result<(), DbError> {
+    let canceller = session.canceller();
+    let other = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        meanwhile(&*canceller);
+    });
+    let ran = session.run(sql, &RunOptions::default(), sink);
+    assert!(other.join().is_ok(), "the other thread does not panic");
+    ran
 }
 
 #[test]
 #[ignore = "needs a Postgres server"]
-fn cancelling_stops_a_long_script_on_the_server() {
-    cancelled_within_a_second("SELECT pg_sleep(30); SELECT 1");
+fn disconnecting_ends_the_backend_that_holds_the_transaction_while_it_runs() {
+    let (Some(mut held), Some(mut other)) = (session(), session()) else {
+        return;
+    };
+    let backend = single(&mut *held, BACKEND).expect("a pid");
+    run(&mut *held, "BEGIN");
+    let started = Instant::now();
+    let _ = run_during(
+        &mut *held,
+        "SELECT pg_sleep(30)",
+        |canceller| canceller.disconnect(OnDisconnected::new(|_| {})),
+        &mut |_| {},
+    );
+    assert!(held.is_closed());
+    assert!(started.elapsed() < Duration::from_secs(5));
+    std::thread::sleep(Duration::from_millis(200));
+    let left = format!("SELECT count(*) FROM pg_stat_activity WHERE pid = {backend}");
+    assert_eq!(single(&mut *other, &left).as_deref(), Some("0"));
+}
+
+/// Nobody asked yet which backend holds the transaction, so only the cancel request reaches it.
+#[test]
+#[ignore = "needs a Postgres server"]
+fn disconnecting_while_the_first_statement_of_a_transaction_waits_for_a_lock_ends_it() {
+    let (Some(mut held), Some(mut other)) = (session(), session()) else {
+        return;
+    };
+    let backend = single(&mut *held, BACKEND).expect("a pid");
+    run_each(
+        &mut *other,
+        &[
+            "DROP TABLE IF EXISTS quary_it_locked",
+            "CREATE TABLE quary_it_locked (id int)",
+            "BEGIN",
+            "LOCK TABLE quary_it_locked",
+        ],
+    );
+    run(&mut *held, "BEGIN");
+    let started = Instant::now();
+    let _ = run_during(
+        &mut *held,
+        "LOCK TABLE quary_it_locked",
+        |canceller| canceller.disconnect(OnDisconnected::new(|_| {})),
+        &mut |_| {},
+    );
+    assert!(held.is_closed());
+    assert!(started.elapsed() < Duration::from_secs(5));
+    std::thread::sleep(Duration::from_millis(200));
+    run_each(&mut *other, &["COMMIT", "DROP TABLE quary_it_locked"]);
+    let left = format!("SELECT count(*) FROM pg_stat_activity WHERE pid = {backend}");
+    assert_eq!(single(&mut *other, &left).as_deref(), Some("0"));
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_session_disconnected_between_runs_has_ended_and_runs_nothing_more() {
+    let Some(mut session) = session() else { return };
+    run(&mut *session, "BEGIN");
+    let (tx, rx) = std::sync::mpsc::channel();
+    session.canceller().disconnect(OnDisconnected::new(move |what| {
+        let _ = tx.send(what);
+    }));
+    assert_eq!(rx.try_recv(), Ok(Disconnected::Ended));
+    let refused = run(&mut *session, "SELECT 1");
+    assert_eq!((refused.finishes, refused.batches), (vec![Finish::Cancelled], 0));
+    assert!(session.is_closed());
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_commit_that_is_stopped_says_that_the_server_rolled_back() {
+    let Some(mut session) = session() else { return };
+    for sql in [
+        "CREATE TEMP TABLE orders (id int)",
+        "CREATE FUNCTION pg_temp.slowly() RETURNS trigger LANGUAGE plpgsql \
+            AS $$ BEGIN PERFORM pg_sleep(30); RETURN NULL; END $$",
+        "CREATE CONSTRAINT TRIGGER slowly AFTER INSERT ON orders DEFERRABLE INITIALLY DEFERRED \
+            FOR EACH ROW EXECUTE FUNCTION pg_temp.slowly()",
+        "BEGIN",
+        "INSERT INTO orders VALUES (1)",
+    ] {
+        run(&mut *session, sql);
+    }
+    let mut events = Vec::new();
+    run_during(&mut *session, "COMMIT", |canceller| canceller.cancel(), &mut |event| {
+        events.push(event)
+    })
+    .expect("a cancelled commit is not a failure");
+    assert_eq!(events.last(), Some(&Event::Finished(Finish::Cancelled)));
+    assert!(events.contains(&Event::Transaction(Transaction::Idle)), "{events:?}");
+    let said = |event: &Event| matches!(event, Event::Notice(notice) if notice.contains("rolled the transaction back"));
+    assert!(events.iter().any(said), "{events:?}");
+    assert_eq!(
+        single(&mut *session, "SELECT count(*) FROM orders").as_deref(),
+        Some("0")
+    );
+}
+
+/// Runs each of `script` on its own, as a script or a user going line by line does.
+fn run_each(session: &mut dyn Session, script: &[&str]) {
+    for sql in script {
+        run(session, sql);
+    }
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_transaction_takes_its_settings_statement_by_statement_before_its_first_query() {
+    let Some(mut session) = session() else { return };
+    let settings = [
+        "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
+        "SET TRANSACTION READ ONLY",
+        "SET TRANSACTION DEFERRABLE",
+    ];
+    for begin in ["BEGIN", "COMMIT AND CHAIN", "ROLLBACK AND CHAIN"] {
+        run(&mut *session, begin);
+        assert_eq!(session.transaction_state(), Transaction::Open, "{begin}");
+        run_each(&mut *session, &settings);
+        assert_eq!(session.transaction_state(), Transaction::Open, "{begin}");
+        let set = "SELECT concat_ws(' ', current_setting('transaction_isolation'), \
+            current_setting('transaction_read_only'), current_setting('transaction_deferrable'))";
+        assert_eq!(
+            single(&mut *session, set).as_deref(),
+            Some("serializable on on"),
+            "{begin}"
+        );
+        run(&mut *session, "SELECT 1");
+    }
+    run(&mut *session, "ROLLBACK");
+    assert_eq!(session.transaction_state(), Transaction::Idle);
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_transaction_can_import_the_snapshot_of_another() {
+    let (Some(mut session), Some(mut other)) = (session(), session()) else {
+        return;
+    };
+    run(&mut *other, "BEGIN ISOLATION LEVEL REPEATABLE READ");
+    let snapshot = single(&mut *other, "SELECT pg_export_snapshot()").expect("a snapshot");
+    let import = format!("SET TRANSACTION SNAPSHOT '{snapshot}'");
+    run_each(
+        &mut *session,
+        &[
+            "BEGIN",
+            "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+            &import,
+            "ROLLBACK",
+        ],
+    );
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_repeatable_read_transaction_sees_what_was_committed_before_its_first_query() {
+    let (Some(mut session), Some(mut other)) = (session(), session()) else {
+        return;
+    };
+    run_each(
+        &mut *session,
+        &[
+            "CREATE TEMP TABLE orders (id int)",
+            "BEGIN ISOLATION LEVEL REPEATABLE READ",
+            "LOCK TABLE orders",
+        ],
+    );
+    let committed = single(&mut *other, "SELECT pg_current_xact_id()").expect("a transaction id");
+    let sees = format!("SELECT pg_visible_in_snapshot('{committed}', pg_current_snapshot())");
+    assert_eq!(single(&mut *session, &sees).as_deref(), Some("t"));
+    run(&mut *session, "ROLLBACK");
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn the_transaction_is_followed_through_savepoints_failures_and_its_end_without_a_word() {
+    let Some(mut session) = session() else { return };
+    let mut notices = Vec::new();
+    for (sql, left) in [
+        ("SET search_path = public", Transaction::Idle),
+        ("BEGIN", Transaction::Open),
+        ("SAVEPOINT a", Transaction::Open),
+        ("SELECT 1 / 0", Transaction::Failed),
+        ("ROLLBACK TO SAVEPOINT a", Transaction::Open),
+        ("SELECT 1 / 0", Transaction::Failed),
+        ("COMMIT AND CHAIN", Transaction::Open),
+        ("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE", Transaction::Open),
+        ("SET no_such_setting = 1", Transaction::Failed),
+        ("ROLLBACK", Transaction::Idle),
+        ("SHOW search_path", Transaction::Idle),
+    ] {
+        let ran = session.run(sql, &RunOptions::default(), &mut |event| {
+            if let Event::Notice(notice) = event {
+                notices.push(notice);
+            }
+        });
+        assert_eq!(ran.is_err(), left == Transaction::Failed, "{sql}: {ran:?}");
+        assert_eq!(session.transaction_state(), left, "{sql}");
+    }
+    assert!(notices.is_empty(), "{notices:?}");
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn preparing_a_failed_transaction_says_that_the_server_rolled_it_back() {
+    let Some(mut session) = session() else { return };
+    run(&mut *session, "BEGIN");
+    assert!(run_with(&mut *session, "SELECT 1 / 0", &RunOptions::default()).is_err());
+    let ended = run(&mut *session, "PREPARE TRANSACTION 'quary_it_failed'");
+    assert!(
+        matches!(ended.finishes[..], [Finish::RolledBack(_)]),
+        "{:?}",
+        ended.finishes
+    );
+    assert_eq!(session.transaction_state(), Transaction::Idle);
+}
+
+/// The query stops at its next fetch, so the cancel request usually finds it already closed.
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_cancel_that_comes_after_its_query_ended_leaves_the_open_transaction_alone() {
+    let Some(mut session) = session() else { return };
+    let backend = single(&mut *session, BACKEND);
+    let options = RunOptions {
+        first_batch: 10,
+        batch: 10,
+        ..RunOptions::default()
+    };
+    let mut survived = 0;
+    for _ in 0..5 {
+        run(&mut *session, "BEGIN");
+        let canceller = session.canceller();
+        session
+            .run("SELECT generate_series(1, 1000)", &options, &mut |event| {
+                if matches!(event, Event::Rows(_)) {
+                    canceller.cancel();
+                }
+            })
+            .expect("a cancelled run is not a failure");
+        assert_ne!(session.transaction_state(), Transaction::Idle);
+        if session.transaction_state() == Transaction::Open {
+            survived += 1;
+            let after = single(&mut *session, "SELECT 'reached' FROM pg_sleep(0.3)");
+            assert_eq!(after.as_deref(), Some("reached"));
+        }
+        run(&mut *session, "ROLLBACK");
+        assert_eq!(single(&mut *session, BACKEND), backend);
+    }
+    assert!(survived > 0, "every cancel landed on the query, so nothing was tested");
 }
 
 #[test]
@@ -449,27 +703,12 @@ fn a_cancel_while_idle_does_not_reach_the_next_run() {
 fn literals_read_back_as_the_value_they_were_written_from() {
     let Some(mut session) = session() else { return };
     let d = dialect();
-    let hostile = [
-        "",
-        "plain",
-        "O'Brien",
-        "'; DROP TABLE users; --",
-        "\\",
-        "\\'; SELECT pg_sleep(10); --",
-        "C:\\temp\\new",
-        "tab\tand\nnewline",
-        "$$ dollar $$ quoted",
-        "\"double\"",
-        "E'escape'",
-        "unicode ✓ 日本語",
-        "percent % under_score",
-    ];
     for conforming in quary_testkit::pg_string_settings(&mut *session) {
         run(
             &mut *session,
             &format!("SET standard_conforming_strings = {conforming}"),
         );
-        for value in hostile {
+        for value in HOSTILE_TEXT {
             let sql = format!("SELECT {}::text", d.literal(Some(value), TypeClass::Text));
             assert_eq!(
                 single(&mut *session, &sql).as_deref(),
@@ -543,6 +782,49 @@ fn a_terminated_backend_closes_the_session() {
     std::thread::sleep(Duration::from_millis(100));
     assert!(run_with(&mut *victim, "SELECT 1", &RunOptions::default()).is_err());
     assert!(victim.is_closed());
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_dropped_session_leaves_no_connection_on_the_server() {
+    let (Some(url), Some(mut watch)) = (quary_testkit::pg_url(), session()) else {
+        return;
+    };
+    let target = ConnectionTarget::new(with_options(&url, "application_name=quary_dropped_session"));
+    let dropped = PgDriver.connect(&target).expect("the test server answers");
+    let mut open_within_5_s = |expected: &str| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let open = single(
+                &mut *watch,
+                "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'quary_dropped_session'",
+            );
+            if open.as_deref() == Some(expected) || Instant::now() > deadline {
+                return open;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    assert_eq!(open_within_5_s("1").as_deref(), Some("1"));
+    drop(dropped);
+    assert_eq!(open_within_5_s("0").as_deref(), Some("0"));
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_password_the_server_asks_for_and_did_not_get_is_told_from_a_wrong_one() {
+    let Some(url) = quary_testkit::pg_url() else { return };
+    let config = parse_connection_url(&url)
+        .expect("the test server's URL is valid")
+        .config;
+    let refusal = |password: Option<Password>| {
+        let target = ConnectionTarget::new(format_connection_url(&config, password.as_ref()));
+        PgDriver.connect(&target).err().expect("the server asks for a password")
+    };
+    assert!(refusal(None).is_password_not_sent());
+    let wrong = refusal(Some(Password::new("generated-wrong-password")));
+    assert!(!wrong.is_password_not_sent());
+    assert_eq!(wrong.sqlstate.as_deref(), Some("28P01"));
 }
 
 #[test]

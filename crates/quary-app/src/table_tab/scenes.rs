@@ -12,7 +12,7 @@ use crate::workspace::Workspace;
 fn page_job(jobs: &[TabJob]) -> Option<u64> {
     jobs.iter().find_map(|job| match job {
         TabJob::Run(run) => Some(run.job),
-        TabJob::Structure(_) | TabJob::Count(_) => None,
+        TabJob::Structure(_) | TabJob::Count(_) | TabJob::Commit(_) => None,
     })
 }
 

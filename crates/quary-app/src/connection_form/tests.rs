@@ -1,11 +1,12 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use quary_core::connection::{ConnectionStore, Environment, Storage, StorageError, TlsMode};
+use quary_core::connection::{ConnectionStore, Environment, TlsMode};
 use quary_core::secrets::{MemorySecrets, SecretOp, Secrets, SecretsError};
+use quary_core::storage::{Storage, StorageError};
 use rune::Tx;
 
-use super::commands::{CANCEL, SAVE, STOP_TEST, TEST};
+use super::commands::{CANCEL, SAVE, SAVE_AND_CONNECT, STOP_TEST, TEST};
 use super::*;
 use crate::commands as registry;
 use crate::welcome::{EDIT, NEW, Saved, Welcome};
@@ -194,6 +195,62 @@ fn a_url_that_does_not_parse_says_why_without_the_password() {
 }
 
 #[test]
+fn a_refused_url_is_neither_saved_nor_tested_until_it_is_put_right() {
+    let mut f = fixture();
+    let id = f.saved.clone();
+    open(&mut f.s, Some(&id));
+    form_mut(&mut f.s).probe = echo_password;
+    form_mut(&mut f.s).pane = Pane::Details;
+    type_in(&mut f.s, Edit::Url, "postgres://app@elsewhere.example.com:0/shop");
+    for command in [SAVE, SAVE_AND_CONNECT, TEST] {
+        form_mut(&mut f.s).focus(Edit::Password);
+        assert!(registry::invoke(&mut f.s, command, &mut tx()));
+        let form = form(&f.s);
+        assert!(form.url_error.is_some(), "{command}");
+        assert_eq!(form.test, Test::Idle, "{command}");
+        assert_eq!(form.pane, Pane::Connection, "{command}");
+        assert!(form.url.focused && !form.password.focused, "{command}");
+    }
+    let host = |f: &Fixture| {
+        let store = f.s.welcome.store().expect("the connections are loaded");
+        store.connection(&id).map(|config| config.host.clone())
+    };
+    assert_eq!(host(&f).as_deref(), Some("db.example.com"));
+    type_in(&mut f.s, Edit::Url, "postgres://app@elsewhere.example.com/shop");
+    assert!(registry::invoke(&mut f.s, SAVE, &mut tx()));
+    assert!(f.s.welcome.form.is_none());
+    assert_eq!(host(&f).as_deref(), Some("elsewhere.example.com"));
+}
+
+/// What is saved in `store`, with `option` added to its only connection by hand.
+fn with_option(store: &ConnectionStore, option: &str) -> ConnectionStore {
+    let mut file: serde_json::Value = serde_json::from_slice(&store.to_bytes().unwrap()).unwrap();
+    file["connections"][0]["options"] = serde_json::json!({ option: "127.0.0.1" });
+    ConnectionStore::from_bytes(&serde_json::to_vec(&file).unwrap()).unwrap()
+}
+
+#[test]
+fn a_saved_connection_that_is_refused_can_be_repaired_in_the_form() {
+    let mut f = fixture();
+    let id = f.saved.clone();
+    let refused = with_option(f.s.welcome.store().unwrap(), "hostaddr");
+    f.s.welcome.saved = Saved::Loaded(refused);
+    open(&mut f.s, Some(&id));
+    assert_eq!(form(&f.s).url.text, "postgres://app@db.example.com?hostaddr=127.0.0.1");
+    save(&mut f.s, false);
+    let notice = form(&f.s).notice.clone().expect("it is refused as it is");
+    assert!(notice.contains("hostaddr") && !notice.contains("127.0.0.1"), "{notice}");
+    type_in(&mut f.s, Edit::Url, "postgres://app@db.example.com");
+    save(&mut f.s, false);
+    assert!(f.s.welcome.form.is_none());
+    let store = f.s.welcome.store().unwrap();
+    assert_eq!(
+        store.connection(&id).and_then(|config| config.overriding_option()),
+        None
+    );
+}
+
+#[test]
 fn typing_in_a_field_rewrites_the_url() {
     let mut f = fixture();
     open(&mut f.s, None);
@@ -356,6 +413,34 @@ fn the_form_commands_wait_for_an_open_form_in_the_welcome_window() {
     }
     crate::windows::open_workspace(&mut f.s, crate::source::Source::demo());
     assert!(!registry::is_enabled(&f.s, SAVE));
+}
+
+#[test]
+fn a_kind_without_a_driver_says_why_it_cannot_be_tested_or_opened() {
+    let mut f = fixture();
+    open(&mut f.s, None);
+    assert_eq!(registry::missing(&f.s, TEST), None);
+    with_form(&mut f.s, |form| form.set_driver(DriverKind::MySql));
+    for id in [TEST, SAVE_AND_CONNECT] {
+        assert!(!registry::is_enabled(&f.s, id), "{id}");
+        let reason = registry::missing(&f.s, id);
+        assert_eq!(reason.as_deref(), Some("Quary cannot connect to MySQL databases yet."));
+    }
+    assert!(registry::is_enabled(&f.s, SAVE));
+    assert_eq!(registry::missing(&f.s, SAVE), None);
+
+    let mut rt = rune::Runtime::new(f.s, crate::view::view, (900.0, 800.0), rune::Env::new(false, 2.0));
+    rt.frame(0.0);
+    for key in ["connection-form/test", "connection-form/save_and_connect"] {
+        let button = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key));
+        let button = button.unwrap_or_else(|| panic!("no {key}"));
+        assert!(button.disabled, "{key}");
+        assert_eq!(
+            button.help.as_deref(),
+            Some("Quary cannot connect to MySQL databases yet."),
+            "{key}"
+        );
+    }
 }
 
 #[test]
@@ -665,5 +750,28 @@ fn the_empty_ca_field_says_what_its_mode_does_without_one() {
             mode == TlsMode::VerifyFull,
             "{mode:?}: {shown}"
         );
+    }
+}
+
+#[test]
+fn a_url_opens_the_form_filled_with_its_password_in_the_password_field() {
+    let mut f = fixture();
+    open_on_url(&mut f.s, Some(format!("postgres://app:{SECRET}@localhost/shop")));
+    let form = form(&f.s);
+    assert_eq!(form.draft.text(TextField::Database), "shop");
+    assert_eq!(form.url.text, "postgres://app@localhost/shop");
+    assert_eq!(form.password.text, SECRET);
+    assert!(form.password_touched && !form.editing);
+    assert!(form.fields[&TextField::Name].focused);
+}
+
+#[test]
+fn without_a_url_or_with_a_broken_one_the_url_field_has_focus() {
+    let mut f = fixture();
+    for (url, problem) in [(None, false), (Some("postgres://localhost:port/shop".to_owned()), true)] {
+        open_on_url(&mut f.s, url);
+        let form = form(&f.s);
+        assert!(form.url.focused && !form.fields[&TextField::Name].focused);
+        assert_eq!(form.url_error.is_some(), problem);
     }
 }

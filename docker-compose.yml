@@ -8,7 +8,7 @@ services:
       POSTGRES_PASSWORD: quary
       POSTGRES_DB: quary
     ports:
-      - "127.0.0.1:55432:5432"
+      - "127.0.0.1:${QUARY_FIXTURE_POSTGRES_PORT-55432}:5432"
     volumes:
       - ./fixtures/postgres:/docker-entrypoint-initdb.d:ro
     tmpfs:
@@ -26,7 +26,7 @@ services:
       POSTGRES_PASSWORD: quary
       POSTGRES_DB: quary
     ports:
-      - "127.0.0.1:55433:5432"
+      - "127.0.0.1:${QUARY_FIXTURE_POSTGRES_OLDEST_PORT-55433}:5432"
     volumes:
       - ./fixtures/postgres:/docker-entrypoint-initdb.d:ro
     tmpfs:
@@ -45,7 +45,7 @@ services:
       POSTGRES_PASSWORD: quary
       POSTGRES_DB: quary
     ports:
-      - "127.0.0.1:55434:5432"
+      - "127.0.0.1:${QUARY_FIXTURE_POSTGRES_TLS_PORT-55434}:5432"
     volumes:
       - ./target/tls-fixture:/certs:ro
       - ./fixtures/postgres-tls/pg_hba.conf:/fixture/pg_hba.conf:ro
@@ -71,13 +71,14 @@ services:
 
   mysql:
     image: mysql:8.4
+    command: ["--log-bin-trust-function-creators=1"]
     environment:
       MYSQL_ROOT_PASSWORD: quary
       MYSQL_USER: quary
       MYSQL_PASSWORD: quary
       MYSQL_DATABASE: quary
     ports:
-      - "127.0.0.1:53306:3306"
+      - "127.0.0.1:${QUARY_FIXTURE_MYSQL_PORT-53306}:3306"
     volumes:
       - ./fixtures/mysql:/docker-entrypoint-initdb.d:ro
     tmpfs:
@@ -96,7 +97,7 @@ services:
       MARIADB_PASSWORD: quary
       MARIADB_DATABASE: quary
     ports:
-      - "127.0.0.1:53307:3306"
+      - "127.0.0.1:${QUARY_FIXTURE_MARIADB_PORT-53307}:3306"
     volumes:
       - ./fixtures/mariadb:/docker-entrypoint-initdb.d:ro
     tmpfs:

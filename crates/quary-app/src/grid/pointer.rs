@@ -146,15 +146,21 @@ fn extend_to(s: &mut AppState, at: TabAt, layout: &Layout, placed: Placed, point
     }
 }
 
-/// Opens the context menu at `press`, selecting the cell there unless it is selected already.
+/// Opens the context menu at `press`, selecting the cell there unless it is selected already. An
+/// editor with a refused text keeps its cell selected, and only that cell has a menu then.
 pub(super) fn on_secondary_press(s: &mut AppState, at: TabAt, layout: &Layout, press: PointerPress, tx: &mut Tx) {
     windows::adopt(s, tx);
     let found = layout.clone();
-    layout.placed(tx, move |s, placed, _| {
+    layout.placed(tx, move |s, placed, tx| {
+        let is_kept = edit::says_it_stays_open(s, at, tx);
         let Some((grid, ui)) = shown_mut(s, at) else { return };
         let size = grid.size();
         let area = ui.area(grid);
         let hit = found.hit(placed, [press.x, press.y - KEYBOARD_PRESS_INSIDE], size);
+        let is_own = matches!(hit, Some(Hit::Cell(cell)) if ui.selection == Some(Selection::cell(cell)));
+        if is_kept && !is_own {
+            return;
+        }
         let selected = match hit {
             Some(Hit::Cell(cell)) => area.is_some_and(|a| a.contains(cell)),
             Some(Hit::RowNumber(row)) => area.is_some_and(|a| a.rows.contains(&row)),
@@ -168,9 +174,12 @@ pub(super) fn on_secondary_press(s: &mut AppState, at: TabAt, layout: &Layout, p
 }
 
 /// Opens the context menu at `press` on the header of column `id`, selecting the column unless
-/// it is selected already.
+/// it is selected already, or an editor with a refused text keeps its cell so.
 pub(super) fn on_header_menu(s: &mut AppState, at: TabAt, id: &str, press: PointerPress, tx: &mut Tx) {
     windows::adopt(s, tx);
+    if edit::says_it_stays_open(s, at, tx) {
+        return;
+    }
     let Some((grid, ui)) = shown_mut(s, at) else { return };
     let size = grid.size();
     let hit = grid.column_index(id).map_or(Hit::Corner, Hit::Header);

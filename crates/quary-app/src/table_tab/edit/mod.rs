@@ -55,7 +55,9 @@ pub use history::Walk;
 pub use large::large;
 pub use machine::Then;
 pub use paste::{key as paste_key, paste, sheet};
-pub use view::{after_edits, announce, begin, cancel, choices, decorate, keeps_selection, refused_cell, toggle};
+pub use view::{
+    after_edits, announce, begin, cancel, choices, decorate, keeps_selection, refused_cell, says_it_stays_open, toggle,
+};
 
 use field::Field;
 use history::edit_of;

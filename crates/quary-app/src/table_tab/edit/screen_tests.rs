@@ -163,6 +163,20 @@ impl Screen {
         self.rt.pointer_up(x, y);
         self.draw();
     }
+
+    /// Asks for the context menu in the middle of `rect`.
+    fn ask_menu(&mut self, rect: [f32; 4]) {
+        let [x, y, width, height] = rect;
+        let (x, y) = (x + width / 2.0, y + height / 2.0);
+        self.rt.pointer_move(x, y);
+        self.rt.secondary_down(x, y);
+        self.rt.secondary_up(x, y);
+        self.draw();
+    }
+
+    fn shows_menu(&self) -> bool {
+        self.rt.state.current().is_some_and(crate::grid::has_menu)
+    }
 }
 
 #[test]
@@ -418,6 +432,71 @@ fn escape_leaves_a_refused_editor_that_lost_the_focus() {
     screen.key(Key::Escape);
     assert_eq!((screen.typed(), screen.table().refusal()), (None, None));
     assert_eq!(screen.table().edited_rows(), 0);
+}
+
+#[test]
+fn the_keys_of_the_grid_leave_a_refused_editor_and_its_cell_as_they_are() {
+    let mut screen = Screen::open();
+    let refused = CellAt::new(1, 4);
+    screen.empty(refused);
+    screen.click(CellAt::new(5, 3));
+    assert!(screen.element(EDITOR).is_some_and(|input| !input.focused));
+    let shift = Mods {
+        shift: true,
+        ..Mods::NONE
+    };
+    for (key, mods) in [
+        (Key::Down, Mods::NONE),
+        (Key::Right, shift),
+        (Key::Text(" ".into()), shift),
+        (Key::Command('a'), Mods::CMD),
+        (Key::Tab, Mods::NONE),
+    ] {
+        let pressed = format!("{key:?}");
+        screen.key_with(key, mods);
+        let selected = screen.table().ui.selection();
+        assert_eq!(selected, Some(Selection::cell(refused)), "{pressed}");
+        assert_eq!(screen.typed(), Some(""), "{pressed}");
+    }
+    for command in ["grid.select_row", "grid.select_column"] {
+        screen.rt.update(move |s, tx| {
+            crate::commands::press(s, command, tx);
+        });
+        screen.draw();
+        let selected = screen.table().ui.selection();
+        assert_eq!(selected, Some(Selection::cell(refused)), "{command}");
+    }
+    screen.key(Key::Escape);
+    screen.key(Key::Down);
+    assert_eq!(screen.active(), Some(CellAt::new(2, 4)), "the keys move again");
+}
+
+#[test]
+fn a_right_click_elsewhere_opens_no_menu_while_a_text_is_refused() {
+    let mut screen = Screen::open();
+    let refused = CellAt::new(1, 4);
+    screen.empty(refused);
+    let elements = screen.rt.elements();
+    let mut headers = elements.iter().filter(|e| e.role == "columnheader");
+    let header = headers.find(|e| {
+        e.accessible_name
+            .as_deref()
+            .is_some_and(|name| name.starts_with("order_id"))
+    });
+    let header = header.expect("the columns have headers").rect;
+    let cell = screen.rect("5/c3");
+    for place in [cell, header] {
+        screen.ask_menu(place);
+        assert!(!screen.shows_menu(), "at {place:?}");
+        assert_eq!((screen.active(), screen.typed()), (Some(refused), Some("")));
+    }
+    screen.key(Key::Text("7".into()));
+    screen.key(Key::Text("7".into()));
+    assert_eq!(screen.typed(), Some("77"), "the editor kept the focus");
+    screen.ask_menu(cell);
+    assert!(screen.shows_menu(), "a text the column takes is staged first");
+    assert_eq!((screen.active(), screen.typed()), (Some(CellAt::new(5, 3)), None));
+    assert_eq!(screen.table().edited_rows(), 1);
 }
 
 #[test]

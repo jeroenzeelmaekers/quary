@@ -166,6 +166,16 @@ pub fn keeps_selection(s: &mut AppState, at: TabAt, tx: &mut Tx) -> bool {
     is_open
 }
 
+/// [`keeps_selection`] for a key or a press that leaves the focus where it is, so that no editor loses
+/// it and says why it stays open: this says so.
+pub fn says_it_stays_open(s: &mut AppState, at: TabAt, tx: &mut Tx) -> bool {
+    let is_open = keeps_selection(s, at, tx);
+    if is_open && let Some(why) = table(s, at).and_then(TableTab::refusal) {
+        tx.announce(why.to_owned(), LiveRegion::Polite);
+    }
+    is_open
+}
+
 /// The cell of the table tab at `at` that the bottom bar says something of, which has to stay in
 /// view when that takes room from the grid.
 pub fn refused_cell(s: &AppState, at: TabAt) -> Option<CellAt> {

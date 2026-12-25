@@ -56,7 +56,8 @@ pub(super) fn on_key(s: &mut AppState, at: TabAt, layout: &Layout, ev: &KeyEvent
     let Some((grid, ui)) = shown_mut(s, at) else {
         return false;
     };
-    match pressed(ui, grid.size(), layout.page(ui.height), ev) {
+    let press = pressed(ui, grid.size(), layout.page(ui.height), ev);
+    match press {
         None => is_motion(&ev.key) || is_ctrl_space(ev),
         Some(Press::Copy) => {
             commands::press(s, COPY, tx);
@@ -75,6 +76,12 @@ pub(super) fn on_key(s: &mut AppState, at: TabAt, layout: &Layout, ev: &KeyEvent
             is_used
         }
         Some(Press::Select { selection, reveal }) => {
+            if edit::says_it_stays_open(s, at, tx) {
+                return true;
+            }
+            let Some((grid, ui)) = shown_mut(s, at) else {
+                return true;
+            };
             let changed = ui.selection.replace(selection) != Some(selection);
             if changed {
                 speech::announce(grid, ui, tx);

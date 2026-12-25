@@ -12,7 +12,10 @@ use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use quary_core::connection::{ConnectionId, Import, ImportError, Merged, OnConflict, Review, export_connections};
+use quary_core::connection::{
+    ConnectionConfig, ConnectionId, ConnectionStore, Import, ImportError, Merged, OnConflict, Review,
+    export_connections,
+};
 use quary_core::storage::{FileStorage, Storage};
 use rune::{FileDialogOptions, Tx};
 
@@ -243,11 +246,30 @@ fn settle(s: &mut AppState, on_conflict: OnConflict) {
     }
 }
 
+/// The connections that are saved in both and differ, as they were and as they are now.
+fn edited(before: &ConnectionStore, after: &ConnectionStore) -> Vec<(ConnectionConfig, ConnectionConfig)> {
+    after
+        .connections()
+        .iter()
+        .filter_map(|now| {
+            let old = before.connection(&now.id).filter(|old| *old != now)?;
+            Some((old.clone(), now.clone()))
+        })
+        .collect()
+}
+
 fn merge(s: &mut AppState, review: &Review, on_conflict: OnConflict) {
     let Some(store) = s.welcome.store_mut() else { return };
     match review.merge(on_conflict) {
         Ok((merged, outcome)) => {
+            let edits = match outcome.replaced {
+                0 => Vec::new(),
+                _ => edited(store, &merged),
+            };
             *store = merged;
+            for (before, after) in &edits {
+                s.connection_edited(before, after);
+            }
             s.welcome.reselect();
             if outcome.added + outcome.replaced > 0 {
                 welcome::persist(s);

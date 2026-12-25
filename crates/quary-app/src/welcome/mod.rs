@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use quary_core::connection::{
-    ConnectionConfig, ConnectionFilter, ConnectionId, ConnectionStore, GroupId, Step, StoreError, Timestamp,
+    ConnectionConfig, ConnectionFilter, ConnectionId, ConnectionStore, GroupId, Password, Step, StoreError, Timestamp,
     after_removing, format_connection_url, keep, looks_like_connection_url, reachable, sections, step,
 };
 use quary_core::diagnostics::{Level, Redacted};
@@ -299,6 +299,22 @@ pub(crate) fn persist(s: &mut AppState) {
     );
 }
 
+/// The source for `config` once its password was read, which can take as long as the Keychain
+/// asks the user. It connects where the connection pointed when it was opened; of what was saved
+/// meanwhile it takes a stricter environment but not a less strict one, since only the last of
+/// several edits is known.
+fn source_after_wait(
+    config: &ConnectionConfig,
+    password: Option<&Password>,
+    store: Option<&ConnectionStore>,
+) -> Option<Source> {
+    let mut source = Source::saved(config, password)?;
+    if let Some(now) = store.and_then(|store| store.connection(&config.id)) {
+        source.follow(now, now);
+    }
+    Some(source)
+}
+
 /// Runs `done` once the latest change to the connections is written, writing it when no worker
 /// has yet, for the quit hooks.
 pub fn flush_then(s: &AppState, done: impl FnOnce() + Send + 'static) {
@@ -342,7 +358,7 @@ pub fn connect(s: &mut AppState, id: &ConnectionId) {
                     (None, Some(err.reason))
                 }
             };
-            if let Some(source) = Source::saved(&config, password.as_ref()) {
+            if let Some(source) = source_after_wait(&config, password.as_ref(), s.welcome.store()) {
                 let source = match unread {
                     Some(reason) => source.with_unread_password(reason),
                     None => source,

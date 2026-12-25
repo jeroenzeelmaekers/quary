@@ -2,6 +2,7 @@
 
 mod cell_gallery;
 pub mod cells;
+pub mod connection;
 pub mod fonts;
 mod gallery;
 pub mod icons;

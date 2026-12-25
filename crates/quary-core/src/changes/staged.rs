@@ -13,6 +13,7 @@ use crate::schema::{ColumnInfo, Identity, ReferentialAction, TableStructure};
 use crate::type_class::TypeClass;
 
 use super::ChangeError;
+use super::read::{Held, ReadRow};
 
 /// What a cell is set to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,24 +64,6 @@ impl NewValue {
             },
             NewValue::Value(_) | NewValue::Null | NewValue::Default => Ok(()),
         }
-    }
-}
-
-/// A row as the server sent it, made by [`Staged::read_row`]. Cloning it copies no values.
-#[derive(Clone, Debug)]
-pub struct ReadRow {
-    key: Arc<RowKey>,
-    read: Arc<BTreeMap<usize, Value>>,
-}
-
-impl ReadRow {
-    pub fn key(&self) -> &RowKey {
-        &self.key
-    }
-
-    #[cfg(test)]
-    pub(super) fn values(&self) -> &Arc<BTreeMap<usize, Value>> {
-        &self.read
     }
 }
 
@@ -182,8 +165,13 @@ enum Refused {
 /// A foreign key of the table that can point at its own rows.
 #[derive(Debug)]
 pub(super) struct SelfReference {
+    /// Those of its columns the table has.
     pub(super) columns: Vec<usize>,
+    /// Those of the referenced columns the table has.
     pub(super) referenced: Vec<usize>,
+    /// Whether the table has every column of both. A key an inheriting table holds can name columns
+    /// of its own, and then values do not tell which row references which.
+    pub(super) is_complete: bool,
     /// Whether the server changes `columns` when a referenced row is changed or deleted.
     follows: bool,
     /// Whether the server gives `columns` up when a referenced key changes.
@@ -196,7 +184,7 @@ pub(super) struct Edited {
     /// Its place in the order the rows were first edited in.
     pub(super) staged_at: u64,
     /// The values it was last read with.
-    pub(super) read: Arc<BTreeMap<usize, Value>>,
+    pub(super) read: Held,
     /// Shared with the history, so a step copies none of the texts.
     pub(super) edits: BTreeMap<usize, Arc<Edit>>,
     pub(super) deleted: bool,
@@ -265,14 +253,14 @@ impl Table {
             .clone()
             .chain(&structure.referenced_by)
             .any(|foreign| acts(foreign.on_delete));
+        let known = |names: &[String]| -> Vec<usize> { names.iter().filter_map(position).collect() };
         let self_references = to_itself
-            .filter_map(|foreign| {
-                Some(SelfReference {
-                    columns: positions(&foreign.columns)?,
-                    referenced: positions(&foreign.referenced_columns)?,
-                    follows: acts(foreign.on_update) || clears(foreign.on_delete),
-                    clears: clears(foreign.on_update),
-                })
+            .map(|foreign| SelfReference {
+                columns: known(&foreign.columns),
+                referenced: known(&foreign.referenced_columns),
+                is_complete: positions(&foreign.columns).is_some() && positions(&foreign.referenced_columns).is_some(),
+                follows: acts(foreign.on_update) || clears(foreign.on_delete),
+                clears: clears(foreign.on_update),
             })
             .collect();
         Table {
@@ -341,7 +329,7 @@ impl Edited {
     pub(super) fn held(&self, at: usize) -> Option<&Value> {
         match self.edits.get(&at) {
             Some(edit) => Some(&edit.was),
-            None => self.read.get(&at),
+            None => self.read.get(at),
         }
     }
 
@@ -356,7 +344,7 @@ impl Edited {
         self.writes(columns)
             && columns.iter().all(|at| match self.edits.get(at) {
                 Some(edit) => edit.new != NewValue::Null,
-                None => self.read.get(at) != Some(&None),
+                None => self.read.get(*at) != Some(&None),
             })
     }
 
@@ -382,31 +370,6 @@ impl Staged {
         }
     }
 
-    /// A row of this table to stage edits of, from its key and the value of each column that was
-    /// read. Names the table does not have are ignored. Make it once for all edits of the row.
-    pub fn read_row<'a>(
-        &self,
-        key: RowKey,
-        values: impl IntoIterator<Item = (&'a str, Value)>,
-    ) -> Result<ReadRow, ChangeError> {
-        let mut read: BTreeMap<usize, Value> = values
-            .into_iter()
-            .filter_map(|(name, value)| Some((self.table.position(name)?, value)))
-            .collect();
-        if let RowIdentity::Key(columns) = &self.table.identity {
-            if columns.len() != key.values().len() {
-                return Err(QueryError::WrongRowKey.into());
-            }
-            for (at, value) in self.table.key.iter().zip(key.values()) {
-                read.entry(*at).or_insert_with(|| Some(value.clone()));
-            }
-        }
-        Ok(ReadRow {
-            key: Arc::new(key),
-            read: Arc::new(read),
-        })
-    }
-
     /// Sets a cell of a row of the table. A cell set to the value `row` holds is no change. Any
     /// other is checked against the value the cell had when it was first edited, even when the row
     /// was read again since.
@@ -418,7 +381,7 @@ impl Staged {
             return Err(ChangeError::RowDeleted);
         }
         let edit = staged.and_then(|staged| staged.edits.get(&at));
-        let Some(read) = row.read.get(&at).or(edit.map(|edit| &edit.was)) else {
+        let Some(read) = row.read.get(at).or(edit.map(|edit| &edit.was)) else {
             return Err(ChangeError::NotRead(column.to_owned()));
         };
         let unchanged = new.is(read.as_deref(), self.table.columns[at].class);
@@ -605,6 +568,19 @@ impl Staged {
                 Some(row.values.get(&at).unwrap_or(&DEFAULT))
             }
         }
+    }
+
+    /// The columns of a row with a staged edit, in the order of the table. For a new row, those that
+    /// were set.
+    pub fn edited_columns(&self, row: &RowRef) -> impl Iterator<Item = &str> {
+        let (read, inserted) = match row {
+            RowRef::Read(key) => (self.rows.get(key), None),
+            RowRef::Inserted(id) => (None, self.inserted.get(id)),
+        };
+        let columns = read.into_iter().flat_map(|row| row.edits.keys());
+        columns
+            .chain(inserted.into_iter().flat_map(|row| row.values.keys()))
+            .map(|&at| self.table.columns[at].name.as_str())
     }
 
     /// The value a cell of a staged row had when it was first edited, or was last read with when it

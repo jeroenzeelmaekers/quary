@@ -62,6 +62,10 @@ Values for the default (blue) accent, in sRGB.
 | `types.null` | `#5c5f65` | `#a2a5aa` |
 | `types.empty` | `#5d5f62` | `#a2a4a7` |
 
+In the grid, `ui::cells::Cells::edited` marks a cell with an edit by the fill of `change.modified` and a 2 pt bar at its
+left, so it is told apart without its colour. Its text is `Theme::cell_text`: the tint's own, moved further where the
+selection's tint over the fill needs it for AA, and the marks for characters that do not show take that colour too.
+
 Cell colours are held to AA on a plain row, a striped row, and either of them selected. The tint of a selected row is
 the accent's, so another accent moves them a little. Row numbers draw in `types.null`. `ui::cells::Cells` draws a
 cell from them, for table tabs and query results alike; what it writes comes from `quary_core::display`:

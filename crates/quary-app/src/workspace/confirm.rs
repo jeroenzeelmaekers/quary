@@ -46,6 +46,8 @@ pub enum Question {
 pub enum Risk {
     /// The editor holds SQL that was not saved.
     Unsaved,
+    /// Rows of a table have edits that were not saved.
+    Edited,
     /// A query is in flight.
     Running,
     /// A transaction is open, and can be committed first.
@@ -68,6 +70,7 @@ impl Risk {
     fn label(self) -> &'static str {
         match self {
             Risk::Unsaved => "Unsaved SQL",
+            Risk::Edited => "Edited rows",
             Risk::Running => "Query running",
             Risk::Open => "Transaction open",
             Risk::Held => "Its open transaction is rolled back",
@@ -82,6 +85,7 @@ impl Risk {
     fn sentence(self) -> &'static str {
         match self {
             Risk::Unsaved => "Its SQL has changes that will be lost.",
+            Risk::Edited => "Its rows have edits that were not saved and will be lost.",
             Risk::Running => "Its query is still running. Closing the tab stops it.",
             Risk::Open => "Its transaction is open: commit it, or roll it back.",
             Risk::Held => "The transaction it runs in is rolled back.",

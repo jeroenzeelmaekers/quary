@@ -11,6 +11,7 @@ use super::layout::Hit;
 use super::*;
 use crate::commands as registry;
 use crate::source::Source;
+use crate::table_tab::edit::{Begin, Then};
 use crate::windows;
 
 const SIZE: GridSize = GridSize { rows: 100, columns: 5 };
@@ -123,6 +124,39 @@ fn space_widens_to_rows_and_columns_and_escape_narrows_to_the_active_cell() {
     assert_eq!(press(Some(range), space(), Mods::NONE), None);
     assert_eq!(selected(range, Key::Escape, Mods::NONE), Some(cell(3, 1)));
     assert_eq!(press(Some(cell(3, 1)), Key::Escape, Mods::NONE), None);
+}
+
+#[test]
+fn return_f2_and_typing_edit_the_active_cell() {
+    let on_cell = |key, mods| press(Some(cell(3, 1)), key, mods);
+    let typed = |text: &str| Key::Text(text.into());
+    for key in [Key::Enter, Key::Function(2)] {
+        assert_eq!(on_cell(key, Mods::NONE), Some(Press::Edit(Begin::Value)));
+    }
+    for (text, mods) in [("a", Mods::NONE), ("A", SHIFT), ("é", Mods::NONE), ("-", Mods::NONE)] {
+        assert_eq!(on_cell(typed(text), mods), Some(Press::Edit(Begin::Typed(text.into()))));
+    }
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::NONE
+    };
+    assert_eq!(on_cell(typed("a"), ctrl), None);
+    assert_eq!(on_cell(typed("a"), CMD), None);
+    assert_eq!(on_cell(Key::Enter, CMD), None);
+    assert_eq!(press(None, typed("a"), Mods::NONE), None);
+}
+
+#[test]
+fn copying_a_cell_with_a_staged_edit_gives_the_edit() {
+    let mut s = demo(cell(0, 3));
+    let table = s.current_mut().and_then(|w| w.active_table_mut());
+    let table = table.expect("a table is shown");
+    let typed = Begin::Typed("Standing desk".into());
+    table
+        .edit_cell(CellAt::new(0, 3), typed)
+        .expect("the cell can be edited");
+    assert_eq!(table.finish_edit(Then::Stay), Ok(true));
+    assert_eq!(text(&s, Copied::Cells), "Standing desk");
 }
 
 #[test]

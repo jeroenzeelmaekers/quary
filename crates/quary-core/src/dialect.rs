@@ -94,6 +94,18 @@ pub trait Dialect: Send + Sync {
         }
     }
 
+    /// Whether the server reads the text it prints for a value of the type `type_name`, so that the
+    /// text can be edited and written back.
+    fn reads_back(&self, _type_name: &str) -> bool {
+        true
+    }
+
+    /// Whether empty text is a value of the type `type_name`, which is of `class`. For a type the
+    /// dialect does not know the server decides.
+    fn takes_empty_text(&self, _type_name: &str, class: TypeClass) -> bool {
+        matches!(class, TypeClass::Text | TypeClass::Binary | TypeClass::Other)
+    }
+
     /// Where the server keeps a row of a relation of `kind`, when the database can tell:
     /// Postgres's `tableoid, ctid`. A row that is updated gets a new place, so it can still move
     /// between two reads.

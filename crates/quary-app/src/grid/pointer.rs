@@ -1,10 +1,12 @@
 //! Clicks and drags on a grid: a cell, a row number, a header or the corner selects, ⇧ extends,
-//! and a drag extends and scrolls once it leaves the grid.
+//! and a drag extends and scrolls once it leaves the grid. A double click on a cell of a table tab
+//! edits it.
 
 use quary_core::selection::{CellAt, GridSize, Selection};
 use rune::{Drag, Phase, PointerPress, Tx};
 
 use crate::state::AppState;
+use crate::table_tab::edit::{self, Begin};
 use crate::windows;
 use crate::workspace::TabAt;
 
@@ -49,6 +51,9 @@ pub(super) fn on_drag(s: &mut AppState, at: TabAt, layout: &Layout, d: &Drag, tx
             let extend = d.press_mods().shift;
             let found = layout.clone();
             layout.placed(tx, move |s, placed, tx| {
+                if edit::keeps_selection(s, at, tx) {
+                    return;
+                }
                 let Some((grid, ui)) = shown_mut(s, at) else { return };
                 let size = grid.size();
                 let hit = found.hit(placed, point, size);
@@ -78,8 +83,23 @@ pub(super) fn on_drag(s: &mut AppState, at: TabAt, layout: &Layout, d: &Drag, tx
             {
                 speech::announce(grid, ui, tx);
             }
+            if d.clicks == 2 && !d.cancelled() && !d.press_mods().shift {
+                let found = layout.clone();
+                layout.placed(tx, move |s, placed, tx| edit_at(s, at, &found, placed, point, tx));
+            }
             tx.live_only();
         }
+    }
+}
+
+/// Edits the cell under `point` when it alone is selected, as the first click of two leaves it.
+fn edit_at(s: &mut AppState, at: TabAt, layout: &Layout, placed: Placed, point: [f32; 2], tx: &mut Tx) {
+    let clicked = shown(s, at).and_then(|grid| match layout.hit(placed, point, grid.grid.size())? {
+        Hit::Cell(cell) => (grid.ui.selection() == Some(Selection::cell(cell))).then_some(cell),
+        _ => None,
+    });
+    if clicked.is_none() || !edit::begin(s, at, Begin::Value, tx) {
+        tx.live_only();
     }
 }
 
@@ -89,6 +109,9 @@ pub(super) fn on_press(s: &mut AppState, at: TabAt, row: usize, column: Option<&
     windows::adopt(s, tx);
     if let Some(grid) = shown(s, at) {
         tx.focus(grid.key(), false);
+    }
+    if edit::keeps_selection(s, at, tx) {
+        return true;
     }
     let Some((grid, ui)) = shown_mut(s, at) else {
         return false;

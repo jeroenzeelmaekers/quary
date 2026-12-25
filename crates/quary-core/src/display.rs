@@ -60,6 +60,16 @@ pub enum Face {
     Mono,
 }
 
+impl Face {
+    /// The face of the values of `class`: the ones read digit by digit line up.
+    pub fn of(class: TypeClass) -> Face {
+        match class {
+            TypeClass::Number | TypeClass::Uuid | TypeClass::Binary => Face::Mono,
+            _ => Face::Sans,
+        }
+    }
+}
+
 /// A value as a cell shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shown {
@@ -97,10 +107,7 @@ impl Shown {
         Shown {
             text: line.text,
             kind: Kind::Value,
-            face: match class {
-                TypeClass::Number | TypeClass::Uuid | TypeClass::Binary => Face::Mono,
-                _ => Face::Sans,
-            },
+            face: Face::of(class),
             dimmed: line.dimmed,
             marked: line.marked,
         }

@@ -167,8 +167,12 @@ pub(super) fn job(s: &AppState, what: Copied) -> Option<Job> {
         },
         _ => area,
     };
+    let mut rows = shown.grid.snapshot(&area);
+    if let Some(table) = s.tab(at)?.as_table() {
+        table.put_edits(&area, &mut rows);
+    }
     Some(Job {
-        rows: shown.grid.snapshot(&area),
+        rows,
         format,
         dialect: s.workspace(at.workspace)?.source.driver.dialect(),
     })

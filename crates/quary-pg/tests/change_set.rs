@@ -727,6 +727,17 @@ fn a_new_reference_that_only_an_inheriting_table_would_clear_is_refused_on_its_p
 
 #[test]
 #[ignore = "needs a Postgres server"]
+fn a_new_reference_over_a_column_only_the_inheriting_table_has_is_refused_on_its_parent() {
+    let setup = "CREATE TABLE {schema}.nodes (id int, name text, parent int); \
+         CREATE TABLE {schema}.low (region int DEFAULT 1, UNIQUE (id, region), \
+           FOREIGN KEY (parent, region) REFERENCES {schema}.low (id, region) ON UPDATE SET NULL) \
+           INHERITS ({schema}.nodes); \
+         INSERT INTO {schema}.low VALUES (1, 'root', NULL), (2, 'leaf', 1), (5, 'other', NULL)";
+    assert_part_s_reference_is_kept("cleared over a column of the child", setup);
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
 fn a_row_whose_parent_was_deleted_can_be_renamed_with_another() {
     let setup = TREE.replace("{action}", "ON DELETE SET NULL");
     let Some(mut db) = Scratch::new("renamed orphan", &setup) else {

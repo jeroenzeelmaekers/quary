@@ -15,6 +15,8 @@ mod screen_tests;
 #[cfg(test)]
 mod tests;
 
+use std::cell::RefCell;
+
 use quary_core::grid::Grid;
 use quary_core::selection::{Area, Selection};
 use rune::{PointerPress, Tx};
@@ -27,7 +29,7 @@ use crate::workspace::{TabAt, TabKind, Workspace};
 pub use commands::{COMMANDS, checked};
 pub use copy::Copying;
 use layout::Placed;
-pub use layout::{Layout, ROW_NUMBER, columns};
+pub use layout::{Growth, Layout, ROW_NUMBER, columns};
 pub use view::{decorate, finish, header_menu, menu, number_cell};
 
 /// What a grid remembers beside its rows and its table's own state.
@@ -41,9 +43,20 @@ pub struct GridUi {
     menu: Option<PointerPress>,
     /// The grid's height with its header, which says how far a page is.
     height: f32,
+    /// How the grid was last laid out, noted as it is drawn, for commands that come from outside it.
+    layout: RefCell<Option<Layout>>,
 }
 
 impl GridUi {
+    /// Notes how the grid is laid out.
+    pub fn note_layout(&self, layout: &Layout) {
+        self.layout.replace(Some(layout.clone()));
+    }
+
+    pub fn layout(&self) -> Option<Layout> {
+        self.layout.borrow().clone()
+    }
+
     pub fn selection(&self) -> Option<Selection> {
         self.selection
     }
@@ -114,6 +127,8 @@ pub(crate) struct Shown<'a> {
     pub(crate) ui: &'a GridUi,
     /// The query result it is of, or `None` for a table tab's page.
     pub(crate) result: Option<&'a ResultSet>,
+    /// The table tab whose page it is.
+    page: Option<&'a TableTab>,
 }
 
 impl Shown<'_> {
@@ -123,12 +138,13 @@ impl Shown<'_> {
             .map_or_else(|| table_tab::GRID.to_owned(), ResultSet::table_key)
     }
 
-    /// The key of the row at position `i`: its number in a result, which sorting keeps, and its
-    /// position in a page.
+    /// The key of the row at position `i`: its number in a result, which sorting keeps, and what
+    /// [`TableTab::row_key`] says in a page.
     fn row_key(&self, i: usize) -> String {
-        match self.result {
-            Some(set) => set.grid.row_number(i).to_string(),
-            None => i.to_string(),
+        match (self.result, self.page) {
+            (Some(set), _) => set.grid.row_number(i).to_string(),
+            (None, Some(page)) => page.row_key(i).to_string(),
+            (None, None) => i.to_string(),
         }
     }
 }
@@ -141,6 +157,7 @@ pub(crate) fn shown(s: &AppState, at: TabAt) -> Option<Shown<'_>> {
             grid: &tab.grid,
             ui: &tab.ui,
             result: None,
+            page: Some(tab),
         }),
         TabKind::Query(tab) => {
             let set = tab.output.shown_set()?;
@@ -148,6 +165,7 @@ pub(crate) fn shown(s: &AppState, at: TabAt) -> Option<Shown<'_>> {
                 grid: &set.grid,
                 ui: &set.ui,
                 result: Some(set),
+                page: None,
             })
         }
     }
@@ -213,7 +231,7 @@ pub fn put_menu_away(w: &mut Workspace, tx: &mut Tx) {
 }
 
 /// The active tab of the focused window's workspace.
-fn active(s: &AppState) -> Option<TabAt> {
+pub(crate) fn active(s: &AppState) -> Option<TabAt> {
     let w = s.current()?;
     Some(TabAt {
         workspace: w.id,

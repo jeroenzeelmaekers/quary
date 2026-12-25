@@ -24,6 +24,7 @@ fn copied_rows_end_at_a_line_of_their_own_or_with_the_script() {
         ("copy t from stdin;\r\n1\r\n\\.\r\nselect 1", "1\r\n", 2),
         ("copy t from stdin; \t\n1\n\\.\nselect 1", "1\n", 2),
         ("copy t from stdin; -- rows; follow\n1\n\\.\nselect 1", "1\n", 2),
+        ("copy t from stdin; /* rows; */ /**/ -- a\n1\n\\.\nselect 1", "1\n", 2),
         ("copy t from stdin;\n\\.\nselect 1", "", 2),
         (
             "copy t from stdin;\n1\\.\n \\.\n\\.x\n\\.\nselect 1",
@@ -39,6 +40,7 @@ fn copied_rows_end_at_a_line_of_their_own_or_with_the_script() {
         ("copy t from stdin;\n1\n\\.", "1\n", 1),
         ("copy t from stdin;", "", 1),
         ("copy t from stdin", "", 1),
+        ("copy t from stdout;\n1\n\\.\nselect 1", "1\n", 2),
         ("copy t from stdin; select 1;\nselect 2", "", 3),
     ];
     for (sql, rows, count) in cases {

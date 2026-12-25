@@ -22,6 +22,7 @@ mod rune_exit_tests;
 use std::sync::Arc;
 
 use quary_core::capabilities::Capabilities;
+use quary_core::connection::Environment;
 use quary_core::driver::{OnDisconnected, ServerInfo};
 use quary_core::error::DbError;
 use quary_core::object::DbObject;
@@ -37,6 +38,7 @@ use crate::query_tab::QueryTab;
 use crate::session::{Farewell, Farewells, Report, Sessions, TabJob};
 use crate::sidebar::Sidebar;
 use crate::source::Source;
+use crate::sql_file::SqlFile;
 use crate::state::AppState;
 
 use asking::Asking;
@@ -58,6 +60,16 @@ pub enum Conn {
     /// Connected, with the database's name.
     Ready(String),
     Failed(String),
+}
+
+/// A connection, the database it opened and how the user marked it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Place {
+    pub connection: String,
+    /// As the server reports it, or what the connection asks for before that.
+    pub database: Option<String>,
+    /// `None` for a connection that is not saved.
+    pub environment: Option<Environment>,
 }
 
 pub struct Workspace {
@@ -89,6 +101,8 @@ pub struct Workspace {
     /// The tabs closed most recently, the last closed last, for reopening.
     closed: Vec<tabs::Closed>,
     pub tab_drag: TabDragState,
+    /// The SQL file picked, running or just run.
+    pub sql_file: SqlFile,
     /// The app's settings; the defaults until the app hands them over.
     pub prefs: Prefs,
 }
@@ -132,6 +146,7 @@ impl Workspace {
             confirm: None,
             closed: Vec::new(),
             tab_drag: TabDragState::new(),
+            sql_file: SqlFile::default(),
             prefs: Prefs::memory(),
         };
         workspace.open_query_tab();
@@ -157,9 +172,24 @@ impl Workspace {
     /// Whether a dialog or a menu is open over the workspace.
     pub fn has_overlay(&self) -> bool {
         self.confirm.is_some()
+            || self.sql_file.is_shown
             || self.sidebar.menu.is_some()
             || self.active_table().is_some_and(|table| table.page_sizes.is_open())
             || crate::grid::has_menu(self)
+    }
+
+    /// What the window works on, to name it where something is about to change it.
+    pub fn place(&self) -> Place {
+        Place {
+            connection: self.source.name.clone(),
+            database: self.database().map(str::to_owned),
+            environment: self.source.environment,
+        }
+    }
+
+    /// The app a worker thread reports to, if one runs.
+    pub fn app_handle(&self) -> Option<AppHandle<AppState>> {
+        self.handle.clone()
     }
 
     pub fn tab(&self, id: TabId) -> Option<&Tab> {
@@ -400,10 +430,11 @@ impl Workspace {
         (self.farewells.begin(), self.tunnel.clone())
     }
 
-    /// Ends every query in flight that closing the window takes with it, by ending its connection:
-    /// stopping only the statement may not reach a server that is busy, and a transaction the user
-    /// let go of would keep its locks. Returns at once.
+    /// Ends what closing the window takes with it. The SQL file that runs is asked to stop, and every
+    /// query in flight loses its connection: stopping only the statement may not reach a server that
+    /// is busy, and a transaction the user let go of would keep its locks. Returns at once.
     pub fn end_runs(&mut self) {
+        self.sql_file.cancel();
         let ending = self.tabs.iter().filter(|tab| tab.ends_with_the_tab());
         for id in ending.map(|tab| tab.id).collect::<Vec<_>>() {
             self.leave(id);
@@ -510,6 +541,16 @@ mod tests {
         assert_eq!(w.title(), "Shop production — demo");
         w.receive(health(&w, Health::Lost(DbError::new("connection refused"))));
         assert_eq!(w.title(), "Shop production — demo");
+    }
+
+    #[test]
+    fn before_the_server_answers_a_place_names_the_database_asked_for() {
+        let mut source = Source::demo();
+        source.database = Some("shop".into());
+        let mut w = Workspace::new(WorkspaceId(0), source, None);
+        assert_eq!(w.place().database.as_deref(), Some("shop"));
+        w.source.database = None;
+        assert_eq!(w.place().database, None);
     }
 
     #[test]

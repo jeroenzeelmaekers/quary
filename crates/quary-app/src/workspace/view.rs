@@ -10,7 +10,7 @@ use crate::query_tab::QueryTab;
 use crate::state::AppState;
 use crate::ui::icons::Icon;
 use crate::ui::{self, Theme};
-use crate::{diagnostics, query_tab, sidebar, table_tab, unsaved, windows};
+use crate::{diagnostics, query_tab, sidebar, sql_file, table_tab, unsaved, windows};
 
 use super::{Tab, TabAt, TabKind, Workspace, confirm, pill, strip};
 
@@ -95,6 +95,7 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
         main = main.child(notice.px(t.space.lg).py(t.space.sm)).child(ui::rule(&t));
     }
     let main = main
+        .children(sql_file::line(w, &t))
         .child(strip::view(s, w, cx, &t))
         .child(ui::rule(&t))
         .children(unsaved::offer(s, w, &t))
@@ -117,6 +118,7 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
     let connection = pill::view(w, &t);
     pill::info(w, &t, &mut layer);
     diagnostics::prompt(s, cx.window_key(), &t, &mut layer);
+    sql_file::sheet(w, &t, &mut layer);
     confirm::view(w, &t, &mut layer);
     let sidebar = sidebar::view(s, w, &t, &mut layer);
     let window = SplitView::new(main)

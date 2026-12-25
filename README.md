@@ -37,14 +37,42 @@ the result grid and a status line.
   their elements sort), then, for a table or materialized view, by the row's place
   (`tableoid, ctid`), so every row is on exactly one page; a row updated between two pages can
   still move. A view with a column nothing sorts, or a table with a foreign partition, has no
-  such order, and the bottom bar says *Row order isn't stable — pages may repeat or skip rows*. The bottom bar shows the rows on
-  screen against the planner's estimate (`rows 1–1,000 of ~1.2M`), Count for the exact number
+  such order, and a line under the rows says *Row order isn't stable — pages may repeat or skip
+  rows*. The bottom bar shows the rows on screen against the planner's estimate (`rows 1–1,000 of ~1.2M`), Count for the exact number
   (asked for at once when the estimate is under 50,000 rows), counted on a second session so
   paging never waits for it, with Stop while it runs, the column count and how long the page
   took, the page size (100 to 10,000 rows), Refresh, and the previous and next page. The page
   shown stays, faded, until the next one has arrived; an error shows in its place with Retry.
   Copy Page SQL and Open SQL in Query Tab in the Table menu hand on the page's `SELECT`. Paging
   or resizing a preview tab keeps it, as do double-clicking it and Keep Tab Open.
+- **Table structure**: ⌃⌘], or Structure at the left of the bottom bar, turns a table tab over to
+  how the table is built, read-only: its comment, row estimate and size, then a grid each for its
+  columns, indexes, foreign keys, the keys of other tables that point at it, checks and triggers.
+  An index that is not finished is marked *invalid*. A view shows its columns and its definition.
+  Types, defaults and trigger text in the grids leave out schemas that are on the connection's
+  `search_path`; the definition and the copied SQL name them. A table that another session keeps
+  locked gives an error with Retry after 3 seconds. For a view that is locked, the columns still
+  show, its definition and its `CREATE` statement show the error in place, and Refresh tries again.
+  ⌃⌘[ goes back to the rows, and each side stays where it was scrolled to.
+- **Copy CREATE Statement**, on the structure side, copies the SQL that makes the table or view
+  again, from the server's own text: columns with their collations and identity options, every
+  constraint, indexes, triggers, storage parameters, view options, comments and the sequence behind
+  a `serial` column. Names outside `pg_catalog` carry their schema, so it means the same whatever
+  the `search_path`. What the table or view has that the SQL leaves out is named in a comment at its
+  top:
+  - an owner other than you, grants, security labels, row-level security and its policies, rules;
+  - inheritance, being a partition, made from a type, temporary or part of an extension;
+  - invalid indexes, storage parameters of a key's index, tablespaces, the access method, the index
+    it is clustered on, foreign key checks that are switched off;
+  - storage and statistics settings of columns and indexes, extended statistics, replica identity,
+    publications, column defaults of a view, whether a sequence is logged when its table is not;
+  - comments on constraints, indexes and triggers, grants and comments on the sequence of a `serial`
+    or identity column, and sequences a default reads but no column owns.
+
+  Three things it does not detect: the types, functions and other tables the SQL refers to, which
+  have to exist already; the keys of other tables that point here; and how far a sequence has
+  counted. The rows are never in it. Copying is off, with the reason as its tooltip, while the
+  structure loads or could not be read again, and for partitioned and foreign tables.
 - **Editor**: SQL with syntax highlighting and line numbers. ⌘↩ runs the selection, or the
   statement under the caret when nothing is selected; the statement splitter finds it, so
   semicolons in strings, comments and dollar quotes don't end it. ⇧⌘↩ runs the whole script, and
@@ -274,7 +302,8 @@ Example: `postgres://app@db.example.com/app?sslmode=verify-full&sslrootcert=/etc
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>E</kbd> | Put the caret where the last run failed |
 | <kbd>⌃</kbd> <kbd>⌥</kbd> <kbd>F</kbd> | Format the selection, or the whole editor |
 | <kbd>⌘</kbd> <kbd>[</kbd> · <kbd>⌘</kbd> <kbd>]</kbd> | In a table tab: show the previous or the next page |
-| <kbd>⌘</kbd> <kbd>R</kbd> (table tab in front) | Load the table tab's page again |
+| <kbd>⌘</kbd> <kbd>R</kbd> (table tab in front) | Load the table tab's page again, or its structure while that is shown |
+| <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>]</kbd> · <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>[</kbd> | In a table tab: show its structure or its data |
 | <kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd> · <kbd>⇥</kbd> | In a grid: move by a cell, or to the next cell; with <kbd>⇧</kbd> the arrows extend the selection and <kbd>⇥</kbd> goes back |
 | <kbd>⌘</kbd> <kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd> · <kbd>Home</kbd> <kbd>End</kbd> | In a grid: move to the edge, or to the start or end of the row; <kbd>⌘</kbd> <kbd>Home</kbd> and <kbd>⌘</kbd> <kbd>End</kbd> go to the first and last cell |
 | <kbd>Page Up</kbd> <kbd>Page Down</kbd> | In a grid: move by a screen of rows |
@@ -310,8 +339,8 @@ Every action is also in the menu bar, with the keys it has now and disabled whil
 - **View**: Show or Hide Sidebar, Find in Sidebar, Refresh and Refresh All.
 - **Query**: Run, Run Selection, Run All, Stop, Continue on Error (checked while it is on), Jump to
   Error, Pin or Unpin Result, Format, Uppercase Keywords and Minify to One Line.
-- **Table**: Previous Page, Next Page, Refresh Rows, Count Rows, Stop Counting, Copy Page SQL and
-  Open SQL in Query Tab.
+- **Table**: Previous Page, Next Page, Refresh Rows, Refresh Structure, Count Rows, Stop Counting,
+  Show Structure, Show Data, Copy Page SQL, Copy CREATE Statement and Open SQL in Query Tab.
 - **Connection**: Find, Connect, Edit, Duplicate, Copy URL and Delete, and the form's Save, Save and
   Connect, Test, Stop Testing and Discard while it is open, and Save This Connection.
 - **Window**, between the system's own items and the list of open windows, except that the system's
@@ -375,6 +404,8 @@ the build profiles that every crate shares.
 | `crates/quary-core/src/selection.rs` | What is selected in a grid, and how keys and clicks move it |
 | `crates/quary-core/src/row_format.rs` | Rows written as tab-separated text, CSV, JSON, Markdown, `INSERT` statements and `IN` lists |
 | `crates/quary-core/src/query/` | The `TableQuery` behind a table tab, and in `page.rs` the order that keeps its pages stable and what it knows of the row count, and in `identity.rs` how a row is addressed |
+| `crates/quary-core/src/schema/create.rs` | The `CREATE` statements of a table or view, from the server's text for each part |
+| `crates/quary-pg/src/introspect/source.rs` | That text, read from Postgres as `pg_dump` reads it, and what the statements leave out |
 | `crates/quary-core/src/changes/` | The `ChangeSet`: edits staged on a table with their undo history, the SQL they become, and committing it in one transaction |
 | `crates/quary-core/src/sql.rs` | SQL text helpers: quoting identifiers, telling queries from other statements |
 | `crates/quary-core/src/format/` | Formatting SQL: which words are keywords, where lines break, and the check that a new layout reads the same |
@@ -396,6 +427,7 @@ the build profiles that every crate shares.
 | `crates/quary-core/src/script.rs` | Running a script one statement at a time, and mapping a server's error position into it |
 | `crates/quary-app/src/grid/` | Selecting in a grid and copying from it: keys, pointer, context menu, commands and scenes |
 | `crates/quary-app/src/table_tab/` | The tab that pages through a table: its loading state machine, paging, counting, bottom bar, commands and scenes |
+| `crates/quary-app/src/table_tab/structure/` | A table tab's structure side: its loading state machine, sections, definition, commands and scenes |
 | `crates/quary-app/src/query_tab/` | The tab with the editor, result tabs, messages and status line: what each run command sends, the run's state machine, error marks, pinning, cancelling, sorting and its scenes |
 | `crates/quary-app/src/ui/` | What every view draws with: the design tokens, icons, shared view helpers, the component gallery and the fonts scenes render with |
 | `crates/quary-app/snapshots/` | The reference PNG of every headless scene, in light and dark |

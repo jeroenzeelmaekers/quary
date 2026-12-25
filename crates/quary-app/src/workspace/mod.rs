@@ -7,6 +7,7 @@ mod commits;
 mod confirm;
 pub mod scenes;
 mod strip;
+mod structure;
 mod tab;
 mod table;
 mod tabs;
@@ -222,6 +223,11 @@ impl Workspace {
                 if let Some(table) = self.tab_mut(tab).and_then(Tab::as_table_mut) {
                     let jobs = table.described(tab, job, result);
                     self.submit(tab, jobs);
+                }
+            }
+            Report::Details { tab, job, result } => {
+                if let Some(table) = self.tab_mut(tab).and_then(Tab::as_table_mut) {
+                    table.detailed(job, result);
                 }
             }
         }

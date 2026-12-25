@@ -26,7 +26,7 @@ use crate::state::AppState;
 use crate::workspace::{self, TabId, WorkspaceId};
 
 pub use farewell::{Farewell, Farewells};
-pub use runner::{CommitJob, Describe, Job, RunJob, StructureJob, TabJob};
+pub use runner::{CommitJob, Describe, Details, DetailsJob, Job, RunJob, StructureJob, TabJob};
 
 use runner::Runner;
 
@@ -68,6 +68,12 @@ pub enum Report {
         tab: TabId,
         job: u64,
         result: Result<TableStructure, DbError>,
+    },
+    /// What the structure side of a table tab shows, read on the metadata session.
+    Details {
+        tab: TabId,
+        job: u64,
+        result: Result<Details, DbError>,
     },
 }
 
@@ -184,6 +190,12 @@ impl Sessions {
     /// Reads a piece of the catalog on the metadata session, after whatever it was given before.
     pub fn describe(&mut self, describe: Describe) -> std::io::Result<()> {
         self.metadata(Job::Describe(describe))
+    }
+
+    /// Reads what the structure side of a table tab shows on the metadata session, so it never
+    /// waits for a page of rows.
+    pub fn details(&mut self, details: DetailsJob) -> std::io::Result<()> {
+        self.metadata(Job::Details(details))
     }
 
     fn metadata(&mut self, job: Job) -> std::io::Result<()> {

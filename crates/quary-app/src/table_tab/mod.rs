@@ -1,9 +1,11 @@
 //! The tab that pages through one table or view: no editor, a page of rows built by
-//! [`TableQuery`], and a bottom bar to move between pages.
+//! [`TableQuery`], and a bottom bar to move between pages. Its other side shows the table's
+//! [`structure`].
 
 mod commands;
 mod load;
 pub mod scenes;
+pub mod structure;
 mod view;
 
 #[cfg(test)]
@@ -33,6 +35,7 @@ pub use commands::{COMMANDS, REFRESH, missing};
 pub use view::view;
 
 use load::{Effect, Phase};
+use structure::StructurePane;
 
 pub struct TableTab {
     pub kind: ObjectKind,
@@ -68,6 +71,8 @@ pub struct TableTab {
     finished: Option<Status>,
     /// How long the page shown took to arrive.
     pub took: Option<Duration>,
+    /// The tab's other side, which shows how the table is built.
+    pane: StructurePane,
     dialect: &'static dyn Dialect,
 }
 
@@ -104,6 +109,7 @@ impl TableTab {
             count_error: None,
             finished: None,
             took: None,
+            pane: StructurePane::default(),
             dialect,
         }
     }

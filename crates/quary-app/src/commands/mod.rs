@@ -42,6 +42,7 @@ const REGISTRY: &[&[Command]] = &[
     sidebar::COMMANDS,
     query_tab::COMMANDS,
     table_tab::COMMANDS,
+    table_tab::structure::COMMANDS,
     grid::COMMANDS,
     help::COMMANDS,
     diagnostics::COMMANDS,
@@ -85,6 +86,7 @@ const HELD_BACK: &[&[Command]] = &[
     sidebar::COMMANDS,
     query_tab::COMMANDS,
     table_tab::COMMANDS,
+    table_tab::structure::COMMANDS,
     grid::COMMANDS,
 ];
 
@@ -366,6 +368,7 @@ mod tests {
             query_tab::RUN,
             "tab.close",
             table_tab::REFRESH,
+            table_tab::structure::SHOW,
             unsaved::SAVE,
             "transfer.export",
             "transfer.import",

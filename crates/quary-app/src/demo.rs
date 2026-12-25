@@ -11,7 +11,10 @@ use quary_core::driver::{
 use quary_core::error::DbError;
 use quary_core::grid::{Column, Row};
 use quary_core::object::{DbObject, ObjectKind, ObjectRef};
-use quary_core::schema::{ColumnInfo, Key, SchemaInfo, SchemaObject, TableStructure};
+use quary_core::schema::{
+    ColumnInfo, ColumnSource, ColumnValue, ConstraintSource, CreateSource, Key, SchemaInfo, SchemaObject,
+    TableStructure, create_sql,
+};
 use quary_core::split::{Flavor, TokenKind, tokens};
 use quary_core::sql::transaction_end;
 use quary_core::type_class::TypeClass;
@@ -173,6 +176,35 @@ impl Session for DemoSession {
             estimated_rows: found.estimated_rows,
             ..TableStructure::default()
         })
+    }
+
+    fn create_statement(&mut self, object: &SchemaObject) -> Result<String, DbError> {
+        let structure = self.table_structure(&object.object)?;
+        let source = CreateSource {
+            columns: structure
+                .columns
+                .into_iter()
+                .map(|c| ColumnSource {
+                    name: c.name,
+                    type_name: c.type_name,
+                    collation: None,
+                    not_null: !c.nullable,
+                    value: ColumnValue::Given,
+                    comment: None,
+                })
+                .collect(),
+            constraints: structure
+                .primary_key
+                .into_iter()
+                .map(|key| ConstraintSource {
+                    name: key.name,
+                    definition: format!("PRIMARY KEY ({})", key.columns.join(", ")),
+                    after_indexes: false,
+                })
+                .collect(),
+            ..CreateSource::default()
+        };
+        Ok(create_sql(&object.object, object.kind, &source, &AnsiDialect))
     }
 
     fn begin_script(&mut self) {

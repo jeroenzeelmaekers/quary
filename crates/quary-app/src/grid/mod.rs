@@ -136,6 +136,7 @@ impl Shown<'_> {
 /// The grid on screen in the tab at `at`, if it shows one.
 pub(crate) fn shown(s: &AppState, at: TabAt) -> Option<Shown<'_>> {
     match &s.tab(at)?.kind {
+        TabKind::Table(tab) if tab.shows_structure() => None,
         TabKind::Table(tab) => Some(Shown {
             grid: &tab.grid,
             ui: &tab.ui,
@@ -154,6 +155,7 @@ pub(crate) fn shown(s: &AppState, at: TabAt) -> Option<Shown<'_>> {
 
 fn shown_mut(s: &mut AppState, at: TabAt) -> Option<(&Grid, &mut GridUi)> {
     match &mut s.tab_mut(at)?.kind {
+        TabKind::Table(tab) if tab.shows_structure() => None,
         TabKind::Table(tab) => {
             let tab: &mut TableTab = tab;
             Some((&tab.grid, &mut tab.ui))
@@ -168,7 +170,7 @@ fn shown_mut(s: &mut AppState, at: TabAt) -> Option<(&Grid, &mut GridUi)> {
 /// Whether a grid's context menu is open over the workspace.
 pub fn has_menu(w: &Workspace) -> bool {
     match w.active_tab.and_then(|id| w.tab(id)).map(|tab| &tab.kind) {
-        Some(TabKind::Table(tab)) => tab.ui.menu.is_some(),
+        Some(TabKind::Table(tab)) => !tab.shows_structure() && tab.ui.menu.is_some(),
         Some(TabKind::Query(tab)) => tab.output.shown_set().is_some_and(|set| set.ui.menu.is_some()),
         None => false,
     }

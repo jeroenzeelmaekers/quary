@@ -300,7 +300,7 @@ fn freeze_run_time(w: &mut Workspace) {
     }
 }
 
-/// A script that ran in a new tab of the demo, through `scene`.
+/// The demo, changed by `scene`: a script that ran in a new tab, or a table's structure.
 fn script_run(s: &mut AppState, scene: fn(&mut Workspace)) {
     demo(s);
     if let Some(w) = main_workspace(s) {
@@ -456,6 +456,24 @@ fn main() {
             ("table-loading", table_loading),
             ("table-failed", table_failed),
             ("table-empty", table_empty),
+            ("structure", |s| script_run(s, table_tab::structure::scenes::table)),
+            ("structure-triggers", |s| {
+                script_run(s, table_tab::structure::scenes::triggers)
+            }),
+            ("structure-view", |s| script_run(s, table_tab::structure::scenes::view)),
+            ("structure-loading", |s| {
+                script_run(s, table_tab::structure::scenes::loading)
+            }),
+            ("structure-failed", |s| {
+                script_run(s, table_tab::structure::scenes::failed)
+            }),
+            ("structure-stale", |s| {
+                script_run(s, table_tab::structure::scenes::stale)
+            }),
+            ("structure-empty", |s| {
+                script_run(s, table_tab::structure::scenes::empty)
+            }),
+            ("structure-long", |s| script_run(s, table_tab::structure::scenes::long)),
             ("grid-range", |s| selected(s, grid::scenes::range)),
             ("grid-rows", |s| selected(s, grid::scenes::rows)),
             ("grid-column", |s| selected(s, grid::scenes::column)),

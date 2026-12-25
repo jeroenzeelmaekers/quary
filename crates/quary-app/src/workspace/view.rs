@@ -77,8 +77,8 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
         .child(pane);
     let title = tab.map_or("", |t| t.title.as_str());
     let loading = w.active_query().is_some_and(QueryTab::is_running);
-    let (command, key) = if w.active_table().is_some() {
-        (table_tab::REFRESH, "refresh")
+    let (command, key) = if let Some(table) = w.active_table() {
+        (table.refresh_command(), "refresh")
     } else if loading {
         (query_tab::STOP, "stop")
     } else {

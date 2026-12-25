@@ -67,6 +67,7 @@ fn a_unique_index_orders_its_rows_as_a_constraint_does() {
         columns: names(&["place", "active"]),
         unique: true,
         primary: false,
+        valid: true,
         method: "btree".to_owned(),
         predicate: None,
         definition: String::new(),

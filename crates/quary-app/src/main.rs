@@ -12,6 +12,7 @@ mod session;
 mod settings;
 mod sidebar;
 mod source;
+mod sql_file;
 mod state;
 mod table_tab;
 mod transfer;
@@ -309,7 +310,7 @@ fn freeze_run_time(w: &mut Workspace) {
     }
 }
 
-/// The demo, changed by `scene`: a script that ran in a new tab, or a table's structure.
+/// The demo with what `scene` adds to it.
 fn script_run(s: &mut AppState, scene: fn(&mut Workspace)) {
     demo(s);
     if let Some(w) = main_workspace(s) {
@@ -529,6 +530,13 @@ fn main() {
             ("messages", |s| script_run(s, query_tab::scenes::messages)),
             ("error-position", |s| script_run(s, query_tab::scenes::error_position)),
             ("transaction", |s| script_run(s, query_tab::scenes::transaction)),
+            ("sql-file", |s| script_run(s, sql_file::scenes::chosen)),
+            ("sql-file-production", |s| script_run(s, sql_file::scenes::production)),
+            ("sql-file-running", |s| script_run(s, sql_file::scenes::running)),
+            ("sql-file-hidden", |s| script_run(s, sql_file::scenes::hidden)),
+            ("sql-file-errors", |s| script_run(s, sql_file::scenes::errors)),
+            ("sql-file-copy", |s| script_run(s, sql_file::scenes::copy_failed)),
+            ("sql-file-stopped", |s| script_run(s, sql_file::scenes::stopped)),
             ("gallery", |s| s.gallery = Some(ui::Gallery::Components)),
             ("cells", |s| s.gallery = Some(ui::Gallery::Cells)),
             ("welcome", welcome::scenes::welcome),

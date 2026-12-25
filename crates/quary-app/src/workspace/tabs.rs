@@ -118,11 +118,15 @@ impl Workspace {
         }
     }
 
-    /// Closes the tab `id`, or asks first when it would lose something. While a
-    /// question waits for an answer, asking another changes nothing.
+    /// Closes the tab `id`, or asks first when it would lose something. The last tab takes the window
+    /// with it, so that asks as well while the window has work of its own. While a question waits for
+    /// an answer, asking another changes nothing.
     pub fn request_close(&mut self, id: TabId) -> Closing {
         if self.confirm.is_some() {
             return Closing::Asked;
+        }
+        if self.sql_file.is_running() && self.tabs.len() == 1 && self.tab(id).is_some() {
+            return self.request_close_window();
         }
         match self.tab(id) {
             Some(tab) if tab.asks_before_closing() => {

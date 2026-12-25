@@ -112,8 +112,7 @@ impl Splitter {
             if !is_whole && line_end == bytes.len() {
                 return Some(Step::NeedsMore);
             }
-            let rest = bytes[after..line_end].trim_ascii();
-            if line_end < bytes.len() && (rest.is_empty() || rest.starts_with(b"--")) {
+            if line_end < bytes.len() && holds_only_comments(&bytes[after..line_end]) {
                 self.in_copy_data = true;
                 next = line_end + 1;
             }
@@ -197,6 +196,22 @@ impl Splitter {
         }
         Step::CopyData(from..self.at)
     }
+}
+
+/// Whether nothing on `line` is SQL. A comment that goes on after the line, or that has another one
+/// inside, is taken for SQL.
+fn holds_only_comments(line: &[u8]) -> bool {
+    let mut rest = line.trim_ascii();
+    while let Some(comment) = rest.strip_prefix(b"/*") {
+        let Some(end) = comment.windows(2).position(|pair| pair == b"*/") else {
+            return false;
+        };
+        if comment[..end].windows(2).any(|pair| pair == b"/*") {
+            return false;
+        }
+        rest = comment[end + 2..].trim_ascii_start();
+    }
+    rest.is_empty() || rest.starts_with(b"--")
 }
 
 fn is_restrict_command(line: &[u8]) -> bool {

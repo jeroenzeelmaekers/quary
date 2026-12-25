@@ -9,7 +9,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use postgres::{Client, Config, NoTls};
+use quary_core::driver::{ConnectionTarget, Driver};
 use quary_core::split::{Flavor, Piece, StatementReader, Syntax};
+use quary_core::sql_file::{End, Mode, Watched, run_file};
+use quary_pg::PgDriver;
 use quary_testkit::Server;
 
 const DUMPS: &str = "QUARY_TEST_POSTGRES_DUMPS";
@@ -81,6 +84,26 @@ fn restore(client: &mut Client, dump: &Path) -> Outcome<usize> {
     }
 }
 
+/// Restores the dump as Run SQL File does, which reads the syntax from the dump's own settings.
+fn run_as_file(url: &str, dump: &Path) -> Outcome<()> {
+    let (server, _) = url.rsplit_once('/').ok_or("the URL names a database")?;
+    let mut session = PgDriver.connect(&ConnectionTarget::new(format!("{server}/{RESTORED}")))?;
+    let file = Watched::open(dump)?;
+    let report = run_file(
+        session.as_mut(),
+        &file,
+        Flavor::Postgres.into(),
+        Mode::StopOnError,
+        &|| false,
+        &|| file.check(),
+        &mut |_| {},
+    );
+    if report.end != End::Completed || report.statements < 80 {
+        return Err(format!("{report:?}").into());
+    }
+    Ok(())
+}
+
 fn contents(client: &mut Client) -> Outcome<Vec<(String, String)>> {
     let mut contents = Vec::new();
     for row in client.query(TABLES, &[])? {
@@ -110,16 +133,26 @@ fn every_statement_of_a_real_dump_runs_and_restores_the_same_rows() -> Outcome<(
     assert!(dumps.len() >= 2, "{directory} holds the dumps: {dumps:?}");
     for dump in dumps {
         let name = dump.display();
-        source.batch_execute(&format!("DROP DATABASE IF EXISTS {RESTORED}"))?;
-        source.batch_execute(&format!("CREATE DATABASE {RESTORED}"))?;
+        let mut empty = || {
+            source.batch_execute(&format!("DROP DATABASE IF EXISTS {RESTORED} WITH (FORCE)"))?;
+            source.batch_execute(&format!("CREATE DATABASE {RESTORED}"))
+        };
+        empty()?;
         let mut config: Config = url.parse()?;
         config.dbname(RESTORED);
         let count = restore(&mut config.connect(NoTls)?, &dump).map_err(|err| format!("{name}: {err}"))?;
         assert!(count > 80, "{name} holds {count} statements");
         let restored = contents(&mut config.connect(NoTls)?)?;
         assert!(restored.len() >= 10, "{name}: {restored:?}");
+        empty()?;
+        run_as_file(&url, &dump).map_err(|err| format!("{name}: {err}"))?;
+        assert_eq!(
+            restored,
+            contents(&mut config.connect(NoTls)?)?,
+            "{name}, run as a file"
+        );
         assert_eq!(restored, contents(&mut source)?, "{name}");
     }
-    source.batch_execute(&format!("DROP DATABASE {RESTORED}"))?;
+    source.batch_execute(&format!("DROP DATABASE {RESTORED} WITH (FORCE)"))?;
     Ok(())
 }

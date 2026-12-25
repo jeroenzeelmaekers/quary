@@ -14,6 +14,8 @@ pub struct DbError {
     /// Where the server points inside a query it ran on the statement's behalf, such as a
     /// function body, when [`Self::position`] does not say.
     pub internal: Option<Box<InternalPosition>>,
+    /// The line of the rows sent to a `COPY … FROM stdin` that the server failed on, counted from 1.
+    pub copy_line: Option<u32>,
     /// The five-character SQLSTATE code, when the database has one.
     pub sqlstate: Option<String>,
 }

@@ -40,6 +40,12 @@ pub fn orderable(class: TypeClass, has_btree: bool) -> bool {
     has_btree || class == TypeClass::Json
 }
 
+/// Whether `=` compares two values of a column of `class`, which `has_operators` says of its type and of
+/// every type in it. `json` has no `=` but is compared as `jsonb`.
+pub fn has_equality(class: TypeClass, has_operators: bool) -> bool {
+    has_operators || class == TypeClass::Json
+}
+
 pub fn identity(code: &str) -> Option<Identity> {
     match code {
         "a" => Some(Identity::Always),

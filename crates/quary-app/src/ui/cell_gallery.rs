@@ -71,24 +71,28 @@ const HEADERS: [Header<'static>; 4] = [
         primary_key: false,
         foreign_key: false,
         type_name: Some("text"),
+        sorted: None,
     },
     Header {
         name: "id",
         primary_key: true,
         foreign_key: false,
         type_name: Some("bigint"),
+        sorted: None,
     },
     Header {
         name: "customer_id",
         primary_key: false,
         foreign_key: true,
         type_name: Some("bigint"),
+        sorted: None,
     },
     Header {
         name: "order_id",
         primary_key: true,
         foreign_key: true,
         type_name: Some("bigint"),
+        sorted: None,
     },
 ];
 

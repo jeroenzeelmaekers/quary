@@ -6,12 +6,12 @@ use rune_kit::{Cell, MenuItem, State, TableStyle, context_menu};
 
 use crate::commands;
 use crate::state::AppState;
-use crate::table_tab::edit;
+use crate::table_tab::{self, edit};
 use crate::ui::Theme;
 use crate::workspace::TabAt;
 
 use super::commands::{COPY, MENU, checked};
-use super::layout::Layout;
+use super::layout::{Hit, Layout};
 use super::{keys, pointer, shown, shown_mut, speech};
 
 /// The key of the ring around the active cell.
@@ -33,12 +33,15 @@ pub fn number_cell(s: &AppState, at: TabAt, i: usize, number: u64) -> Cell {
 /// that is on it. Such a row has no hover fill: the tint over one leaves the text too little
 /// contrast.
 pub fn decorate(at: TabAt, layout: &Layout, t: &Theme) -> impl Fn(&AppState, usize, El) -> El + use<> {
-    let tint = TableStyle::from_kit(&t.kit).selected;
+    let style = TableStyle::from_kit(&t.kit);
+    let tint = style.selected;
+    let hover = style.stripe.mix(tint, 0.5);
     let ring = t.kit.c.border_focus;
     let layout = layout.clone();
     move |s, i, row| {
         let (drag, press) = (layout.clone(), layout.clone());
         let mut row = row
+            .hover(hover)
             .on_press(move |s: &mut AppState, tx: &mut Tx| {
                 if tx.press_point().is_none() {
                     pointer::on_press(s, at, i, None, tx);
@@ -139,10 +142,27 @@ pub fn menu(s: &AppState, at: TabAt, t: &Theme, layer: &mut Vec<El>) -> El {
             None => menu.separator(),
         };
     }
+    if grid.as_ref().is_some_and(|grid| grid.result.is_none()) {
+        menu = menu.separator();
+        for command in table_tab::CELL {
+            menu = menu.item(item(s, at, command));
+        }
+    }
     if let Some(grid) = grid {
         menu = menu.focus_return(grid.key());
     }
     menu.build(&t.kit, layer)
+}
+
+/// Whether `command` can act on what the menu was asked for on. A row number stands for no column,
+/// and a header for no value.
+pub(super) fn fits(command: &str, on: Option<Hit>) -> bool {
+    match on {
+        _ if !table_tab::CELL.contains(&command) => true,
+        None | Some(Hit::Cell(_)) => true,
+        Some(Hit::Header(_)) => command == table_tab::BY_NULL,
+        Some(Hit::RowNumber(_) | Hit::Corner) => false,
+    }
 }
 
 fn item(s: &AppState, at: TabAt, command: &'static str) -> MenuItem {
@@ -157,7 +177,10 @@ fn item(s: &AppState, at: TabAt, command: &'static str) -> MenuItem {
         MenuItem::new(title)
             .key(format!("grid-menu/{command}"))
             .on_select_tx(move |s: &mut AppState, tx: &mut Tx| {
-                if let Some((_, ui)) = shown_mut(s, at) {
+                if let Some((grid, ui)) = shown_mut(s, at) {
+                    if table_tab::CELL.contains(&command) {
+                        ui.select_menu_place(grid.size());
+                    }
                     ui.close_menu(tx);
                 }
                 commands::press(s, command, tx);
@@ -174,7 +197,8 @@ fn item(s: &AppState, at: TabAt, command: &'static str) -> MenuItem {
     if let Some(on) = checked(s, command) {
         item = item.checked(on);
     }
-    if !commands::is_enabled(s, command) {
+    let on = shown(s, at).and_then(|grid| grid.ui.menu_on);
+    if !commands::is_enabled(s, command) || !fits(command, on) {
         item = item.state(State::Disabled);
         if let Some(why) = commands::missing(s, command) {
             item = item.help(why);

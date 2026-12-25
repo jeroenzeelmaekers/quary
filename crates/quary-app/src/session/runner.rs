@@ -146,6 +146,9 @@ pub struct RunJob {
     pub heard: Option<u64>,
     /// What a run that changes the schema is checked for first, in a tab that edits a definition.
     pub guard: Option<Box<Guard>>,
+    /// Whether the server refuses to change data for it, also the first time it runs, and forgets the
+    /// settings it changes.
+    pub read_only: bool,
 }
 
 impl RunJob {
@@ -682,7 +685,7 @@ impl Runner {
                 !self.touched
                     && self.transaction == Transaction::Idle
                     && self.loss.is_none()
-                    && only_reads(&run.sql, self.source.driver.dialect().flavor())
+                    && (run.read_only || only_reads(&run.sql, self.source.driver.dialect().flavor()))
             }
         }
     }
@@ -1114,7 +1117,8 @@ impl Runner {
                 run.stop.arm(session.canceller());
                 let options = RunOptions {
                     row_cap: run.row_cap,
-                    read_only,
+                    read_only: read_only || run.read_only,
+                    leaves_no_settings: run.read_only,
                     ..RunOptions::default()
                 };
                 let stopped = || run.stop.is_requested();

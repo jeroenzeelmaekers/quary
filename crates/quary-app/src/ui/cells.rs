@@ -2,6 +2,7 @@
 //! `NULL`, empty text and defaults told apart from values that spell the same.
 
 use quary_core::display::{CellValue, Face, Kind, Shown};
+use quary_core::grid::SortDir;
 use quary_core::prefs::Density;
 use quary_core::type_class::TypeClass;
 use rune::{Align, Color, El, Span, col, el, icon, row, text};
@@ -9,7 +10,7 @@ use rune_kit::{Cell, TableStyle};
 
 use super::Theme;
 use super::icons::Icon;
-use super::theme::{Tint, TypeColors};
+use super::theme::{Tint, TypeColors, over_srgb};
 
 const KEY_ICON: f32 = 12.0;
 /// The width of the bar at the left of a cell that is marked.
@@ -268,22 +269,29 @@ pub struct Header<'a> {
     pub foreign_key: bool,
     /// The type under the name, for a header that is to show it.
     pub type_name: Option<&'a str>,
+    /// Which way the rows are sorted by the column, when they are.
+    pub sorted: Option<SortDir>,
 }
 
 impl Header<'_> {
     /// Whether it says no more than its name, as a table's own header does.
     pub fn is_plain(&self) -> bool {
-        !self.primary_key && !self.foreign_key && self.type_name.is_none()
+        !self.primary_key && !self.foreign_key && self.type_name.is_none() && self.sorted.is_none()
     }
 
     /// What VoiceOver reads for the column.
     pub fn label(&self) -> String {
+        let sorted = self.sorted.map(|dir| match dir {
+            SortDir::Ascending => "sorted ascending",
+            SortDir::Descending => "sorted descending",
+        });
         let mut label = self.name.to_owned();
         for part in self
             .type_name
             .into_iter()
             .chain(self.primary_key.then_some("primary key"))
             .chain(self.foreign_key.then_some("foreign key"))
+            .chain(sorted)
         {
             label.push_str(", ");
             label.push_str(part);
@@ -308,6 +316,13 @@ impl Header<'_> {
                 .truncate()
                 .min_w(0.0)
         });
+        let sorted = self.sorted.map(|dir| {
+            let arrow = match dir {
+                SortDir::Ascending => Icon::SortAscending,
+                SortDir::Descending => Icon::SortDescending,
+            };
+            icon(arrow.svg(), KEY_ICON).color(style.header_text)
+        });
         row()
             .gap(colors.gap)
             .center_y()
@@ -317,6 +332,7 @@ impl Header<'_> {
             .children(glyph(self.primary_key, Icon::Key))
             .children(glyph(self.foreign_key, Icon::ForeignKey))
             .child(col().min_w(0.0).shrink().child(name).children(type_name))
+            .children(sorted)
     }
 }
 
@@ -343,12 +359,18 @@ impl HeaderColors {
 }
 
 /// A grid's metrics and colours at `density`, its header taller when it names the types. Its row
-/// numbers are muted like a `NULL`, which reads on a selected row too.
+/// numbers are muted like a `NULL`, which reads on a selected row too. Its stripe is opaque, so that
+/// the frozen row number, which the kit lays over the page by itself, has the colour the window gives
+/// the rest of the row.
 pub fn table_style(t: &Theme, density: Density, types: bool) -> TableStyle {
     let style = TableStyle::from_kit(&t.kit);
     TableStyle {
         row_height: t.row_height(density),
         muted: t.types.null,
+        stripe: Color {
+            a: 1.0,
+            ..over_srgb(style.stripe, t.kit.c.bg_base)
+        },
         header_height: if types {
             t.size.grid_typed_header
         } else {
@@ -412,12 +434,36 @@ mod tests {
         };
         assert!(!full.is_plain());
         assert_eq!(full.label(), "id, bigint, primary key, foreign key");
+        let sorted = Header {
+            sorted: Some(SortDir::Descending),
+            ..plain
+        };
+        assert!(!sorted.is_plain());
+        assert_eq!(sorted.label(), "id, sorted descending");
     }
 
     #[test]
     fn a_column_leaves_the_room_a_key_glyph_takes() {
         let t = Theme::new(false, rune::SystemAccent::DEFAULT.accent(false));
         assert!(widths::KEY_GLYPH >= KEY_ICON + t.space.xs);
+    }
+
+    #[test]
+    fn a_stripe_is_opaque_and_differs_from_the_page() {
+        for dark in [false, true] {
+            let t = Theme::new(dark, rune::SystemAccent::DEFAULT.accent(dark));
+            let stripe = table_style(&t, Density::default(), false).stripe;
+            let tint = TableStyle::from_kit(&t.kit).stripe;
+            assert!(tint.a > 0.0 && tint.a < 1.0, "the kit's stripe lets the page through");
+            assert_eq!(
+                stripe,
+                Color {
+                    a: 1.0,
+                    ..over_srgb(tint, t.kit.c.bg_base)
+                }
+            );
+            assert_ne!(stripe, t.kit.c.bg_base);
+        }
     }
 
     #[test]

@@ -80,7 +80,51 @@ JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE c.oid <> $1::oid
 ORDER BY n.nspname, c.relname";
 
+/// Whether the types compare is worked out once for each type a table holds, not for each column: the
+/// planner takes that for so much work on a wide table that it compiles the query first. The array
+/// keeps its guess at the number of types low.
 pub const COLUMNS: &str = "\
+WITH equality AS MATERIALIZED (
+  SELECT h.oid, (
+    WITH RECURSIVE part(oid, typtype, typcategory, typelem, typrelid, typbasetype) AS (
+      SELECT h.oid, h.typtype, h.typcategory, h.typelem, h.typrelid, h.typbasetype
+      UNION
+      SELECT i.oid, i.typtype, i.typcategory, i.typelem, i.typrelid, i.typbasetype
+      FROM part CROSS JOIN LATERAL (
+        SELECT part.typbasetype AS oid WHERE part.typtype = 'd'
+        UNION ALL
+        SELECT part.typelem WHERE part.typcategory = 'A' AND part.typtype <> 'd'
+        UNION ALL
+        SELECT f.atttypid FROM pg_attribute f
+        WHERE part.typtype = 'c' AND f.attrelid = part.typrelid AND f.attnum > 0 AND NOT f.attisdropped
+      ) inside JOIN pg_type i ON i.oid = inside.oid
+    )
+    SELECT NOT EXISTS (
+      SELECT 1 FROM part e
+      WHERE e.typtype NOT IN ('c', 'd') AND NOT (e.typcategory = 'A' AND e.typelem <> 0)
+        AND NOT EXISTS (
+          SELECT 1 FROM pg_opclass o JOIN pg_am m ON m.oid = o.opcmethod
+          WHERE m.amname IN ('btree', 'hash') AND o.opcdefault AND (
+            o.opcintype = e.oid
+            OR o.opcintype = CASE e.typtype
+              WHEN 'e' THEN 'anyenum'::regtype::oid
+              WHEN 'r' THEN 'anyrange'::regtype::oid
+              WHEN 'm' THEN 'anymultirange'::regtype::oid
+            END
+            OR EXISTS (
+              SELECT 1 FROM pg_cast c
+              WHERE c.castsource = e.oid AND c.casttarget = o.opcintype
+                AND c.castmethod = 'b' AND c.castcontext = 'i'
+            )
+          )
+        )
+    )
+  ) AS has_operators
+  FROM pg_type h
+  WHERE h.oid = ANY(ARRAY(
+    SELECT DISTINCT atttypid FROM pg_attribute WHERE attrelid = $1 AND attnum > 0 AND NOT attisdropped
+  ))
+)
 SELECT a.attname::text, format_type(a.atttypid, a.atttypmod), a.attnotnull,
   pg_get_expr(ad.adbin, ad.adrelid, true), a.attidentity::text, a.attgenerated::text,
   d.description, b.oid, b.typcategory::text,
@@ -107,7 +151,9 @@ SELECT a.attname::text, format_type(a.atttypid, a.atttypmod), a.attnotnull,
     )
     FROM pg_type e
     WHERE e.oid = CASE WHEN b.typcategory = 'A' AND b.typelem <> 0 THEN b.typelem ELSE b.oid END
-  )
+  ),
+  CASE WHEN t.typtype = 'd' THEN format_type(b.oid, -1) END,
+  eq.has_operators
 FROM pg_attribute a
 JOIN pg_type t ON t.oid = a.atttypid
 CROSS JOIN LATERAL (
@@ -121,6 +167,7 @@ CROSS JOIN LATERAL (
   SELECT chain.oid FROM chain ORDER BY chain.depth DESC LIMIT 1
 ) base
 JOIN pg_type b ON b.oid = base.oid
+JOIN equality eq ON eq.oid = t.oid
 LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
 LEFT JOIN pg_description d
   ON d.objoid = a.attrelid AND d.classoid = 'pg_class'::regclass AND d.objsubid = a.attnum

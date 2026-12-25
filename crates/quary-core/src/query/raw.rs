@@ -24,9 +24,12 @@
 //! # What is not guaranteed
 //!
 //! The predicate is still SQL the user wrote, run with the connection's rights. It may hold
-//! subqueries, read other tables, call functions with side effects, be slow, or be invalid and
-//! fail on the server. The check is lexical: it knows the quoting and comment forms listed
-//! above and no others, so a database with a further form needs the check extended first.
+//! subqueries, read other tables, call functions with side effects, be slow, or be invalid and fail
+//! on the server. A table tab runs it read-only and undoes the settings it changes, but no
+//! transaction holds back a function that acts outside it, such as one that ends another session,
+//! writes a file on the server or connects to another database. The check is lexical: it knows the
+//! quoting and comment forms listed above and no others, so a database with a further form needs
+//! the check extended first.
 
 use std::fmt;
 

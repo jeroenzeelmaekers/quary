@@ -189,10 +189,14 @@ impl PgSession {
     /// A query: read through a server-side cursor so a large result arrives in batches and the
     /// values come back as the text the server would print. The transaction that holds the cursor
     /// commits with the run, as the statement would on its own, so `FOR UPDATE` and volatile
-    /// functions such as `nextval()` work; it is read-only only when the run repeats one a dropped
-    /// connection cut short, so a repeat can never change data twice.
+    /// functions such as `nextval()` work. A read-only run gets a read-only transaction, which it cannot
+    /// have inside one the script began, and is rolled back when its settings are to go with it.
     fn stream(&mut self, sql: &str, options: &RunOptions, sink: &mut dyn FnMut(Event)) -> Result<Finish, DbError> {
         let started = Instant::now();
+        let inside = self.in_transaction()?;
+        if inside && options.read_only {
+            return Err(DbError::new("a query cannot run read-only inside an open transaction"));
+        }
         let statement = self.client()?.prepare(sql).map_err(describe)?;
         let columns = statement
             .columns()
@@ -201,13 +205,18 @@ impl PgSession {
             .map(|(i, c)| Column::new(i, c.name(), c.type_().name(), type_class(c.type_())))
             .collect();
         sink(Event::Begin(columns));
-        let inside = self.in_transaction()?;
         if !inside {
             let begin = if options.read_only { "BEGIN READ ONLY" } else { "BEGIN" };
             self.client()?.batch_execute(begin).map_err(describe)?;
         }
         let fetched = self.fetch_through_cursor(sql, options, sink, started);
-        let end = if inside { "CLOSE quary_rows" } else { "COMMIT" };
+        let end = if inside {
+            "CLOSE quary_rows"
+        } else if options.read_only && options.leaves_no_settings {
+            "ROLLBACK"
+        } else {
+            "COMMIT"
+        };
         let closed = self.client()?.batch_execute(end).map_err(describe);
         let finish = fetched?;
         closed?;
@@ -459,6 +468,7 @@ impl PgSession {
             Err(err) => Err(err),
             Ok(()) if self.runs.state().cancelled => Ok(Finish::Cancelled),
             Ok(()) if is_cursor_query(sql, Flavor::Postgres) => self.stream(sql, options, sink),
+            Ok(()) if options.read_only => Err(DbError::new("only a query can run read-only")),
             Ok(()) => self.execute(sql, options, sink),
         };
         let cancelled = self.runs.end();

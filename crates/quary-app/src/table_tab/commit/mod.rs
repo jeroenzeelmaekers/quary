@@ -380,7 +380,8 @@ impl TableTab {
         }
         self.edits.all_are_read(self.grid.len());
         self.drop_edits();
-        let recount = counts.inserted + counts.deleted > 0 && (self.counted.is_some() || self.is_counting());
+        let is_another_count = counts.inserted + counts.deleted > 0 || self.is_filtered();
+        let recount = is_another_count && (self.counted.is_some() || self.is_counting());
         let mut jobs = self.read_again(tab);
         if recount {
             jobs.extend(self.count(tab));
@@ -393,7 +394,7 @@ impl TableTab {
     fn read_again(&mut self, tab: TabId) -> Vec<TabJob> {
         self.edits.forget_keys();
         self.commits.follows = true;
-        self.go(tab, self.loading_page().unwrap_or(self.paging.page))
+        self.go(tab, self.loading_page().unwrap_or(self.page_asked_for()))
     }
 
     /// Keeps the selection for the page `after`, loaded in place of the one shown.

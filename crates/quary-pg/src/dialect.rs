@@ -90,6 +90,13 @@ const NEVER_EMPTY: &[&str] = &[
     "xid8",
 ];
 
+/// Geometric types whose equality operator compares something else, such as the areas of two boxes,
+/// `money`, which prints a currency, and types without the operator, for a column whose table's
+/// structure is not known.
+const EQUAL_WHEN_PRINTED_ALIKE: [&str; 9] = [
+    "xml", "point", "line", "lseg", "box", "path", "polygon", "circle", "money",
+];
+
 const EQUALS: &str = "OPERATOR(pg_catalog.=)";
 
 impl Dialect for PgDialect {
@@ -148,6 +155,41 @@ impl Dialect for PgDialect {
             (TypeClass::Number, "money") => format!("CAST({expr} AS numeric)"),
             _ => expr.to_owned(),
         }
+    }
+
+    /// The operators of an enum are those of `anyenum`, which the server does not find for a domain over
+    /// one. A plain enum goes without the cast, which an index on the column could not answer.
+    fn comparable_domain(&self, expr: &str, class: TypeClass, type_name: &str) -> String {
+        match class {
+            TypeClass::Enum => format!("CAST({expr} AS {type_name})"),
+            _ => self.comparable(expr, class, type_name),
+        }
+    }
+
+    /// A bare `0.1` is a `numeric`, which no `real` equals although the grid shows `0.1`; a quoted one is
+    /// read as the column's own type. Whole-number columns keep the bare form, so that
+    /// `id < 2.5` works. The server cannot tell the type of a quoted composite value by itself.
+    fn compared_literal(&self, value: &str, class: TypeClass, type_name: &str) -> String {
+        match (class, type_name) {
+            (TypeClass::Number, "real" | "double precision" | "float4" | "float8") => string(value),
+            (TypeClass::Other, name) if !name.is_empty() => format!("CAST({} AS {name})", string(value)),
+            _ => self.literal(Some(value), class),
+        }
+    }
+
+    fn equal_when_printed_alike(&self, class: TypeClass, type_name: &str) -> bool {
+        match class {
+            TypeClass::Array => {
+                let element = type_name.trim_start_matches('_').trim_end_matches("[]");
+                element == "json" || EQUAL_WHEN_PRINTED_ALIKE.contains(&element)
+            }
+            _ => EQUAL_WHEN_PRINTED_ALIKE.contains(&type_name),
+        }
+    }
+
+    /// `character(n)`, whose padding a pattern would have to match.
+    fn pads_values(&self, type_name: &str) -> bool {
+        type_name == "bpchar" || type_name == "character" || type_name.starts_with("character(")
     }
 
     fn like_ignoring_case(&self, text: &str, pattern: &str) -> String {
@@ -242,13 +284,25 @@ fn prints(expr: &str, value: &str) -> String {
 }
 
 /// A string constant that reads the same whatever `standard_conforming_strings` is set to: one
-/// holding a backslash is written in the escape form with its backslashes doubled.
+/// holding a backslash is written in the escape form with its backslashes doubled. One right before a
+/// quote is written as its code instead, since not every database takes the quote after it as the end:
+/// a condition in SQL that holds the constant is refused for that ([`quary_core::query::raw`]).
 fn string(value: &str) -> String {
-    if value.contains('\\') {
-        format!("E'{}'", value.replace('\\', "\\\\").replace('\'', "''"))
-    } else {
-        dialect::single_quoted(value)
+    if !value.contains('\\') {
+        return dialect::single_quoted(value);
     }
+    let mut written = "E'".to_owned();
+    let mut left = value.chars().peekable();
+    while let Some(c) = left.next() {
+        match c {
+            '\\' if matches!(left.peek(), None | Some('\'')) => written.push_str("\\x5C"),
+            '\\' => written.push_str("\\\\"),
+            '\'' => written.push_str("''"),
+            _ => written.push(c),
+        }
+    }
+    written.push('\'');
+    written
 }
 
 #[cfg(test)]
@@ -390,10 +444,11 @@ mod tests {
 
     #[test]
     fn backslashes_cannot_escape_the_closing_quote() {
-        assert_eq!(PgDialect.literal(Some("\\"), TypeClass::Text), "E'\\\\'");
+        assert_eq!(PgDialect.literal(Some("\\"), TypeClass::Text), "E'\\x5C'");
+        assert_eq!(PgDialect.literal(Some("\\\\"), TypeClass::Text), "E'\\\\\\x5C'");
         assert_eq!(
             PgDialect.literal(Some("\\'; DROP TABLE users; --"), TypeClass::Text),
-            "E'\\\\''; DROP TABLE users; --'"
+            "E'\\x5C''; DROP TABLE users; --'"
         );
         assert_eq!(
             PgDialect.literal(Some("C:\\temp\\new"), TypeClass::Text),
@@ -440,6 +495,77 @@ mod tests {
     }
 
     #[test]
+    fn only_a_domain_over_an_enum_is_compared_as_the_enum() {
+        let domain = |class, name| PgDialect.comparable_domain("v", class, name);
+        assert_eq!(domain(TypeClass::Enum, "\"Odd\".mood"), "CAST(v AS \"Odd\".mood)");
+        assert_eq!(domain(TypeClass::Number, "money"), "CAST(v AS numeric)");
+        assert_eq!(domain(TypeClass::Number, "real"), "v");
+    }
+
+    #[test]
+    fn a_filter_casts_a_domain_over_an_enum_and_leaves_the_enum_to_its_index() {
+        use quary_core::query::{Filter, FilterOp, FilterValue, QueryColumn, TableQuery};
+
+        let feeling = QueryColumn::new("v", "mood", TypeClass::Enum);
+        let domain = QueryColumn {
+            base: "mood".to_owned(),
+            ..QueryColumn::new("v", "a_mood", TypeClass::Enum)
+        };
+        for (column, left) in [(feeling, "\"v\""), (domain, "CAST(\"v\" AS mood)")] {
+            for (filter, right) in [
+                (Filter::holding("v", Some("ok")), "= 'ok'"),
+                (Filter::excluding("v", Some("ok")), "<> 'ok'"),
+                (Filter::new("v", FilterOp::In, FilterValue::many(&["ok"])), "IN ('ok')"),
+            ] {
+                let query = TableQuery {
+                    filters: vec![filter],
+                    ..TableQuery::new(ObjectRef::new(None, "t"), vec![column.clone()])
+                };
+                let sql = query.to_sql(&PgDialect).unwrap_or_default();
+                assert!(sql.ends_with(&format!("WHERE {left} {right}")), "{sql}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_float_is_compared_with_the_value_it_prints_and_an_integer_with_any_number() {
+        for float in ["real", "double precision", "float4", "float8"] {
+            assert_eq!(PgDialect.compared_literal("0.1", TypeClass::Number, float), "'0.1'");
+        }
+        for exact in ["integer", "int8", "numeric(10,2)", "money", ""] {
+            assert_eq!(PgDialect.compared_literal("2.5", TypeClass::Number, exact), "2.5");
+        }
+        assert_eq!(PgDialect.compared_literal("t", TypeClass::Bool, "boolean"), "true");
+        assert_eq!(
+            PgDialect.compared_literal("(1,O'Brien)", TypeClass::Other, "\"Odd\".pair"),
+            "CAST('(1,O''Brien)' AS \"Odd\".pair)"
+        );
+    }
+
+    #[test]
+    fn types_without_a_usable_equality_are_compared_as_they_print() {
+        for (class, name) in [
+            (TypeClass::Text, "xml"),
+            (TypeClass::Other, "point"),
+            (TypeClass::Other, "box"),
+            (TypeClass::Number, "money"),
+            (TypeClass::Array, "json[]"),
+            (TypeClass::Array, "_point"),
+        ] {
+            assert!(PgDialect.equal_when_printed_alike(class, name), "{name}");
+        }
+        for (class, name) in [
+            (TypeClass::Json, "json"),
+            (TypeClass::Array, "jsonb[]"),
+            (TypeClass::Array, "text[]"),
+            (TypeClass::Other, "inet"),
+            (TypeClass::Number, "real"),
+        ] {
+            assert!(!PgDialect.equal_when_printed_alike(class, name), "{name}");
+        }
+    }
+
+    #[test]
     fn a_value_read_from_a_column_is_compared_in_the_column_s_own_type() {
         for (value, class, predicate) in [
             ("0.1", TypeClass::Number, "c OPERATOR(pg_catalog.=) '0.1'"),
@@ -449,7 +575,7 @@ mod tests {
             (
                 "O'Brien \\",
                 TypeClass::Text,
-                "c OPERATOR(pg_catalog.=) E'O''Brien \\\\'",
+                "c OPERATOR(pg_catalog.=) E'O''Brien \\x5C'",
             ),
         ] {
             assert_eq!(PgDialect.holds("c", value, class, ""), predicate);
@@ -507,6 +633,24 @@ mod tests {
             assert!(!PgDialect.takes_empty_text(name, class), "{name}");
         }
         assert!(NEVER_EMPTY.is_sorted());
+    }
+
+    #[test]
+    fn only_fixed_length_text_is_padded() {
+        for name in ["character(5)", "character", "bpchar"] {
+            assert!(PgDialect.pads_values(name), "{name}");
+        }
+        for name in ["character varying(5)", "text", "\"char\"", "name", ""] {
+            assert!(!PgDialect.pads_values(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_literal_can_stand_in_a_condition_in_sql() {
+        for value in ["\\", "a\\'b", "\\\\", "O'Brien \\", "\\x6869", "--;$$/*"] {
+            let condition = format!("a = {}", PgDialect.literal(Some(value), TypeClass::Text));
+            assert!(quary_core::query::raw::contained(&condition).is_ok(), "{condition}");
+        }
     }
 
     #[test]

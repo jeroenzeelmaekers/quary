@@ -106,6 +106,8 @@ fn described(name: &str, type_name: &str, class: TypeClass) -> ColumnInfo {
         name: name.to_owned(),
         type_name: type_name.to_owned(),
         type_class: class,
+        base_type: None,
+        has_equality: true,
         orderable: true,
         nullable: true,
         default: None,
@@ -170,7 +172,7 @@ fn the_statements_are_spelled_for_postgres() {
              AND \"done\" IS NOT DISTINCT FROM NULL\n  \
              AND \"at\" IS NOT DISTINCT FROM NULL",
             "UPDATE \"public\".\"t\"\n\
-             SET \"price\" = '-2.5', \"note\" = E'a\\\\''b', \"done\" = true, \"at\" = (\nnow()\n)\n\
+             SET \"price\" = '-2.5', \"note\" = E'a\\x5C''b', \"done\" = true, \"at\" = (\nnow()\n)\n\
              WHERE \"id\" OPERATOR(pg_catalog.=) '2'\n  \
              AND pg_catalog.format('%s', \"price\") COLLATE pg_catalog.\"C\" OPERATOR(pg_catalog.=) '1.50'\n  \
              AND (\"note\" IS DISTINCT FROM NULL \

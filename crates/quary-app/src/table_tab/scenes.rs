@@ -3,10 +3,16 @@
 
 use quary_core::driver::{Event, Finish};
 use quary_core::error::DbError;
+use quary_core::grid::{Grid, Row, SortDir};
 use quary_core::object::{ObjectKind, ObjectRef};
+use quary_core::query::{Filter, FilterOp, FilterValue, Sort};
+use rune::TextEdit;
 
 use crate::session::{RunUpdate, TabJob};
-use crate::workspace::Workspace;
+use crate::workspace::{TabId, Workspace};
+
+use super::TableTab;
+use super::filter::Mode;
 
 /// The job a table tab asked for to load a page, which a scene answers itself.
 fn page_job(jobs: &[TabJob]) -> Option<u64> {
@@ -44,15 +50,128 @@ pub fn failed(w: &mut Workspace, message: &str) {
 pub fn empty(w: &mut Workspace) {
     let Some(tab) = w.active_tab else { return };
     let Some(table) = w.active_table_mut() else { return };
-    let columns = table.grid.columns.clone();
     let jobs = table.refresh(tab);
+    answer(table, tab, &jobs, Vec::new());
+}
+
+/// Sends `rows` as the page `jobs` ask for.
+fn answer(table: &mut TableTab, tab: TabId, jobs: &[TabJob], rows: Vec<Row>) {
+    let Some(job) = page_job(jobs) else { return };
+    for update in [
+        RunUpdate::Event(Event::Begin(table.grid.columns.clone())),
+        RunUpdate::Event(Event::Rows(rows)),
+        RunUpdate::Event(Event::Finished(Finish::Done(std::time::Duration::ZERO))),
+        RunUpdate::Ended(Ok(())),
+    ] {
+        table.apply(tab, job, update);
+    }
+}
+
+/// A row of the page shown, by the names of its columns.
+struct Line<'a> {
+    grid: &'a Grid,
+    row: usize,
+}
+
+impl Line<'_> {
+    /// Its value in the column `name`, empty for `NULL`.
+    fn text(&self, name: &str) -> &str {
+        let column = self.grid.columns.iter().position(|column| column.name == name);
+        column
+            .and_then(|column| self.grid.value(self.row, column))
+            .unwrap_or_default()
+    }
+
+    fn number(&self, name: &str) -> f64 {
+        self.text(name).parse().unwrap_or_default()
+    }
+
+    fn values(&self) -> Row {
+        (0..self.grid.columns.len())
+            .map(|column| self.grid.value(self.row, column).map(Box::from))
+            .collect()
+    }
+}
+
+/// Applies the bar, answering with the rows of the page shown that `keep` lets through: the demo does
+/// not run SQL, so a scene filters for it.
+fn apply(table: &mut TableTab, tab: TabId, keep: fn(&Line<'_>) -> bool) {
+    let jobs = table.apply_filter(tab);
+    let grid = &table.grid;
+    let mut rows: Vec<Row> = (0..grid.len())
+        .map(|row| Line { grid, row })
+        .filter(keep)
+        .map(|line| line.values())
+        .collect();
+    if table.sort.first().is_some_and(|sort| sort.dir == SortDir::Descending) {
+        rows.reverse();
+    }
+    answer(table, tab, &jobs, rows);
+}
+
+/// The order lines filtered by one value of a cell.
+pub fn filtered(w: &mut Workspace) {
+    let Some(tab) = w.active_tab else { return };
+    let Some(table) = w.active_table_mut() else { return };
+    table.include_filter(tab, &Filter::holding("status", Some("shipped")));
+    apply(table, tab, |line| line.text("status") == "shipped");
+}
+
+/// The order lines filtered by several conditions, one of them not ticked, and sorted by their key.
+pub fn filtered_by_several(w: &mut Workspace) {
+    let Some(tab) = w.active_tab else { return };
+    let Some(table) = w.active_table_mut() else { return };
+    table.sort = vec![Sort::new("id", SortDir::Descending)];
+    for filter in [
+        Filter::new("status", FilterOp::In, FilterValue::many(&["packed", "shipped"])),
+        Filter::new("quantity", FilterOp::Between, FilterValue::range("2", "5")),
+        Filter::any_column_contains("desk"),
+        Filter::holding("note", None),
+    ] {
+        table.include_filter(tab, &filter);
+    }
+    if let Some(row) = table.filter.rows.last_mut() {
+        row.enabled = false;
+    }
+    apply(table, tab, |line| {
+        ["packed", "shipped"].contains(&line.text("status"))
+            && (2.0..=5.0).contains(&line.number("quantity"))
+            && (line.text("product").to_lowercase().contains("desk") || line.text("note").contains("desk"))
+    });
+}
+
+/// [`filtered_by_several`] with the bar closed.
+pub fn filtered_with_the_bar_closed(w: &mut Workspace) {
+    filtered_by_several(w);
+    if let Some(table) = w.active_table_mut() {
+        table.filter.open = false;
+    }
+}
+
+fn write_sql(table: &mut TableTab, sql: &str) {
+    table.filter.open = true;
+    table.filter.mode = Mode::Sql;
+    table.filter.sql = TextEdit::new(sql);
+}
+
+/// The order lines filtered by SQL of the user's own.
+pub fn filtered_with_sql(w: &mut Workspace) {
+    let Some(tab) = w.active_tab else { return };
+    let Some(table) = w.active_table_mut() else { return };
+    write_sql(table, "unit_price > 900 AND status <> 'returned'");
+    apply(table, tab, |line| {
+        line.number("unit_price") > 900.0 && line.text("status") != "returned"
+    });
+}
+
+/// SQL the server refuses, over the rows of before.
+pub fn filter_refused(w: &mut Workspace) {
+    let Some(tab) = w.active_tab else { return };
+    let Some(table) = w.active_table_mut() else { return };
+    write_sql(table, "statsu = 'shipped'");
+    let jobs = table.apply_filter(tab);
     if let Some(job) = page_job(&jobs) {
-        for update in [
-            RunUpdate::Event(Event::Begin(columns)),
-            RunUpdate::Event(Event::Finished(Finish::Done(std::time::Duration::ZERO))),
-            RunUpdate::Ended(Ok(())),
-        ] {
-            table.apply(tab, job, update);
-        }
+        let error = DbError::new("column \"statsu\" does not exist");
+        table.apply(tab, job, RunUpdate::Ended(Err(error)));
     }
 }

@@ -118,6 +118,8 @@ mod tests {
             name: name.to_owned(),
             type_name: ty.to_owned(),
             type_class: class,
+            base_type: None,
+            has_equality: true,
             orderable: true,
             nullable: true,
             default: None,

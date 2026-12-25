@@ -4,7 +4,7 @@
 use quary_core::object::{ObjectKind, ObjectRef};
 
 use crate::session::TabJob;
-use crate::table_tab::TableTab;
+use crate::table_tab::{Conditions, Kept, TableTab};
 
 use super::{Tab, TabId, TabKind, Workspace};
 
@@ -28,14 +28,40 @@ impl Workspace {
         let place = self
             .preview_tab()
             .or_else(|| self.active_tab.filter(|&id| self.is_blank(id)));
-        self.show_table(kind, object, true, place);
+        self.show_table(kind, object, true, place, None);
+    }
+
+    /// Shows the rows of `object` that `conditions` let through, whatever filter the table had
+    /// before: a tab that already shows just those is chosen, else a preview tab shows them, else a new
+    /// tab. The tab in front is where the user came from, so it stays, and is kept.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "following a foreign key is the first to open a filtered table")
+    )]
+    pub fn open_filtered(&mut self, kind: ObjectKind, object: &ObjectRef, conditions: Conditions) {
+        self.sidebar.select_object(kind, object);
+        let shows = |tab: &&Tab| {
+            tab.as_table()
+                .is_some_and(|t| t.object == *object && t.conditions() == conditions)
+        };
+        if let Some(id) = self.tabs.iter().find(shows).map(|tab| tab.id) {
+            self.active_tab = Some(id);
+            return;
+        }
+        if let Some(front) = self.active_tab {
+            self.keep_tab(front);
+        }
+        let place = self
+            .preview_tab()
+            .or_else(|| self.active_tab.filter(|&id| self.is_blank(id)));
+        self.show_table(kind, object, true, place, Some(Kept::applying(conditions)));
     }
 
     /// Shows the rows of `object` in a new tab that no other open replaces.
     pub fn open_object_in_new_tab(&mut self, kind: ObjectKind, object: &ObjectRef) {
         self.sidebar.select_object(kind, object);
         let place = self.active_tab.filter(|&id| self.is_blank(id));
-        self.show_table(kind, object, false, place);
+        self.show_table(kind, object, false, place, None);
     }
 
     /// Makes the preview tab `id` one that the next table opened leaves alone.
@@ -47,8 +73,15 @@ impl Workspace {
 
     /// Shows `object` in a new table tab at `place`, or after the others. A blank query tab
     /// lends the table its id; a preview tab's id goes with it, so nothing it still sends reaches
-    /// the table.
-    fn show_table(&mut self, kind: ObjectKind, object: &ObjectRef, preview: bool, place: Option<TabId>) {
+    /// the table. It is filtered by `filter`, or as the table was last.
+    fn show_table(
+        &mut self,
+        kind: ObjectKind,
+        object: &ObjectRef,
+        preview: bool,
+        place: Option<TabId>,
+        filter: Option<Kept>,
+    ) {
         let id = match place {
             Some(blank) if self.is_blank(blank) => blank,
             _ => self.next_id(),
@@ -60,6 +93,9 @@ impl Workspace {
             u64::from(self.prefs.get().table_page_size),
         );
         table.preview = preview;
+        if let Some(filter) = filter.or_else(|| self.filters.get(object).cloned()) {
+            table.restore_filter(filter);
+        }
         let tab = Tab {
             id,
             title: object.name.clone(),
@@ -67,6 +103,7 @@ impl Workspace {
         };
         match place.and_then(|old| self.index_of(old).map(|index| (old, index))) {
             Some((old, index)) => {
+                self.keep_draft(index);
                 self.sessions.close_tab(old);
                 self.tabs[index] = tab;
             }
@@ -74,6 +111,20 @@ impl Workspace {
         }
         self.active_tab = Some(id);
         self.table_do(id, TableTab::open);
+    }
+
+    /// Keeps a filter that was typed but not applied for the next time its table is opened, before
+    /// another table takes the tab at `index`. One kept before goes when the user took it back.
+    fn keep_draft(&mut self, index: usize) {
+        let table = self.tabs.get(index).and_then(Tab::as_table);
+        let Some(table) = table else { return };
+        let taken_back = || {
+            let kept = self.filters.get(&table.object);
+            kept.is_some_and(|kept| kept.is_draft_over(&table.conditions()))
+        };
+        if table.filter_is_changed() || taken_back() {
+            self.filters.insert(table.object.clone(), table.kept_filter());
+        }
     }
 
     fn tab_showing(&self, object: &ObjectRef) -> Option<TabId> {
@@ -113,6 +164,15 @@ impl Workspace {
         let due: Vec<TabId> = self.tabs.iter().filter(is_due).map(|tab| tab.id).collect();
         for id in due {
             self.table_do(id, TableTab::read_outdated);
+        }
+    }
+
+    /// [`Workspace::active_table_do`] for what the user does to the filter, which the table keeps for
+    /// the next time it is opened.
+    pub fn filter_do(&mut self, act: impl FnOnce(&mut TableTab, TabId) -> Vec<TabJob>) {
+        self.active_table_do(act);
+        if let Some((object, filter)) = self.active_table().map(|t| (t.object.clone(), t.kept_filter())) {
+            self.filters.insert(object, filter);
         }
     }
 

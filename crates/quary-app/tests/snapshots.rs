@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use support::image::{Image, compare};
 use support::tree::{Node, Tree};
 
-const SCENES: [&str; 122] = [
+const SCENES: [&str; 127] = [
     "demo",
     "table",
     "table-loading",
@@ -28,6 +28,11 @@ const SCENES: [&str; 122] = [
     "structure-stale",
     "structure-empty",
     "structure-long",
+    "filter",
+    "filter-several",
+    "filter-closed",
+    "filter-sql",
+    "filter-error",
     "grid-range",
     "grid-rows",
     "grid-column",
@@ -406,6 +411,26 @@ fn the_table_scenes_show_a_page_loading_failing_and_empty() {
     assert!(tree.by_text("This table has no rows").is_some());
     assert_eq!(range(&tree), "no rows");
     assert!(tree.by_key("next-action").is_some(), "an empty table can be read again");
+}
+
+#[test]
+fn the_filter_scenes_show_the_bar_its_error_and_what_stands_for_it() {
+    let tree = scene_tree("filter", "light");
+    let bar = tree.by_key("filter-bar").expect("the bar is open");
+    assert!(tree.text_within(bar).contains("Apply"));
+    assert!(tree.by_text("1 active filter").is_none(), "the bar says it already");
+    let tree = scene_tree("filter-closed", "light");
+    assert!(tree.by_key("filter-bar").is_none());
+    assert!(tree.by_text("3 active filters").is_some());
+    let tree = scene_tree("filter-sql", "dark");
+    let own = tree.by_key("filter-own-sql").expect("the SQL is marked as the user's");
+    assert!(tree.text_within(own).contains("read-only"));
+    let tree = scene_tree("filter-error", "light");
+    let error = tree
+        .by_key("filter-error")
+        .expect("the server's error is under the bar");
+    assert!(tree.text_within(error).contains("does not exist"));
+    assert!(tree.by_text("SKU-21617").is_some(), "the rows of before stay on screen");
 }
 
 #[test]

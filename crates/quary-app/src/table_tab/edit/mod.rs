@@ -381,7 +381,7 @@ impl TableTab {
     }
 
     /// Notes what became of an edit that is left behind, which nobody asked for just now.
-    fn notice(&mut self, what: String) {
+    fn say_left(&mut self, what: String) {
         self.edits.news = Some(self.refuse(On::Left, what));
     }
 
@@ -517,7 +517,7 @@ impl TableTab {
             && !self.edits.field.as_ref().is_some_and(Field::is_large_work)
             && let Err(why) = self.close_edit()
         {
-            self.notice(why);
+            self.say_left(why);
         }
     }
 
@@ -532,8 +532,8 @@ impl TableTab {
         let Some(field) = &self.edits.field else { return };
         let typed = field.is_changed();
         match self.close_edit() {
-            Err(why) => self.notice(format!("{PAGE_FAILED} {why}")),
-            Ok(()) if typed => self.notice(format!("{PAGE_FAILED} The edit is kept as far as it was typed.")),
+            Err(why) => self.say_left(format!("{PAGE_FAILED} {why}")),
+            Ok(()) if typed => self.say_left(format!("{PAGE_FAILED} The edit is kept as far as it was typed.")),
             Ok(()) => {}
         }
     }
@@ -578,7 +578,7 @@ impl TableTab {
             Ok(()) => ROW_GONE.to_owned(),
         };
         self.ui.clear();
-        self.notice(why);
+        self.say_left(why);
     }
 
     /// Where the open editor has to be fitted to the screen, when it is not yet.

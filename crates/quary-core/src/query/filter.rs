@@ -81,6 +81,23 @@ impl Filter {
         }
     }
 
+    /// Keeps the rows that hold `value`, as the grid shows it, in `column`: `None` for `NULL`.
+    pub fn holding(column: &str, value: Option<&str>) -> Filter {
+        match value {
+            Some(value) => Filter::new(column, FilterOp::Equal, FilterValue::one(value)),
+            None => Filter::new(column, FilterOp::IsNull, FilterValue::None),
+        }
+    }
+
+    /// Leaves out the rows that hold `value` in `column`. Next to a value, SQL also leaves out the
+    /// rows that hold `NULL`, which is neither equal to it nor different from it.
+    pub fn excluding(column: &str, value: Option<&str>) -> Filter {
+        match value {
+            Some(value) => Filter::new(column, FilterOp::NotEqual, FilterValue::one(value)),
+            None => Filter::new(column, FilterOp::IsNotNull, FilterValue::None),
+        }
+    }
+
     pub fn any_column_contains(text: &str) -> Filter {
         Filter {
             column: FilterColumn::Any,
@@ -175,6 +192,62 @@ impl Combine {
     }
 }
 
+impl QueryColumn {
+    /// Whether a value is told equal to another by the text the column prints.
+    fn is_equal_when_printed_alike(&self, dialect: &dyn Dialect) -> bool {
+        !self.has_equality || dialect.equal_when_printed_alike(self.class, &self.base)
+    }
+
+    /// The operators that make sense for the column, in the order a picker offers them.
+    pub fn operators(&self, dialect: &dyn Dialect) -> &'static [FilterOp] {
+        use FilterOp::*;
+        if self.class != TypeClass::Number && self.is_equal_when_printed_alike(dialect) {
+            return &[Equal, NotEqual, Contains, IsNull, IsNotNull];
+        }
+        match self.class {
+            TypeClass::Text => &[
+                Equal,
+                NotEqual,
+                Contains,
+                StartsWith,
+                EndsWith,
+                Like,
+                NotLike,
+                In,
+                NotIn,
+                Less,
+                LessOrEqual,
+                Greater,
+                GreaterOrEqual,
+                Between,
+                IsNull,
+                IsNotNull,
+            ],
+            TypeClass::Number | TypeClass::DateTime => &[
+                Equal,
+                NotEqual,
+                Less,
+                LessOrEqual,
+                Greater,
+                GreaterOrEqual,
+                Between,
+                In,
+                NotIn,
+                Contains,
+                IsNull,
+                IsNotNull,
+            ],
+            TypeClass::Bool => &[Equal, NotEqual, IsNull, IsNotNull],
+            TypeClass::Uuid | TypeClass::Enum => &[
+                Equal, NotEqual, In, NotIn, Contains, StartsWith, EndsWith, IsNull, IsNotNull,
+            ],
+            TypeClass::Json | TypeClass::Binary | TypeClass::Array | TypeClass::Other => {
+                &[Equal, NotEqual, Contains, IsNull, IsNotNull]
+            }
+        }
+    }
+}
+
 /// The filters as one predicate, `None` when there are none.
 pub(super) fn predicates(
     filters: &[Filter],
@@ -189,7 +262,7 @@ pub(super) fn predicates(
     Ok(Some(written.join(combine.joiner())).filter(|joined| !joined.is_empty()))
 }
 
-fn predicate(filter: &Filter, columns: &[QueryColumn], dialect: &dyn Dialect) -> Result<String, QueryError> {
+pub(super) fn predicate(filter: &Filter, columns: &[QueryColumn], dialect: &dyn Dialect) -> Result<String, QueryError> {
     match &filter.column {
         FilterColumn::Named(name) => on_column(super::column(columns, name)?, filter, dialect),
         FilterColumn::Any => in_any_column(filter, columns, dialect),
@@ -218,8 +291,17 @@ fn in_any_column(filter: &Filter, columns: &[QueryColumn], dialect: &dyn Dialect
 
 fn on_column(column: &QueryColumn, filter: &Filter, dialect: &dyn Dialect) -> Result<String, QueryError> {
     let name = dialect.quote_ident(checked_name(&column.name)?);
-    let compared = || dialect.comparable(&name, column.class, &column.ty);
+    let compared = || {
+        if column.is_domain() {
+            dialect.comparable_domain(&name, column.class, &column.base)
+        } else {
+            dialect.comparable(&name, column.class, &column.base)
+        }
+    };
     let literal = |value: &str| typed_literal(column, value, dialect);
+    if let Some(predicate) = printed_alike(column, &name, filter, dialect)? {
+        return Ok(predicate);
+    }
     Ok(match (filter.op, &filter.value) {
         (FilterOp::IsNull, FilterValue::None) => format!("{name} IS NULL"),
         (FilterOp::IsNotNull, FilterValue::None) => format!("{name} IS NOT NULL"),
@@ -247,7 +329,7 @@ fn on_column(column: &QueryColumn, filter: &Filter, dialect: &dyn Dialect) -> Re
             };
             format!(
                 "{} {keyword} {}",
-                dialect.as_text(&name, column.class),
+                as_text(column, &name, dialect),
                 text_literal(column, pattern, dialect)?
             )
         }
@@ -272,6 +354,42 @@ fn on_column(column: &QueryColumn, filter: &Filter, dialect: &dyn Dialect) -> Re
     })
 }
 
+/// Equality told by what the column prints, for a type that needs it; `None` when the filter is
+/// written the usual way. A number typed for a column that prints more than numbers is still
+/// compared as a number.
+fn printed_alike(
+    column: &QueryColumn,
+    name: &str,
+    filter: &Filter,
+    dialect: &dyn Dialect,
+) -> Result<Option<String>, QueryError> {
+    let (FilterOp::Equal | FilterOp::NotEqual, FilterValue::One(value)) = (filter.op, &filter.value) else {
+        return Ok(None);
+    };
+    let holds_a_number = value.bytes().any(|b| b.is_ascii_digit());
+    let as_a_value =
+        column.class == TypeClass::Number && (!holds_a_number || value::typed(value, column.class).is_some());
+    if as_a_value || !column.is_equal_when_printed_alike(dialect) {
+        return Ok(None);
+    }
+    let same = column.unchanged(Some(value), dialect)?;
+    Ok(Some(match filter.op {
+        FilterOp::Equal => same,
+        _ => format!("({name} IS NOT NULL AND NOT ({same}))"),
+    }))
+}
+
+/// The column as text a pattern can match: one without an equality operator, such as `xml`, has no
+/// `LIKE` either, even when its class is text, and one that pads its values would match the padding.
+fn as_text(column: &QueryColumn, name: &str, dialect: &dyn Dialect) -> String {
+    let class = if column.is_equal_when_printed_alike(dialect) || dialect.pads_values(&column.base) {
+        TypeClass::Other
+    } else {
+        column.class
+    };
+    dialect.as_text(name, class)
+}
+
 /// `text` found in the column as plain characters, whatever its case.
 fn found_in(column: &QueryColumn, op: FilterOp, text: &str, dialect: &dyn Dialect) -> Result<String, QueryError> {
     let around = match op {
@@ -294,7 +412,7 @@ pub(super) fn like_plain(
     Ok(format!(
         "{} ESCAPE {}",
         dialect.like_ignoring_case(
-            &dialect.as_text(&name, column.class),
+            &as_text(column, &name, dialect),
             &text_literal(column, &pattern, dialect)?
         ),
         dialect.literal(Some(LIKE_ESCAPE.encode_utf8(&mut [0; 4])), TypeClass::Text)
@@ -322,7 +440,7 @@ fn typed_literal(column: &QueryColumn, entered: &str, dialect: &dyn Dialect) -> 
             value: entered.to_owned(),
         });
     };
-    Ok(dialect.literal(Some(&written), column.class))
+    Ok(dialect.compared_literal(&written, column.class, &column.base))
 }
 
 fn text_literal(column: &QueryColumn, text: &str, dialect: &dyn Dialect) -> Result<String, QueryError> {
@@ -353,6 +471,53 @@ mod tests {
         assert_eq!(like_escaped("back\\slash"), "back\\slash");
         assert_eq!(like_escaped("％＿"), "％＿");
         assert_eq!(like_escaped(""), "");
+    }
+
+    #[test]
+    fn a_cell_s_value_becomes_a_filter_and_null_one_without_a_value() {
+        assert_eq!(
+            Filter::holding("a", Some("")),
+            Filter::new("a", FilterOp::Equal, FilterValue::one(""))
+        );
+        assert_eq!(Filter::holding("a", None).op, FilterOp::IsNull);
+        assert_eq!(
+            Filter::excluding("a", Some("x")),
+            Filter::new("a", FilterOp::NotEqual, FilterValue::one("x"))
+        );
+        assert_eq!(
+            Filter::excluding("a", None),
+            Filter::new("a", FilterOp::IsNotNull, FilterValue::None)
+        );
+    }
+
+    #[test]
+    fn the_operators_offered_fit_the_column() {
+        let offered = |class| QueryColumn::new("a", "", class).operators(&crate::dialect::AnsiDialect);
+        assert_eq!(offered(TypeClass::Text).len(), FilterOp::ALL.len());
+        assert!(offered(TypeClass::Number).contains(&FilterOp::Between));
+        assert!(!offered(TypeClass::Bool).contains(&FilterOp::Contains));
+        assert!(!offered(TypeClass::Json).contains(&FilterOp::Less));
+        for class in [
+            TypeClass::Number,
+            TypeClass::Text,
+            TypeClass::Bool,
+            TypeClass::DateTime,
+            TypeClass::Json,
+            TypeClass::Binary,
+            TypeClass::Uuid,
+            TypeClass::Enum,
+            TypeClass::Array,
+            TypeClass::Other,
+        ] {
+            for op in [
+                FilterOp::Equal,
+                FilterOp::NotEqual,
+                FilterOp::IsNull,
+                FilterOp::IsNotNull,
+            ] {
+                assert!(offered(class).contains(&op), "{op:?} on {class:?}");
+            }
+        }
     }
 
     #[test]

@@ -119,6 +119,9 @@ fn only_columns_the_server_cannot_sort_are_left_out_of_a_stable_order() {
         .map(|c| c.name.as_str())
         .collect();
     assert_eq!(unsortable, ["xml_col", "point_col"]);
+    let without_equality = table.columns.iter().filter(|c| !c.has_equality);
+    let without_equality: Vec<&str> = without_equality.map(|c| c.name.as_str()).collect();
+    assert_eq!(without_equality, ["xml_col", "point_col"]);
 }
 
 #[test]
@@ -576,6 +579,8 @@ fn a_domain_over_a_domain_has_its_base_type_class() {
     exec(session, &format!("DROP SCHEMA {schema} CASCADE"));
     assert_eq!(column(&reading, "l").type_name, format!("{schema}.level"));
     assert_eq!(column(&reading, "l").type_class, TypeClass::Number);
+    assert_eq!(column(&reading, "l").base_type.as_deref(), Some("integer"));
+    assert_eq!(column(&reading, "t").base_type.as_deref(), Some("text[]"));
     assert_eq!(column(&reading, "f").type_class, TypeClass::Enum);
     assert_eq!(column(&reading, "f").enum_values, strings(&["low", "high"]));
     assert_eq!(column(&reading, "t").type_class, TypeClass::Array);

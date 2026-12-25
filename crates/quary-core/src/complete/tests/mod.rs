@@ -62,6 +62,8 @@ fn structure(columns: &[&str], keys: &[(&str, &str, &str)]) -> TableStructure {
             name: name.to_owned(),
             type_name: type_name.to_owned(),
             type_class: TypeClass::Text,
+            base_type: None,
+            has_equality: true,
             orderable: true,
             nullable: true,
             default: None,

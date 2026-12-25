@@ -1,5 +1,5 @@
 //! What a table tab can be asked to do: move between pages, load the page again, count the rows,
-//! hand its SQL on, and stop being a preview.
+//! stop either, hand its SQL on, and stop being a preview.
 
 use crate::commands::Command;
 use crate::state::AppState;
@@ -9,6 +9,7 @@ use super::{TableTab, commit, edit};
 pub const NEXT: &str = "table.next_page";
 pub const PREVIOUS: &str = "table.previous_page";
 pub const REFRESH: &str = "table.refresh";
+pub const STOP: &str = "table.stop";
 pub const COUNT: &str = "table.count";
 pub const STOP_COUNT: &str = "table.stop_count";
 pub const COPY_SQL: &str = "table.copy_sql";
@@ -39,6 +40,19 @@ pub const COMMANDS: &[Command] = &[
         default_keys: "mod+r",
         enabled: |s| on_rows(s).is_some(),
         run: |s, _| act(s, TableTab::refresh),
+    },
+    Command {
+        id: STOP,
+        title: "Stop Loading",
+        category: "Table",
+        default_keys: "mod+period",
+        enabled: |s| on_rows(s).is_some_and(TableTab::is_loading) && missing(s, STOP).is_none(),
+        run: |s, _| {
+            act(s, |t, _| {
+                t.stop_loading();
+                Vec::new()
+            })
+        },
     },
     Command {
         id: COUNT,
@@ -104,7 +118,7 @@ pub const COMMANDS: &[Command] = &[
 /// Why the database cannot do what `id` asks.
 pub fn missing(s: &AppState, id: &str) -> Option<String> {
     match id {
-        STOP_COUNT => s.current()?.cannot_stop(),
+        STOP | STOP_COUNT => s.current()?.cannot_stop(),
         _ => commit::missing(s, id).or_else(|| edit::missing(s, id)),
     }
 }

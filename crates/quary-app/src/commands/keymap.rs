@@ -33,6 +33,9 @@ pub const RESERVED: &[&str] = &[
 /// run the one that is.
 pub const SHARED: &[[&str; 2]] = &[
     [query_tab::RUN, table_tab::REFRESH],
+    [query_tab::RUN, table_tab::APPLY_ALL],
+    [query_tab::STOP, table_tab::STOP],
+    [welcome::FIND, table_tab::FILTER],
     [query_tab::RUN, structure::REFRESH],
     [table_tab::REFRESH, structure::REFRESH],
     [edit::DUPLICATE, welcome::DUPLICATE],
@@ -171,13 +174,24 @@ mod tests {
     }
 
     #[test]
-    fn run_and_the_refreshes_share_their_keys_and_only_with_each_other() {
+    fn commands_of_a_query_and_a_table_tab_share_keys_and_only_with_each_other() {
         let keymap = Keymap::default();
         let r = cmd(Key::Command('r'));
         let bound: Vec<&str> = keymap
             .commands_for(|chord| chord.matches_on(&r, KeyPlatform::Mac))
             .collect();
         assert_eq!(bound, [query_tab::RUN, table_tab::REFRESH, structure::REFRESH]);
+        for (key, first, second) in [
+            (Key::Enter, query_tab::RUN, table_tab::APPLY_ALL),
+            (Key::Command('.'), query_tab::STOP, table_tab::STOP),
+            (Key::Command('f'), welcome::FIND, table_tab::FILTER),
+        ] {
+            let pressed = cmd(key);
+            let bound: Vec<&str> = keymap
+                .commands_for(|chord| chord.matches_on(&pressed, KeyPlatform::Mac))
+                .collect();
+            assert_eq!(bound, [first, second]);
+        }
         let keymap = Keymap::with_overrides(&overrides(&[(sidebar::TOGGLE, "mod+r")]));
         assert_eq!(keymap.conflicts_on(KeyPlatform::Mac).len(), 3);
     }
@@ -272,7 +286,7 @@ mod tests {
             mods: Mods::CMD.union(Mods::SHIFT),
         };
         assert_eq!(command_on(&keymap, &shift_k), Some(query_tab::RUN));
-        assert_eq!(command_on(&keymap, &cmd(Key::Enter)), None);
+        assert_eq!(command_on(&keymap, &cmd(Key::Enter)), Some(table_tab::APPLY_ALL));
         let label = keymap.keys(query_tab::RUN).map(|k| k.label_on(KeyPlatform::Mac));
         assert_eq!(label.as_deref(), Some("⇧⌘K"));
     }
@@ -285,7 +299,7 @@ mod tests {
             ("query.nothing", "mod+k"),
         ]));
         assert_eq!(command_on(&keymap, &cmd(Key::Enter)), Some(query_tab::RUN));
-        assert_eq!(command_on(&keymap, &cmd(Key::Command('.'))), None);
+        assert_eq!(command_on(&keymap, &cmd(Key::Command('.'))), Some(table_tab::STOP));
         assert_eq!(keymap.label(query_tab::STOP), "");
         assert!(keymap.keys("query.nothing").is_none());
     }

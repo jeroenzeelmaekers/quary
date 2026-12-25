@@ -85,8 +85,18 @@ const MENUS: &[(&str, &[&[&str]])] = &[
                 "table.previous_page",
                 "table.next_page",
                 "table.refresh",
+                "table.stop",
                 "structure.refresh",
             ],
+            &[
+                "table.filter",
+                "table.filter_as_sql",
+                "table.apply_filters",
+                "table.apply_all_filters",
+                "table.clear_filters",
+                "table.hide_filters",
+            ],
+            &["table.filter_by_value", "table.exclude_value", "table.filter_null"],
             &["table.commit", "table.preview", "table.discard"],
             &[
                 "table.stop_commit",

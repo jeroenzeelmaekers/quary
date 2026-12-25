@@ -320,7 +320,7 @@ impl TableTab {
         self.edits.page += 1;
         if matches!(self.edits.paste, Some(Sheet::Adding(_) | Sheet::Splitting(_))) {
             self.edits.paste = None;
-            self.notice(format!("{PAGE_CHANGED}."));
+            self.say_left(format!("{PAGE_CHANGED}."));
         }
     }
 

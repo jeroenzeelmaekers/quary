@@ -18,7 +18,7 @@ mod tests;
 use std::cell::RefCell;
 
 use quary_core::grid::{Column, Grid};
-use quary_core::selection::{Area, CellAt, Selection};
+use quary_core::selection::{Area, CellAt, GridSize, Selection};
 use rune::{PointerPress, Tx};
 
 use crate::query_tab::ResultSet;
@@ -28,8 +28,8 @@ use crate::workspace::{TabAt, TabKind, Workspace};
 
 pub use commands::{COMMANDS, checked};
 pub use copy::{CELLS, Copying, read_cells};
-use layout::Placed;
 pub use layout::{Growth, Layout, ROW_NUMBER, columns};
+use layout::{Hit, Placed};
 pub use view::{decorate, finish, header_menu, menu, number_cell};
 
 /// What a grid remembers beside its rows and its table's own state.
@@ -41,6 +41,8 @@ pub struct GridUi {
     dragging: Option<Placed>,
     /// The context menu, by where it was asked for.
     menu: Option<PointerPress>,
+    /// What the menu was asked for on, when that is part of the grid.
+    menu_on: Option<Hit>,
     /// The grid's height with its header, which says how far a page is.
     height: f32,
     /// How the grid was last laid out, noted as it is drawn, for commands that come from outside it.
@@ -82,6 +84,14 @@ impl GridUi {
     /// the grid is shown again. [`changing`] takes the menu that was drawn away.
     pub fn forget_menu(&mut self) {
         self.menu = None;
+        self.menu_on = None;
+    }
+
+    /// Selects only the cell or the column the menu was asked for on, of a selection of more.
+    fn select_menu_place(&mut self, size: GridSize) {
+        if let Some(selection) = self.menu_on.and_then(|hit| pointer::pressed(None, hit, false, size)) {
+            self.selection = Some(selection);
+        }
     }
 
     /// Keeps the selection for the rows of `after`, loaded in place of `before`, only when it

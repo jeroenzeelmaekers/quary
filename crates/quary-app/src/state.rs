@@ -4,7 +4,7 @@
 use quary_core::connection::ConnectionConfig;
 use rune::{LiveRegion, Tx};
 use rune_kit::shell::{PaneState, TabDragState};
-use rune_kit::{SelectState, TableState, TreeModel};
+use rune_kit::{ComboboxState, SelectState, TableState, TreeModel};
 
 use crate::commands::Keymap;
 use crate::diagnostics::Diagnostics;
@@ -53,6 +53,7 @@ pub struct Detached {
     pub pane: PaneState,
     pub table: TableState,
     pub select: SelectState,
+    pub combobox: ComboboxState,
     pub tab_drag: TabDragState,
     pub tree: TreeModel<Node>,
 }
@@ -73,6 +74,7 @@ impl AppState {
                 pane: PaneState::new(0.0),
                 table: TableState::new(),
                 select: SelectState::default(),
+                combobox: ComboboxState::default(),
                 tab_drag: TabDragState::new(),
                 tree: TreeModel::new(),
             },

@@ -5,6 +5,7 @@
 mod commands;
 pub mod commit;
 pub mod edit;
+mod filter;
 mod load;
 pub mod scenes;
 pub mod structure;
@@ -33,11 +34,14 @@ use crate::grid::GridUi;
 use crate::session::{RunJob, RunUpdate, StructureJob, TabJob};
 use crate::workspace::TabId;
 
-pub use commands::{COMMANDS, REFRESH, missing};
+pub use commands::{COMMANDS, REFRESH, STOP, missing};
+pub use filter::commands::{APPLY_ALL, BY_NULL, CELL, COMMANDS as FILTER_COMMANDS, FILTER, checked};
+pub use filter::{Conditions, Kept};
 pub use view::view;
 
 use commit::Committing;
 use edit::Edits;
+use filter::FilterBar;
 use load::{Effect, Phase};
 use structure::StructurePane;
 
@@ -52,8 +56,13 @@ pub struct TableTab {
     pub query: TableQuery,
     /// The user's sort, ahead of the order that keeps pages stable.
     pub sort: Vec<Sort>,
+    /// The filters being put together; the ones applied are in [`TableTab::query`].
+    pub filter: FilterBar,
     stable: StableOrder,
     pub paging: Paging,
+    /// Whether the rows shown are not the ones asked for, until a page of those arrives: another filter
+    /// was applied. The number of the page shown then says nothing of the pages to ask for.
+    is_outdated: bool,
     /// The page shown.
     pub grid: Grid,
     /// How many of the table's rows come before those in [`TableTab::grid`].
@@ -74,12 +83,32 @@ pub struct TableTab {
     counting: Option<Attempt>,
     counted: Option<u64>,
     pub count_error: Option<String>,
+    /// What the server said beside the page arriving, and beside the page shown.
+    arriving_notices: Notices,
+    notices: Notices,
     finished: Option<Status>,
     /// How long the page shown took to arrive.
     pub took: Option<Duration>,
     /// The tab's other side, which shows how the table is built.
     pane: StructurePane,
     dialect: &'static dyn Dialect,
+}
+
+/// The first of what a server says beside a page, and how much more it said: a function in a condition
+/// can say something for every row.
+#[derive(Debug, Default)]
+struct Notices {
+    first: Option<String>,
+    more: usize,
+}
+
+impl Notices {
+    fn add(&mut self, notice: String) {
+        match self.first {
+            Some(_) => self.more += 1,
+            None => self.first = Some(notice),
+        }
+    }
 }
 
 /// The key of the grid's table, which holds the keyboard focus.
@@ -98,8 +127,10 @@ impl TableTab {
             preview: false,
             structure: None,
             sort: Vec::new(),
+            filter: FilterBar::default(),
             stable: StableOrder::default(),
             paging: Paging::new(page_size),
+            is_outdated: false,
             grid: Grid::default(),
             shown_from: 0,
             incoming: Grid::default(),
@@ -115,6 +146,8 @@ impl TableTab {
             counting: None,
             counted: None,
             count_error: None,
+            arriving_notices: Notices::default(),
+            notices: Notices::default(),
             finished: None,
             took: None,
             pane: StructurePane::default(),
@@ -131,10 +164,10 @@ impl TableTab {
         self.phase.fetching().map(|(_, page)| page)
     }
 
-    /// Whether the page loading is another than the one shown, and not that one read again.
+    /// Whether the page loading has other rows than the one shown, and is not that one read again.
     fn is_leaving_page(&self) -> bool {
         self.loading_page()
-            .is_some_and(|page| self.paging.offset_of(page) != self.shown_from)
+            .is_some_and(|page| self.is_outdated || self.paging.offset_of(page) != self.shown_from)
     }
 
     pub fn is_counting(&self) -> bool {
@@ -152,17 +185,34 @@ impl TableTab {
         self.phase.error()
     }
 
+    /// What the server said beside a page read by the user's own conditions, such as the demo's that it
+    /// did not look at them.
+    pub fn notice(&self) -> Option<String> {
+        let first = self.notices.first.as_ref().filter(|_| self.is_filtered())?;
+        Some(match self.notices.more {
+            0 => first.clone(),
+            more => format!("{first} (and {more} more)"),
+        })
+    }
+
     /// Whether a page has been shown, so moving to another makes sense.
     pub fn has_page(&self) -> bool {
         self.structure.is_some()
     }
 
+    /// Whether the grid is on screen, and not a message in its place.
+    pub fn shows_rows(&self) -> bool {
+        (self.error().is_none() || self.filter_error().is_some())
+            && !self.grid.columns.is_empty()
+            && (!self.grid.is_empty() || self.is_loading())
+    }
+
     pub fn can_go_next(&self) -> bool {
-        self.has_page() && self.paging.has_next()
+        self.has_page() && !self.is_outdated && self.paging.has_next()
     }
 
     pub fn can_go_previous(&self) -> bool {
-        self.has_page() && self.paging.has_previous()
+        self.has_page() && !self.is_outdated && self.paging.has_previous()
     }
 
     /// Reads the table's structure, then its first page.
@@ -173,6 +223,21 @@ impl TableTab {
     /// Loads page `page`, counted from 0, in place of the one shown.
     pub fn go(&mut self, tab: TabId, page: u64) -> Vec<TabJob> {
         self.step(tab, load::Event::Go { page })
+    }
+
+    /// Loads the first page of other rows than the ones shown.
+    fn start_over(&mut self, tab: TabId) -> Vec<TabJob> {
+        if !self.has_page() {
+            return Vec::new();
+        }
+        self.is_outdated = true;
+        self.go(tab, 0)
+    }
+
+    /// The page to load again or to write as SQL: the one shown, or the first while the rows shown are
+    /// not the ones asked for.
+    fn page_asked_for(&self) -> u64 {
+        if self.is_outdated { 0 } else { self.paging.page }
     }
 
     /// Shows the next page, and keeps a preview tab open since it is in use.
@@ -210,12 +275,19 @@ impl TableTab {
             };
         }
         let recount = self.counted.is_some() || self.counting.is_some();
-        let mut jobs = self.go(tab, self.paging.page);
+        let mut jobs = self.go(tab, self.page_asked_for());
         jobs.extend(self.labels_asked(tab));
         if recount && let Some(job) = self.count(tab) {
             jobs.push(job);
         }
         jobs
+    }
+
+    /// Stops the page or the structure loading, leaving what was shown until Retry.
+    pub fn stop_loading(&mut self) {
+        self.restart();
+        load::step(&mut self.seq, &mut self.phase, load::Event::Stop);
+        self.leave_covered_page();
     }
 
     /// Changes the rows per page, keeping the first row shown on screen, and keeps a preview tab
@@ -227,7 +299,7 @@ impl TableTab {
         self.preview = false;
         self.paging = self.paging.resized(size);
         if self.has_page() {
-            self.go(tab, self.paging.page)
+            self.go(tab, self.page_asked_for())
         } else {
             Vec::new()
         }
@@ -282,11 +354,11 @@ impl TableTab {
         }
     }
 
-    /// The SQL of the page shown, once the structure is known, without the columns the table does
-    /// not have itself.
+    /// The SQL of the page shown, once the structure is known, or of the one that did not arrive after
+    /// another filter was applied, without the columns the table does not have itself.
     pub fn sql(&self) -> Option<String> {
         self.structure.as_ref()?;
-        let page = self.page_query(self.paging.page);
+        let page = self.page_query(self.page_asked_for());
         TableQuery { identity: None, ..page }.to_sql(self.dialect).ok()
     }
 
@@ -304,8 +376,8 @@ impl TableTab {
                 self.query.columns = query_columns(&structure);
                 self.stable = stable_order(&structure, self.kind, self.dialect);
                 self.prepare_edits(&structure);
-                self.paging.count = structure.estimated_rows.map_or(RowCount::Unknown, RowCount::Estimate);
                 self.structure = Some(structure);
+                self.paging.count = self.count_before_reading();
                 None
             }
             Err(err) => Some(err.message),
@@ -330,7 +402,8 @@ impl TableTab {
         match update {
             RunUpdate::Event(Event::Begin(columns)) => self.incoming.begin(columns),
             RunUpdate::Event(Event::Rows(rows)) => self.incoming.push(rows),
-            RunUpdate::Event(Event::Notice(_) | Event::Statement(_) | Event::Transaction(_))
+            RunUpdate::Event(Event::Notice(notice)) => self.arriving_notices.add(notice),
+            RunUpdate::Event(Event::Statement(_) | Event::Transaction(_))
             | RunUpdate::Lost(_)
             | RunUpdate::Definition(_) => {}
             RunUpdate::Event(Event::Finished(finish)) => self.finished = Some(finish.into()),
@@ -341,7 +414,7 @@ impl TableTab {
                     tab,
                     load::Event::Fetched {
                         attempt,
-                        error: Some(err.message),
+                        error: Some(explained(err)),
                     },
                 );
             }
@@ -367,11 +440,13 @@ impl TableTab {
                     self.ui.clear();
                 }
                 self.shown_from = from;
+                self.notices = std::mem::take(&mut self.arriving_notices);
+                self.is_outdated = false;
                 self.grid = grid;
                 self.mark_edits();
                 self.follow_edit();
                 let mut jobs = self.step(tab, load::Event::Fetched { attempt, error: None });
-                if self.paging.wants_count()
+                if (self.paging.wants_count() || self.wants_filtered_count())
                     && self.counting.is_none()
                     && let Some(job) = self.count(tab)
                 {
@@ -407,7 +482,7 @@ impl TableTab {
             }
             RunUpdate::Event(Event::Failed(err)) | RunUpdate::Ended(Err(err)) => {
                 self.counting = None;
-                self.count_error = Some(err.message);
+                self.count_error = Some(explained(err));
             }
             RunUpdate::Event(_) | RunUpdate::Lost(_) | RunUpdate::Definition(_) => {}
             RunUpdate::Ended(Ok(())) => {
@@ -448,9 +523,9 @@ impl TableTab {
     }
 
     /// A failure covers the page shown, so the context menu over it and the editor in it close with
-    /// it.
+    /// it. One of a filter shows under the open bar and leaves the rows in sight.
     fn leave_covered_page(&mut self) {
-        if self.error().is_some() {
+        if self.error().is_some() && !self.shows_rows() {
             self.ui.forget_menu();
             self.page_failed();
         }
@@ -498,11 +573,27 @@ impl TableTab {
         self.stop.request();
         self.stop = Arc::default();
         self.incoming = Grid::default();
+        self.arriving_notices = Notices::default();
         self.finished = None;
     }
 }
 
-/// A job that runs `sql` as the one statement it is.
+/// What a page or a count failed with. Reading changes data when a view or a condition calls a function
+/// that does, which a page does not let it.
+fn explained(err: DbError) -> String {
+    if err.is_read_only_refusal() {
+        format!(
+            "{}. Quary reads the pages of a table without letting them change data; Open SQL in Query Tab runs \
+             the same query without that limit.",
+            err.message
+        )
+    } else {
+        err.message
+    }
+}
+
+/// A job that runs `sql` as the one statement it is, without letting it change data: a filter may
+/// hold SQL of the user's own.
 fn one_statement(tab: TabId, job: u64, sql: String, stop: Arc<Stop>, row_cap: Option<usize>) -> RunJob {
     RunJob {
         tab,
@@ -514,6 +605,7 @@ fn one_statement(tab: TabId, job: u64, sql: String, stop: Arc<Stop>, row_cap: Op
         row_cap,
         heard: None,
         guard: None,
+        read_only: true,
     }
 }
 

@@ -6,6 +6,9 @@ use crate::object::ObjectRef;
 
 const PASSWORD_NOT_SENT: &str = "The server asks for a password, and Quary sent none";
 
+/// `read_only_sql_transaction`, in the SQL standard.
+const READ_ONLY: &str = "25006";
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DbError {
     pub message: String,
@@ -82,6 +85,11 @@ impl DbError {
     /// The server asks for a password and the target it was reached with holds none.
     pub fn password_not_sent() -> DbError {
         DbError::new(PASSWORD_NOT_SENT)
+    }
+
+    /// Whether the server refused to change data because the statement ran read-only.
+    pub fn is_read_only_refusal(&self) -> bool {
+        self.sqlstate.as_deref() == Some(READ_ONLY)
     }
 
     pub fn is_password_not_sent(&self) -> bool {

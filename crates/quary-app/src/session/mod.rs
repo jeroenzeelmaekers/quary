@@ -136,6 +136,8 @@ pub struct Sessions {
     tabs: HashMap<TabId, Lane>,
     /// The second session a table tab counts its rows on, opened for its first count.
     counts: HashMap<TabId, Lane>,
+    #[cfg(test)]
+    has_no_workers: bool,
 }
 
 enum Mode {
@@ -210,6 +212,8 @@ impl Sessions {
             metadata: None,
             tabs: HashMap::new(),
             counts: HashMap::new(),
+            #[cfg(test)]
+            has_no_workers: false,
         }
     }
 
@@ -313,6 +317,15 @@ impl Sessions {
         }
     }
 
+    /// Ends every worker, and lets none start while `lost`.
+    #[cfg(test)]
+    pub fn lose_workers(&mut self, lost: bool) {
+        self.metadata = None;
+        self.tabs.clear();
+        self.counts.clear();
+        self.has_no_workers = lost;
+    }
+
     /// The tabs that have a session of their own.
     #[cfg(test)]
     pub fn tab_count(&self) -> usize {
@@ -328,6 +341,10 @@ impl Sessions {
     }
 
     fn lane(&self, name: &str) -> std::io::Result<Lane> {
+        #[cfg(test)]
+        if self.has_no_workers {
+            return Err(worker_stopped());
+        }
         let mut runner = Runner::new(self.source.clone(), self.deliver(), self.generation);
         let kind = match &self.mode {
             Mode::Workers(_) => {
@@ -347,11 +364,13 @@ impl Sessions {
     }
 }
 
+fn worker_stopped() -> std::io::Error {
+    std::io::Error::other("the session's worker thread stopped")
+}
+
 fn submit(lane: &mut Lane, job: Job) -> std::io::Result<()> {
     match &mut lane.kind {
-        LaneKind::Worker(jobs) => jobs
-            .send(job)
-            .map_err(|_| std::io::Error::other("the session's worker thread stopped")),
+        LaneKind::Worker(jobs) => jobs.send(job).map_err(|_| worker_stopped()),
         LaneKind::InPlace(runner) => {
             runner.handle(&job);
             Ok(())

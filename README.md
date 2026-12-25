@@ -30,7 +30,8 @@ the result grid and a status line.
   preview tab, which the next table opened replaces; ⌘-double-clicking or choosing Open in New
   Tab opens a tab that stays. A table already open in a tab is shown there, and an untouched empty
   query tab is used in place. A row's context menu has Open in New Tab, Copy Name, Copy Qualified
-  Name, Copy SELECT Statement, Refresh (that schema) and Refresh All.
+  Name, Copy SELECT Statement, Refresh (that schema) and Refresh All. What cannot be read shows why
+  in its place, and is read again by a refresh or once Quary has connected again.
 - **Table tabs**: a table or view shows one page of 1,000 rows, read on the tab's own session
   with `LIMIT` and `OFFSET` and ordered by its primary key, else by a unique key over `NOT NULL`
   columns. Without either it is ordered by every column the server can sort (arrays too, when

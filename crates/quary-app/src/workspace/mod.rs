@@ -349,6 +349,7 @@ impl Workspace {
     /// Shows how the sessions are doing: a reconnect as connecting, and every session's latest
     /// word on it, since they all reach the same server.
     fn health(&mut self, health: Health) {
+        let was_ready = matches!(self.conn, Conn::Ready(_));
         self.conn = match (health, &self.server) {
             (Health::Connecting, _) if matches!(self.conn, Conn::Failed(_)) => Conn::Connecting,
             (Health::Reconnecting, _) => Conn::Connecting,
@@ -356,6 +357,9 @@ impl Workspace {
             (Health::Lost(err), _) => Conn::Failed(err.message),
             _ => return,
         };
+        if !was_ready && matches!(self.conn, Conn::Ready(_)) {
+            self.reconnected();
+        }
     }
 
     /// Opens the table at `index` of the object list, as the sidebar opens an object.

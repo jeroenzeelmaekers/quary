@@ -4,14 +4,16 @@
 use quary_core::display::{CellValue, Face, Kind, Shown};
 use quary_core::prefs::Density;
 use quary_core::type_class::TypeClass;
-use rune::{Align, Color, El, Span, col, icon, row, text};
+use rune::{Align, Color, El, Span, col, el, icon, row, text};
 use rune_kit::{Cell, TableStyle};
 
 use super::Theme;
 use super::icons::Icon;
-use super::theme::TypeColors;
+use super::theme::{Tint, TypeColors};
 
 const KEY_ICON: f32 = 12.0;
+/// The width of the bar at the left of a cell that is marked.
+const MARK_BAR: f32 = 2.0;
 
 /// Draws the cells of a grid. Copied into the closure a table asks for its cells.
 #[derive(Clone, Copy)]
@@ -20,7 +22,28 @@ pub struct Cells {
     /// value stays.
     look: [u32; 4],
     types: TypeColors,
+    /// A cell with an edit that is not saved.
+    edited: Mark,
     style: TableStyle,
+}
+
+/// What stands out about a cell: the colour of its text and of the bar at its left, over a fill.
+#[derive(Clone, Copy)]
+struct Mark {
+    text: Color,
+    fill: Color,
+    /// The fill while the cell is selected.
+    selected: Color,
+}
+
+impl Mark {
+    fn new(tint: Tint, t: &Theme) -> Mark {
+        Mark {
+            text: t.cell_text(tint),
+            fill: tint.fill,
+            selected: t.selected_over(tint.fill),
+        }
+    }
 }
 
 impl Cells {
@@ -29,6 +52,7 @@ impl Cells {
         Cells {
             look: [u32::from(t.dark), r.to_bits(), g.to_bits(), b.to_bits()],
             types: t.types,
+            edited: Mark::new(t.change.modified, t),
             style: TableStyle::from_kit(&t.kit),
         }
     }
@@ -42,7 +66,62 @@ impl Cells {
         }))
     }
 
+    /// [`Cells::cell`] for a value that is not saved, over the one that `was` read: marked as an
+    /// edit, with the value before it in the tooltip and in what VoiceOver reads.
+    pub fn edited<'a>(
+        &self,
+        id: &str,
+        class: TypeClass,
+        value: CellValue<'a>,
+        was: CellValue<'a>,
+        selected: bool,
+    ) -> Cell {
+        let version = (class, value.fingerprint(), was.fingerprint(), selected, self.look);
+        Cell::el(rune::memo(id, version, || {
+            let (shown, before) = (Shown::new(value, class), Shown::new(was, class));
+            let cell = self
+                .draw_with(class, value, self.edited.text)
+                .label(edit_label(&shown, &before))
+                .help(format!("{}\nWas: {}", shown.text, before.text));
+            self.marked(self.edited, selected, class, cell)
+        }))
+    }
+
+    /// `cell`, the content of a cell of `class`, in the colours of `mark`, which fill the whole cell:
+    /// its padding too. The fill covers the tint of the selection, so it has one of its own for it.
+    fn marked(&self, mark: Mark, selected: bool, class: TypeClass, cell: El) -> El {
+        let edge = Some(-self.style.cell_pad);
+        let fill = el()
+            .key("edited-cell")
+            .pin(edge, Some(0.0), edge, Some(0.0))
+            .fill(if selected { mark.selected } else { mark.fill })
+            .a11y_hidden();
+        let bar = el()
+            .key("edited-bar")
+            .pin(edge, Some(0.0), None, Some(0.0))
+            .w(MARK_BAR)
+            .fill(mark.text)
+            .a11y_hidden();
+        let content = row()
+            .grow(1.0)
+            .h_full()
+            .min_w(0.0)
+            .center_y()
+            .child(fill)
+            .child(bar)
+            .child(cell.color(mark.text));
+        match align(class) {
+            Align::End => content.justify_end(),
+            _ => content,
+        }
+    }
+
     pub fn draw(&self, class: TypeClass, value: CellValue<'_>) -> El {
+        self.draw_with(class, value, self.types.null)
+    }
+
+    /// [`Cells::draw`] with the marks for characters that do not show in the colour `dimmed`.
+    fn draw_with(&self, class: TypeClass, value: CellValue<'_>, dimmed: Color) -> El {
         let shown = Shown::new(value, class);
         let font = match shown.face {
             Face::Sans => self.style.font,
@@ -53,10 +132,10 @@ impl Cells {
             Kind::Empty => (font.italic(), self.types.empty),
             Kind::Value => (font, self.types.of(class)),
         };
-        let dimmed: Vec<Span> = shown
+        let marks: Vec<Span> = shown
             .dimmed
             .iter()
-            .map(|r| Span::new(r.start, r.end).color(self.types.null))
+            .map(|r| Span::new(r.start, r.end).color(dimmed))
             .collect();
         let label = spoken(&shown);
         let cell = text(shown.text.as_str())
@@ -71,7 +150,7 @@ impl Cells {
             Some(words) => cell.label(words),
             None => cell,
         };
-        if dimmed.is_empty() { cell } else { cell.spans(dimmed) }
+        if marks.is_empty() { cell } else { cell.spans(marks) }
     }
 }
 
@@ -95,6 +174,12 @@ fn spoken(shown: &Shown) -> Option<String> {
             .marked
             .then(|| format!("{}, with marks for hidden characters", shown.text)),
     }
+}
+
+/// What VoiceOver reads for a cell with an edit that is not saved.
+fn edit_label(shown: &Shown, before: &Shown) -> String {
+    let words = |shown: &Shown| spoken(shown).unwrap_or_else(|| shown.text.clone());
+    format!("{}, changed from {}, not saved", words(shown), words(before))
 }
 
 /// What a column's header says beside its name.
@@ -213,6 +298,19 @@ mod tests {
         let read = |value| spoken(&Shown::new(CellValue::Text(value), TypeClass::Text));
         assert_eq!(read("a⇥b"), None);
         assert_eq!(read("a\tb").as_deref(), Some("a⇥b, with marks for hidden characters"));
+    }
+
+    #[test]
+    fn an_edited_cell_reads_the_value_before_it() {
+        let shown = |value| Shown::new(value, TypeClass::Text);
+        assert_eq!(
+            edit_label(&shown(CellValue::Text("5")), &shown(CellValue::Null)),
+            "5, changed from null value, not saved"
+        );
+        assert_eq!(
+            edit_label(&shown(CellValue::Default), &shown(CellValue::Text(""))),
+            "default value, changed from empty text, not saved"
+        );
     }
 
     #[test]

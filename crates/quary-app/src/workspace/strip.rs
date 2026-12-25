@@ -41,8 +41,8 @@ fn status(tab: &Tab) -> Option<TabItemStatus> {
     }
 }
 
-/// The tabs of `w`: each with its kind's icon, its title and a dot while it holds unsaved SQL,
-/// then the button that opens another.
+/// The tabs of `w`: each with its kind's icon, its title and a dot while it holds unsaved SQL
+/// or edited rows, then the button that opens another.
 pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>, t: &Theme) -> El {
     let k = &t.kit;
     let id = w.id;

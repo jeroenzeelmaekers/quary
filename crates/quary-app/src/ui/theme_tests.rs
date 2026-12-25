@@ -78,11 +78,20 @@ fn text_pairs(t: &Theme) -> Vec<(String, Color, Color)> {
         ("staging", t.environment.staging),
         ("production", t.environment.production),
     ];
-    for (name, tint) in tints {
+    for &(name, tint) in &tints {
         pairs.push((format!("{name} text on its fill"), tint.text, tint.fill));
         for (bg_name, bg) in page {
             pairs.push((format!("{name} text on {bg_name}"), tint.text, bg));
         }
+    }
+    for (name, tint) in &tints[..3] {
+        let text = t.cell_text(*tint);
+        pairs.push((format!("{name} cell on its fill"), text, tint.fill));
+        pairs.push((
+            format!("{name} cell on its selected fill"),
+            text,
+            t.selected_over(tint.fill),
+        ));
     }
     let classes = [
         TypeClass::Number,

@@ -328,6 +328,16 @@ impl Theme {
         }
     }
 
+    /// The opaque `fill` under the tint of a grid's selection.
+    pub fn selected_over(&self, fill: Color) -> Color {
+        over_srgb(TableStyle::from_kit(&self.kit).selected, fill)
+    }
+
+    /// The text of `tint` in a grid's cell, which has to read on its fill when that is selected too.
+    pub fn cell_text(&self, tint: Tint) -> Color {
+        legible_on_all(tint.text, &[tint.fill, self.selected_over(tint.fill)], AA)
+    }
+
     /// The height of a grid row at `density`.
     pub fn row_height(&self, density: Density) -> f32 {
         match density {

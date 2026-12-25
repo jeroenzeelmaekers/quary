@@ -111,8 +111,8 @@ impl Staged {
     ) -> Result<String, ChangeError> {
         let table = &self.table;
         let mut conditions = vec![table.identity.predicate(key, dialect)?];
-        let written = row.edits.keys().filter(|at| !row.read.contains_key(*at));
-        let mut columns: Vec<usize> = row.read.keys().chain(written).copied().collect();
+        let written = row.edits.keys().filter(|at| row.read.get(**at).is_none());
+        let mut columns: Vec<usize> = row.read.columns().chain(written.copied()).collect();
         columns.sort_unstable();
         for at in columns {
             let checked = row.writes(&[at])

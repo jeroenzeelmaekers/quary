@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use support::image::{Image, compare};
 use support::tree::{Node, Tree};
 
-const SCENES: [&str; 127] = [
+const SCENES: [&str; 129] = [
     "demo",
     "table",
     "table-loading",
@@ -36,6 +36,8 @@ const SCENES: [&str; 127] = [
     "grid-range",
     "grid-rows",
     "grid-column",
+    "table-sorted",
+    "grid-header-menu",
     "grid-menu",
     "cell-editing",
     "cell-edited",
@@ -431,6 +433,22 @@ fn the_filter_scenes_show_the_bar_its_error_and_what_stands_for_it() {
         .expect("the server's error is under the bar");
     assert!(tree.text_within(error).contains("does not exist"));
     assert!(tree.by_text("SKU-21617").is_some(), "the rows of before stay on screen");
+}
+
+#[test]
+fn a_sorted_header_says_its_direction_and_place_and_its_menu_sorts() {
+    let tree = scene_tree("table-sorted", "light");
+    for header in [
+        "product, sorted ascending, number 1",
+        "quantity, sorted descending, number 2",
+    ] {
+        assert!(tree.by_text(header).is_some(), "{header}");
+    }
+    let menu = scene_tree("grid-header-menu", "light");
+    for command in ["table.sort_ascending", "table.sort_descending", "table.clear_sort"] {
+        let key = format!("grid-menu/{command}");
+        assert!(menu.by_key(&key).is_some(), "{key} is not drawn");
+    }
 }
 
 #[test]

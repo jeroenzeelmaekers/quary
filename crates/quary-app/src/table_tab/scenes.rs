@@ -140,6 +140,24 @@ pub fn filtered_by_several(w: &mut Workspace) {
     });
 }
 
+/// The order lines sorted by product, and by quantity from high to low within one product.
+pub fn sorted(w: &mut Workspace) {
+    let Some(tab) = w.active_tab else { return };
+    let Some(table) = w.active_table_mut() else { return };
+    table.click_header(tab, "product", false);
+    table.click_header(tab, "quantity", true);
+    let jobs = table.click_header(tab, "quantity", true);
+    let grid = &table.grid;
+    let mut lines: Vec<Line<'_>> = (0..grid.len()).map(|row| Line { grid, row }).collect();
+    lines.sort_by(|a, b| {
+        a.text("product")
+            .cmp(b.text("product"))
+            .then(b.number("quantity").total_cmp(&a.number("quantity")))
+    });
+    let rows = lines.iter().map(Line::values).collect();
+    answer(table, tab, &jobs, rows);
+}
+
 /// [`filtered_by_several`] with the bar closed.
 pub fn filtered_with_the_bar_closed(w: &mut Workspace) {
     filtered_by_several(w);

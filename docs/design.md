@@ -92,7 +92,8 @@ VoiceOver reads the last three as "null value", "empty text" and "default value"
 characters" after a value that has them.
 
 A cell is drawn once and reused (`rune::memo`) until its value, the appearance or the accent changes. `ui::cells::Header` draws a column's
-header: its name, a glyph for a primary and for a foreign key, and its type underneath when asked for (only the
+header: its name, a glyph for a primary and for a foreign key, an arrow when a table tab is sorted by it
+(with its place when several columns sort), and its type underneath when asked for (only the
 `cells` scene does). `quary_core::widths` sizes the columns for what the cells and headers write,
 from average advances per script.
 

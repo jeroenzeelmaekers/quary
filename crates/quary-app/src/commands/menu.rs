@@ -97,6 +97,7 @@ const MENUS: &[(&str, &[&[&str]])] = &[
                 "table.hide_filters",
             ],
             &["table.filter_by_value", "table.exclude_value", "table.filter_null"],
+            &["table.sort_ascending", "table.sort_descending", "table.clear_sort"],
             &["table.commit", "table.preview", "table.discard"],
             &[
                 "table.stop_commit",

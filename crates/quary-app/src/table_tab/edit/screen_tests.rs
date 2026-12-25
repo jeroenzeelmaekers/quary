@@ -156,12 +156,25 @@ impl Screen {
     }
 
     fn click(&mut self, cell: CellAt) {
-        let [x, y, width, height] = self.rect(&format!("{}/c{}", cell.row, cell.column));
+        self.click_on(self.rect(&format!("{}/c{}", cell.row, cell.column)));
+    }
+
+    /// Clicks the middle of `rect`.
+    fn click_on(&mut self, rect: [f32; 4]) {
+        let [x, y, width, height] = rect;
         let (x, y) = (x + width / 2.0, y + height / 2.0);
         self.rt.pointer_move(x, y);
         self.rt.pointer_down(x, y);
         self.rt.pointer_up(x, y);
         self.draw();
+    }
+
+    /// Where the header is of the column named `name`, whatever else it says.
+    fn header(&self, name: &str) -> [f32; 4] {
+        let elements = self.rt.elements();
+        let mut headers = elements.iter().filter(|e| e.role == "columnheader");
+        let is_named = |e: &&ElementInfo| e.accessible_name.as_deref().is_some_and(|said| said.starts_with(name));
+        headers.find(is_named).expect("the columns have headers").rect
     }
 
     /// Asks for the context menu in the middle of `rect`.
@@ -476,14 +489,7 @@ fn a_right_click_elsewhere_opens_no_menu_while_a_text_is_refused() {
     let mut screen = Screen::open();
     let refused = CellAt::new(1, 4);
     screen.empty(refused);
-    let elements = screen.rt.elements();
-    let mut headers = elements.iter().filter(|e| e.role == "columnheader");
-    let header = headers.find(|e| {
-        e.accessible_name
-            .as_deref()
-            .is_some_and(|name| name.starts_with("order_id"))
-    });
-    let header = header.expect("the columns have headers").rect;
+    let header = screen.header("order_id");
     let cell = screen.rect("5/c3");
     for place in [cell, header] {
         screen.ask_menu(place);
@@ -497,6 +503,30 @@ fn a_right_click_elsewhere_opens_no_menu_while_a_text_is_refused() {
     assert!(screen.shows_menu(), "a text the column takes is staged first");
     assert_eq!((screen.active(), screen.typed()), (Some(CellAt::new(5, 3)), None));
     assert_eq!(screen.table().edited_rows(), 1);
+}
+
+#[test]
+fn sorting_stages_an_open_edit_first_and_waits_for_a_text_that_is_refused() {
+    let mut screen = Screen::open();
+    let refused = CellAt::new(1, 4);
+    screen.empty(refused);
+    screen.click_on(screen.header("order_id"));
+    let kept = |screen: &Screen| {
+        assert!(screen.table().sort.is_empty(), "another order would drop the text");
+        assert_eq!((screen.active(), screen.typed()), (Some(refused), Some("")));
+    };
+    kept(&screen);
+    screen.rt.update(|s, tx| {
+        crate::commands::press(s, "table.sort_ascending", tx);
+    });
+    screen.draw();
+    kept(&screen);
+    screen.key(Key::Escape);
+    screen.select(PRODUCT);
+    screen.key(Key::Text("n".into()));
+    screen.click_on(screen.header("order_id"));
+    assert_eq!((screen.typed(), screen.table().edited_rows()), (None, 1));
+    assert_eq!(screen.table().sort.len(), 1);
 }
 
 #[test]

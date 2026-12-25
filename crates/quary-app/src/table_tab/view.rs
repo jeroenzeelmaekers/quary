@@ -17,13 +17,15 @@ use crate::state::AppState;
 use crate::ui::cells::{self, Cells, Header, HeaderColors, Look};
 use crate::ui::icons::Icon;
 use crate::ui::{Theme, next_action, rule};
+use crate::windows;
 use crate::workspace::{Conn, Tab, TabAt, Workspace};
 
 use super::commands::{COUNT, NEXT, PREVIOUS, REFRESH, STOP, STOP_COUNT};
 use super::commit::{self, DISCARD, PREVIEW, changes_label};
 use super::edit::{self, CellState, RowMark};
 use super::filter::commands::{CLEAR, FILTER};
-use super::{GRID, TableTab, filter, structure};
+use super::sort::CLEAR as CLEAR_SORT;
+use super::{GRID, TableTab, filter, sort, structure};
 
 /// How strongly the rows of the page shown fade while the next one loads.
 const LOADING_OPACITY: f32 = 0.45;
@@ -204,8 +206,29 @@ fn header<'a>(tt: &TableTab, name: &'a str) -> Header<'a> {
         primary_key: structure.is_some_and(|t| t.in_primary_key(name)),
         foreign_key: structure.is_some_and(|t| t.in_foreign_key(name)),
         type_name: None,
-        sorted: tt.sort.iter().find(|sort| sort.column == name).map(|sort| sort.dir),
+        sorted: tt.sorted(name),
     }
+}
+
+/// Sorts by the column a header stands for. The headers draw the sort themselves, since the kit's own
+/// state knows one column and no way back to none.
+fn on_header(s: &mut AppState, at: TabAt, id: &str, tx: &mut Tx) {
+    windows::adopt(s, tx);
+    tx.focus(GRID, false);
+    let add = tx.mods().shift;
+    grid_state_mut(s, at).clear_sort();
+    if edit::keeps_selection(s, at, tx) {
+        return;
+    }
+    let column = table_tab(s, at).and_then(|tt| tt.grid.columns.get(tt.grid.column_index(id)?));
+    let Some(name) = column.map(|column| column.name.clone()) else {
+        return;
+    };
+    if let Some(w) = s.workspace_mut(at.workspace) {
+        w.table_do(at.tab, |table, tab| table.click_header(tab, &name, add));
+    }
+    sort::to_top(tx);
+    edit::announce(s, tx);
 }
 
 fn rows(s: &AppState, tt: &TableTab, at: TabAt, t: &Theme) -> El {
@@ -233,12 +256,10 @@ fn rows(s: &AppState, tt: &TableTab, at: TabAt, t: &Theme) -> El {
     .zebra(settings.grid_stripes)
     .style(style);
     for column in columns {
-        let label = tt
-            .grid
-            .column_index(column.id())
-            .map(|c| header(tt, &tt.grid.columns[c].name).label());
-        table = table.column(match label {
-            Some(label) => column.label(label),
+        let shown = tt.grid.column_index(column.id()).map(|c| &tt.grid.columns[c].name);
+        table = table.column(match shown {
+            Some(name) if tt.can_sort(name) => column.label(header(tt, name).label()).sortable(),
+            Some(name) => column.label(header(tt, name).label()),
             None => column,
         });
     }
@@ -288,6 +309,7 @@ fn rows(s: &AppState, tt: &TableTab, at: TabAt, t: &Theme) -> El {
             let header = header(tt, &column.name);
             (!header.is_plain()).then(|| header.draw(&headers))
         })
+        .on_sort(move |s: &mut AppState, id, _, tx| on_header(s, at, id, tx))
         .row(edit::decorate(at, &layout, t, grid::decorate(at, &layout, t)))
         .on_header_secondary_press(grid::header_menu(at))
         .build(s, &t.kit)
@@ -311,12 +333,16 @@ fn body(s: &AppState, w: &Workspace, tt: &TableTab, at: TabAt, t: &Theme) -> El 
             })
             .build(&t.kit)
             .key("retry");
-        let title = if tt.has_page() {
-            "The page could not be loaded"
-        } else {
+        let title = if !tt.has_page() {
             "The table could not be opened"
+        } else if tt.is_sorting {
+            "The rows could not be sorted"
+        } else {
+            "The page could not be loaded"
         };
-        return message("table-error", title, Some(error.to_owned()), Some(retry), t);
+        let unsort = (tt.has_page() && !tt.sort.is_empty()).then(|| command_button(s, CLEAR_SORT, "Clear Sort", t));
+        let actions = row().gap(t.space.md).center_y().child(retry).children(unsort);
+        return message("table-error", title, Some(error.to_owned()), Some(actions), t);
     }
     if tt.grid.columns.is_empty() {
         let (title, spinner) = match &w.conn {

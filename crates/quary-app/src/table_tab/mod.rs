@@ -8,6 +8,7 @@ pub mod edit;
 mod filter;
 mod load;
 pub mod scenes;
+mod sort;
 pub mod structure;
 mod view;
 
@@ -37,6 +38,7 @@ use crate::workspace::TabId;
 pub use commands::{COMMANDS, REFRESH, STOP, missing};
 pub use filter::commands::{APPLY_ALL, BY_NULL, CELL, COMMANDS as FILTER_COMMANDS, FILTER, checked};
 pub use filter::{Conditions, Kept};
+pub use sort::{COMMANDS as SORT_COMMANDS, HEADER as SORT};
 pub use view::view;
 
 use commit::Committing;
@@ -61,8 +63,11 @@ pub struct TableTab {
     stable: StableOrder,
     pub paging: Paging,
     /// Whether the rows shown are not the ones asked for, until a page of those arrives: another filter
-    /// was applied. The number of the page shown then says nothing of the pages to ask for.
+    /// or sort was applied. The number of the page shown then says nothing of the pages to ask for.
     is_outdated: bool,
+    /// Whether the rows shown are not yet in the order of [`TableTab::sort`], so that a page that does not
+    /// arrive is the sort's doing before it is the filter's.
+    is_sorting: bool,
     /// The page shown.
     pub grid: Grid,
     /// How many of the table's rows come before those in [`TableTab::grid`].
@@ -131,6 +136,7 @@ impl TableTab {
             stable: StableOrder::default(),
             paging: Paging::new(page_size),
             is_outdated: false,
+            is_sorting: false,
             grid: Grid::default(),
             shown_from: 0,
             incoming: Grid::default(),
@@ -185,10 +191,11 @@ impl TableTab {
         self.phase.error()
     }
 
-    /// What the server said beside a page read by the user's own conditions, such as the demo's that it
-    /// did not look at them.
+    /// What the server said beside a page the user filtered or sorted, such as the demo's that it did
+    /// neither.
     pub fn notice(&self) -> Option<String> {
-        let first = self.notices.first.as_ref().filter(|_| self.is_filtered())?;
+        let asked = self.is_filtered() || !self.sort.is_empty();
+        let first = self.notices.first.as_ref().filter(|_| asked)?;
         Some(match self.notices.more {
             0 => first.clone(),
             more => format!("{first} (and {more} more)"),
@@ -355,7 +362,7 @@ impl TableTab {
     }
 
     /// The SQL of the page shown, once the structure is known, or of the one that did not arrive after
-    /// another filter was applied, without the columns the table does not have itself.
+    /// another filter or sort was applied, without the columns the table does not have itself.
     pub fn sql(&self) -> Option<String> {
         self.structure.as_ref()?;
         let page = self.page_query(self.page_asked_for());
@@ -442,6 +449,7 @@ impl TableTab {
                 self.shown_from = from;
                 self.notices = std::mem::take(&mut self.arriving_notices);
                 self.is_outdated = false;
+                self.is_sorting = false;
                 self.grid = grid;
                 self.mark_edits();
                 self.follow_edit();

@@ -24,7 +24,8 @@ mod tests;
 
 use std::ops::Range;
 
-pub use reader::{Piece, ScriptStatement, StatementReader};
+pub(crate) use reader::newlines;
+pub use reader::{CopyRows, Piece, ScriptStatement, StatementReader};
 pub use run::{RunScope, run_range};
 pub use token::{Token, TokenKind, Tokens, tokens};
 

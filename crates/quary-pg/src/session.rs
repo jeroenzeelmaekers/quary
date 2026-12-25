@@ -1,5 +1,6 @@
 //! One Postgres connection. Every call blocks and is meant for a worker thread.
 
+use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -8,16 +9,19 @@ use postgres::{Client, Config, SimpleQueryMessage, SimpleQueryRow};
 use quary_core::connection::TlsSettings;
 use tokio_postgres_rustls::MakeRustlsConnect;
 
-use quary_core::driver::{Cancel, ConnectionTarget, Event, Finish, RunOptions, ServerInfo, Session, Transaction};
+use quary_core::driver::{
+    Cancel, ConnectionTarget, CopyFeed, Event, Finish, RunOptions, ServerInfo, Session, Transaction,
+};
 use quary_core::error::{DbError, InternalPosition};
 use quary_core::grid::{Column, Row};
 use quary_core::object::{DbObject, ObjectKind, ObjectRef};
 use quary_core::schema::{SchemaInfo, SchemaObject, TableStructure};
-use quary_core::split::{Flavor, split};
+use quary_core::split::{Flavor, Syntax, split};
 use quary_core::sql::{TransactionEnd, is_cursor_query, transaction_end};
 use quary_core::type_class::TypeClass;
 
 use crate::cancel::{Holder, PgCancel, Runs};
+use crate::copy_end::{EARLY_REFUSAL, refusal};
 use crate::introspect;
 use crate::types::type_class;
 use crate::{target, tls};
@@ -145,6 +149,48 @@ impl PgSession {
             }
         };
         Ok(self.client.insert(client))
+    }
+
+    /// Runs `work` as one run a cancel reaches, on the open connection and no other: a new one
+    /// would not have the settings and the transaction of the script before it.
+    fn on_this_connection(
+        &mut self,
+        work: impl FnOnce(&mut Client) -> Result<u64, DbError>,
+    ) -> Result<Finish, DbError> {
+        if !self.runs.enter() {
+            self.client = None;
+            return Ok(Finish::Cancelled);
+        }
+        let ran = self.work_on_client(work);
+        let broke = self.client.as_ref().is_some_and(|client| broke(client, &ran));
+        if self.runs.is_disconnected() {
+            self.client = None;
+        }
+        self.runs.leave(broke);
+        ran
+    }
+
+    fn work_on_client(&mut self, work: impl FnOnce(&mut Client) -> Result<u64, DbError>) -> Result<Finish, DbError> {
+        let started = Instant::now();
+        let Some(client) = self.client.as_mut() else {
+            return Err(DbError::new("the connection is closed"));
+        };
+        if !self.runs.start(client.cancel_token()) {
+            return Ok(Finish::Cancelled);
+        }
+        self.notices.drop_all(true);
+        let ran = work(client);
+        let cancelled = self.runs.end();
+        self.notices.drop_all(false);
+        if cancelled {
+            self.client = None;
+        }
+        match ran {
+            Err(err) if cancelled && err.sqlstate.as_deref() == Some(SqlState::QUERY_CANCELED.code()) => {
+                Ok(Finish::Cancelled)
+            }
+            ran => ran.map(|count| Finish::Changed(count, started.elapsed())),
+        }
     }
 
     fn query(&mut self, sql: &str) -> Result<Vec<SimpleQueryRow>, DbError> {
@@ -521,6 +567,47 @@ impl Session for PgSession {
         ran
     }
 
+    /// The rows are read and dropped as the server sends them.
+    fn run_discarding(&mut self, sql: &str) -> Result<Finish, DbError> {
+        self.on_this_connection(|client| client.batch_execute(sql).map_err(describe).map(|()| 0))
+    }
+
+    /// An error closes the connection. The driver sends the end of the rows even for a `COPY` the
+    /// server refused, and the server answers both, so the driver would take every later answer for
+    /// that of the statement after it.
+    fn copy_in(&mut self, sql: &str, feed: &mut CopyFeed<'_>) -> Result<Finish, DbError> {
+        let copied = self.on_this_connection(|client| {
+            let mut rows = client.copy_in(sql).map_err(describe)?;
+            let opened = Instant::now();
+            match feed(&mut rows) {
+                Ok(()) => {
+                    std::thread::sleep(EARLY_REFUSAL.saturating_sub(opened.elapsed()));
+                    rows.finish().map_err(|err| refusal(describe(err)))
+                }
+                Err(err) => Err(unsent(err)),
+            }
+        });
+        if copied.is_err() {
+            self.client = None;
+        }
+        copied
+    }
+
+    fn syntax(&mut self, known: Syntax) -> Result<Syntax, DbError> {
+        let Some(client) = self.client.as_mut() else {
+            return Ok(known);
+        };
+        let shown = rows(
+            client
+                .simple_query("SHOW standard_conforming_strings")
+                .map_err(describe)?,
+        );
+        Ok(Syntax {
+            backslash_escapes: shown.first().and_then(|row| row.get(0)) == Some("off"),
+            ..known
+        })
+    }
+
     fn canceller(&self) -> Box<dyn Cancel> {
         Box::new(PgCancel {
             runs: self.runs.clone(),
@@ -545,7 +632,7 @@ impl Session for PgSession {
 
 /// Whether the connection broke under a run, so nobody knows what the server still does, rather than
 /// the server saying that it ends it.
-fn broke(client: &Client, ran: &Result<(), DbError>) -> bool {
+fn broke<T>(client: &Client, ran: &Result<T, DbError>) -> bool {
     match ran {
         Err(DbError {
             sqlstate: Some(code), ..
@@ -580,25 +667,41 @@ const DECLARE: &str = "DECLARE quary_rows NO SCROLL CURSOR FOR ";
 
 /// What the server says while a statement runs, kept until the run sends it on.
 #[derive(Clone, Default)]
-struct Notices(Arc<Mutex<Vec<String>>>);
+struct Notices(Arc<Mutex<Heard>>);
+
+#[derive(Default)]
+struct Heard {
+    notices: Vec<String>,
+    /// Nobody reads them, so none is kept: a statement can send any number.
+    drops_all: bool,
+}
 
 impl Notices {
     fn push(&self, notice: &postgres::error::DbError) {
-        self.held().push(format!("{}: {}", notice.severity(), notice.message()));
+        let mut heard = self.heard();
+        if !heard.drops_all {
+            heard
+                .notices
+                .push(format!("{}: {}", notice.severity(), notice.message()));
+        }
+    }
+
+    fn drop_all(&self, drops_all: bool) {
+        self.heard().drops_all = drops_all;
     }
 
     fn clear(&self) {
-        self.held().clear();
+        self.heard().notices.clear();
     }
 
     fn send(&self, sink: &mut dyn FnMut(Event)) {
-        let notices = std::mem::take(&mut *self.held());
+        let notices = std::mem::take(&mut self.heard().notices);
         for notice in notices {
             sink(Event::Notice(notice));
         }
     }
 
-    fn held(&self) -> MutexGuard<'_, Vec<String>> {
+    fn heard(&self) -> MutexGuard<'_, Heard> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -622,6 +725,24 @@ fn unshifted(mut err: DbError, skipped: &str) -> DbError {
 /// configuration error with this cause.
 fn is_password_missing(err: &postgres::Error) -> bool {
     std::error::Error::source(err).is_some_and(|cause| cause.to_string() == "password missing")
+}
+
+/// Why the rows of a `COPY` could not be written: the connection's own error when it is one.
+fn unsent(err: io::Error) -> DbError {
+    let message = err.to_string();
+    match err.into_inner().map(|inner| inner.downcast::<postgres::Error>()) {
+        Some(Ok(inner)) => describe(*inner),
+        _ => DbError::new(message),
+    }
+}
+
+/// The line of the rows a `COPY` failed on, from the context the server adds:
+/// `COPY orders, line 3, column id: "x"`.
+fn copy_line(context: &str) -> Option<u32> {
+    let copy = context.lines().find(|line| line.starts_with("COPY "))?;
+    let (_, after) = copy.split_once(", line ")?;
+    let digits = after.find(|c: char| !c.is_ascii_digit()).unwrap_or(after.len());
+    after.get(..digits)?.parse().ok()
 }
 
 pub(crate) fn describe(err: postgres::Error) -> DbError {
@@ -648,6 +769,7 @@ pub(crate) fn describe(err: postgres::Error) -> DbError {
         hint: db.hint().map(str::to_owned),
         position,
         internal,
+        copy_line: db.where_().and_then(copy_line),
         sqlstate: Some(db.code().code().to_owned()),
     }
 }
@@ -729,6 +851,17 @@ mod tests {
         ] {
             assert!(takes_snapshot(sql), "{sql}");
         }
+    }
+
+    #[test]
+    fn the_line_a_copy_failed_on_is_read_from_the_server_s_context() {
+        assert_eq!(copy_line("COPY orders, line 3, column id: \"x\""), Some(3));
+        assert_eq!(copy_line("COPY orders, line 12"), Some(12));
+        assert_eq!(copy_line("COPY orders, line 7: \"1, line 2\""), Some(7));
+        let trigger = "PL/pgSQL function f() line 3 at RAISE\nCOPY orders, line 4: \"4\"";
+        assert_eq!(copy_line(trigger), Some(4));
+        assert_eq!(copy_line("PL/pgSQL function f() line 3 at RAISE"), None);
+        assert_eq!(copy_line("COPY orders"), None);
     }
 
     #[test]

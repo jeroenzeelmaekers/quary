@@ -195,3 +195,59 @@ fn a_failing_read_is_reported() {
     let mut reader = StatementReader::new(head.chain(Broken), Flavor::Postgres);
     assert!(reader.next_piece().is_err());
 }
+
+#[test]
+fn each_statement_and_its_rows_know_the_line_they_start_on() {
+    let script = "-- one\nselect 1;\n\nselect\n 2; select 3;\ncopy t from stdin\n;\na\nb\n\\.\n\nselect 4";
+    for chunk in [1, 7, 4096] {
+        let mut reader = StatementReader::with_chunk_size(script.as_bytes(), Flavor::Postgres, chunk);
+        let mut lines = Vec::new();
+        let mut rows = Vec::new();
+        while let Some(Piece::Statement(found)) = reader.next_piece().expect("memory is readable") {
+            lines.push(found.line);
+            if found.statement.copy_data.is_none() {
+                continue;
+            }
+            while let Some(more) = reader.next_rows().expect("memory is readable") {
+                let before = script[..more.offset as usize].matches('\n').count() as u64;
+                assert_eq!(more.line, before + 1);
+                rows.extend_from_slice(more.bytes);
+            }
+        }
+        assert_eq!(lines, [2, 4, 5, 6, 12], "{chunk}");
+        assert_eq!(rows, b"a\nb\n");
+    }
+}
+
+#[test]
+fn looking_for_rows_leaves_the_next_statement_where_it_is() {
+    let mut reader = StatementReader::new(&b"select 1; select 2"[..], Flavor::Postgres);
+    assert_eq!(reader.next_rows().expect("memory is readable"), None);
+    assert_eq!(reader.next_rows().expect("memory is readable"), None);
+    let mut texts = Vec::new();
+    while let Some(Piece::Statement(found)) = reader.next_piece().expect("memory is readable") {
+        texts.push(found.text().expect("the script is UTF-8").to_owned());
+    }
+    assert_eq!(texts, ["select 1", "select 2"]);
+}
+
+#[test]
+fn a_statement_longer_than_the_limit_ends_the_reading_at_its_line() {
+    let script = format!("select 1;\nselect 'open {}", "x".repeat(4096));
+    let mut reader = StatementReader::with_chunk_size(script.as_bytes(), Flavor::Postgres, 64).with_limit(1024);
+    assert!(reader.next_piece().is_ok_and(|piece| piece.is_some()));
+    let error = reader.next_piece().expect_err("the statement is too long");
+    assert!(error.to_string().contains("line 2"), "{error}");
+}
+
+#[test]
+fn the_limit_holds_for_the_memory_a_statement_takes() {
+    const LIMIT: usize = 1024;
+    for length in [LIMIT / 2 + 1, LIMIT - 1, LIMIT, LIMIT + 1, LIMIT * 2 - 1] {
+        let script = format!("'{}'", "x".repeat(length - 2));
+        let mut reader = StatementReader::with_chunk_size(script.as_bytes(), Flavor::Postgres, 64).with_limit(LIMIT);
+        let is_read = reader.next_piece().is_ok_and(|piece| piece.is_some());
+        assert_eq!(is_read, length <= LIMIT, "{length}");
+        assert!(reader.buffered() <= LIMIT, "{length} took {}", reader.buffered());
+    }
+}

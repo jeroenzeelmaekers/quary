@@ -22,6 +22,7 @@ pub mod selection;
 pub mod session;
 pub mod split;
 pub mod sql;
+pub mod sql_file;
 pub mod ssh;
 pub mod storage;
 pub mod type_class;

@@ -130,7 +130,10 @@ pub fn menu(s: &AppState, at: TabAt, t: &Theme, layer: &mut Vec<El>) -> El {
         Some(grid) if grid.result.is_none() => edit::MENU,
         _ => &[],
     };
-    for entry in of_table.iter().chain(MENU) {
+    let offered = of_table
+        .iter()
+        .filter(|entry| entry.is_none_or(|id| edit::is_offered(s, id)));
+    for entry in offered.chain(MENU) {
         menu = match *entry {
             Some(command) => menu.item(item(s, at, command)),
             None => menu.separator(),

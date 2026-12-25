@@ -3,13 +3,16 @@
 //! go, until [`super::commit`] sends it to the server.
 
 mod assign;
+mod choices;
 mod commands;
+mod field;
 mod held;
 mod history;
 mod machine;
 mod paste;
 mod rows;
 pub mod scenes;
+mod typed;
 mod view;
 
 #[cfg(test)]
@@ -18,20 +21,20 @@ mod history_tests;
 mod screen_tests;
 #[cfg(test)]
 pub(super) mod tests;
+#[cfg(test)]
+mod typed_tests;
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 
-use quary_core::changes::{
-    AnyRow, ChangeError, ChangeSet, CopyPlan, Counts, NewValue, ReadRow, RowRef, RowState, Spread,
-};
+use quary_core::changes::{ChangeSet, CopyPlan, Counts, NewValue, ReadRow, RowRef, RowState, Spread};
 use quary_core::display::CellValue;
-use quary_core::grid::{Column, Grid};
+use quary_core::grid::Grid;
 use quary_core::query::{KeyReader, ReadOnly, RowIdentity};
 use quary_core::schema::{ColumnInfo, TableStructure};
 use quary_core::selection::{CellAt, Move, Selection};
-use quary_core::type_class::TypeClass;
 use rune::TextEdit;
+use rune::machine::Attempt;
 
 use crate::commit::sentence;
 use crate::grid::Growth;
@@ -39,17 +42,19 @@ use crate::grid::Growth;
 use super::TableTab;
 
 pub use assign::Assign;
-pub use commands::{ADD, COMMANDS, DELETE, DUPLICATE, EDIT, MENU, PASTE, REDO, UNDO, delete, missing, restores, title};
+pub use commands::{
+    ADD, COMMANDS, DELETE, DUPLICATE, EDIT, MENU, PASTE, REDO, UNDO, delete, is_offered, missing, restores, title,
+};
+pub use field::Begin;
 pub use history::Walk;
 pub use machine::Then;
 pub use paste::{key as paste_key, paste, sheet};
-pub use view::{after_edits, announce, begin, cancel, decorate, keeps_selection, refused_cell};
+pub use view::{after_edits, announce, begin, cancel, choices, decorate, keeps_selection, refused_cell, toggle};
 
+use field::Field;
 use history::edit_of;
 use machine::{Effect, Event, Phase};
-
-/// The most bytes of a value a cell opens to edit: a longer one is slow to lay out in a cell.
-const MAX_BYTES: usize = 32 * 1024;
+use typed::Outcome;
 
 const NOT_LOADED: &str = "The rows are not loaded";
 const PAGE_COMING: &str = "Another page is loading";
@@ -74,6 +79,8 @@ pub struct Edits {
     /// Counts the editors ever opened, so the last word of a closed one is not taken for the next.
     opened: u64,
     refusal: Option<Refusal>,
+    /// The structure being read again for the labels of the enums.
+    rereading: Option<Attempt>,
     /// What happened to an edit away from any key or click, to be said aloud.
     news: Option<String>,
     /// Counts the pages shown, so that a paste asked for on one is not made on the next.
@@ -87,38 +94,6 @@ struct Marked {
     is_deleted: bool,
     /// The columns of the page with an edit, in order; those of a new row that were set.
     columns: Vec<usize>,
-}
-
-/// The editor open on a cell. It holds the row it was opened on, which the page may have lost by
-/// the time it closes.
-pub struct Field {
-    pub id: u64,
-    /// Where its row was when it opened, which stays the row's key: see [`TableTab::row_key`].
-    opened_at: usize,
-    /// The place it was last fitted to and which way it grows there.
-    fitted: Option<(CellAt, Growth)>,
-    /// Why the column cannot hold empty text, when it cannot.
-    never_empty: Option<String>,
-    row: AnyRow,
-    column: String,
-    /// The text the cell had, empty when it had none. Leaving it so is no edit, which keeps a
-    /// `NULL` that was looked at a `NULL`.
-    before: String,
-    /// The word shown while the editor is empty, for what the cell then becomes or stays.
-    pub word: &'static str,
-    pub text: TextEdit,
-}
-
-impl Field {
-    /// Whether it holds something else than the cell.
-    fn is_changed(&self) -> bool {
-        self.text.is_composing() || self.text.text != self.before
-    }
-
-    /// Which way the editor grows from its cell.
-    fn growth(&self) -> Growth {
-        self.fitted.map(|(_, growth)| growth).unwrap_or_default()
-    }
 }
 
 /// Why the last edit was refused.
@@ -136,15 +111,6 @@ enum On {
     Cell(CellAt),
     /// An edit whose cell is left behind: until the next edit or the next page asked for.
     Left,
-}
-
-/// What the editor opens with.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Begin {
-    /// The value of the cell.
-    Value,
-    /// This text in its place, which was typed on the grid.
-    Typed(String),
 }
 
 /// A cell with a staged edit.
@@ -187,25 +153,6 @@ pub(super) fn shown(value: &NewValue) -> CellValue<'_> {
         NewValue::Null => CellValue::Null,
         NewValue::Default => CellValue::Default,
     }
-}
-
-/// Why a value of `class` and `type_name` cannot be empty text, and the way out of an editor that
-/// was emptied.
-fn never_empty(class: TypeClass, type_name: &str, nullable: bool) -> String {
-    let subject = match class {
-        TypeClass::Number => "A number".to_owned(),
-        TypeClass::Bool => "A boolean".to_owned(),
-        TypeClass::DateTime => "A date or time".to_owned(),
-        TypeClass::Json => "A JSON value".to_owned(),
-        TypeClass::Uuid => "A UUID".to_owned(),
-        _ => format!("A value of the type {type_name}"),
-    };
-    let instead = if nullable {
-        "Use Set NULL."
-    } else {
-        "Press Escape to keep the value before."
-    };
-    format!("{subject} cannot be empty. {instead}")
 }
 
 impl TableTab {
@@ -408,7 +355,7 @@ impl TableTab {
         let refusal = self.edits.refusal.as_ref()?;
         let applies = match (refusal.on, self.edits.phase.at()) {
             (On::Left, _) => true,
-            (On::Cell(at), Some(open)) => at == open && self.refused_text().is_some(),
+            (On::Cell(at), Some(open)) => at == open && self.still_refuses(&refusal.why),
             (On::Cell(at), None) => self.ui.selection().is_some_and(|s| s.active() == at),
         };
         applies.then_some(refusal.why.as_str())
@@ -458,20 +405,12 @@ impl TableTab {
         }
     }
 
-    /// Whether the column `column` of the page takes empty text: a domain only when the type behind
-    /// it, which is the one the page names, does.
-    fn takes_empty_text(&self, column: &Column) -> bool {
-        let own = self.column_info(&column.name).map_or(&column.ty, |c| &c.type_name);
-        let takes = |type_name: &str| self.dialect.takes_empty_text(type_name, column.class);
-        takes(own) && takes(&column.ty)
-    }
-
-    /// Why the text in the editor cannot be staged, when it was emptied in a column that takes no
-    /// empty text.
-    fn refused_text(&self) -> Option<&str> {
-        let field = self.edits.field.as_ref()?;
-        let emptied = field.text.text.is_empty() && !field.before.is_empty();
-        field.never_empty.as_deref().filter(|_| emptied)
+    /// Whether the text in the editor still cannot be staged for the reason `why`.
+    fn still_refuses(&self, why: &str) -> bool {
+        self.edits.field.as_ref().is_some_and(|field| {
+            let refuses = |settling| field.outcome(settling).is_err_and(|again| again == why);
+            refuses(false) || refuses(true)
+        })
     }
 
     pub(super) fn column_info(&self, name: &str) -> Option<&ColumnInfo> {
@@ -501,48 +440,6 @@ impl TableTab {
         } else {
             Err(format!("The server does not take a {type_name} as text"))
         }
-    }
-
-    /// The editor for the cell `at`, or why its value cannot be edited in place.
-    fn field(&self, at: CellAt, begin: Begin) -> Result<Field, String> {
-        self.check_column(at.column)?;
-        let state = self.cell(at.row, at.column);
-        if matches!(state, CellState::Deleted(_)) {
-            return Err(sentence(ChangeError::RowDeleted));
-        }
-        let column = self.grid.columns.get(at.column).ok_or(NOT_LOADED)?;
-        let info = self.column_info(&column.name);
-        let type_name = info.map_or(&column.ty, |c| &c.type_name);
-        let nullable = info.is_none_or(|c| c.nullable);
-        let takes_empty = self.takes_empty_text(column);
-        let row = self.any_rows(at.row..at.row + 1)?.pop().ok_or(NOT_LOADED)?;
-        let (before, word) = match state.value() {
-            CellValue::Null => ("", "NULL"),
-            CellValue::Default => ("", "DEFAULT"),
-            CellValue::Text(text) => (text, "EMPTY"),
-        };
-        if before.len() > MAX_BYTES {
-            return Err(format!(
-                "The value is too large to edit in a cell: {} KB",
-                before.len().div_ceil(1024)
-            ));
-        }
-        let mut text = TextEdit::new(match begin {
-            Begin::Value => before.to_owned(),
-            Begin::Typed(typed) => typed,
-        });
-        text.focused = true;
-        Ok(Field {
-            id: self.edits.opened + 1,
-            opened_at: at.row,
-            fitted: None,
-            never_empty: (!takes_empty).then(|| never_empty(column.class, type_name, nullable)),
-            row,
-            column: column.name.clone(),
-            before: before.to_owned(),
-            word,
-            text,
-        })
     }
 
     /// Opens the editor on the cell `at`, which becomes the selection, and keeps a preview tab open
@@ -684,18 +581,26 @@ impl TableTab {
             machine::step(&mut self.edits.phase, Event::Composing(composing));
         }
         let at = self.edits.phase.at();
-        let stages = matches!(event, Event::Settle) || (matches!(event, Event::Done(_)) && !composing);
+        let settling = matches!(event, Event::Settle);
+        let stages = settling || (matches!(event, Event::Done(_)) && !composing);
+        let mut new = None;
         if stages
             && let Some(at) = at
-            && let Some(why) = self.refused_text().map(str::to_owned)
+            && let Some(field) = &self.edits.field
         {
-            self.ui.select(Selection::cell(at));
-            return Err(self.refuse(On::Cell(at), why));
+            match field.outcome(settling) {
+                Ok(Outcome::Keep) => {}
+                Ok(Outcome::Stage(value)) => new = Some(value),
+                Err(why) => {
+                    self.ui.select(Selection::cell(at));
+                    return Err(self.refuse(On::Cell(at), why));
+                }
+            }
         }
         let mut gone = None;
         for effect in machine::step(&mut self.edits.phase, event) {
             match effect {
-                Effect::Stage => self.stage_field(at)?,
+                Effect::Stage => self.stage_field(at, new.take())?,
                 Effect::Drop => {
                     self.edits.field = None;
                     self.edits.refusal = None;
@@ -706,21 +611,16 @@ impl TableTab {
         Ok(gone)
     }
 
-    /// Stages the text of the editor, which was open on the cell `at`, and closes it. A text the
-    /// change set refuses is named and not kept.
-    fn stage_field(&mut self, at: Option<CellAt>) -> Result<(), String> {
+    /// Closes the editor, which was open on the cell `at`, and stages `new`, what its text comes to,
+    /// if that is an edit. One the change set refuses is named and not kept.
+    fn stage_field(&mut self, at: Option<CellAt>, new: Option<NewValue>) -> Result<(), String> {
         self.edits.refusal = None;
-        let Some(mut field) = self.edits.field.take() else {
+        let (Some(field), Some(new)) = (self.edits.field.take(), new) else {
             return Ok(());
         };
-        field.text.finish_composition();
-        if field.text.text == field.before {
-            return Ok(());
-        }
         let Some(Ok(staged)) = &mut self.edits.staging else {
             return Ok(());
         };
-        let new = NewValue::value(field.text.text.as_str());
         let staged = staged.step(edit_of(&field.column), |edits| {
             edits.set(&field.row, &field.column, new)
         });

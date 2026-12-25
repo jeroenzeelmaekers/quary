@@ -1,7 +1,8 @@
 //! Setting, reverting and copying the cells a selection is on.
 
-use quary_core::changes::{NewValue, RowRef};
+use quary_core::changes::RowRef;
 use quary_core::display::CellValue;
+use quary_core::form::{Form, Moment};
 use quary_core::grid::Snapshot;
 use quary_core::selection::Area;
 
@@ -15,6 +16,11 @@ pub enum Assign {
     Default,
     /// The value that was read, or the default in a new row. A row staged to be deleted stays.
     Read,
+    Bool(bool),
+    /// The date or time this is, written as each column holds it.
+    Now(Moment),
+    /// A random UUID, another one in each cell.
+    Uuid,
 }
 
 impl Assign {
@@ -25,6 +31,10 @@ impl Assign {
             Assign::Empty => "Set Empty",
             Assign::Default => "Set Default",
             Assign::Read => "Revert Cell",
+            Assign::Bool(true) => "Set True",
+            Assign::Bool(false) => "Set False",
+            Assign::Now(_) => "Set Now",
+            Assign::Uuid => "Generate UUID",
         }
     }
 }
@@ -59,32 +69,35 @@ impl TableTab {
     }
 
     fn assign_in(&mut self, area: &Area, what: Assign) -> Result<(), String> {
-        let new = match what {
-            Assign::Null => NewValue::Null,
-            Assign::Empty => NewValue::value(""),
-            Assign::Default => NewValue::Default,
-            Assign::Read => return self.revert_in(area),
-        };
+        if what == Assign::Read {
+            return self.revert_in(area);
+        }
         for column in &self.grid.columns[area.columns.clone()] {
             let info = self.column_info(&column.name);
+            let form = self.form(column);
             let refused = match what {
                 Assign::Null if info.is_some_and(|c| !c.nullable) => "cannot be NULL",
                 Assign::Empty if !self.takes_empty_text(column) => "cannot be empty text",
+                Assign::Bool(_) if form != Form::Bool => "is not a boolean",
+                Assign::Now(_) if !form.has_now() => "holds no date or time",
+                Assign::Uuid if form != Form::Uuid => "holds no UUIDs",
                 _ => continue,
             };
             return Err(format!("\"{}\" {refused}", column.name));
         }
         let rows = self.any_rows(area.rows.clone())?;
+        let new = self.new_values(area, what)?;
         let columns = &self.grid.columns[area.columns.clone()];
         let Some(Ok(staged)) = &mut self.edits.staging else {
             return Ok(());
         };
         staged
             .step(what.name(), |edits| {
-                for row in &rows {
-                    for column in columns {
-                        edits.set(row, &column.name, new.clone())?;
-                    }
+                let cells = rows
+                    .iter()
+                    .flat_map(|row| columns.iter().map(move |column| (row, column)));
+                for ((row, column), new) in cells.zip(new) {
+                    edits.set(row, &column.name, new)?;
                 }
                 Ok(())
             })

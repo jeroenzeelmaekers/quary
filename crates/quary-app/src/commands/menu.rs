@@ -38,6 +38,8 @@ const MENUS: &[(&str, &[&[&str]])] = &[
                 "cell.set_null",
                 "cell.set_empty",
                 "cell.set_default",
+                "cell.set_now",
+                "cell.generate_uuid",
                 "cell.revert",
                 "row.revert",
             ],

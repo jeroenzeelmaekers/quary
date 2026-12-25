@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use support::image::{Image, compare};
 use support::tree::{Node, Tree};
 
-const SCENES: [&str; 117] = [
+const SCENES: [&str; 120] = [
     "demo",
     "table",
     "table-loading",
@@ -49,6 +49,9 @@ const SCENES: [&str; 117] = [
     "paste-refused",
     "paste-splitting",
     "paste-adding",
+    "cell-boolean",
+    "cell-choosing",
+    "cell-refused",
     "sidebar",
     "sidebar-loading",
     "sidebar-filtered",
@@ -602,6 +605,24 @@ fn the_paste_scenes_show_what_was_pasted_refused_or_asked() {
     for key in ["paste/cancel", "paste/confirm"] {
         assert!(tree.by_key(key).is_some(), "{key} is not drawn");
     }
+}
+
+#[test]
+fn the_scenes_of_typed_cells_list_the_values_or_say_why_a_text_is_none() {
+    let listed = |scene: &str| {
+        let tree = scene_tree(scene, "light");
+        (0..5)
+            .filter(|at| tree.by_key(&format!("cell-choices-option-{at}")).is_some())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(listed("cell-boolean"), [0, 1, 2]);
+    assert_eq!(listed("cell-choosing"), [2, 3], "both enterprise plans start with ent");
+    let tree = scene_tree("cell-refused", "light");
+    let refused = tree.by_key("edit-refused").expect("the bottom bar says why");
+    assert!(tree.text_within(refused).contains("This is not a number"));
+    assert!(tree.by_key("cell-input").is_some(), "the editor stays open");
+    let edited = tree.by_key("edited").expect("the bottom bar counts the edits");
+    assert_eq!(tree.text_within(edited), "3 rows changed, not committed");
 }
 
 #[test]

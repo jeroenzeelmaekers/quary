@@ -280,11 +280,17 @@ the result grid and a status line.
   <kbd>↩</kbd> or <kbd>⇧</kbd> <kbd>↩</kbd> starts a new line. The context menu and the Edit menu set
   the selected cells to `NULL`, empty text or the column's default, and revert them. Text left as it
   was is no edit, and a number, a date or another value that cannot be empty is not kept empty: use
-  Set NULL. Edited cells are tinted with a bar at their left, have the value before in their tooltip,
-  and stay with their row when you page or refresh. A refresh leaves an open editor as it is.
+  Set NULL. A boolean and an enum list their values: type to narrow them down or use <kbd>↑</kbd>
+  <kbd>↓</kbd>, and <kbd>↩</kbd> takes the marked one. <kbd>Space</kbd> sets the selected booleans to
+  true, false and, where the column takes it, `NULL`. Set Now (<kbd>⌘</kbd> <kbd>;</kbd>) writes the
+  date or time of your Mac's clock, and Generate UUID a random one in each cell. A text the server
+  would surely refuse, such as a number with letters or a day that does not exist, is not kept, and the
+  bottom bar says why; anything in doubt is left to the server. A value added to an enum is listed
+  after a refresh. Edited cells are tinted with a bar at their left, have the value before in their
+  tooltip, and stay with their row when you page or refresh. A refresh leaves an open editor as it is.
   Revert Row takes back everything on the selected rows. A table without a key that tells its rows
-  apart, a view, a column the server computes or numbers, and a value over 32 KB
-  cannot be edited; the bottom bar says why when you try.
+  apart, a view, a column the server computes or numbers, and a value over 32 KB cannot be edited; the
+  bottom bar says why when you try.
 - **Pasting cells**: <kbd>⌘</kbd> <kbd>V</kbd>, or Paste in the grid's menu, puts tab-separated text or
   CSV over the cells of a table tab from the first selected one on, as edits you still commit; one
   value fills the whole selection, and one Undo takes the whole paste back. A field in quotes can
@@ -294,12 +300,12 @@ the result grid and a status line.
   values such as `1,5`: Quary asks which, and says what is wrong when they are no good CSV. It does
   not ask for cells copied with their table, as a spreadsheet does, nor for two columns of good CSV
   where only one can be pasted in. `\N` is pasted as those two characters, and semicolons separate
-  nothing. Values are kept as they are written and judged by the server at the commit, like typed
-  ones. A value another program left empty becomes empty text where the column takes that and `NULL`
-  elsewhere, and the bottom bar says which. A `DEFAULT` copied in Quary is pasted as `NULL`. When a
-  value has no place, such as an empty one in a column that needs a value or one on a row marked for
-  deletion, nothing is pasted and a sheet lists the first ones. Text with more columns than are left,
-  or over a column that cannot be edited, is refused too. Rows past the end of the page become new
+  nothing. Values are kept as they are written. A value another program left empty becomes empty text
+  where the column takes that and `NULL` elsewhere, and the bottom bar says which. A `DEFAULT` copied
+  in Quary is pasted as `NULL`. When a value has no place, such as an empty one in a column that needs
+  a value or one on a row marked for deletion, or would be refused when typed, such as a word in a
+  column of numbers, nothing is pasted and a sheet lists the first ones. Text with more columns than
+  are left, or over a column that cannot be edited, is refused too. Rows past the end of the page become new
   rows; Quary asks first when the table goes on after the page or when they are more than 5. One paste
   holds up to 100,000 cells and 8 MB, also when one value fills a selection. In an open editor
   <kbd>⌘</kbd> <kbd>V</kbd> pastes text. In an empty table, add a row first.
@@ -556,6 +562,9 @@ comma as well as a point for its decimals.
 | <kbd>⌘</kbd> <kbd>I</kbd> · <kbd>⌘</kbd> <kbd>D</kbd> | In a table tab: add a row, or duplicate the selected rows |
 | <kbd>⌫</kbd> · <kbd>⌦</kbd> | In a table tab's grid: delete the rows of the selected cells, or keep them when all are marked for deletion |
 | <kbd>↩</kbd> · <kbd>⇥</kbd> · <kbd>⇧</kbd> <kbd>⇥</kbd> · <kbd>⎋</kbd> | While editing a cell: keep the edit and move down, right or left, or drop it; <kbd>⌥</kbd> <kbd>↩</kbd> or <kbd>⇧</kbd> <kbd>↩</kbd> starts a new line |
+| <kbd>↑</kbd> <kbd>↓</kbd> | While editing a boolean or an enum: go through its values |
+| <kbd>Space</kbd> | In a table tab's grid: set the selected booleans to true, false or `NULL` |
+| <kbd>⌘</kbd> <kbd>;</kbd> | In a table tab's grid: set the selected dates and times to now |
 | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>S</kbd> · <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>B</kbd> | Show or hide the sidebar |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>F</kbd> | Filter the sidebar's objects |
 | <kbd>↑</kbd> <kbd>↓</kbd> · <kbd>←</kbd> <kbd>→</kbd> · <kbd>↩</kbd> | In the sidebar: move, close or open a schema or group, open a table or view in the preview tab |
@@ -589,10 +598,10 @@ Every action is also in the menu bar, with the keys it has now and disabled whil
   File, New View, New Function, Save Definition to Server, Keep Tab Open, Close Tab, Import
   Connections and Export Connections.
 - **Edit**, after the system's own items, of which Undo and Redo name the change while the grid of a
-  table has the focus: Edit Cell, Paste Cells, Set NULL, Set Empty, Set Default, Revert Cell, Revert
-  Row, Add Row, Duplicate Row, Delete or Restore Row, Copy Name, Copy Qualified Name, Copy SELECT
-  Statement, Copy Cells, the Copy as formats, Include Headers in Copy As (checked while it is on),
-  Copy Row as JSON, Copy Column Name, Select Row and Select Column.
+  table has the focus: Edit Cell, Paste Cells, Set NULL, Set Empty, Set Default, Set Now, Generate
+  UUID, Revert Cell, Revert Row, Add Row, Duplicate Row, Delete or Restore Row, Copy Name, Copy
+  Qualified Name, Copy SELECT Statement, Copy Cells, the Copy as formats, Include Headers in Copy As
+  (checked while it is on), Copy Row as JSON, Copy Column Name, Select Row and Select Column.
 - **View**: Show or Hide Sidebar, Find in Sidebar, Show or Hide Query History, Refresh and Refresh
   All.
 - **Query**: Run, Run Selection, Run All, Stop, Continue on Error (checked while it is on), Jump to
@@ -670,6 +679,7 @@ the build profiles that every crate shares.
 | `crates/quary-core/src/query/` | The `TableQuery` behind a table tab, and in `page.rs` the order that keeps its pages stable and what it knows of the row count, and in `identity.rs` how a row is addressed |
 | `crates/quary-core/src/schema/create.rs` | The `CREATE` statements of a table or view, from the server's text for each part |
 | `crates/quary-pg/src/introspect/source.rs` | That text, read from Postgres as `pg_dump` reads it, and what the statements leave out |
+| `crates/quary-core/src/form.rs` | How the text of a value of each type is written: what the server surely refuses, now, and a random UUID |
 | `crates/quary-core/src/changes/` | The `ChangeSet`: edits staged on a table with their undo history, the SQL they become, and committing it in one transaction |
 | `crates/quary-core/src/schema/definition.rs` | What an edited definition defines, and whether its SQL creates something else or drops something |
 | `crates/quary-pg/src/introspect/definition.rs` | The definition of a view, routine or trigger to edit, and what a replace of it keeps and cannot change |

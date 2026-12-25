@@ -2,13 +2,22 @@
 //! on its first page.
 
 use std::ops::Range;
+use std::time::Duration;
 
+use quary_core::dialect::{AnsiDialect, Dialect};
+use quary_core::driver::{Event, Finish};
+use quary_core::form::Moment;
+use quary_core::grid::{Column, Row};
 use quary_core::object::{ObjectKind, ObjectRef};
 use quary_core::pasted::Reading;
+use quary_core::schema::{ColumnInfo, Key, TableStructure};
 use quary_core::selection::{CellAt, Selection};
+use quary_core::type_class::TypeClass;
 
+use crate::session::{RunUpdate, TabJob};
 use crate::state::AppState;
 use crate::table_tab::TableTab;
+use crate::workspace::TabId;
 
 use super::{Assign, Begin, Then};
 
@@ -145,5 +154,167 @@ pub fn read_only(s: &mut AppState) {
     }
     on_table(s, |table| {
         let _ = table.edit_cell(CellAt::new(3, 3), Begin::Value);
+    });
+}
+
+/// The columns of the accounts, one for every kind of editor. Only `id` and `name` need a value.
+const ACCOUNTS: [(&str, &str, TypeClass); 8] = [
+    ("id", "int4", TypeClass::Number),
+    ("name", "text", TypeClass::Text),
+    ("active", "bool", TypeClass::Bool),
+    ("plan", "plan", TypeClass::Enum),
+    ("balance", "numeric", TypeClass::Number),
+    ("opened_on", "date", TypeClass::DateTime),
+    ("seen_at", "timestamptz", TypeClass::DateTime),
+    ("token", "uuid", TypeClass::Uuid),
+];
+const PLANS: [&str; 4] = [
+    "free",
+    "team",
+    "enterprise_with_email_support",
+    "enterprise_with_onsite_support",
+];
+
+pub(super) const ACTIVE: usize = 2;
+pub(super) const PLAN: usize = 3;
+pub(super) const BALANCE: usize = 4;
+pub(super) const OPENED_ON: usize = 5;
+pub(super) const SEEN_AT: usize = 6;
+pub(super) const TOKEN: usize = 7;
+
+/// The moment the scenes call now.
+const NOW: Moment = Moment {
+    year: 2026,
+    month: 7,
+    day: 4,
+    hour: 9,
+    minute: 5,
+    second: 3,
+    offset: 7_200,
+};
+
+fn accounts_structure() -> TableStructure {
+    let columns = ACCOUNTS.map(|(name, ty, class)| ColumnInfo {
+        name: name.to_owned(),
+        type_name: ty.to_owned(),
+        type_class: class,
+        orderable: true,
+        nullable: !["id", "name"].contains(&name),
+        default: None,
+        identity: None,
+        generated: None,
+        comment: None,
+        enum_values: match class {
+            TypeClass::Enum => PLANS.map(str::to_owned).to_vec(),
+            _ => Vec::new(),
+        },
+    });
+    TableStructure {
+        columns: columns.to_vec(),
+        primary_key: Some(Key {
+            name: "accounts_pkey".to_owned(),
+            columns: vec!["id".to_owned()],
+        }),
+        estimated_rows: Some(3),
+        ..TableStructure::default()
+    }
+}
+
+fn accounts_rows() -> Vec<Row> {
+    let row = |values: [Option<&str>; 8]| -> Row { Box::new(values.map(|value| value.map(Box::from))) };
+    vec![
+        row([
+            Some("1"),
+            Some("Ada"),
+            Some("t"),
+            Some("team"),
+            Some("120.50"),
+            Some("2024-02-29"),
+            Some("2026-07-01 12:30:00+02"),
+            Some("6f1c2f0e-8a57-4f0b-9d55-0d6f3a1f2b3c"),
+        ]),
+        row([
+            Some("2"),
+            Some("Grace"),
+            Some("f"),
+            Some("free"),
+            Some("0.00"),
+            Some("2025-11-08"),
+            None,
+            Some("0b9d7a52-3c1e-4d6f-8a2b-5e4f3c2d1b0a"),
+        ]),
+        row([
+            Some("3"),
+            Some("Alan"),
+            None,
+            Some("enterprise_with_onsite_support"),
+            Some("9400.00"),
+            Some("2023-05-17"),
+            Some("2026-06-30 08:00:00+02"),
+            None,
+        ]),
+    ]
+}
+
+/// The tab `tab` on a table with a column of every type that has an editor of its own, and its three
+/// rows; `None` when it asks for anything but its structure and a page.
+pub(super) fn accounts(tab: TabId, dialect: &'static dyn Dialect) -> Option<TableTab> {
+    let object = ObjectRef::new(Some("public"), "accounts");
+    let mut table = TableTab::new(ObjectKind::Table, object, dialect, 1_000);
+    let jobs = table.open(tab);
+    let Some(TabJob::Structure(asked)) = jobs.first() else {
+        return None;
+    };
+    let jobs = table.described(tab, asked.job, Ok(accounts_structure()));
+    let Some(TabJob::Run(page)) = jobs.first() else {
+        return None;
+    };
+    let columns = ACCOUNTS.iter().enumerate();
+    let columns = columns.map(|(i, &(name, ty, class))| Column::new(i, name, ty, class));
+    for event in [
+        Event::Begin(columns.collect()),
+        Event::Rows(accounts_rows()),
+        Event::Finished(Finish::Done(Duration::ZERO)),
+    ] {
+        table.apply(tab, page.job, RunUpdate::Event(event));
+    }
+    table.apply(tab, page.job, RunUpdate::Ended(Ok(())));
+    Some(table)
+}
+
+fn on_accounts(s: &mut AppState, change: impl FnOnce(&mut TableTab)) {
+    let Some(w) = s.current_mut() else { return };
+    w.open_object_in_new_tab(ObjectKind::Table, &ObjectRef::new(Some("public"), "customers"));
+    let accounts = w.active_tab.and_then(|tab| accounts(tab, &AnsiDialect));
+    if let Some(tab) = w.active_mut() {
+        "accounts".clone_into(&mut tab.title);
+    }
+    if let (Some(table), Some(accounts)) = (w.active_table_mut(), accounts) {
+        *table = accounts;
+        change(table);
+    }
+}
+
+/// The editor of a boolean, with the values it can have.
+pub fn boolean(s: &mut AppState) {
+    on_accounts(s, |table| {
+        let _ = table.edit_cell(CellAt::new(1, ACTIVE), Begin::Value);
+    });
+}
+
+/// The editor of an enum, with the values that hold what was typed, longer than their column.
+pub fn choosing(s: &mut AppState) {
+    on_accounts(s, |table| {
+        let _ = table.edit_cell(CellAt::new(0, PLAN), Begin::Typed("ent".to_owned()));
+    });
+}
+
+/// A text that is no number, refused, with a date and a time set to now and a UUID staged beside it.
+pub fn refused(s: &mut AppState) {
+    on_accounts(s, |table| {
+        assigned(table, CellAt::new(0, OPENED_ON), Assign::Now(NOW));
+        assigned(table, CellAt::new(1, SEEN_AT), Assign::Now(NOW));
+        typed(table, CellAt::new(2, TOKEN), "3d2c1b0a-5e4f-4a2b-8d6f-3c1e0b9d7a52");
+        typed(table, CellAt::new(1, BALANCE), "12 apples");
     });
 }

@@ -197,8 +197,8 @@ impl TableTab {
         self.step(tab, load::Event::Retry)
     }
 
-    /// Loads the page shown again, and counts again a count that was asked for, since the rows
-    /// may have changed.
+    /// Loads the page shown again with the labels of its enums, and counts again a count that was asked
+    /// for, since the rows may have changed.
     pub fn refresh(&mut self, tab: TabId) -> Vec<TabJob> {
         if self.error().is_some() {
             return self.retry(tab);
@@ -211,6 +211,7 @@ impl TableTab {
         }
         let recount = self.counted.is_some() || self.counting.is_some();
         let mut jobs = self.go(tab, self.paging.page);
+        jobs.extend(self.labels_asked(tab));
         if recount && let Some(job) = self.count(tab) {
             jobs.push(job);
         }
@@ -291,6 +292,9 @@ impl TableTab {
 
     /// Takes the structure read as `job`, and asks for the first page.
     pub fn described(&mut self, tab: TabId, job: u64, result: Result<TableStructure, DbError>) -> Vec<TabJob> {
+        if self.labels_read(job, result.as_ref().ok()) {
+            return Vec::new();
+        }
         let Some(attempt) = self.phase.describing().filter(|a| u64::from(a.0) == job) else {
             return Vec::new();
         };

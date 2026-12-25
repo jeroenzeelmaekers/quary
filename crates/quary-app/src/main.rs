@@ -546,6 +546,9 @@ fn main() {
                 selected(s, table_tab::edit::scenes::paste_splitting)
             }),
             ("paste-adding", |s| selected(s, table_tab::edit::scenes::paste_adding)),
+            ("cell-boolean", |s| selected(s, table_tab::edit::scenes::boolean)),
+            ("cell-choosing", |s| selected(s, table_tab::edit::scenes::choosing)),
+            ("cell-refused", |s| selected(s, table_tab::edit::scenes::refused)),
             ("tabs", tabs),
             ("tab-overflow", tab_overflow),
             ("close-tab", close_tab),

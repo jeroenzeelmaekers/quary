@@ -122,7 +122,9 @@ fn space_widens_to_rows_and_columns_and_escape_narrows_to_the_active_cell() {
     let space = || Key::Text(" ".into());
     assert_eq!(selected(range, space(), SHIFT), Some(range.whole_rows()));
     assert_eq!(selected(range, space(), ctrl), Some(range.whole_columns()));
-    assert_eq!(press(Some(range), space(), Mods::NONE), None);
+    assert_eq!(press(Some(range), space(), Mods::NONE), Some(Press::Space));
+    assert_eq!(press(Some(range), space(), CMD), None);
+    assert_eq!(press(None, space(), Mods::NONE), None);
     assert_eq!(selected(range, Key::Escape, Mods::NONE), Some(cell(3, 1)));
     assert_eq!(press(Some(cell(3, 1)), Key::Escape, Mods::NONE), None);
 }

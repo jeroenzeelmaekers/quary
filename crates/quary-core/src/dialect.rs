@@ -2,6 +2,7 @@
 //! written by a [`Dialect`], never by hand.
 
 use crate::complete::needs_quotes;
+use crate::form::Form;
 use crate::object::{ObjectKind, ObjectRef};
 use crate::split::Flavor;
 use crate::type_class::TypeClass;
@@ -138,6 +139,13 @@ pub trait Dialect: Send + Sync {
         None
     }
 
+    /// How a value of the type `base` is written, for an edit to be checked before it is staged.
+    /// `base` is the type's plain name, the one behind a domain: `int4`, `timestamptz`; `class` tells it
+    /// from a type of the user's with the same name.
+    fn form(&self, _base: &str, _class: TypeClass) -> Form {
+        Form::Any
+    }
+
     /// Where the server keeps a row of a relation of `kind`, when the database can tell:
     /// Postgres's `tableoid, ctid`. A row that is updated gets a new place, so it can still move
     /// between two reads.
@@ -213,6 +221,10 @@ impl Dialect for AnsiDialect {
 
     fn like_ignoring_case(&self, text: &str, pattern: &str) -> String {
         format!("LOWER({text}) LIKE LOWER({pattern})")
+    }
+
+    fn form(&self, base: &str, class: TypeClass) -> Form {
+        Form::of(base, class)
     }
 }
 

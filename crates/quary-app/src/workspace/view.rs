@@ -114,7 +114,7 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
     };
     let committable = w
         .active_table()
-        .filter(|table| table.can_commit() || table.is_committing());
+        .filter(|table| !table.shows_structure() && (table.can_commit() || table.is_committing()));
     let staged = committable.map(|table| table.staged_counts());
     let staged = staged.filter(|counts| counts.total() > 0);
     let limit = if staged.is_some() {

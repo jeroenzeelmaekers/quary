@@ -98,12 +98,18 @@ pub fn cancel(s: &mut AppState, at: TabAt) -> bool {
 /// text. `true` when its column refuses that, so that the editor stays open and its cell selected.
 pub fn keeps_selection(s: &mut AppState, at: TabAt, tx: &mut Tx) -> bool {
     let Some(table) = table_mut(s, at) else { return false };
+    if table.editing().is_none() {
+        return false;
+    }
     let settled = table.settle_edit();
     let is_open = table.editing().is_some();
     if let Err(why) = settled
         && !is_open
     {
         tx.announce(why, LiveRegion::Polite);
+    }
+    if !is_open {
+        after_edits(s, tx);
     }
     is_open
 }
@@ -112,6 +118,15 @@ pub fn keeps_selection(s: &mut AppState, at: TabAt, tx: &mut Tx) -> bool {
 /// view when that takes room from the grid.
 pub fn refused_cell(s: &AppState, at: TabAt) -> Option<CellAt> {
     table(s, at)?.refused_at()
+}
+
+/// After something the user did that may have taken the last edit back: reads a table again that is
+/// another by now, and says aloud what became of the edits.
+pub fn after_edits(s: &mut AppState, tx: &mut Tx) {
+    for w in &mut s.workspaces {
+        w.read_outdated_tables();
+    }
+    announce(s, tx);
 }
 
 /// Says aloud what became of edits while a page was asked for, arrived or failed.
@@ -164,6 +179,7 @@ fn on_key(s: &mut AppState, at: TabAt, layout: &Layout, ev: &KeyEvent, tx: &mut 
     if let Some(selection) = table.ui.selection() {
         layout.scroll_to(selection.active(), tx);
     }
+    after_edits(s, tx);
     true
 }
 
@@ -176,6 +192,7 @@ fn on_blur(s: &mut AppState, at: TabAt, id: u64, tx: &mut Tx) {
             if let Err(why) = table.settle_edit() {
                 tx.announce(why, LiveRegion::Polite);
             }
+            after_edits(s, tx);
         }
         Some(_) => {}
         None => tx.focus(GRID, false),

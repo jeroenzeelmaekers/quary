@@ -1,6 +1,7 @@
 //! What the cells selected in a table tab can be set to and what can be done to its rows, by the Edit
 //! menu or the grid's context menu.
 
+use quary_core::selection::CellAt;
 use rune::{LiveRegion, Tx};
 
 use crate::commands::Command;
@@ -10,7 +11,7 @@ use crate::table_tab::GRID;
 use crate::table_tab::commands::on_rows;
 use crate::workspace::{Tab, TabAt};
 
-use super::{Assign, Begin, TableTab, begin};
+use super::{Assign, Begin, RowMark, TableTab, Walk, begin};
 
 pub const EDIT: &str = "cell.edit";
 pub const SET_NULL: &str = "cell.set_null";
@@ -18,6 +19,10 @@ pub const SET_EMPTY: &str = "cell.set_empty";
 pub const SET_DEFAULT: &str = "cell.set_default";
 pub const REVERT: &str = "cell.revert";
 pub const REVERT_ROW: &str = "row.revert";
+/// The grid answers ⌘Z and ⇧⌘Z with these itself, as it does ⌘C: a text field keeps them for its own
+/// text, and the system's Undo and Redo items send them to whatever has the focus.
+pub const UNDO: &str = "cell.undo";
+pub const REDO: &str = "cell.redo";
 
 pub const ADD: &str = "row.add";
 pub const DUPLICATE: &str = "row.duplicate";
@@ -88,6 +93,22 @@ pub const COMMANDS: &[Command] = &[
             delete(s, at, tx);
         }
     }),
+    Command {
+        id: UNDO,
+        title: "Undo Change",
+        category: "Edit",
+        default_keys: "",
+        enabled: |s| can_walk(s, Walk::Undo),
+        run: |s, tx| walk(s, Walk::Undo, tx),
+    },
+    Command {
+        id: REDO,
+        title: "Redo Change",
+        category: "Edit",
+        default_keys: "",
+        enabled: |s| can_walk(s, Walk::Redo),
+        run: |s, tx| walk(s, Walk::Redo, tx),
+    },
 ];
 
 /// The commands a table tab puts above the others in its grid's context menu; `None` stands for a
@@ -126,8 +147,11 @@ pub fn restores(s: &AppState) -> bool {
     selected(s).is_some_and(TableTab::has_only_deleted_selected)
 }
 
-/// Why the command `id` cannot change the selected cells or the rows.
+/// Why the command `id` cannot change the selected cells or the rows, or go through the history.
 pub fn missing(s: &AppState, id: &str) -> Option<String> {
+    if let Some(walk) = walk_of(id) {
+        return shown(s)?.why_not(walk).map(str::to_owned);
+    }
     let table = if id == ADD { shown(s) } else { in_front(s) };
     let table = table.filter(|_| MENU.contains(&Some(id)))?;
     match table.staging() {
@@ -135,6 +159,38 @@ pub fn missing(s: &AppState, id: &str) -> Option<String> {
         Ok(_) if id == REVERT && !table.has_edit_selected() => Some("No selected cell has an edit".to_owned()),
         Ok(_) if id == REVERT_ROW && !table.has_edited_row_selected() => Some("No selected row has an edit".to_owned()),
         Ok(_) => None,
+    }
+}
+
+fn can_walk(s: &AppState, walk: Walk) -> bool {
+    shown(s).is_some_and(|table| table.can_walk(walk))
+}
+
+fn walk_of(id: &str) -> Option<Walk> {
+    match id {
+        UNDO => Some(Walk::Undo),
+        REDO => Some(Walk::Redo),
+        _ => None,
+    }
+}
+
+/// What the command `id` undoes or redoes now, for the menu.
+pub fn title(s: &AppState, id: &str) -> Option<String> {
+    shown(s)?.walk_title(walk_of(id)?)
+}
+
+/// Goes one step through the history, and scrolls to the cell it changed.
+fn walk(s: &mut AppState, walk: Walk, tx: &mut Tx) {
+    let Some(table) = s.current_mut().and_then(|w| w.active_table_mut()) else {
+        return;
+    };
+    let at = table.walk(walk);
+    if let (Some(at), Some(layout)) = (at, table.ui.layout()) {
+        if table.row_mark(at.row) == Some(RowMark::New) {
+            show_new_row(table, at, tx);
+        } else {
+            layout.scroll_to(at, tx);
+        }
     }
 }
 
@@ -172,10 +228,15 @@ fn add(s: &mut AppState, at: TabAt, change: fn(&mut TableTab) -> Result<String, 
     tx.announce(changed.unwrap_or_else(|why| why), LiveRegion::Polite);
     if let Some(cell) = table.ui.selection().map(|s| s.active()).filter(|_| is_added) {
         tx.focus_when_shown(GRID, false);
-        tx.scroll_into_view_in(GRID, table.row_key(cell.row).to_string());
-        if let Some(layout) = table.ui.layout() {
-            layout.scroll_to_column(cell.column, tx);
-        }
+        show_new_row(table, cell, tx);
+    }
+}
+
+/// Scrolls to `cell` in a new row, which the grid may not have laid out yet.
+fn show_new_row(table: &TableTab, cell: CellAt, tx: &mut Tx) {
+    tx.scroll_into_view_in(GRID, table.row_key(cell.row).to_string());
+    if let Some(layout) = table.ui.layout() {
+        layout.scroll_to_column(cell.column, tx);
     }
 }
 

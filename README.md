@@ -195,25 +195,34 @@ the result grid and a status line.
   nothing is selected, and an arrow key starts at the first cell. A held key deletes or adds once. A new
   row has a + for its number. Copied as a SQL `INSERT` a `DEFAULT` stays `DEFAULT`; in any other copy it
   is `NULL`. All of it needs a table whose cells can be edited.
-- **Committing edits**: edits stay in the tab until <kbd>⌘</kbd> <kbd>S</kbd> commits them all in one
-  transaction; the toolbar and the bottom bar count the rows added, deleted and changed. <kbd>⇧</kbd>
-  <kbd>⌘</kbd> <kbd>P</kbd> shows the SQL first, to copy or commit. <kbd>⇧</kbd> <kbd>⌘</kbd>
-  <kbd>⌫</kbd> lists the changed rows, also those on other pages, to revert one or discard all. Before
-  it sends anything Quary reads the table's structure again, and holds the commit back when that
-  changed. When the server refuses an edit, or a row was changed or deleted by someone else meanwhile,
-  nothing is saved, the edits stay, and the row and, where the server says which, the cell are marked.
-  Rows cannot be edited while a commit runs. When someone else changed a row, the strip over the bottom
-  bar shows what each value was, theirs and yours. Keep My Edit saves your values over theirs at the
-  next <kbd>⌘</kbd> <kbd>S</kbd>, in the columns you edited, and Use Theirs drops your edit. The edits
-  of a row that is gone can only be reverted. When the connection drops before the server confirms, the
-  commit is not sent again by itself and the edits are locked. Compare Rows then holds the rows for a
-  moment and tells whether they still are as they were read: when they all are, you can commit again,
-  and else look at the page and discard the edits. It cannot tell while the server is still busy with
-  the commit, about new rows, or when you may not update the table. With a rule that turns an update
-  into something else Quary goes by the rows the server counts: it reports a commit although the row can
-  stay as it was, or refuses one that counts none. Closing the tab or the window and quitting ask to
-  commit or discard the edits, which are only in memory: a crash loses them, and a tab you reopen starts
-  without them.
+- **Undoing edits**: <kbd>⌘</kbd> <kbd>Z</kbd> in the grid takes the last change back and
+  <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>Z</kbd> brings it back again, and while the grid has the focus the
+  Edit menu says which: Undo Edit of "total". Setting or reverting many cells at once is one change,
+  and so is adding, copying or deleting many rows. The cell is selected and scrolled into view; when
+  its row is not among the rows shown, the bottom bar says which row it was. While a cell is being
+  edited the keys undo its text. Each tab remembers the last 1,000 changes, fewer when they are very
+  large, and starts empty after a commit or a discard. Nothing can be undone while a commit runs or
+  before you know whether it was saved.
+- **Committing edits**: edits stay in the tab until <kbd>⌘</kbd> <kbd>S</kbd> commits them all in
+  one transaction; the toolbar and the bottom bar count the rows added, deleted and changed.
+  <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>P</kbd> shows the SQL first, to copy or commit. <kbd>⇧</kbd>
+  <kbd>⌘</kbd> <kbd>⌫</kbd> lists the changed rows, also those on other pages, to revert one or
+  discard all. Before it sends anything Quary reads the table's structure again, and holds the
+  commit back when that changed. When the server refuses an edit, or a row was changed or deleted by
+  someone else meanwhile, nothing is saved, the edits stay, and the row and, where the server says
+  which, the cell are marked. Rows cannot be edited while a commit runs. When someone else changed a
+  row, the strip over the bottom bar shows what each value was, theirs and yours. Keep My Edit saves
+  your values over theirs at the next <kbd>⌘</kbd> <kbd>S</kbd>, in the columns you edited, and Use
+  Theirs drops your edit. The edits of a row that is gone can only be reverted. While the structure
+  is in front the strip offers Show Data, which brings the rows back. When the connection drops
+  before the server confirms, the commit is not sent again by itself and the edits are locked.
+  Compare Rows then holds the rows for a moment and tells whether they still are as they were read:
+  when they all are, you can commit again, and else look at the page and discard the edits. It
+  cannot tell while the server is still busy with the commit, about new rows, or when you may not
+  update the table. With a rule that turns an update into something else Quary goes by the rows the
+  server counts: it reports a commit although the row can stay as it was, or refuses one that counts
+  none. Closing the tab or the window and quitting ask to commit or discard the edits, which are
+  only in memory: a crash loses them, and a tab you reopen starts without them.
 - **Status line**: row and column counts, how long the query took, and the server's error
   message when a query fails.
 - **Tabs**: each window holds query and table tabs, each with its own connection, and each query
@@ -413,6 +422,7 @@ comma as well as a point for its decimals.
 | <kbd>Page Up</kbd> <kbd>Page Down</kbd> | In a grid: move by a screen of rows |
 | <kbd>⇧</kbd> <kbd>Space</kbd> · <kbd>⌃</kbd> <kbd>Space</kbd> | In a grid: select the whole rows or columns of the selection |
 | <kbd>⌘</kbd> <kbd>A</kbd> · <kbd>⌘</kbd> <kbd>C</kbd> · <kbd>⎋</kbd> | In a grid: select everything, copy the selection, go back to one cell |
+| <kbd>⌘</kbd> <kbd>Z</kbd> · <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>Z</kbd> | In a table tab's grid: undo or redo a change that was not committed |
 | <kbd>⌘</kbd> <kbd>S</kbd> | In a table tab: commit the edited rows |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>P</kbd> · <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>⌫</kbd> | In a table tab: preview the SQL of the edits, or discard them after asking |
 | <kbd>↩</kbd> · <kbd>F2</kbd> · any character but a space | In a table tab's grid: edit the active cell, or replace its value |
@@ -447,10 +457,11 @@ Every action is also in the menu bar, with the keys it has now and disabled whil
 - **File**: Welcome Window, New Connection, New Connection from URL, Open Demo Database, New Tab,
   Open in New Tab, Reopen Closed Tab, Run SQL File (Show SQL File while one is hidden), Cancel SQL
   File, Keep Tab Open, Close Tab, Import Connections and Export Connections.
-- **Edit**, after the system's own items: Edit Cell, Set NULL, Set Empty, Set Default, Revert Cell,
-  Revert Row, Add Row, Duplicate Row, Delete or Restore Row, Copy Name, Copy Qualified Name, Copy SELECT
-  Statement, Copy Cells, the Copy as formats, Include Headers in Copy As (checked while it is on),
-  Copy Row as JSON, Copy Column Name, Select Row and Select Column.
+- **Edit**, after the system's own items, of which Undo and Redo name the change while the grid of a
+  table has the focus: Edit Cell, Set NULL, Set Empty, Set Default, Revert Cell, Revert Row, Add
+  Row, Duplicate Row, Delete or Restore Row, Copy Name, Copy Qualified Name, Copy SELECT Statement,
+  Copy Cells, the Copy as formats, Include Headers in Copy As (checked while it is on), Copy Row as
+  JSON, Copy Column Name, Select Row and Select Column.
 - **View**: Show or Hide Sidebar, Find in Sidebar, Refresh and Refresh All.
 - **Query**: Run, Run Selection, Run All, Stop, Continue on Error (checked while it is on), Jump to
   Error, Pin or Unpin Result, Format, Uppercase Keywords and Minify to One Line.

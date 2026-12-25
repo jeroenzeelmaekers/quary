@@ -107,6 +107,15 @@ impl Workspace {
         }
     }
 
+    /// Reads again the tables that changed on the server and have no edits left to lose.
+    pub fn read_outdated_tables(&mut self) {
+        let is_due = |tab: &&Tab| tab.as_table().is_some_and(TableTab::is_due_again);
+        let due: Vec<TabId> = self.tabs.iter().filter(is_due).map(|tab| tab.id).collect();
+        for id in due {
+            self.table_do(id, TableTab::read_outdated);
+        }
+    }
+
     /// Hands `jobs` to the session of the tab `id`, in order.
     pub(super) fn submit(&mut self, id: TabId, jobs: Vec<TabJob>) {
         for job in jobs {

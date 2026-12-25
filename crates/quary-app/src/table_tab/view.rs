@@ -156,7 +156,7 @@ fn edited(s: &AppState, tt: &TableTab, t: &Theme) -> Option<El> {
     })
 }
 
-/// Why the last edit was refused, on a line of its own over the bottom bar.
+/// Why the last edit was refused, or where the last change went, on a line of its own over the bottom bar.
 fn refused(tt: &TableTab, t: &Theme) -> Option<El> {
     let why = text(tt.refusal()?.to_owned())
         .key("edit-refused")
@@ -172,7 +172,7 @@ fn refused(tt: &TableTab, t: &Theme) -> Option<El> {
             .py(t.space.xs)
             .gap(t.space.xs)
             .center_y()
-            .child(Icon::Warning.view(t))
+            .children(tt.is_refused().then(|| Icon::Warning.view(t)))
             .child(why),
     )
 }

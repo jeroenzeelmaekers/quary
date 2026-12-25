@@ -611,8 +611,8 @@ fn main() {
         .on_close_request(windows::on_close_request)
         .on_quit_request(windows::on_quit_request);
     let host = Host::new(app.handle());
-    let native = host.clone();
-    let app = app.on_frame_drawn(move |rt| native.sync(&rt.state));
+    let menus = host.clone();
+    let app = app.on_frame_drawn(move |rt| menus.frame_drawn(rt));
     started(app, host, opening, saved_files()).run();
 }
 

@@ -569,12 +569,12 @@ fn notice(form: &ConnectionForm, t: &Theme) -> Option<El> {
 fn confirm_discard(form: &ConnectionForm, t: &Theme, layer: &mut Vec<El>) {
     let keep = Button::new("Keep Editing")
         .variant(ButtonVariant::Outline)
-        .on_press(|s: &mut AppState| with_form(s, |form| form.confirm_discard = false))
+        .on_press(|s: &mut AppState, tx: &mut Tx| super::keep_editing(s, tx))
         .build(&t.kit)
         .key(key("keep-editing"));
     let discard = Button::new("Discard")
         .variant(ButtonVariant::Danger)
-        .on_press(|s: &mut AppState| super::discard(s))
+        .on_press(|s: &mut AppState, tx: &mut Tx| super::give_up(s, tx))
         .build(&t.kit)
         .key(key("discard"))
         .default_button();
@@ -584,7 +584,7 @@ fn confirm_discard(form: &ConnectionForm, t: &Theme, layer: &mut Vec<El>) {
         .width(400.0)
         .fit()
         .footer(row().gap(t.space.md).justify_end().w_full().child(keep).child(discard))
-        .on_close(|s: &mut AppState| with_form(s, |form| form.confirm_discard = false))
+        .on_close_tx(|s: &mut AppState, tx: &mut Tx| super::keep_editing(s, tx))
         .build(&t.kit, layer);
 }
 

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use quary_core::connection::{ConnectionConfig, ConnectionStore, DriverKind, Password};
+use quary_core::connection::{ConnectionConfig, ConnectionStore, DriverKind, Environment, Password};
 use quary_core::secrets::{MemorySecrets, SecretKind, Secrets};
 use rune::{Color, ElementInfo, Env, Runtime};
 use rune_kit::Kit;
@@ -10,6 +10,7 @@ use super::commands::{EXPORT, IMPORT};
 use super::*;
 use crate::commands as registry;
 use crate::prefs::Problem;
+use crate::source::Source;
 use crate::ui::theme::{AA, tests::contrast};
 use crate::welcome::{Saved, Welcome};
 use crate::windows::{MAIN, MIN_SIZE, Role, SIZE};
@@ -97,6 +98,25 @@ fn import_over_an_edited_connection(scratch: &Scratch) -> AppState {
     let mut s = app(store);
     import_from(&mut s, scratch.file());
     s
+}
+
+#[test]
+fn replacing_a_connection_marks_its_open_window_again() {
+    let scratch = Scratch::new();
+    let mut store = store();
+    let mut orders = store.connections()[0].clone();
+    orders.environment = Environment::Production;
+    store.update(orders.clone()).unwrap();
+    export_all(store.clone(), &scratch);
+    orders.environment = Environment::Local;
+    store.update(orders.clone()).unwrap();
+    let mut s = app(store);
+    let window = s.open(Source::saved(&orders, None).unwrap());
+    let environment = |s: &AppState| s.workspace(window).and_then(|w| w.source.environment);
+    import_from(&mut s, scratch.file());
+    assert_eq!(environment(&s), Some(Environment::Local));
+    settle(&mut s, OnConflict::Replace);
+    assert_eq!(environment(&s), Some(Environment::Production));
 }
 
 #[test]

@@ -51,6 +51,23 @@ fn a_saved_connection_keeps_its_name_and_takes_the_password_it_is_given() {
 }
 
 #[test]
+fn a_source_says_what_marks_its_connection_and_a_bare_url_claims_no_environment() {
+    let mut config = shop();
+    config.colour = Some("#ff3b30".into());
+    config.environment = Environment::Production;
+    let source = Source::saved(&config, None).expect("postgres has a driver");
+    assert_eq!(source.colour.as_deref(), Some("#ff3b30"));
+    assert_eq!(source.environment, Some(Environment::Production));
+    assert_eq!(source.database.as_deref(), Some("shop"));
+    let url = Source::postgres("postgres://db.example/orders".into());
+    assert_eq!((url.environment, url.colour), (None, None));
+    assert_eq!(url.database.as_deref(), Some("orders"));
+    assert_eq!(source.server.as_deref(), Some("localhost:5432"));
+    assert_eq!(url.server.as_deref(), Some("db.example:5432"));
+    assert_eq!(Source::demo().server, None);
+}
+
+#[test]
 fn only_a_kind_without_a_driver_gives_a_reason_it_cannot_connect() {
     for driver in drivers() {
         assert_eq!(no_driver(driver.kind()), None);

@@ -171,6 +171,22 @@ the result grid and a status line.
   falls back to the database host. The tunnel restarts when ssh dies and stops when the window
   closes. A database the SSH server refuses to reach is named as the reason, and opening a tunnel
   removes the private socket folders a killed Quary left behind.
+- **The connection pill**: the toolbar names the window's connection with its colour, database and
+  environment tag. The window's title gives the connection and its database (`Orders — shop`).
+  Clicking the pill, or choosing Connection Info in the Connection menu, shows the driver and the
+  server's version. A production connection also has a red line under the toolbar. In a narrow
+  window the pill shortens the names, which its tooltip gives in full, and Run, Stop or Refresh
+  Rows becomes an icon, so the tag stays in view. A connection opened from a URL has no tag, since
+  the URL doesn't say what it points at.
+  The pill's popover also names the server the window is on. Saving an edit to a connection's name,
+  colour or environment changes its open windows too, but never where they connect, also when they
+  reconnect.
+  An open window can end up marked stricter than its server deserves, not less strict: it takes
+  over a stricter environment from any edit, also one that points the connection elsewhere, and a
+  less strict one only when the edit changes the environment and not the server, SSH route, user
+  or database. The order is no environment, Local, Development, Staging, Production. Edits to
+  another saved connection on the same server don't count. Connect again to use a connection that
+  moved. Deleting a connection leaves its open windows as they are.
 - **The connection form**: New Connection and Edit Connection open a sheet with the name and kind,
   a URL that fills the fields as it is pasted (and follows them as they change), host, port, user,
   password and database; colour, environment, group and safe mode; the TLS mode with CA,
@@ -341,8 +357,8 @@ Every action is also in the menu bar, with the keys it has now and disabled whil
   Error, Pin or Unpin Result, Format, Uppercase Keywords and Minify to One Line.
 - **Table**: Previous Page, Next Page, Refresh Rows, Refresh Structure, Count Rows, Stop Counting,
   Show Structure, Show Data, Copy Page SQL, Copy CREATE Statement and Open SQL in Query Tab.
-- **Connection**: Find, Connect, Edit, Duplicate, Copy URL and Delete, and the form's Save, Save and
-  Connect, Test, Stop Testing and Discard while it is open, and Save This Connection.
+- **Connection**: Connection Info, Find, Connect, Edit, Duplicate, Copy URL and Delete, and the form's
+  Save, Save and Connect, Test, Stop Testing and Discard while it is open, and Save This Connection.
 - **Window**, between the system's own items and the list of open windows, except that the system's
   Bring All to Front comes after them: Cycle Through Windows, Show Next Tab, Show Previous Tab and
   Show Tab 1 to Show Last Tab.

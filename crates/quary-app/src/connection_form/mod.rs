@@ -632,6 +632,8 @@ fn store(s: &mut AppState, connect: bool) {
     let (workspace, saved) = (form.workspace, form.draft.clone());
     let Some(store) = s.welcome.store_mut() else { return };
     let id = config.id.clone();
+    let before = store.connection(&id).cloned();
+    let after = config.clone();
     let stored = match editing {
         true => store.update(config),
         false => store.create(config),
@@ -643,8 +645,11 @@ fn store(s: &mut AppState, connect: bool) {
         return;
     }
     discard(s);
+    if let Some(before) = before {
+        s.connection_edited(&before, &after);
+    }
     if let Some(w) = workspace.and_then(|id| s.workspace_mut(id)) {
-        unsaved::saved_as(&mut w.source, &saved);
+        unsaved::saved_as(&mut w.source, &saved, &after);
     }
     s.welcome.select(&id);
     s.welcome.reselect();

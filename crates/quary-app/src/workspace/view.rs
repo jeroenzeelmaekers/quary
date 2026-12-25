@@ -3,15 +3,20 @@
 
 use rune::{Cx, El, Tx, col};
 use rune_kit::shell::{SplitView, Toolbar};
-use rune_kit::{Button, ButtonVariant, ControlSize};
+use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant};
 
 use crate::commands;
 use crate::query_tab::QueryTab;
 use crate::state::AppState;
+use crate::ui::icons::Icon;
 use crate::ui::{self, Theme};
-use crate::{diagnostics, query_tab, sidebar, table_tab, unsaved};
+use crate::{diagnostics, query_tab, sidebar, table_tab, unsaved, windows};
 
-use super::{Tab, TabAt, TabKind, Workspace, confirm, strip};
+use super::{Tab, TabAt, TabKind, Workspace, confirm, pill, strip};
+
+/// Below this width of the main pane the toolbar's button is an icon, so the connection pill
+/// keeps room for its environment tag.
+const COMPACT_BELOW: f32 = 400.0;
 
 fn tab_pane(s: &AppState, w: &Workspace, tab: &Tab, cx: &mut Cx<AppState>, t: &Theme, layer: &mut Vec<El>) -> El {
     let at = TabAt {
@@ -44,12 +49,30 @@ fn command_button(s: &AppState, id: &'static str, k: &rune_kit::Kit) -> El {
     button.build(k)
 }
 
+/// [`command_button`] as an icon, with the title and the shortcut in its tooltip.
+fn compact_button(s: &AppState, id: &'static str, icon: Icon, k: &rune_kit::Kit) -> El {
+    let title = commands::find(id).map_or(id, |c| c.title);
+    let shortcut = commands::shortcut(s, id);
+    let mut button = IconButton::new(icon.svg())
+        .variant(IconButtonVariant::Ghost)
+        .label(title)
+        .help(title)
+        .disabled(!commands::is_enabled(s, id))
+        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+            commands::press(s, id, tx);
+        });
+    if !shortcut.is_empty() {
+        button = button.shortcut(shortcut);
+    }
+    button.build(k)
+}
+
 pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
     let t = Theme::of(cx);
     let k = &t.kit;
     let id = w.id;
     let tab = w.active();
-    let mut layer = Vec::new();
+    let mut layer = vec![windows::titled(w.title())];
     let pane = match tab {
         Some(tab) => tab_pane(s, w, tab, cx, &t, &mut layer).key(Tab::key(tab.id)),
         None => col().key("empty").w_full().grow(1.0).min_h(0.0),
@@ -59,7 +82,8 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
         .w_full()
         .h_full()
         .min_h(0.0)
-        .child_exit_motion(rune::Anim::INSTANT);
+        .child_exit_motion(rune::Anim::INSTANT)
+        .children(pill::production_edge(w, &t));
     if let Some(problem) = s.prefs_notice() {
         let notice = ui::notice(
             "workspace/prefs",
@@ -77,14 +101,21 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
         .child(pane);
     let title = tab.map_or("", |t| t.title.as_str());
     let loading = w.active_query().is_some_and(QueryTab::is_running);
-    let (command, key) = if let Some(table) = w.active_table() {
-        (table.refresh_command(), "refresh")
+    let (command, key, icon) = if let Some(table) = w.active_table() {
+        (table.refresh_command(), "refresh", Icon::Refresh)
     } else if loading {
-        (query_tab::STOP, "stop")
+        (query_tab::STOP, "stop", Icon::Stop)
     } else {
-        (query_tab::RUN, "run")
+        (query_tab::RUN, "run", Icon::Run)
     };
-    let action = command_button(s, command, k).key(key);
+    let compact = cx.layout_with("main", |rect| rect[2] < COMPACT_BELOW).unwrap_or(false);
+    let action = match compact {
+        true => compact_button(s, command, icon, k),
+        false => command_button(s, command, k),
+    }
+    .key(key);
+    let connection = pill::view(w, &t);
+    pill::info(w, &t, &mut layer);
     diagnostics::prompt(s, cx.window_key(), &t, &mut layer);
     confirm::view(w, &t, &mut layer);
     let sidebar = sidebar::view(s, w, &t, &mut layer);
@@ -94,7 +125,7 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
             move |s: &mut AppState| sidebar::pane_mut(s, id),
             sidebar,
         )
-        .toolbar(Toolbar::new().title(title).trailing(action))
+        .toolbar(Toolbar::new().center(connection).label(title).trailing(action))
         .titlebar_inset(cx.titlebar_inset())
         .flat_main(true)
         .reduced_motion(cx.is_reduced_motion())

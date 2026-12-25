@@ -77,6 +77,9 @@ pub struct Committing {
     /// What became of the last commit asked for, for a question that waits for it.
     answer: Option<Result<(), String>>,
     sheet: Option<Sheet>,
+    /// A commit found the table altered since its structure was read, so it has to be read again
+    /// before anything can be saved.
+    is_outdated: bool,
     /// The page asked for is the one shown, read again after its rows may have changed, so the
     /// selection goes along with its row.
     pub(super) follows: bool,
@@ -347,6 +350,14 @@ impl TableTab {
         let refusal = result.as_ref().err().filter(|_| end == End::Refused);
         self.forget_problem();
         self.commits.problem = refusal.map(|error| self.problem_of(error));
+        match result {
+            Err(CommitError::Altered(_)) => {
+                self.commits.is_outdated = true;
+                self.structure_outdated();
+            }
+            Ok(()) => self.commits.is_outdated = false,
+            Err(_) => {}
+        }
         self.commits.cause = match result {
             Err(CommitError::Panicked) => Cause::Panicked,
             _ => Cause::Dropped,
@@ -575,7 +586,6 @@ impl TableTab {
         if self.waits_for_commit() {
             return Vec::new();
         }
-        let is_altered = self.problem().is_some_and(|problem| problem.is_altered);
         let may_have_changed = !self.commits.phase.is_free();
         self.commits.step(Event::Discarded);
         self.drop_edits();
@@ -584,14 +594,39 @@ impl TableTab {
         self.commits.answer = None;
         self.commits.sheet = None;
         self.tell("Edits discarded".to_owned());
-        if is_altered {
-            self.edits.forget_table();
-            self.step(tab, load::Event::Reopen)
+        if self.commits.is_outdated {
+            self.reopen(tab)
         } else if may_have_changed {
             self.read_again(tab)
         } else {
             Vec::new()
         }
+    }
+
+    /// Reads the table's structure again, for what is staged from now on.
+    fn reopen(&mut self, tab: TabId) -> Vec<TabJob> {
+        self.commits.is_outdated = false;
+        self.structure_outdated();
+        self.edits.forget_table();
+        self.step(tab, load::Event::Reopen)
+    }
+
+    /// Whether the table is another by now than its structure says, and nothing is staged that would
+    /// be lost by reading it again. It waits while the structure is in front.
+    pub fn is_due_again(&self) -> bool {
+        let has_none = self.edited_rows() == 0 && self.editing().is_none();
+        self.commits.is_outdated && has_none && self.commits.phase.is_free() && !self.shows_structure()
+    }
+
+    /// Reads such a table again and says so, after what took its last edit back.
+    pub fn read_outdated(&mut self, tab: TabId) -> Vec<TabJob> {
+        let why = "The table changed on the server, so it is read again.";
+        let news = match self.take_news() {
+            Some(news) => format!("{}. {why}", news.trim_end_matches('.')),
+            None => why.to_owned(),
+        };
+        self.tell(news);
+        self.reopen(tab)
     }
 
     /// Takes back everything staged on `rows`, in one step of the undo history.

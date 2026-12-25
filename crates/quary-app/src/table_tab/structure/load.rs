@@ -22,6 +22,8 @@ pub enum Phase {
 pub enum Event {
     Show,
     Refresh,
+    /// What was read is no longer how the table is, so it is read again when it is shown.
+    Outdated,
     /// The read made as `attempt` arrived, or failed with `error`.
     Loaded {
         attempt: Attempt,
@@ -56,6 +58,10 @@ pub fn step(seq: &mut Seq, phase: &mut Phase, event: Event) -> Effects<Effect> {
             let attempt = seq.next();
             *phase = Phase::Loading { attempt };
             Effects::one(Effect::Read { attempt })
+        }
+        (_, Event::Outdated) => {
+            *phase = Phase::Idle;
+            Effects::none()
         }
         (Phase::Loading { attempt }, Event::Loaded { attempt: a, error }) if *attempt == a => {
             *phase = match error {
@@ -105,6 +111,22 @@ mod tests {
         m.loaded(m.reading(), None);
         assert_eq!(m.phase, Phase::Ready);
         assert_eq!(m.step(Event::Show), []);
+    }
+
+    #[test]
+    fn an_outdated_structure_is_read_again_when_it_is_shown() {
+        for is_loading in [true, false] {
+            let mut m = Machine::default();
+            m.step(Event::Show);
+            let first = m.reading();
+            if !is_loading {
+                m.loaded(first, None);
+            }
+            assert_eq!(m.step(Event::Outdated), []);
+            m.loaded(first, None);
+            assert_eq!(m.phase, Phase::Idle, "an answer from before does not count");
+            assert_eq!(m.step(Event::Show).len(), 1);
+        }
     }
 
     #[test]

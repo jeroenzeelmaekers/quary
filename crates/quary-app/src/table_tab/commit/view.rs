@@ -7,6 +7,8 @@ use rune_kit::{Button, ButtonVariant, CodeEditor, Dialog, Spinner};
 use crate::commands;
 use crate::state::AppState;
 use crate::table_tab::TableTab;
+use crate::table_tab::edit::after_edits;
+use crate::table_tab::structure::SHOW_DATA;
 use crate::table_tab::view::command_button;
 use crate::ui::Theme;
 use crate::ui::icons::Icon;
@@ -28,6 +30,7 @@ fn table_mut(s: &mut AppState, at: TabAt) -> Option<&mut TableTab> {
 }
 
 /// The line that says how the commit in flight or the last one goes, with what can be done about it.
+/// That takes the rows, so on the structure side a button brings them back.
 pub fn strip(s: &AppState, tt: &TableTab, t: &Theme) -> Option<El> {
     let line = tt.commit_line()?;
     let sign = if tt.waits_for_commit() {
@@ -58,19 +61,23 @@ pub fn strip(s: &AppState, tt: &TableTab, t: &Theme) -> Option<El> {
             None => stop,
         });
     }
-    if tt.failed_place().is_some() {
+    let on_structure = tt.shows_structure();
+    if on_structure {
+        buttons = buttons.child(button(SHOW_DATA, "Show Data"));
+    }
+    if !on_structure && tt.failed_place().is_some() {
         buttons = buttons.child(button(SHOW_REFUSED, "Show Row"));
     }
-    if tt.can_keep_mine() {
+    if !on_structure && tt.can_keep_mine() {
         buttons = buttons.child(button(KEEP_MINE, "Keep My Edit"));
     }
-    if tt.can_use_theirs() {
+    if !on_structure && tt.can_use_theirs() {
         buttons = buttons.child(button(USE_THEIRS, tt.theirs_title()));
     }
-    if tt.can_compare() {
+    if !on_structure && tt.can_compare() {
         buttons = buttons.child(button(COMPARE, "Compare Rows"));
     }
-    if !tt.waits_for_commit() {
+    if !on_structure && !tt.waits_for_commit() {
         buttons = buttons.child(button(DISCARD, "Discard…"));
     }
     let lines = col()
@@ -94,7 +101,7 @@ pub fn strip(s: &AppState, tt: &TableTab, t: &Theme) -> Option<El> {
         .px(t.space.lg)
         .py(t.space.xs)
         .gap(t.space.xs);
-    Some(if tt.can_use_theirs() {
+    Some(if !on_structure && tt.can_use_theirs() {
         strip.child(line).child(row().w_full().justify_end().child(buttons))
     } else {
         strip.child(line.child(buttons))
@@ -207,6 +214,7 @@ fn staged_row(at: TabAt, staged: StagedRow, is_locked: bool, t: &Theme) -> El {
             if table.has_sheet() {
                 tx.focus(CANCEL_DISCARD, false);
             }
+            after_edits(s, tx);
         })
         .build(&t.kit)
         .label(format!("Revert {name}"))
@@ -279,7 +287,7 @@ fn show_discard(tt: &TableTab, error: Option<&str>, at: TabAt, t: &Theme, layer:
         if let Some(w) = s.workspace_mut(at.workspace) {
             w.table_do(at.tab, TableTab::discard);
         }
-        crate::table_tab::edit::announce(s, tx);
+        after_edits(s, tx);
     });
     Dialog::new("discard-changes", title)
         .open(true)

@@ -123,8 +123,28 @@ fn the_place_of_a_step_is_the_first_cell_it_changed() {
             staged.update(&named("3"), "name", text("c"))
         })
         .expect("the paste is staged");
-    let place = changes.next_undo().and_then(|step| step.place.clone());
-    assert_eq!(place.map(|place| place.row), Some(RowRef::Read(key("2"))));
+    let step = changes.next_undo().cloned().expect("a step to undo");
+    assert_eq!((step.rows, step.is_one_cell), (2, false));
+    assert_eq!(step.place.map(|place| place.row), Some(RowRef::Read(key("2"))));
+}
+
+#[test]
+fn a_step_knows_its_rows_and_whether_it_is_one_cell() {
+    let mut changes = changes();
+    let row = |id: &str| RowRef::Read(key(id));
+    delete(&mut changes, &named("2"));
+    assert!(changes.next_undo().is_some_and(|step| !step.is_one_cell));
+    edit(&mut changes, &named("1"), "name", text("b"));
+    assert!(
+        changes
+            .next_undo()
+            .is_some_and(|step| step.is_one_cell && step.rows == 1)
+    );
+    assert!(changes.undo_changes(&row("1")) && !changes.undo_changes(&row("2")));
+    assert!(!changes.redo_changes(&row("1")));
+    changes.undo();
+    assert!(changes.redo_changes(&row("1")) && changes.undo_changes(&row("2")));
+    assert!(changes.next_redo().is_some_and(|step| step.is_one_cell));
 }
 
 #[test]

@@ -153,11 +153,20 @@ pub(super) struct Touched {
     rows: HashMap<Arc<RowKey>, Option<Arc<Edited>>>,
     inserted: BTreeMap<InsertId, Option<Arc<Inserted>>>,
     pub(super) place: Option<Place>,
+    /// How often a cell or a whole row was changed.
+    pub(super) places: usize,
 }
 
 impl Touched {
     pub(super) fn len(&self) -> usize {
         self.rows.len() + self.inserted.len()
+    }
+
+    pub(super) fn has(&self, row: &RowRef) -> bool {
+        match row {
+            RowRef::Read(key) => self.rows.contains_key(key),
+            RowRef::Inserted(id) => self.inserted.contains_key(id),
+        }
     }
 }
 
@@ -554,6 +563,7 @@ impl Staged {
             rows,
             inserted,
             place: touched.place,
+            places: touched.places,
         }
     }
 
@@ -581,6 +591,7 @@ impl Staged {
     }
 
     fn touched_at(&mut self, place: impl FnOnce() -> (RowRef, Option<String>)) {
+        self.touched.places += 1;
         if self.touched.place.is_none() {
             let (row, column) = place();
             self.touched.place = Some(Place { row, column });

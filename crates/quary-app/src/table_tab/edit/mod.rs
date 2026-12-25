@@ -5,11 +5,14 @@
 mod assign;
 mod commands;
 mod held;
+mod history;
 mod machine;
 mod rows;
 pub mod scenes;
 mod view;
 
+#[cfg(test)]
+mod history_tests;
 #[cfg(test)]
 mod screen_tests;
 #[cfg(test)]
@@ -35,10 +38,12 @@ use crate::grid::Growth;
 use super::TableTab;
 
 pub use assign::Assign;
-pub use commands::{ADD, COMMANDS, DELETE, DUPLICATE, EDIT, MENU, delete, missing, restores};
+pub use commands::{ADD, COMMANDS, DELETE, DUPLICATE, EDIT, MENU, REDO, UNDO, delete, missing, restores, title};
+pub use history::Walk;
 pub use machine::Then;
-pub use view::{announce, begin, cancel, decorate, keeps_selection, refused_cell};
+pub use view::{after_edits, announce, begin, cancel, decorate, keeps_selection, refused_cell};
 
+use history::edit_of;
 use machine::{Effect, Event, Phase};
 
 /// The most bytes of a value a cell opens to edit: a longer one is slow to lay out in a cell.
@@ -115,6 +120,8 @@ impl Field {
 struct Refusal {
     on: On,
     why: String,
+    /// It only tells where a change went, which was made as asked.
+    is_remark: bool,
 }
 
 /// What a refusal is about, which says how long it shows.
@@ -411,7 +418,11 @@ impl TableTab {
 
     /// Notes why an edit was refused, and returns it to be announced.
     fn refuse(&mut self, on: On, why: String) -> String {
-        self.edits.refusal = Some(Refusal { on, why: why.clone() });
+        self.edits.refusal = Some(Refusal {
+            on,
+            why: why.clone(),
+            is_remark: false,
+        });
         why
     }
 
@@ -711,7 +722,9 @@ impl TableTab {
             return Ok(());
         };
         let new = NewValue::value(field.text.text.as_str());
-        let staged = staged.step("Edit Cell", |edits| edits.set(&field.row, &field.column, new));
+        let staged = staged.step(edit_of(&field.column), |edits| {
+            edits.set(&field.row, &field.column, new)
+        });
         if let Some(at) = at {
             self.mark_rows(at.row..at.row + 1);
         }

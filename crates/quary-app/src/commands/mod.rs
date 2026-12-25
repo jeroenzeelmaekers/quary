@@ -120,7 +120,7 @@ pub fn invoke(s: &mut AppState, id: &str, tx: &mut Tx) -> bool {
         Some(command) if can_run(s, id) => {
             grid::dismiss_menu(s, tx);
             (command.run)(s, tx);
-            table_tab::edit::announce(s, tx);
+            table_tab::edit::after_edits(s, tx);
             true
         }
         _ => false,

@@ -5,6 +5,7 @@ use rune::Tx;
 
 use crate::commands::Command;
 use crate::state::AppState;
+use crate::table_tab::edit;
 
 use super::copy::{Copied, copy};
 use super::{active, shown, shown_mut, speech};
@@ -73,7 +74,10 @@ fn has_selection(s: &AppState) -> bool {
 }
 
 fn widen(s: &mut AppState, widen: fn(Selection) -> Selection, tx: &mut Tx) {
-    if let Some((grid, ui)) = active(s).and_then(|at| shown_mut(s, at)) {
+    let Some(at) = active(s).filter(|&at| !edit::says_it_stays_open(s, at, tx)) else {
+        return;
+    };
+    if let Some((grid, ui)) = shown_mut(s, at) {
         ui.selection = ui.selection.map(widen);
         speech::announce(grid, ui, tx);
     }

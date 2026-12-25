@@ -5,6 +5,7 @@ use quary_core::selection::Selection;
 use rune::{LiveRegion, Tx};
 
 use crate::commands::Command;
+use crate::grid;
 use crate::state::AppState;
 use crate::table_tab::TableTab;
 use crate::table_tab::commands::on_rows;
@@ -199,6 +200,9 @@ fn focus_grid(s: &AppState, tx: &mut Tx) {
 
 /// Selects what the last commit failed on, and scrolls to it.
 fn show_refused(s: &mut AppState, tx: &mut Tx) {
+    if grid::active(s).is_some_and(|at| edit::says_it_stays_open(s, at, tx)) {
+        return;
+    }
     let Some(table) = active_mut(s) else { return };
     let Some(cell) = table.failed_cell() else { return };
     table.ui.select(Selection::cell(cell));

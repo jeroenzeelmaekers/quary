@@ -279,7 +279,8 @@ the result grid and a status line.
   edit and moves down, <kbd>⇥</kbd> moves right and <kbd>⎋</kbd> drops it; <kbd>⇧</kbd> <kbd>↩</kbd>
   starts a new line. The context menu and the Edit menu set the selected cells to `NULL`, empty text or
   the column's default, and revert them. Text left as it was is no edit, and a number, a date or
-  another value that cannot be empty is not kept empty: use Set NULL. A boolean and an enum list their
+  another value that cannot be empty is not kept empty: use Set NULL. Until its text can be kept, an editor
+  stays open and its cell selected, whatever else is clicked or pressed in the grid. A boolean and an enum list their
   values: type to narrow them down or use <kbd>↑</kbd> <kbd>↓</kbd>, and <kbd>↩</kbd> takes the marked
   one. <kbd>Space</kbd> sets the selected booleans to true, false and, where the column takes it,
   `NULL`. A foreign key of one column lists rows of the table it points at, each by its key and its

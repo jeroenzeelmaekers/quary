@@ -42,7 +42,7 @@ fn unconfirmed() -> Result<(), CommitError> {
     failed(ApplyError::Unconfirmed(Box::new(DbError::new("connection closed"))))
 }
 
-fn refused(index: usize, error: DbError) -> Result<(), CommitError> {
+pub(super) fn refused(index: usize, error: DbError) -> Result<(), CommitError> {
     failed(ApplyError::Refused {
         index,
         error: Box::new(error),
@@ -61,7 +61,7 @@ fn a_commit_sends_the_statements_the_preview_shows() {
     assert_eq!(commit.statements.len(), 2);
     assert!(shown.contains("'grace'") && shown.starts_with("BEGIN;"), "{shown}");
     assert!(t.is_committing() && !t.has_sheet());
-    assert_eq!(t.commit_line().as_deref(), Some("Committing 2 rows…"));
+    assert_eq!(t.commit_line().as_deref(), Some("Committing: 2 rows changed…"));
 }
 
 #[test]
@@ -125,7 +125,7 @@ fn a_commit_that_went_through_shows_its_values_and_reads_the_page_again() {
     assert_eq!((t.edited_rows(), t.commit_line()), (0, None));
     assert_eq!((t.grid.value(0, 1), t.grid.value(1, 2)), (Some("grace"), Some("7")));
     assert_eq!(t.commit_answer(), Some(&Ok(())));
-    assert_eq!(t.take_news().as_deref(), Some("Committed 2 rows"));
+    assert_eq!(t.take_news().as_deref(), Some("Committed: 2 rows changed"));
     assert!(
         !t.is_editable(),
         "the keys of the rows are not known until the page is there"
@@ -279,7 +279,7 @@ fn a_page_that_fails_after_a_commit_keeps_the_table_read_only() {
 }
 
 /// A window of `size` that shows `s` and hears the app's shortcuts.
-fn window(s: AppState, size: (f32, f32)) -> Runtime<AppState> {
+pub fn window(s: AppState, size: (f32, f32)) -> Runtime<AppState> {
     let mut spec = AppSpec::new("Quary", size, || AppState::new(None), crate::view::view);
     spec.on_key = Some(crate::commands::on_key);
     let mut rt = App::new(spec).headless_runtime(size, Env::new(false, 2.0));
@@ -505,7 +505,7 @@ fn the_production_tag_stays_whole_beside_the_commit_button() {
         })
     };
     let [whole, with_title] = toolbar((1200.0, 800.0));
-    for (width, is_icon) in [(windows::MIN_SIZE.0, true), (840.0, false)] {
+    for (width, is_icon) in [(windows::MIN_SIZE.0, true), (1_060.0, false)] {
         let [tag, commit] = toolbar((width, windows::MIN_SIZE.1));
         assert!(
             (tag - whole).abs() < 0.5,

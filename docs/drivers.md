@@ -13,7 +13,8 @@ database.
 3. **Dialect.** Implement `Dialect`: quoting, literals, `LIMIT`, how a value is stored and found again,
    and the `Flavor` that the statement splitter reads scripts with. Unit-test it in the crate. When
    the database can address a row without a key, `row_locator` says how; else such a table is
-   read-only.
+   read-only. `default_value` is `None` when a list of values has no word for a column's default;
+   copy as `INSERT` then leaves such columns out.
 4. **Capabilities.** Claim only what works. The interface hides or disables the rest, and the suite skips
    it.
 5. **Session.** Implement every method of `Session` that has a default which only fails, such as

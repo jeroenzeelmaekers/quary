@@ -1,10 +1,12 @@
-//! Editing the cells of a table tab. An edit is staged in the tab's [`ChangeSet`] under the key of
-//! its row, so it stays with that row while pages come and go, until [`super::commit`] sends it to
-//! the server.
+//! Editing the cells of a table tab, and adding, copying and deleting its rows. An edit is staged in
+//! the tab's [`ChangeSet`] under the key of its row, so it stays with that row while pages come and
+//! go, until [`super::commit`] sends it to the server.
 
+mod assign;
 mod commands;
 mod held;
 mod machine;
+mod rows;
 pub mod scenes;
 mod view;
 
@@ -17,12 +19,14 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt::Display;
 use std::ops::Range;
 
-use quary_core::changes::{ChangeSet, NewValue, ReadRow, RowRef, RowState};
+use quary_core::changes::{
+    AnyRow, ChangeError, ChangeSet, CopyPlan, Counts, NewValue, ReadRow, RowRef, RowState, Spread,
+};
 use quary_core::display::CellValue;
-use quary_core::grid::{Column, Grid, Snapshot, Value};
+use quary_core::grid::{Column, Grid};
 use quary_core::query::{KeyReader, ReadOnly, RowIdentity};
 use quary_core::schema::{ColumnInfo, TableStructure};
-use quary_core::selection::{Area, CellAt, Move, Selection};
+use quary_core::selection::{CellAt, Move, Selection};
 use quary_core::type_class::TypeClass;
 use rune::TextEdit;
 
@@ -30,7 +34,8 @@ use crate::grid::Growth;
 
 use super::TableTab;
 
-pub use commands::{COMMANDS, EDIT, MENU, missing};
+pub use assign::Assign;
+pub use commands::{ADD, COMMANDS, DELETE, DUPLICATE, EDIT, MENU, delete, missing, restores};
 pub use machine::Then;
 pub use view::{announce, begin, cancel, decorate, keeps_selection, refused_cell};
 
@@ -44,14 +49,18 @@ const PAGE_COMING: &str = "Another page is loading";
 const PAGE_FAILED: &str = "The page could not be read.";
 const ROW_GONE: &str = "The row you were editing is no longer on this page.";
 
-/// The edits of a table tab that are not saved, and the editor open on one of its cells.
+/// The edits of a table tab that are not committed, and the editor open on one of its cells.
 #[derive(Default)]
 pub struct Edits {
     /// What is staged, or why the table cannot be edited; `None` until its structure is read.
     staging: Option<Result<ChangeSet, ReadOnly>>,
     /// Where the page shown holds what addresses its rows.
     keys: Option<Result<KeyReader, ReadOnly>>,
-    /// The rows of the page shown that have staged edits, by their position.
+    /// How to copy a row, once the structure is read.
+    copying: Option<CopyPlan>,
+    /// How many of the rows shown were read: the new ones come after them.
+    read: usize,
+    /// The rows shown that have staged edits, by their position. Every new row is one.
     marked: BTreeMap<usize, Marked>,
     phase: Phase,
     field: Option<Field>,
@@ -62,10 +71,11 @@ pub struct Edits {
     news: Option<String>,
 }
 
-/// A row of the page shown that has staged edits.
+/// A row shown that has staged edits.
 struct Marked {
     row: RowRef,
-    /// The columns of the page with an edit, in order.
+    is_deleted: bool,
+    /// The columns of the page with an edit, in order; those of a new row that were set.
     columns: Vec<usize>,
 }
 
@@ -79,7 +89,7 @@ pub struct Field {
     fitted: Option<(CellAt, Growth)>,
     /// Why the column cannot hold empty text, when it cannot.
     never_empty: Option<String>,
-    row: ReadRow,
+    row: AnyRow,
     column: String,
     /// The text the cell had, empty when it had none. Leaving it so is no edit, which keeps a
     /// `NULL` that was looked at a `NULL`.
@@ -125,33 +135,38 @@ pub enum Begin {
     Typed(String),
 }
 
-/// What a command sets the selected cells to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Assign {
-    Null,
-    Empty,
-    Default,
-    /// The value that was read.
-    Read,
-}
-
-impl Assign {
-    /// What the undo history calls it.
-    fn name(self) -> &'static str {
-        match self {
-            Assign::Null => "Set NULL",
-            Assign::Empty => "Set Empty",
-            Assign::Default => "Set Default",
-            Assign::Read => "Revert Cell",
-        }
-    }
-}
-
 /// A cell with a staged edit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Changed<'a> {
     pub value: CellValue<'a>,
     pub was: CellValue<'a>,
+}
+
+/// How the value of a cell stands to the database.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CellState<'a> {
+    Read(CellValue<'a>),
+    Edited(Changed<'a>),
+    /// Of a new row.
+    New(CellValue<'a>),
+    /// Of a row staged to be deleted, as it was read.
+    Deleted(CellValue<'a>),
+}
+
+impl<'a> CellState<'a> {
+    pub fn value(self) -> CellValue<'a> {
+        match self {
+            CellState::Edited(changed) => changed.value,
+            CellState::Read(value) | CellState::New(value) | CellState::Deleted(value) => value,
+        }
+    }
+}
+
+/// How a row stands to the database, whatever its cells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowMark {
+    New,
+    Deleted,
 }
 
 pub(super) fn shown(value: &NewValue) -> CellValue<'_> {
@@ -197,6 +212,7 @@ impl TableTab {
     pub(super) fn prepare_edits(&mut self, structure: &TableStructure) {
         let identity = RowIdentity::resolve(structure, self.kind, self.dialect);
         self.query.identity = identity.as_ref().ok().cloned();
+        self.edits.copying = Some(CopyPlan::new(structure, self.dialect));
         if self.edits.staging.is_none() {
             let staging = identity.map(|identity| ChangeSet::new(self.object.clone(), structure, identity));
             self.edits.staging = Some(staging);
@@ -213,13 +229,13 @@ impl TableTab {
         });
     }
 
-    /// Finds the rows of the page shown that have staged edits.
+    /// Finds the rows shown that have staged edits.
     pub(super) fn mark_edits(&mut self) {
         self.edits.marked.clear();
         self.mark_rows(0..self.grid.len());
     }
 
-    /// Finds those of the rows `rows` of the page that have staged edits.
+    /// Finds those of the rows `rows` shown that have staged edits.
     fn mark_rows(&mut self, rows: Range<usize>) {
         let found = self.find_edits(rows.clone());
         self.edits.marked.retain(|row, _| !rows.contains(row));
@@ -227,24 +243,36 @@ impl TableTab {
     }
 
     fn find_edits(&self, rows: Range<usize>) -> Vec<(usize, Marked)> {
-        let Ok((staged, keys)) = self.tracked() else {
+        let Some(staged) = self.edits.staged().filter(|staged| !staged.is_empty()) else {
             return Vec::new();
         };
-        if staged.is_empty() {
-            return Vec::new();
-        }
+        let keys = self.edits.keys.as_ref().and_then(|keys| keys.as_ref().ok());
+        let of_table = |i: usize| Some((i, RowRef::Read(keys?.key(self.grid.row(i)?).ok()?)));
         let places: HashMap<&str, usize> = self.grid.columns.iter().map(|c| c.name.as_str()).zip(0..).collect();
-        rows.filter_map(|i| {
-            let row = RowRef::Read(keys.key(self.grid.row(i)?).ok()?);
-            if staged.row_state(&row) == RowState::Unchanged {
-                return None;
-            }
-            let columns = staged.edited_columns(&row);
-            let mut columns: Vec<usize> = columns.filter_map(|name| places.get(name).copied()).collect();
-            columns.sort_unstable();
-            Some((i, Marked { row, columns }))
-        })
-        .collect()
+        let read = self.edits.read;
+        let new = (read..).zip(staged.inserted().map(RowRef::Inserted));
+        (rows.start..rows.end.min(read))
+            .filter_map(of_table)
+            .chain(new.filter(|(i, _)| rows.contains(i)))
+            .filter_map(|(i, row)| {
+                let state = staged.row_state(&row);
+                if state == RowState::Unchanged {
+                    return None;
+                }
+                let columns = staged.edited_columns(&row);
+                let mut columns: Vec<usize> = columns.filter_map(|name| places.get(name).copied()).collect();
+                columns.sort_unstable();
+                let is_deleted = state == RowState::Deleted;
+                Some((
+                    i,
+                    Marked {
+                        row,
+                        is_deleted,
+                        columns,
+                    },
+                ))
+            })
+            .collect()
     }
 
     /// The staged edits and what reads the key of a row, or why there are none to be made now.
@@ -290,9 +318,40 @@ impl TableTab {
         }
     }
 
-    /// The staged edit of the cell at row `row` and column `column` of the page.
-    pub fn changed(&self, row: usize, column: usize) -> Option<Changed<'_>> {
+    /// What the cell at row `row` and column `column` shows, and how that stands to the database.
+    pub fn cell(&self, row: usize, column: usize) -> CellState<'_> {
+        let read = self.grid.value(row, column).into();
+        match self.edits.marked.get(&row) {
+            None => CellState::Read(read),
+            Some(marked) if marked.is_deleted => CellState::Deleted(read),
+            Some(marked) if matches!(marked.row, RowRef::Inserted(_)) => {
+                let name = self.grid.columns.get(column).map(|c| c.name.as_str());
+                let staged = self.edits.staging.as_ref().and_then(|staging| staging.as_ref().ok());
+                let value = staged
+                    .zip(name)
+                    .and_then(|(staged, name)| staged.cell(&marked.row, name));
+                CellState::New(value.map_or(CellValue::Default, shown))
+            }
+            Some(_) => self
+                .changed(row, column)
+                .map_or(CellState::Read(read), CellState::Edited),
+        }
+    }
+
+    /// Whether the row `row` shown is a new or a deleted one.
+    pub fn row_mark(&self, row: usize) -> Option<RowMark> {
         let marked = self.edits.marked.get(&row)?;
+        match marked.row {
+            _ if marked.is_deleted => Some(RowMark::Deleted),
+            RowRef::Inserted(_) => Some(RowMark::New),
+            RowRef::Read(_) => None,
+        }
+    }
+
+    /// The staged edit of the cell at row `row` and column `column` of the page, in a row of the
+    /// table that is to stay.
+    pub fn changed(&self, row: usize, column: usize) -> Option<Changed<'_>> {
+        let marked = self.edits.marked.get(&row).filter(|marked| !marked.is_deleted)?;
         marked.columns.binary_search(&column).ok()?;
         let RowRef::Read(key) = &marked.row else { return None };
         let Some(Ok(staged)) = &self.edits.staging else {
@@ -311,12 +370,26 @@ impl TableTab {
         area.is_some_and(|area| area.rows.contains(&row) && area.columns.contains(&column))
     }
 
+    /// How many rows are staged to be added, deleted and changed, on this page or another.
+    pub fn staged_counts(&self) -> Counts {
+        self.edits.staged().map(|staged| staged.counts()).unwrap_or_default()
+    }
+
     /// How many rows have staged edits, on this page or another.
     pub fn edited_rows(&self) -> usize {
-        match &self.edits.staging {
-            Some(Ok(staged)) => staged.counts().total(),
-            _ => 0,
-        }
+        self.staged_counts().total()
+    }
+
+    /// What the server does to other rows when the ones staged to be deleted go, `None` when nothing or
+    /// when none are.
+    pub fn deletes_also(&self) -> Option<String> {
+        let structure = self.structure.as_ref().filter(|_| self.staged_counts().deleted > 0)?;
+        Some(Spread::of(&self.object, structure)?.to_string())
+    }
+
+    /// Takes away what the bottom bar says of the last edit.
+    pub(super) fn forget_refusal(&mut self) {
+        self.edits.refusal = None;
     }
 
     /// Whether closing the tab would lose an edit, staged or still being typed.
@@ -408,24 +481,33 @@ impl TableTab {
         .collect()
     }
 
+    /// Why no cell of the column `column` can be edited as text.
+    fn check_column(&self, column: usize) -> Result<(), String> {
+        let (staged, _) = self.staging()?;
+        let column = self.grid.columns.get(column).ok_or(NOT_LOADED)?;
+        staged.check_writable(&column.name).map_err(sentence)?;
+        let type_name = self.column_info(&column.name).map_or(&column.ty, |c| &c.type_name);
+        if self.dialect.reads_back(type_name) {
+            Ok(())
+        } else {
+            Err(format!("The server does not take a {type_name} as text"))
+        }
+    }
+
     /// The editor for the cell `at`, or why its value cannot be edited in place.
     fn field(&self, at: CellAt, begin: Begin) -> Result<Field, String> {
-        let (staged, _) = self.staging()?;
+        self.check_column(at.column)?;
+        let state = self.cell(at.row, at.column);
+        if matches!(state, CellState::Deleted(_)) {
+            return Err(sentence(ChangeError::RowDeleted));
+        }
         let column = self.grid.columns.get(at.column).ok_or(NOT_LOADED)?;
-        staged.check_writable(&column.name).map_err(sentence)?;
         let info = self.column_info(&column.name);
         let type_name = info.map_or(&column.ty, |c| &c.type_name);
-        if !self.dialect.reads_back(type_name) {
-            return Err(format!("The server does not take a {type_name} as text"));
-        }
         let nullable = info.is_none_or(|c| c.nullable);
         let takes_empty = self.takes_empty_text(column);
-        let row = self.read_rows(at.row..at.row + 1)?.pop().ok_or(NOT_LOADED)?;
-        let value = match self.changed(at.row, at.column) {
-            Some(changed) => changed.value,
-            None => self.grid.value(at.row, at.column).into(),
-        };
-        let (before, word) = match value {
+        let row = self.any_rows(at.row..at.row + 1)?.pop().ok_or(NOT_LOADED)?;
+        let (before, word) = match state.value() {
             CellValue::Null => ("", "NULL"),
             CellValue::Default => ("", "DEFAULT"),
             CellValue::Text(text) => (text, "EMPTY"),
@@ -547,13 +629,7 @@ impl TableTab {
             self.edits.refusal = self.edits.refusal.take().filter(|refusal| refusal.on == On::Left);
             return;
         };
-        let row = self.tracked().ok().and_then(|(_, keys)| {
-            let is_it = |&i: &usize| {
-                let key = self.grid.row(i).and_then(|row| keys.key(row).ok());
-                key.is_some_and(|key| key == *field.row.key())
-            };
-            (0..self.grid.len()).find(is_it)
-        });
+        let row = self.place_of(&field.row);
         let column = self.grid.columns.iter().position(|c| c.name == field.column);
         if let (Some(row), Some(column)) = (row, column) {
             let at = CellAt::new(row, column);
@@ -635,7 +711,7 @@ impl TableTab {
             return Ok(());
         };
         let new = NewValue::value(field.text.text.as_str());
-        let staged = staged.step("Edit Cell", |edits| edits.update(&field.row, &field.column, new));
+        let staged = staged.step("Edit Cell", |edits| edits.set(&field.row, &field.column, new));
         if let Some(at) = at {
             self.mark_rows(at.row..at.row + 1);
         }
@@ -645,119 +721,6 @@ impl TableTab {
                 Ok(())
             }
             Err(why) => Err(self.refuse(On::Left, sentence(why))),
-        }
-    }
-
-    /// Sets every selected cell as `what` says, in one step of the undo history; when one of them
-    /// cannot be, none is, and the error says why. An editor open on one of them closes without its
-    /// text, which this replaces, and one on another cell is settled first.
-    pub fn assign(&mut self, what: Assign) -> Result<(), String> {
-        let Some(area) = self.ui.area(&self.grid) else {
-            return Ok(());
-        };
-        if let Some(why) = self.commits.locked() {
-            return Err(why.to_owned());
-        }
-        match self.edits.phase.at() {
-            Some(at) if !(area.rows.contains(&at.row) && area.columns.contains(&at.column)) => self.settle_edit()?,
-            _ => self.cancel_edit(),
-        }
-        self.edits.refusal = None;
-        let assigned = self.assign_in(&area, what);
-        self.mark_rows(area.rows);
-        match (assigned, self.ui.selection()) {
-            (Ok(()), _) => {
-                self.preview = false;
-                self.edits_changed();
-                Ok(())
-            }
-            (Err(why), Some(selection)) => Err(self.refuse(On::Cell(selection.active()), why)),
-            (Err(why), None) => Err(why),
-        }
-    }
-
-    fn assign_in(&mut self, area: &Area, what: Assign) -> Result<(), String> {
-        let new = match what {
-            Assign::Null => NewValue::Null,
-            Assign::Empty => NewValue::value(""),
-            Assign::Default => NewValue::Default,
-            Assign::Read => return self.revert_in(area),
-        };
-        for column in &self.grid.columns[area.columns.clone()] {
-            let info = self.column_info(&column.name);
-            let refused = match what {
-                Assign::Null if info.is_some_and(|c| !c.nullable) => "cannot be NULL",
-                Assign::Empty if !self.takes_empty_text(column) => "cannot be empty text",
-                _ => continue,
-            };
-            return Err(format!("\"{}\" {refused}", column.name));
-        }
-        let rows = self.read_rows(area.rows.clone())?;
-        let columns = &self.grid.columns[area.columns.clone()];
-        let Some(Ok(staged)) = &mut self.edits.staging else {
-            return Ok(());
-        };
-        staged
-            .step(what.name(), |edits| {
-                for row in &rows {
-                    for column in columns {
-                        edits.update(row, &column.name, new.clone())?;
-                    }
-                }
-                Ok(())
-            })
-            .map_err(sentence)
-    }
-
-    /// Takes the edits of the cells in `area` back, from the rows that have any.
-    fn revert_in(&mut self, area: &Area) -> Result<(), String> {
-        let Some(Ok(staged)) = &mut self.edits.staging else {
-            return Ok(());
-        };
-        let marked = self.edits.marked.range(area.rows.clone());
-        let columns = &self.grid.columns;
-        staged
-            .step(Assign::Read.name(), |edits| {
-                for (_, Marked { row, columns: edited }) in marked {
-                    for &column in edited.iter().filter(|&column| area.columns.contains(column)) {
-                        edits.revert_cell(row, &columns[column].name)?;
-                    }
-                }
-                Ok(())
-            })
-            .map_err(sentence)
-    }
-
-    /// The selected rows of the page that have staged edits.
-    pub fn edited_selected(&self) -> Vec<RowRef> {
-        let Some(area) = self.ui.area(&self.grid) else {
-            return Vec::new();
-        };
-        let marked = self.edits.marked.range(area.rows);
-        marked.map(|(_, marked)| marked.row.clone()).collect()
-    }
-
-    /// Whether a selected cell has a staged edit.
-    pub fn has_edit_selected(&self) -> bool {
-        self.ui.area(&self.grid).is_some_and(|area| {
-            let mut rows = self.edits.marked.range(area.rows);
-            rows.any(|(_, marked)| marked.columns.iter().any(|column| area.columns.contains(column)))
-        })
-    }
-
-    /// Puts the staged edits in `rows`, a snapshot of the cells of `area`, so what is copied is
-    /// what is shown. A cell set to its default has no value yet and is copied as `NULL`.
-    pub fn put_edits(&self, area: &Area, rows: &mut Snapshot) {
-        for (&row, marked) in self.edits.marked.range(area.rows.clone()) {
-            for &column in marked.columns.iter().filter(|&column| area.columns.contains(column)) {
-                if let Some(changed) = self.changed(row, column) {
-                    let value: Value = match changed.value {
-                        CellValue::Text(text) => Some(text.into()),
-                        CellValue::Null | CellValue::Default => None,
-                    };
-                    rows.set(row - area.rows.start, column, value);
-                }
-            }
         }
     }
 }

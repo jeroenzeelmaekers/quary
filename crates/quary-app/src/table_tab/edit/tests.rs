@@ -4,7 +4,7 @@ use quary_core::error::DbError;
 use quary_core::grid::{Column, Row};
 use quary_core::object::{ObjectKind, ObjectRef};
 use quary_core::schema::{Identity, Key};
-use quary_core::selection::GridSize;
+use quary_core::selection::{Area, GridSize};
 use quary_pg::PgDialect;
 
 use super::*;
@@ -495,4 +495,237 @@ fn copying_takes_the_edits_as_they_are_shown() {
     t.put_edits(&area, &mut rows);
     let cells: Vec<Vec<Option<&str>>> = rows.rows().map(Iterator::collect).collect();
     assert_eq!(cells, [[Some("grace"), Some("5")], [None, None]]);
+}
+
+fn cell(t: &TableTab, row: usize, column: usize) -> CellState<'_> {
+    t.cell(row, column)
+}
+
+fn select_rows(t: &mut TableTab, first: usize, last: usize) {
+    t.ui.select(Selection::row(first).extended_to(at(last, 0)));
+}
+
+fn marks(t: &TableTab) -> Vec<Option<RowMark>> {
+    (0..t.grid.len()).map(|row| t.row_mark(row)).collect()
+}
+
+const NEW: Option<RowMark> = Some(RowMark::New);
+const DELETED: Option<RowMark> = Some(RowMark::Deleted);
+
+#[test]
+fn an_added_row_comes_last_with_defaults_and_its_first_cell_selected() {
+    let mut t = showing();
+    t.preview = true;
+    assert_eq!(t.add_row(), Ok("New row added, not committed".to_owned()));
+    assert_eq!(marks(&t), [None, None, NEW]);
+    assert_eq!(cell(&t, 2, 1), CellState::New(CellValue::Default));
+    assert_eq!(t.ui.selection(), Some(Selection::cell(at(2, 0))));
+    assert_eq!((t.edited_rows(), t.holds_edits(), t.preview), (1, true, false));
+    edit(&mut t, at(2, 1), "grace");
+    assert_eq!(assign(&mut t, at(2, 2), Assign::Null), Ok(()));
+    assert_eq!(cell(&t, 2, 1), CellState::New(CellValue::Text("grace")));
+    assert_eq!(cell(&t, 2, 2), CellState::New(CellValue::Null));
+    assert_eq!(t.edited_rows(), 1);
+    assert_eq!(assign(&mut t, at(2, 1), Assign::Read), Ok(()));
+    assert_eq!(cell(&t, 2, 1), CellState::New(CellValue::Default));
+}
+
+#[test]
+fn a_row_can_be_added_to_a_table_that_has_none() {
+    let (mut t, jobs) = described(ObjectKind::Table, &PgDialect, true);
+    page(&mut t, run_of(&jobs).0, Vec::new());
+    assert!(t.grid.is_empty());
+    assert!(t.add_row().is_ok());
+    assert_eq!(
+        (marks(&t), t.ui.selection()),
+        (vec![NEW], Some(Selection::cell(at(0, 0))))
+    );
+}
+
+#[test]
+fn duplicates_leave_out_what_the_server_numbers_and_say_which_key_they_repeat() {
+    let mut t = showing();
+    edit(&mut t, at(0, 1), "grace");
+    select_rows(&mut t, 0, 1);
+    let said = t.duplicate_rows().expect("the rows can be copied");
+    let clash = "The copies repeat \"id\", which has to be unique. Change it in the new row.";
+    assert_eq!(said, format!("2 rows duplicated, not committed. {clash}"));
+    assert_eq!(t.refusal(), Some(clash));
+    assert_eq!(marks(&t), [None, None, NEW, NEW]);
+    assert_eq!(cell(&t, 2, 0), CellState::New(CellValue::Text("1")));
+    assert_eq!(cell(&t, 2, 1), CellState::New(CellValue::Text("grace")));
+    assert_eq!(cell(&t, 3, 1), CellState::New(CellValue::Null));
+    for column in [3, 4] {
+        assert_eq!(
+            cell(&t, 2, column),
+            CellState::New(CellValue::Default),
+            "column {column}"
+        );
+    }
+    assert_eq!(
+        t.ui.area(&t.grid).map(|area| area.rows),
+        Some(2..4),
+        "the copies are selected"
+    );
+}
+
+#[test]
+fn deleted_rows_stay_in_sight_and_deleting_them_again_keeps_them() {
+    let mut t = showing();
+    edit(&mut t, at(0, 1), "grace");
+    select_rows(&mut t, 0, 1);
+    assert_eq!(t.delete_rows(), Ok("2 rows deleted, not committed".to_owned()));
+    assert_eq!(marks(&t), [DELETED, DELETED]);
+    assert_eq!(cell(&t, 0, 1), CellState::Deleted(CellValue::Text("ada")));
+    let why = t.edit_cell(at(0, 1), Begin::Value).expect_err("the row is to go");
+    assert!(why.contains("deletion"), "{why}");
+    assert_eq!(t.edited_rows(), 2);
+
+    select_rows(&mut t, 0, 1);
+    assert!(t.has_only_deleted_selected());
+    assert_eq!(t.delete_rows(), Ok("2 rows restored".to_owned()));
+    assert_eq!(marks(&t), [None, None]);
+    assert_eq!((value(&t, 0, 1), t.edited_rows()), (Some(CellValue::Text("grace")), 1));
+}
+
+#[test]
+fn deleting_a_mixed_selection_deletes_the_rest_and_a_new_row_just_goes() {
+    let mut t = showing();
+    t.add_row().expect("a row can be added");
+    t.ui.select(Selection::cell(at(0, 0)));
+    t.delete_rows().expect("the row can be deleted");
+    select_rows(&mut t, 0, 2);
+    let said = t.delete_rows();
+    assert_eq!(said, Ok("2 rows deleted, not committed, 1 new row removed".to_owned()));
+    assert_eq!(marks(&t), [DELETED, DELETED]);
+    assert_eq!(t.ui.area(&t.grid).map(|area| area.rows), Some(0..2));
+}
+
+#[test]
+fn taking_a_new_row_away_never_leaves_a_row_of_the_table_selected() {
+    let mut t = showing();
+    t.add_row().expect("a row can be added");
+    t.add_row().expect("a row can be added");
+    let selected = |t: &TableTab| t.ui.area(&t.grid).map(|area| area.rows);
+    t.ui.select(Selection::cell(at(2, 1)));
+    assert_eq!(t.delete_rows(), Ok("1 new row removed".to_owned()));
+    assert_eq!(selected(&t), Some(2..3), "the next new row is selected");
+    assert_eq!(t.delete_rows(), Ok("1 new row removed".to_owned()));
+    assert_eq!(selected(&t), None);
+    assert!(t.delete_rows().is_err(), "there is nothing left to delete");
+    for _ in 0..5 {
+        t.add_row().expect("a row can be added");
+    }
+    t.ui.select(Selection::row(2).extended_to(at(3, 0)));
+    assert_eq!(t.delete_rows(), Ok("2 new rows removed".to_owned()));
+    assert_eq!(t.ui.selection(), Some(Selection::cell(at(2, 0))), "one row, not two");
+    t.discard(TAB);
+    assert_eq!((marks(&t), t.edited_rows()), (vec![None, None], 0));
+
+    t.add_row().expect("a row can be added");
+    let rows = t.edited_selected();
+    assert_eq!(t.revert_rows(&rows), Ok(()));
+    assert_eq!(selected(&t), None);
+}
+
+#[test]
+fn reverting_restores_a_deleted_row_and_takes_a_new_one_away() {
+    let mut t = showing();
+    t.ui.select(Selection::cell(at(0, 1)));
+    t.delete_rows().expect("the row can be deleted");
+    assert!(t.has_edit_selected() && t.has_edited_row_selected());
+    assert_eq!(t.assign(Assign::Read), Ok(()));
+    assert_eq!((marks(&t), t.edited_rows()), (vec![None, None], 0));
+    t.delete_rows().expect("the row can be deleted");
+    t.add_row().expect("a row can be added");
+    select_rows(&mut t, 0, 2);
+    let rows = t.edited_selected();
+    assert_eq!(t.revert_rows(&rows), Ok(()));
+    assert_eq!((marks(&t), t.edited_rows()), (vec![None, None], 0));
+}
+
+#[test]
+fn new_and_deleted_rows_stay_while_pages_come_and_go() {
+    let mut t = showing();
+    t.ui.select(Selection::cell(at(0, 0)));
+    t.delete_rows().expect("the row can be deleted");
+    t.add_row().expect("a row can be added");
+    edit(&mut t, at(2, 1), "grace");
+    let job = run_of(&t.go(TAB, 1)).0;
+    assert_eq!(t.add_row(), Err(PAGE_COMING.to_owned()));
+    page(&mut t, job, vec![row("3", Some("alan"))]);
+    assert_eq!(marks(&t), [None, NEW]);
+    assert_eq!(cell(&t, 1, 1), CellState::New(CellValue::Text("grace")));
+    let job = run_of(&t.go(TAB, 0)).0;
+    page(&mut t, job, vec![row("9", None), row("2", None), row("1", Some("ada"))]);
+    assert_eq!(marks(&t), [None, None, DELETED, NEW]);
+}
+
+#[test]
+fn an_editor_on_a_new_row_moves_with_it_when_the_page_is_read_again() {
+    let mut t = showing();
+    t.add_row().expect("a row can be added");
+    let job = run_of(&t.refresh(TAB)).0;
+    t.edit_cell(at(2, 1), Begin::Typed("gra".into()))
+        .expect("the cell can be edited");
+    page(&mut t, job, vec![row("1", Some("ada"))]);
+    let open = t.editing().map(|(cell, field)| (cell, field.text.text.as_str()));
+    assert_eq!(open, Some((at(1, 1), "gra")));
+    assert_eq!(t.finish_edit(Then::Stay), Ok(true));
+    assert_eq!(cell(&t, 1, 1), CellState::New(CellValue::Text("gra")));
+}
+
+#[test]
+fn whole_columns_are_no_rows_to_delete_or_to_copy() {
+    let mut t = showing();
+    t.ui.select(Selection::cell(at(0, 1)).whole_columns());
+    assert_eq!(t.delete_rows(), Err("Select rows to delete them".to_owned()));
+    assert_eq!(t.duplicate_rows(), Err("Select rows to duplicate them".to_owned()));
+    assert!(!t.has_only_deleted_selected());
+    assert_eq!(t.edited_rows(), 0);
+}
+
+#[test]
+fn a_table_whose_rows_nothing_tells_apart_takes_no_new_rows_and_loses_none() {
+    let (mut t, jobs) = described(ObjectKind::Table, &AnsiDialect, false);
+    page(&mut t, run_of(&jobs).0, vec![row("1", Some("ada"))]);
+    t.ui.select(Selection::row(0));
+    for changed in [t.add_row(), t.duplicate_rows(), t.delete_rows()] {
+        let why = changed.expect_err("the rows are read-only");
+        assert!(why.starts_with("Read-only: "), "{why}");
+    }
+    assert_eq!(marks(&t), [None]);
+}
+
+#[test]
+fn a_refused_text_stays_open_and_holds_a_new_row_back() {
+    let mut t = showing();
+    t.edit_cell(at(0, 2), Begin::Value).expect("the cell can be edited");
+    *t.editor_mut().expect("the editor is open") = TextEdit::new("");
+    assert!(t.add_row().is_err());
+    assert_eq!((t.grid.len(), t.edited_rows()), (2, 0));
+    assert_eq!(t.editing().map(|(cell, _)| cell), Some(at(0, 2)));
+}
+
+#[test]
+fn a_new_row_is_copied_as_it_is_shown_with_its_defaults() {
+    let mut t = showing();
+    t.add_row().expect("a row can be added");
+    edit(&mut t, at(2, 1), "grace");
+    let area = Area {
+        rows: 1..3,
+        columns: 1..3,
+    };
+    let mut rows = t.grid.snapshot(&area);
+    t.put_edits(&area, &mut rows);
+    let cells: Vec<Vec<Option<&str>>> = rows.rows().map(Iterator::collect).collect();
+    assert_eq!(cells, [[None, Some("5")], [Some("grace"), None]]);
+    let cells: Vec<Vec<CellValue<'_>>> = rows.cells().map(Iterator::collect).collect();
+    assert_eq!(
+        cells,
+        [
+            [CellValue::Null, CellValue::Text("5")],
+            [CellValue::Text("grace"), CellValue::Default]
+        ]
+    );
 }

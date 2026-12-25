@@ -73,8 +73,11 @@ mod commit;
 mod error;
 mod order;
 mod read;
+mod rows;
+mod spread;
 mod staged;
 mod statements;
+mod table;
 #[cfg(test)]
 mod tests;
 
@@ -92,6 +95,8 @@ pub use clash::{Clash, read_again};
 pub use commit::{Check, Checks, Commit, CommitError, Standing, altered, commit, compare};
 pub use error::ChangeError;
 pub use read::{ReadColumns, ReadRow};
+pub use rows::{AnyRow, CopyPlan};
+pub use spread::Spread;
 pub use staged::{Counts, InsertId, NewValue, Place, RowRef, RowState, Staged};
 pub use statements::{Change, Statement, script};
 

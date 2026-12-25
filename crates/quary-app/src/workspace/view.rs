@@ -8,7 +8,7 @@ use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant
 use crate::commands;
 use crate::query_tab::QueryTab;
 use crate::state::AppState;
-use crate::table_tab::commit::rows_label;
+use crate::table_tab::commit::changes_label;
 use crate::ui::icons::Icon;
 use crate::ui::{self, Theme};
 use crate::{diagnostics, query_tab, sidebar, sql_file, table_tab, unsaved, windows};
@@ -19,7 +19,7 @@ use super::{Tab, TabAt, TabKind, Workspace, confirm, pill, strip};
 /// keeps room for its environment tag.
 const COMPACT_BELOW: f32 = 400.0;
 /// The same while the button that commits edited rows is beside it.
-const COMPACT_WITH_COMMIT_BELOW: f32 = 500.0;
+const COMPACT_WITH_COMMIT_BELOW: f32 = 720.0;
 
 fn tab_pane(s: &AppState, w: &Workspace, tab: &Tab, cx: &mut Cx<AppState>, t: &Theme, layer: &mut Vec<El>) -> El {
     let at = TabAt {
@@ -115,8 +115,9 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
     let committable = w
         .active_table()
         .filter(|table| table.can_commit() || table.is_committing());
-    let edited = committable.map_or(0, |table| table.edited_rows());
-    let limit = if edited > 0 {
+    let staged = committable.map(|table| table.staged_counts());
+    let staged = staged.filter(|counts| counts.total() > 0);
+    let limit = if staged.is_some() {
         COMPACT_WITH_COMMIT_BELOW
     } else {
         COMPACT_BELOW
@@ -127,8 +128,8 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
         false => command_button(s, command, title, k),
     };
     let action = button(command, icon, None).key(key);
-    let commit = (edited > 0).then(|| {
-        let title = format!("Commit {}", rows_label(edited));
+    let commit = staged.map(|counts| {
+        let title = format!("Commit: {}", changes_label(counts));
         button(table_tab::commit::COMMIT, Icon::Commit, Some(title)).key("commit")
     });
     let connection = pill::view(w, &t);

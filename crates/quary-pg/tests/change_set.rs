@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use quary_core::changes::{
-    self, ApplyError, Change, ChangeError, ChangeSet, CommitError, NewValue, RowRef, RowState, Standing, apply,
+    self, AnyRow, ApplyError, Change, ChangeError, ChangeSet, CommitError, CopyPlan, NewValue, RowRef, RowState,
+    Standing, apply,
 };
 use quary_core::driver::{Driver, RunOptions, Session, Transaction};
 use quary_core::error::DbError;
@@ -610,7 +611,7 @@ fn assert_not_lost(name: &str, setup: &str, deleted: &[usize]) {
     };
     let said = match &error {
         ApplyError::WrongRowCount { rows: 0, .. } => "changed or deleted since it was read",
-        refused if sqlstate(refused) == Some("23503") => "first",
+        refused if sqlstate(refused) == Some("23503") => "take the deletion back",
         other => panic!("{name}: {other:?}"),
     };
     assert!(error.to_string().contains(said), "{name}: {error}");
@@ -1275,4 +1276,49 @@ fn an_error_of_a_trigger_on_another_table_blames_no_cell() {
     assert_eq!(error.column(), Some("name"));
     let row = RowRef::Read(opened.rows[0].key().clone());
     assert!(opened.changes.blamed(&row, &error, &structure).is_empty());
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn rows_of_the_fixture_are_added_duplicated_and_deleted_in_a_transaction_rolled_back() {
+    let Some(mut session) = quary_testkit::pg() else {
+        return;
+    };
+    let session = &mut *session;
+    let customers = ObjectRef::new(Some("public"), "customers");
+    let structure = session.table_structure(&customers).expect("the fixture has customers");
+    let plan = CopyPlan::new(&structure, PgDriver.dialect());
+    let names = "SELECT string_agg(name, ',' ORDER BY name, id) FROM public.customers";
+    let before = scalar(session, names);
+    rows(session, "BEGIN");
+    let mut opened = open(session, customers);
+    let place = |id: &str| {
+        let found = opened.values.iter().position(|row| row[0].as_deref() == Some(id));
+        found.expect("the fixture has the customer")
+    };
+    let (alan, grace) = (place("2"), place("3"));
+    opened.insert(&[("name", new("Edsger")), ("email", new("edsger@example.com"))]);
+    let copied = [AnyRow::Read(opened.rows[alan].clone())];
+    let repeated = staged(
+        opened
+            .changes
+            .step("Duplicate Row", |staged| staged.duplicate(&copied, &plan)),
+    );
+    assert_eq!(repeated, [["email".to_owned()]]);
+    let copy = opened.changes.inserted().last().expect("the row was copied");
+    staged(opened.changes.step("Edit Cell", |staged| {
+        staged.update_inserted(copy, "email", new("alan.too@example.com"))
+    }));
+    opened.delete(grace);
+    let statements = staged(opened.changes.to_statements(PgDriver.dialect()));
+    assert_eq!(statements.len(), 3);
+    for statement in &statements {
+        rows(session, &statement.sql);
+    }
+    assert_eq!(
+        scalar(session, names).as_deref(),
+        Some("Ada Lovelace,Alan Turing,Alan Turing,Edsger")
+    );
+    rows(session, "ROLLBACK");
+    assert_eq!(scalar(session, names), before);
 }

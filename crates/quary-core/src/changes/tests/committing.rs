@@ -407,4 +407,35 @@ fn an_edited_row_that_reads_as_before_does_not_say_that_new_rows_were_lost() {
         "the deleted row is there"
     );
     assert_eq!(standing(replacing, vec![1, 0]), Ok(Standing::Unknown));
+    for (key, stands) in [
+        ("2", Standing::Unknown),
+        ("2.0", Standing::Unknown),
+        ("3", Standing::AsRead),
+    ] {
+        let mut changes = changes();
+        delete(&mut changes, &row("2", &[("id", Some("2")), ("name", None)]));
+        insert(&mut changes, &[("id", text(key))]);
+        let checks = changes.to_checks(&AnsiDialect).expect("the edits can be written");
+        let mut session = Scripted {
+            counts: vec![1],
+            ..Scripted::default()
+        };
+        assert_eq!(
+            compare(&mut session, &checks, &AnsiDialect),
+            Ok(stands),
+            "a new row {key} beside the deleted 2"
+        );
+    }
+}
+
+#[test]
+fn another_spelling_of_a_key_can_be_the_same_key() {
+    let can_be = |new: &str, read: &str, class| text(new).may_equal(Some(read), class);
+    assert!(can_be("01/02/2024", "2024-02-01", TypeClass::DateTime));
+    assert!(can_be("1", "t", TypeClass::Bool));
+    let uuid = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11";
+    assert!(can_be("{A0EEBC999C0B4EF8BB6D6BB9BD380A11}", uuid, TypeClass::Uuid));
+    assert!(!can_be("b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11", uuid, TypeClass::Uuid));
+    assert!(can_be("Ada", "ada", TypeClass::Text) && !can_be("grace", "ada", TypeClass::Text));
+    assert!(!text("1").may_equal(None, TypeClass::Number));
 }

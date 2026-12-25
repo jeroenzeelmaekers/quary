@@ -76,7 +76,8 @@ impl fmt::Display for ApplyError {
                 ..
             } => write!(
                 f,
-                "{error}; if this commit moves rows away from the deleted one, commit that first"
+                "{error}; if this commit moves rows away from the deleted one, take the deletion back, commit, and \
+                 delete the row after that"
             ),
             ApplyError::NotStarted(error) | ApplyError::Refused { error, .. } | ApplyError::NotCommitted(error) => {
                 write!(f, "{error}")
@@ -92,7 +93,8 @@ impl fmt::Display for ApplyError {
                 ..
             } => f.write_str(
                 "the row was changed or deleted since it was read, or the server does not let it be deleted; if \
-                     this commit deletes rows it is related to, commit those first and reload",
+                     this commit also deletes rows it is related to, take those deletions back, commit, and delete \
+                     them after that",
             ),
             ApplyError::WrongRowCount { rows: 0, .. } => {
                 f.write_str("the row was changed or deleted since it was read, or the server does not let it change")

@@ -32,9 +32,9 @@ use crate::windows;
 
 #[cfg(test)]
 pub(crate) use commands::EDIT;
-pub use commands::{COMMANDS, CONNECT, DELETE, DEMO, FIND, NEW, context_menu};
+pub use commands::{COMMANDS, CONNECT, DELETE, DEMO, DUPLICATE, FIND, NEW, context_menu};
 #[cfg(test)]
-use commands::{COPY_URL, DUPLICATE, NEW_FROM_URL};
+use commands::{COPY_URL, NEW_FROM_URL};
 pub use view::view;
 
 /// The connection store's file, in the app's folder beside the preferences.

@@ -5,7 +5,7 @@
 
 use std::fmt::Display;
 
-use quary_core::changes::ApplyError;
+use quary_core::changes::{ApplyError, Counts};
 use quary_core::error::DbError;
 use rune::machine::Effects;
 use rune::{El, LiveRegion, Tx, col, row, text};
@@ -13,6 +13,8 @@ use rune_kit::{Button, ButtonVariant, Dialog};
 
 use crate::query_tab::commit_line;
 use crate::state::AppState;
+use crate::table_tab::TableTab;
+use crate::table_tab::commit::changes_label;
 use crate::ui::Theme;
 use crate::windows;
 
@@ -48,8 +50,9 @@ pub enum Question {
 pub enum Risk {
     /// The editor holds SQL that was not saved.
     Unsaved,
-    /// Rows of a table have edits that were not committed, and can be first.
-    Edited,
+    /// Rows of a table have edits that were not committed, and can be first: so many of each kind, or
+    /// none when all there is is an open editor.
+    Edited(Counts),
     /// A query is in flight.
     Running,
     /// A transaction is open, and can be committed first.
@@ -73,10 +76,11 @@ pub enum Risk {
 
 impl Risk {
     /// What the list of tabs says of it.
-    fn label(self) -> &'static str {
-        match self {
+    fn label(self) -> String {
+        let label = match self {
             Risk::Unsaved => "Unsaved SQL",
-            Risk::Edited => "Edited rows, not committed",
+            Risk::Edited(counts) if counts.total() > 0 => return format!("{}, not committed", changes_label(counts)),
+            Risk::Edited(_) => "A cell being edited, not committed",
             Risk::Running => "Query running",
             Risk::Open => "Transaction open",
             Risk::Held => "Its open transaction is rolled back",
@@ -86,14 +90,21 @@ impl Risk {
             Risk::FileRunning => "SQL file running",
             Risk::Unconfirmed => "Edited rows, not confirmed",
             Risk::ProbablySaved => "Edited rows, probably saved",
-        }
+        };
+        label.to_owned()
     }
 
     /// What the question about a single tab says of it.
-    fn sentence(self) -> &'static str {
-        match self {
+    fn sentence(self) -> String {
+        let sentence = match self {
             Risk::Unsaved => "Its SQL has changes that will be lost.",
-            Risk::Edited => "Its rows have edits that were not committed: commit them, or discard them.",
+            Risk::Edited(counts) if counts.total() > 0 => {
+                return format!(
+                    "{}, not committed: commit them, or discard them.",
+                    changes_label(counts)
+                );
+            }
+            Risk::Edited(_) => "The edit open in one of its cells was not committed: commit it, or discard it.",
             Risk::Running => "Its query is still running. Closing the tab stops it.",
             Risk::Open => "Its transaction is open: commit it, or roll it back.",
             Risk::Held => "The transaction it runs in is rolled back.",
@@ -111,12 +122,13 @@ impl Risk {
             Risk::ProbablySaved => {
                 "Its last commit was most likely saved. Cancel to look at the rows before its edits are dropped."
             }
-        }
+        };
+        sentence.to_owned()
     }
 
     /// Whether it can be committed before closing.
     fn can_commit(self) -> bool {
-        matches!(self, Risk::Open | Risk::Edited)
+        matches!(self, Risk::Open | Risk::Edited(_))
     }
 
     /// Whether closing rolls back a transaction.
@@ -126,12 +138,21 @@ impl Risk {
 
     /// Whether closing drops edited rows.
     fn drops_edits(self) -> bool {
-        matches!(self, Risk::Edited | Risk::Unconfirmed | Risk::ProbablySaved)
+        matches!(self, Risk::Edited(_) | Risk::Unconfirmed | Risk::ProbablySaved)
     }
 }
 
-fn joined(risks: &[Risk], text: fn(Risk) -> &'static str, between: &str) -> String {
+fn joined(risks: &[Risk], text: fn(Risk) -> String, between: &str) -> String {
     risks.iter().map(|risk| text(*risk)).collect::<Vec<_>>().join(between)
+}
+
+/// What the list of tabs says of `tab`, with `between` between its risks.
+fn line(tab: &Asked, between: &str) -> String {
+    let risks = joined(&tab.risks, Risk::label, between);
+    match &tab.also {
+        Some(also) => format!("{risks}. {also}"),
+        None => risks,
+    }
 }
 
 impl Workspace {
@@ -218,6 +239,7 @@ impl Workspace {
                 at: At::Window(self.id),
                 name: named(&name),
                 risks: vec![risk],
+                also: None,
             });
         self.at_risk()
             .filter(|(tab, _)| match question {
@@ -231,6 +253,10 @@ impl Workspace {
                 }),
                 name: named(&tab.title),
                 risks,
+                also: tab
+                    .as_table()
+                    .filter(|table| table.can_commit())
+                    .and_then(TableTab::deletes_also),
             })
             .chain(own)
             .collect()
@@ -296,7 +322,7 @@ fn ask_again(s: &mut AppState, id: WorkspaceId, tx: &mut Tx) -> bool {
     }
     let lines = new
         .iter()
-        .map(|tab| (tab.name.as_str(), joined(&tab.risks, Risk::label, ", ")));
+        .map(|tab| (tab.name.as_str(), line(tab, ", ").trim_end_matches('.').to_owned()));
     tx.announce(said(CHANGED, lines), LiveRegion::Assertive);
     true
 }
@@ -349,7 +375,10 @@ fn commit(s: &mut AppState, id: WorkspaceId, tx: &mut Tx) {
     };
     let mut tabs = Vec::new();
     let mut accepted = Vec::new();
-    for Asked { at, name, mut risks } in asking.shown.clone() {
+    for Asked {
+        at, name, mut risks, ..
+    } in asking.shown.clone()
+    {
         if let At::Tab(tab) = at
             && risks.iter().any(|risk| risk.can_commit())
         {
@@ -464,7 +493,7 @@ fn listed(asking: &Asking) -> Vec<Line> {
     asking
         .shown
         .iter()
-        .map(|tab| (tab.name.clone(), joined(&tab.risks, Risk::label, " · ")))
+        .map(|tab| (tab.name.clone(), line(tab, " · ")))
         .collect()
 }
 
@@ -517,7 +546,7 @@ fn question_content(w: &Workspace, asking: &Asking) -> Content {
     let about = &asking.shown;
     let has = |test: fn(Risk) -> bool| about.iter().any(|tab| tab.risks.iter().any(|risk| test(*risk)));
     let open = has(|risk| risk == Risk::Open);
-    let edited = has(|risk| risk == Risk::Edited);
+    let edited = has(|risk| matches!(risk, Risk::Edited(_)));
     let rolls_back = has(Risk::rolls_back);
     let drops = has(Risk::drops_edits);
     let closing = |plain: &'static str| match (rolls_back, drops) {
@@ -537,10 +566,12 @@ fn question_content(w: &Workspace, asking: &Asking) -> Content {
     let (key, title, why, close) = match question {
         Question::Tab(id) => {
             let risks = about.first().map(|tab| tab.risks.as_slice()).unwrap_or_default();
+            let also = about.first().and_then(|tab| tab.also.as_deref());
+            let lost = joined(risks, Risk::sentence, " ");
             (
                 "close-tab",
                 format!("Close “{}”?", title(id)),
-                joined(risks, Risk::sentence, " "),
+                also.map_or_else(|| lost.clone(), |also| format!("{lost} {also}")),
                 closing("Close Tab"),
             )
         }
@@ -779,17 +810,19 @@ mod tests {
                 at: At::Tab(at),
                 name: "orders".to_owned(),
                 risks: risks.to_vec(),
+                also: None,
             }];
             question_content(w, &Asking::new(question, shown)).close
         };
-        let both = [Risk::Open, Risk::Edited];
+        let edited = Risk::Edited(Counts::default());
+        let both = [Risk::Open, edited];
         for (question, risks, close) in [
-            (Question::Window, &[Risk::Edited][..], "Discard and Close"),
+            (Question::Window, &[edited][..], "Discard and Close"),
             (Question::Window, &[Risk::Unconfirmed], "Discard and Close"),
             (Question::Window, &[Risk::Open], "Roll Back and Close"),
             (Question::Window, &both, "Roll Back, Discard and Close"),
             (Question::Window, &[Risk::Unsaved], "Close Window"),
-            (Question::Quit, &[Risk::Edited], "Discard and Quit"),
+            (Question::Quit, &[edited], "Discard and Quit"),
             (Question::Quit, &both, "Roll Back, Discard and Quit"),
             (Question::Quit, &[Risk::Running], "Quit"),
         ] {

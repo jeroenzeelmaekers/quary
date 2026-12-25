@@ -350,15 +350,16 @@ impl TableTab {
                     Status::Done(took) | Status::Capped(took) => Some(took),
                     _ => None,
                 };
+                self.paging.arrived(page, grid.len() as u64);
+                let is_shifted = self.end_with_new_rows(&mut grid);
                 let from = self.paging.offset_of(page);
-                if from == self.shown_from {
+                if from == self.shown_from && !is_shifted {
                     self.keep_selection(&grid);
                 } else {
                     self.commits.follows = false;
                     self.ui.clear();
                 }
                 self.shown_from = from;
-                self.paging.arrived(page, grid.len() as u64);
                 self.grid = grid;
                 self.mark_edits();
                 self.follow_edit();

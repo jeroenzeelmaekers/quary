@@ -3,6 +3,7 @@ mod clashing;
 mod committing;
 mod history;
 mod ordering;
+mod rows;
 mod speed;
 mod sql;
 mod staging;

@@ -20,8 +20,9 @@ use crate::ui::{Theme, next_action, rule};
 use crate::workspace::{Conn, Tab, TabAt, Workspace};
 
 use super::commands::{COUNT, NEXT, PREVIOUS, REFRESH, STOP_COUNT};
-use super::commit::{self, DISCARD, PREVIEW, rows_label};
-use super::{GRID, TableTab, edit, structure};
+use super::commit::{self, DISCARD, PREVIEW, changes_label};
+use super::edit::{self, CellState, RowMark};
+use super::{GRID, TableTab, structure};
 
 /// How strongly the rows of the page shown fade while the next one loads.
 const LOADING_OPACITY: f32 = 0.45;
@@ -125,12 +126,12 @@ fn unstable(t: &Theme) -> El {
         )
 }
 
-/// How many rows have edits, on this page or another, how those stand, and what can be done with
-/// them, unless the strip over the bar says so.
+/// How many rows were added, deleted and changed, on this page or another, how those edits stand, and
+/// what can be done with them, unless the strip over the bar says so.
 fn edited(s: &AppState, tt: &TableTab, t: &Theme) -> Option<El> {
-    let rows = tt.edited_rows();
-    (rows > 0).then(|| {
-        let count = text(format!("{} changed, {}", rows_label(rows), tt.state_word()))
+    let counts = tt.staged_counts();
+    (counts.total() > 0).then(|| {
+        let count = text(format!("{}, {}", changes_label(counts), tt.state_word()))
             .key("edited")
             .font(t.ty.secondary)
             .color(t.change.modified.text)
@@ -244,31 +245,39 @@ fn rows(s: &AppState, tt: &TableTab, at: TabAt, t: &Theme) -> El {
             let Some(tt) = table_tab(s, at) else {
                 return Cell::text("");
             };
+            let number = tt.paging.offset() + i as u64 + 1;
             if id == ROW_NUMBER {
-                let number = tt.paging.offset() + i as u64 + 1;
-                if !tt.is_failed_row(i) {
-                    return grid::number_cell(s, at, i, number);
-                }
-                let sign = icon(Icon::Warning.svg(), sign)
-                    .color(sign_color)
-                    .label(format!("Row {number}, not committed"))
-                    .help("The last commit failed on this row");
-                return Cell::el(row().key("refused-row").w_full().justify_end().center_y().child(sign));
+                return match tt.row_mark(i) {
+                    _ if tt.is_failed_row(i) => {
+                        let place = match tt.row_mark(i) {
+                            Some(RowMark::New) => format!("New row {}", tt.new_row_number(i)),
+                            _ => format!("Row {number}"),
+                        };
+                        let sign = icon(Icon::Warning.svg(), sign)
+                            .color(sign_color)
+                            .label(format!("{place}, not committed"))
+                            .help("The last commit failed on this row");
+                        Cell::el(row().key("refused-row").w_full().justify_end().center_y().child(sign))
+                    }
+                    Some(RowMark::New) => cells.new_row(id, tt.new_row_number(i), tt.state_word()),
+                    Some(RowMark::Deleted) => cells.deleted_row(id, number, tt.state_word()),
+                    None => grid::number_cell(s, at, i, number),
+                };
             }
             let Some(c) = tt.grid.column_index(id) else {
                 return Cell::text("");
             };
             let class = tt.grid.columns[c].class;
-            match tt.changed(i, c) {
-                Some(changed) => {
-                    let look = Look {
-                        selected: tt.is_selected(i, c),
-                        refused: tt.is_failed_cell(i, c),
-                        state: tt.state_word(),
-                    };
-                    cells.edited(id, class, changed.value, changed.was, look)
-                }
-                None => cells.cell(id, class, tt.grid.value(i, c)),
+            let look = Look {
+                selected: tt.is_selected(i, c),
+                refused: tt.is_failed_cell(i, c),
+                state: tt.state_word(),
+            };
+            match tt.cell(i, c) {
+                CellState::Read(value) => cells.cell(id, class, value),
+                CellState::Edited(changed) => cells.edited(id, class, changed.value, changed.was, look),
+                CellState::New(value) => cells.inserted(id, class, value, look),
+                CellState::Deleted(value) => cells.deleted(id, class, value, look),
             }
         })
         .header_cell(move |s: &AppState, id: &str, _: &Kit| {
@@ -427,6 +436,11 @@ fn bar(s: &AppState, tt: &TableTab, at: TabAt, t: &Theme, layer: &mut Vec<El>) -
         .key("page")
         .font(t.ty.secondary)
         .color(t.kit.c.text_muted);
+    let add_button = icon_button(s, edit::ADD, Icon::AddRow.svg(), "Add Row", t);
+    let add_button = match commands::missing(s, edit::ADD) {
+        Some(why) => add_button.help(why),
+        None => add_button,
+    };
     let right = row()
         .gap(t.space.xs)
         .center_y()
@@ -443,6 +457,7 @@ fn bar(s: &AppState, tt: &TableTab, at: TabAt, t: &Theme, layer: &mut Vec<El>) -
         )
         .child(el().w(t.space.sm))
         .child(page_size(tt, at, t, layer))
+        .child(add_button)
         .child(icon_button(s, REFRESH, Icon::Refresh.svg(), "Refresh", t))
         .child(icon_button(s, PREVIOUS, &glyphs::CHEVRON_LEFT, "Previous Page", t))
         .child(page)

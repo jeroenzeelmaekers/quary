@@ -144,7 +144,11 @@ pub fn menu(s: &AppState, at: TabAt, t: &Theme, layer: &mut Vec<El>) -> El {
 
 fn item(s: &AppState, at: TabAt, command: &'static str) -> MenuItem {
     let title = commands::find(command).map_or(command, |c| c.title);
-    let title = if command == COPY { "Copy" } else { title };
+    let title = match command {
+        COPY => "Copy",
+        edit::DELETE if edit::restores(s) => "Restore Row",
+        _ => title,
+    };
     let mut item =
         MenuItem::new(title)
             .key(format!("grid-menu/{command}"))
@@ -157,8 +161,10 @@ fn item(s: &AppState, at: TabAt, command: &'static str) -> MenuItem {
     if command == COPY {
         item = item.shortcut(if cfg!(target_os = "macos") { "⌘C" } else { "Ctrl+C" });
     }
-    if command == edit::EDIT {
-        item = item.shortcut("↩");
+    match command {
+        edit::EDIT => item = item.shortcut("↩"),
+        edit::DELETE => item = item.shortcut("⌫"),
+        _ => {}
     }
     if let Some(on) = checked(s, command) {
         item = item.checked(on);

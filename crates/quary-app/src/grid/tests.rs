@@ -147,6 +147,15 @@ fn return_f2_and_typing_edit_the_active_cell() {
 }
 
 #[test]
+fn backspace_and_forward_delete_delete_the_selected_rows() {
+    for key in [Key::Backspace, Key::Delete] {
+        assert_eq!(press(Some(cell(3, 1)), key.clone(), Mods::NONE), Some(Press::Delete));
+        assert_eq!(press(Some(cell(3, 1)), key.clone(), CMD), None);
+        assert_eq!(press(None, key, Mods::NONE), None);
+    }
+}
+
+#[test]
 fn copying_a_cell_with_a_staged_edit_gives_the_edit() {
     let mut s = demo(cell(0, 3));
     let table = s.current_mut().and_then(|w| w.active_table_mut());

@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use rune::{Chord, KeyPlatform, Keybind};
 
-use crate::table_tab::structure;
-use crate::{query_tab, table_tab};
+use crate::table_tab::{edit, structure};
+use crate::{query_tab, table_tab, welcome};
 
 /// Keys the standard menus and the system already answer: Undo, Redo, the clipboard, Select
 /// All, Minimize, Hide and Quit. ⌘W is not among them: Close Tab takes it from the standard
@@ -27,13 +27,14 @@ pub const RESERVED: &[&str] = &[
     "mod+q",
 ];
 
-/// Commands that may answer the same keys because they act on different kinds of tab, or on
-/// different sides of one, so no more than one of them is enabled at a time: the keys run the
-/// one that is.
+/// Commands that may answer the same keys because they act on different kinds of tab, on different
+/// sides of one or on different windows, so no more than one of them is enabled at a time: the keys
+/// run the one that is.
 pub const SHARED: &[[&str; 2]] = &[
     [query_tab::RUN, table_tab::REFRESH],
     [query_tab::RUN, structure::REFRESH],
     [table_tab::REFRESH, structure::REFRESH],
+    [edit::DUPLICATE, welcome::DUPLICATE],
 ];
 
 fn shared(first: &str, second: &str) -> bool {

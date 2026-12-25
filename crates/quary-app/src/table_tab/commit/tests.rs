@@ -1,7 +1,7 @@
-use quary_core::changes::Change;
+use quary_core::changes::{Change, script};
 use quary_core::object::{ObjectKind, ObjectRef};
 use quary_core::selection::Selection;
-use rune::{App, AppSpec, Env, Key, KeyEvent, Mods, Runtime};
+use rune::{App, AppSpec, Env, Key, KeyEvent, Mods, Runtime, TextEdit};
 
 use super::*;
 use crate::session::RunUpdate;
@@ -73,7 +73,7 @@ fn a_long_preview_shows_the_first_statements_and_copies_all() {
         panic!("the row is of the table")
     };
     let statement = Statement {
-        sql: "x".repeat(PREVIEWED / 2),
+        sql: "x".repeat(32 * 1024),
         change: Change::Update(key),
         rows: Some(1),
     };
@@ -109,12 +109,13 @@ fn an_open_editor_is_committed_with_the_rest_and_a_refused_text_holds_it_back() 
 #[test]
 fn nothing_is_edited_or_sent_again_while_a_commit_runs() {
     let (mut t, _) = sent();
+    let running = "A commit is running";
     assert!(!t.is_editable() && !t.can_commit() && !t.can_discard());
-    assert_eq!(t.start_commit(TAB).err().as_deref(), Some(COMMITTING));
+    assert_eq!(t.start_commit(TAB).err().as_deref(), Some(running));
     let begin = crate::table_tab::edit::Begin::Value;
-    assert_eq!(t.edit_cell(at(0, 1), begin), Err(COMMITTING.to_owned()));
+    assert_eq!(t.edit_cell(at(0, 1), begin), Err(running.to_owned()));
     let rows = t.edits.staged().expect("it can be edited").staged_rows();
-    assert_eq!(t.revert_rows(&rows), Err(COMMITTING.to_owned()));
+    assert_eq!(t.revert_rows(&rows), Err(running.to_owned()));
     assert!(t.discard(TAB).is_empty());
     assert_eq!(t.edited_rows(), 2);
 }
@@ -156,7 +157,8 @@ fn a_refused_value_keeps_the_edits_and_names_its_row_and_cell() {
         line,
         "Nothing was committed. id 2, \"total\": Value \"7\" is out of range"
     );
-    assert_eq!(t.problem().map(|p| p.details.len()), Some(1));
+    let details = t.commits.flow.failure().map(|failure| failure.details.len());
+    assert_eq!(details, Some(1));
     assert!(t.is_failed_cell(1, 2) && t.is_failed_row(1));
     assert!(!t.is_failed_cell(1, 1) && !t.is_failed_row(0));
     assert_eq!(t.failed_cell(), Some(at(1, 2)));
@@ -171,7 +173,7 @@ fn an_unconfirmed_commit_is_never_sent_again_before_the_rows_were_compared() {
     let (mut t, job) = sent();
     assert!(t.applied(TAB, job, unconfirmed()).is_empty());
     assert!(t.is_commit_unconfirmed() && !t.is_editable() && t.holds_edits());
-    assert_eq!(t.start_commit(TAB).err().as_deref(), Some(UNCONFIRMED));
+    assert_eq!(t.start_commit(TAB).err().as_deref(), Some(ROWS.locked));
     let answer = t.commit_answer().cloned();
     assert!(answer.is_some_and(|a| a.is_err_and(|why| why.starts_with("Commit not confirmed"))));
     let compare = |t: &mut TableTab| match t.compare(TAB).expect("the rows can be asked about").as_slice() {
@@ -205,7 +207,7 @@ fn new_rows_nobody_can_find_again_are_only_discarded() {
     };
     t.compared(TAB, asked.job, Ok(Standing::Unknown));
     assert!(!t.can_commit() && t.can_discard());
-    assert_eq!(t.start_commit(TAB).err().as_deref(), Some(UNKNOWN));
+    assert_eq!(t.start_commit(TAB).err().as_deref(), Some(ROWS.locked_unknown));
     run_of(&t.discard(TAB));
     assert_eq!((t.edited_rows(), t.commit_line()), (0, None));
 }
@@ -247,7 +249,7 @@ fn a_table_that_was_altered_is_read_again_once_every_edit_is_taken_back() {
     assert!(matches!(t.discard(TAB).as_slice(), [TabJob::Structure(_)]));
 
     let mut t = altered();
-    let rows: Vec<RowRef> = t.listed_rows().into_iter().map(|listed| listed.row).collect();
+    let rows = t.edits.staged().expect("two rows are staged").staged_rows();
     t.revert_rows(&rows).expect("nothing holds the edits");
     assert!(t.is_due_again());
 }
@@ -298,23 +300,22 @@ fn edits_on_rows_the_page_no_longer_has_are_listed_first_and_can_be_reverted() {
     let jobs = t.refresh(TAB);
     answer(&mut t, run_of(&jobs).0, columns(&[]), vec![row("1", Some("ada"))]);
     let listed = t.listed_rows();
-    let told: Vec<(&str, bool, &[String])> = listed
+    let told: Vec<(&str, Option<&str>, &[String])> = listed
         .iter()
-        .map(|r| (r.name.as_str(), r.is_here, r.what.as_slice()))
+        .map(|r| (r.name.as_str(), r.place, r.what.as_slice()))
         .collect();
     assert_eq!(
         told,
         [
-            ("id 2", false, &["total: 5 → 7".to_owned()][..]),
-            ("id 1", true, &["name: ada → grace".to_owned()][..]),
+            ("id 2", Some("Not on this page"), &["total: 5 → 7".to_owned()][..]),
+            ("id 1", None, &["name: ada → grace".to_owned()][..]),
         ]
     );
     t.ask_discard();
-    let away = listed[0].row.clone();
-    t.revert_rows(&[away]).expect("nothing holds the edits");
+    assert_eq!(t.revert_listed(listed[0].id).as_deref(), Some("Reverted id 2"));
     assert_eq!((t.edited_rows(), t.has_sheet()), (1, true));
-    let here = t.listed_rows().remove(0).row;
-    t.revert_rows(&[here]).expect("nothing holds the edits");
+    assert_eq!(t.revert_listed(listed[0].id), None, "it is no longer listed");
+    assert_eq!(t.revert_listed(listed[1].id).as_deref(), Some("Reverted id 1"));
     assert_eq!((t.edited_rows(), t.has_sheet()), (0, false));
     assert_eq!(t.changed(0, 1), None);
 }

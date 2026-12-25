@@ -1,4 +1,5 @@
 mod commands;
+mod commit;
 mod connection_form;
 mod demo;
 mod diagnostics;

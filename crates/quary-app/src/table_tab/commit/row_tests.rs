@@ -25,7 +25,7 @@ fn rows_are_neither_added_nor_deleted_while_a_commit_runs() {
     let (mut t, _) = sent_rows();
     t.ui.select(Selection::row(1));
     for changed in [t.add_row(), t.duplicate_rows(), t.delete_rows()] {
-        assert_eq!(changed, Err(COMMITTING.to_owned()));
+        assert_eq!(changed, Err("A commit is running".to_owned()));
     }
     assert_eq!((t.grid.len(), t.edited_rows()), (3, 2));
 }

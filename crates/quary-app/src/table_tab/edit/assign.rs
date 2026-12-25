@@ -37,7 +37,7 @@ impl TableTab {
         let Some(area) = self.ui.area(&self.grid) else {
             return Ok(());
         };
-        if let Some(why) = self.commits.locked() {
+        if let Some(why) = self.commits.flow.locked() {
             return Err(why.to_owned());
         }
         match self.edits.phase.at() {

@@ -1,5 +1,5 @@
-//! Committing the staged edits of a table tab: one commit at a time, and none after one whose
-//! outcome is unknown until the rows turn out to be as they were read or the edits are discarded.
+//! Committing staged changes: one commit at a time, and none after one whose outcome is unknown
+//! until what they change turns out to be as it was read or they are discarded.
 
 use quary_core::changes::Standing;
 use rune::machine::{Attempt, Effects, Seq};
@@ -63,9 +63,9 @@ pub enum Effect {
     },
     /// Ask the server to stop what it is doing for the tab.
     Cancel,
-    /// The edits are saved: drop them and read the page again.
+    /// The edits are saved: drop them and read again what they changed.
     Saved,
-    /// Read the page again.
+    /// Read again what the edits change.
     Reload,
 }
 

@@ -55,7 +55,7 @@ impl TableTab {
     /// The history, while it can be gone through: not during a commit nor while nobody knows how one
     /// ended, and not in an open editor, whose text has a history of its own.
     fn history(&self) -> Option<&ChangeSet> {
-        let is_free = self.commits.locked().is_none() && self.edits.field.is_none();
+        let is_free = self.commits.flow.locked().is_none() && self.edits.field.is_none();
         self.edits.staged().filter(|_| is_free)
     }
 
@@ -81,7 +81,7 @@ impl TableTab {
             Walk::Redo => "Nothing to redo",
         };
         let open = self.edits.field.as_ref().map(|_| "Finish the open edit first");
-        Some(self.commits.locked().or(open).unwrap_or(nothing))
+        Some(self.commits.flow.locked().or(open).unwrap_or(nothing))
     }
 
     /// What going that way does now: `Undo Edit of "total"`.

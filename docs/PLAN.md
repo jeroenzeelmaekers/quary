@@ -124,23 +124,25 @@ pub trait Session: Send {                // one live connection
   command that reconnects or edits the connection of an open window has to ask the same way.
   Force Quit, a crash and a forced shutdown cannot ask.
 - **Staged edits** are committed by `Workspace::request_commit`, the one way in for the shortcut, the
-  preview and the closing question; what holds a commit back for a question belongs there. The tab's own
-  session runs `changes::commit`, never inside a transaction it finds open. The edits are locked while
-  it runs (`table_tab/commit/machine.rs`). A commit leaves no transaction on that session, which the
-  next page needs without one: when it is not known to have ended, also after a panic, the connection is
+  preview and the closing question; what holds a commit back for a question belongs there. The tab's
+  own session runs `changes::commit`, never inside a transaction it finds open. The edits are locked
+  while it runs (`commit/machine.rs`). A commit leaves no transaction on that session, which the next
+  page needs without one: when it is not known to have ended, also after a panic, the connection is
   closed and replaced before the tab's next job. A transaction of the user is never ended for it: the
   job says whether its session can hold one (`ApplyJob::may_meet_users_transaction`), which a table
   tab's cannot. After a refusal they stay. After a dropped connection they stay locked until
   `changes::compare` has found every row as it was read, or they are discarded; Quary never sends them
   again by itself. It counts the rows while it holds them (`Dialect::row_lock`), with a short wait and
-  in a transaction it rolls back, because the server can still be busy with the `COMMIT`. It counts them
-  without the lock too, since a policy of row security can hide a row from the lock alone. A mixed count
-  tells nothing, and with new rows only a deleted row that is still there does, unless a new row can
-  have its key. A commit that missed a row reads that row again (`table_tab/commit/conflict.rs`), and
-  the user stages the edit anew on what it holds now or drops it. The strip, the bar and the cells take
-  their words from one place (`table_tab/commit/words.rs`); the closing question has its own for the
-  same phases (`workspace/confirm.rs`). Closing a tab during a commit ends its connection. After a
-  commit the page is read again, and the selection goes along with its row.
+  in a transaction it rolls back, because the server can still be busy with the `COMMIT`. It counts
+  them without the lock too, since a policy of row security can hide a row from the lock alone. A mixed
+  count tells nothing, and with new rows only a deleted row that is still there does, unless a new row
+  can have its key. A commit that missed a row reads that row again (`table_tab/commit/conflict.rs`),
+  and the user stages the edit anew on what it holds now or drops it. What a commit goes through, its
+  words, its strip and its sheets do not know what the changes are about (`commit::Flow` and the views
+  beside it): the owner of the changes gives the sentences and hears what to do next. The strip, the
+  bar and the cells take their words from there; the closing question has its own for the same phases
+  (`workspace/confirm.rs`). Closing a tab during a commit ends its connection. After a commit the page
+  is read again, and the selection goes along with its row.
 - `Event` stays a stream (`Begin(columns)`, `Rows`, `Notice`, `Finished(status)`), and a script can
   produce several result sets. A script runs one statement at a time on its tab's session
   (`quary_core::script`), which adds `Statement(index)` before each statement's events and

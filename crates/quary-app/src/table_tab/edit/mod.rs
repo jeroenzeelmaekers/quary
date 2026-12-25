@@ -19,7 +19,6 @@ mod screen_tests;
 pub(super) mod tests;
 
 use std::collections::{BTreeMap, HashMap};
-use std::fmt::Display;
 use std::ops::Range;
 
 use quary_core::changes::{
@@ -33,6 +32,7 @@ use quary_core::selection::{CellAt, Move, Selection};
 use quary_core::type_class::TypeClass;
 use rune::TextEdit;
 
+use crate::commit::sentence;
 use crate::grid::Growth;
 
 use super::TableTab;
@@ -203,16 +203,6 @@ fn never_empty(class: TypeClass, type_name: &str, nullable: bool) -> String {
     format!("{subject} cannot be empty. {instead}")
 }
 
-/// `why` with a capital, to stand on its own.
-pub(super) fn sentence(why: impl Display) -> String {
-    let why = why.to_string();
-    let mut chars = why.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => why,
-    }
-}
-
 impl TableTab {
     /// Finds out how the rows of the table `structure` describes are addressed, so that the pages
     /// select what it takes. Edits staged before stay.
@@ -284,7 +274,7 @@ impl TableTab {
 
     /// The staged edits and what reads the key of a row, or why there are none to be made now.
     fn staging(&self) -> Result<(&ChangeSet, &KeyReader), String> {
-        match self.commits.locked() {
+        match self.commits.flow.locked() {
             Some(why) => Err(why.to_owned()),
             None => self.tracked(),
         }

@@ -1,19 +1,19 @@
 //! What is staged at one moment: the edited, deleted and inserted rows.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use crate::dialect::bool_value;
 use crate::grid::Value;
 use crate::object::ObjectRef;
-use crate::query::page::query_columns;
 use crate::query::raw;
-use crate::query::{QueryColumn, QueryError, RowIdentity, RowKey};
-use crate::schema::{ColumnInfo, Identity, ReferentialAction, TableStructure};
+use crate::query::{QueryError, RowIdentity, RowKey};
+use crate::schema::TableStructure;
 use crate::type_class::TypeClass;
 
 use super::ChangeError;
 use super::read::{Held, ReadRow};
+use super::table::Table;
 
 /// The most characters of a key value a message about its row shows.
 const NAMED_CHARS: usize = 40;
@@ -48,6 +48,27 @@ impl NewValue {
                     || (class == TypeClass::Bool && bool_value(new).is_some() && bool_value(new) == bool_value(read))
             }
             _ => false,
+        }
+    }
+
+    /// Whether the server can take this for `read`, which it writes in a form of its own. Only the
+    /// spellings of a text, a number and a UUID are known well enough to say no.
+    pub(super) fn may_equal(&self, read: Option<&str>, class: TypeClass) -> bool {
+        let (new, read) = match (self, read) {
+            (NewValue::Value(new), Some(read)) => (new.trim(), read.trim()),
+            (NewValue::Null, None) | (NewValue::Default | NewValue::Expr(_), _) => return true,
+            (NewValue::Null, Some(_)) | (NewValue::Value(_), None) => return false,
+        };
+        let is_same = new.eq_ignore_ascii_case(read);
+        let digits = |text: &str| text.replace(['{', '}', '-'], "").to_ascii_lowercase();
+        match class {
+            TypeClass::Text => is_same,
+            TypeClass::Number => match (new.parse::<f64>(), read.parse::<f64>()) {
+                (Ok(new_number), Ok(number)) => is_same || new_number == number,
+                _ => true,
+            },
+            TypeClass::Uuid => digits(new) == digits(read),
+            _ => true,
         }
     }
 
@@ -140,47 +161,6 @@ impl Touched {
     }
 }
 
-/// What the statements need to know of the table. Columns are named by their index in it.
-#[derive(Debug)]
-pub(super) struct Table {
-    pub(super) object: ObjectRef,
-    pub(super) identity: RowIdentity,
-    pub(super) columns: Vec<QueryColumn>,
-    positions: HashMap<String, usize>,
-    refused: Vec<Option<Refused>>,
-    /// The columns of the identity, empty when rows are addressed by their place.
-    pub(super) key: Vec<usize>,
-    /// The columns of each primary key, unique key and unique index, the identity's included.
-    pub(super) unique: Vec<Vec<usize>>,
-    pub(super) self_references: Vec<SelfReference>,
-    /// Whether deleting a row can delete or change others of the table, through a reference of its
-    /// own or through another table.
-    pub(super) deletes_spread: bool,
-    pub(super) checks_whole_rows: bool,
-}
-
-#[derive(Clone, Copy, Debug)]
-enum Refused {
-    Generated,
-    AlwaysIdentity,
-}
-
-/// A foreign key of the table that can point at its own rows.
-#[derive(Debug)]
-pub(super) struct SelfReference {
-    /// Those of its columns the table has.
-    pub(super) columns: Vec<usize>,
-    /// Those of the referenced columns the table has.
-    pub(super) referenced: Vec<usize>,
-    /// Whether the table has every column of both. A key an inheriting table holds can name columns
-    /// of its own, and then values do not tell which row references which.
-    pub(super) is_complete: bool,
-    /// Whether the server changes `columns` when a referenced row is changed or deleted.
-    follows: bool,
-    /// Whether the server gives `columns` up when a referenced key changes.
-    pub(super) clears: bool,
-}
-
 /// A row of the table with staged edits.
 #[derive(Clone, Debug)]
 pub(super) struct Edited {
@@ -207,125 +187,6 @@ pub(super) struct Inserted {
 }
 
 static DEFAULT: NewValue = NewValue::Default;
-
-impl Table {
-    fn new(object: ObjectRef, structure: &TableStructure, identity: RowIdentity, checks_whole_rows: bool) -> Table {
-        let columns = query_columns(structure);
-        let by_name: HashMap<String, usize> = columns
-            .iter()
-            .enumerate()
-            .map(|(at, column)| (column.name.clone(), at))
-            .collect();
-        let position = |name: &String| by_name.get(name).copied();
-        let positions = |names: &[String]| -> Option<Vec<usize>> {
-            let found: Option<Vec<usize>> = names.iter().map(position).collect();
-            found.filter(|found| !found.is_empty())
-        };
-        let key = match &identity {
-            RowIdentity::Key(key) => key
-                .iter()
-                .map(|column| position(&column.name))
-                .collect::<Option<Vec<usize>>>()
-                .unwrap_or_default(),
-            RowIdentity::Locator(_) => Vec::new(),
-        };
-        let keys = structure.primary_key.iter().chain(&structure.unique_keys);
-        let indexes = structure.indexes.iter().filter(|index| index.unique);
-        let mut unique: Vec<Vec<usize>> = Vec::new();
-        let listed = keys
-            .map(|key| &key.columns)
-            .chain(indexes.map(|index| &index.columns))
-            .filter_map(|names| positions(names));
-        for columns in listed.chain(Some(key.clone()).filter(|key| !key.is_empty())) {
-            if !unique.contains(&columns) {
-                unique.push(columns);
-            }
-        }
-        let own = structure.foreign_keys.iter().filter(|foreign| {
-            foreign.referenced_table == object
-                || structure.partition_of.contains(&foreign.referenced_table)
-                || structure.referenced_by.contains(foreign)
-        });
-        let parts: HashSet<&ObjectRef> = structure.parts.iter().collect();
-        let of_parts = structure
-            .referenced_by
-            .iter()
-            .filter(|foreign| parts.contains(&foreign.table));
-        let to_itself = own.chain(of_parts);
-        let deletes_spread = to_itself
-            .clone()
-            .chain(&structure.referenced_by)
-            .any(|foreign| acts(foreign.on_delete));
-        let known = |names: &[String]| -> Vec<usize> { names.iter().filter_map(position).collect() };
-        let self_references = to_itself
-            .map(|foreign| SelfReference {
-                columns: known(&foreign.columns),
-                referenced: known(&foreign.referenced_columns),
-                is_complete: positions(&foreign.columns).is_some() && positions(&foreign.referenced_columns).is_some(),
-                follows: acts(foreign.on_update) || clears(foreign.on_delete),
-                clears: clears(foreign.on_update),
-            })
-            .collect();
-        Table {
-            refused: structure.columns.iter().map(refused).collect(),
-            object,
-            identity,
-            columns,
-            positions: by_name,
-            key,
-            unique,
-            self_references,
-            deletes_spread,
-            checks_whole_rows,
-        }
-    }
-
-    fn position(&self, name: &str) -> Option<usize> {
-        self.positions.get(name).copied()
-    }
-
-    fn known(&self, name: &str) -> Result<usize, ChangeError> {
-        self.position(name)
-            .ok_or_else(|| QueryError::UnknownColumn(name.to_owned()).into())
-    }
-
-    fn writable(&self, name: &str) -> Result<usize, ChangeError> {
-        let at = self.known(name)?;
-        match self.refused.get(at).copied().flatten() {
-            Some(Refused::Generated) => Err(ChangeError::Generated(name.to_owned())),
-            Some(Refused::AlwaysIdentity) => Err(ChangeError::AlwaysIdentity(name.to_owned())),
-            None => Ok(at),
-        }
-    }
-
-    /// Whether a value of the column that is not what was read shows that a row is another one. The
-    /// server may have changed a column that references the same table, and what is generated from
-    /// it, for an earlier statement of the commit.
-    pub(super) fn tells_rows_apart(&self, at: usize) -> bool {
-        let follows = |reference: &SelfReference| reference.follows && reference.columns.contains(&at);
-        let generated = matches!(self.refused.get(at), Some(Some(Refused::Generated)));
-        !generated && !self.key.contains(&at) && !self.self_references.iter().any(follows)
-    }
-}
-
-/// Whether the server changes or deletes the referencing rows, rather than refuse the statement.
-fn acts(action: ReferentialAction) -> bool {
-    !matches!(action, ReferentialAction::NoAction | ReferentialAction::Restrict)
-}
-
-fn clears(action: ReferentialAction) -> bool {
-    matches!(action, ReferentialAction::SetNull | ReferentialAction::SetDefault)
-}
-
-fn refused(column: &ColumnInfo) -> Option<Refused> {
-    if column.generated.is_some() {
-        Some(Refused::Generated)
-    } else if column.identity == Some(Identity::Always) {
-        Some(Refused::AlwaysIdentity)
-    } else {
-        None
-    }
-}
 
 impl Edited {
     /// The value a column was read with: when it was first edited, else the last time.

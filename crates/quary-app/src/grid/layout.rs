@@ -145,6 +145,17 @@ impl Layout {
         });
     }
 
+    /// Scrolls sideways as far as it takes to show the column `column`.
+    pub fn scroll_to_column(&self, column: usize, tx: &mut Tx) {
+        let found = self.clone();
+        self.placed(tx, move |_, placed, tx| {
+            tx.live_only();
+            if let [Some(x), _] = found.reveal(placed, CellAt::new(0, column)) {
+                tx.scroll_to_x(found.viewport_key(), x);
+            }
+        });
+    }
+
     pub fn row_height(&self) -> f32 {
         self.row
     }

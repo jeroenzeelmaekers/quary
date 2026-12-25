@@ -33,6 +33,16 @@ impl<'a> From<Option<&'a str>> for CellValue<'a> {
     }
 }
 
+impl<'a> CellValue<'a> {
+    /// Its text. A default has none yet, and neither has `NULL`.
+    pub fn text(self) -> Option<&'a str> {
+        match self {
+            CellValue::Text(text) => Some(text),
+            CellValue::Null | CellValue::Default => None,
+        }
+    }
+}
+
 impl CellValue<'_> {
     /// All of the value that [`Shown::new`] depends on: its variant, its start and its length.
     /// Hashing it tells whether a drawn cell is still right, at the same cost for any length.

@@ -14,18 +14,22 @@ mod words;
 #[cfg(test)]
 mod conflict_tests;
 #[cfg(test)]
-mod tests;
+mod row_tests;
+#[cfg(test)]
+pub(super) mod tests;
 #[cfg(test)]
 mod transaction_tests;
 
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use quary_core::changes::{self, ApplyError, ChangeError, CommitError, RowRef, RowState, Standing, Statement, script};
+use quary_core::changes::{
+    self, ApplyError, ChangeError, CommitError, Counts, RowRef, RowState, Standing, Statement, script,
+};
 use quary_core::display::{CellValue, Shown};
 use quary_core::error::DbError;
 use quary_core::grid::{Grid, thousands};
-use quary_core::selection::CellAt;
+use quary_core::selection::{CellAt, Selection};
 use quary_core::session::Stop;
 use quary_core::type_class::TypeClass;
 use rune::TextEdit;
@@ -156,6 +160,22 @@ pub struct StagedRow {
 pub fn rows_label(rows: usize) -> String {
     let s = if rows == 1 { "" } else { "s" };
     format!("{} row{s}", thousands(rows as u64))
+}
+
+/// How many rows each kind of edit is staged on, as text: `1 row added, 2 deleted, 3 changed`.
+pub fn changes_label(counts: Counts) -> String {
+    let kinds = [
+        (counts.inserted, "added"),
+        (counts.deleted, "deleted"),
+        (counts.updated, "changed"),
+    ];
+    let mut kinds = kinds.into_iter().filter(|(rows, _)| *rows > 0);
+    let Some((rows, kind)) = kinds.next() else {
+        return rows_label(0);
+    };
+    kinds.fold(format!("{} {kind}", rows_label(rows)), |text, (rows, kind)| {
+        format!("{text}, {} {kind}", thousands(rows as u64))
+    })
 }
 
 fn not_committed(why: &str) -> String {
@@ -402,28 +422,63 @@ impl TableTab {
 
     /// What tells a staged row apart, for a message.
     fn name_of(&self, row: &RowRef) -> String {
-        let named = match row {
-            RowRef::Read(key) => self.edits.staged().and_then(|staged| staged.name_of(key)),
-            RowRef::Inserted(_) => None,
+        let staged = self.edits.staged();
+        let key = match row {
+            RowRef::Read(key) => key,
+            RowRef::Inserted(id) => {
+                let new: Vec<_> = staged.into_iter().flat_map(|staged| staged.inserted()).collect();
+                return match new.iter().position(|other| other == id) {
+                    Some(at) if new.len() > 1 => format!("new row {}", thousands(at as u64 + 1)),
+                    _ => "new row".to_owned(),
+                };
+            }
         };
         let numbered = || {
             let place = self.edits.place_of(row)?;
             Some(format!("row {}", thousands(self.shown_from + place as u64 + 1)))
         };
-        named.or_else(numbered).unwrap_or_else(|| match row {
-            RowRef::Read(_) => "a row on another page".to_owned(),
-            RowRef::Inserted(_) => "a new row".to_owned(),
-        })
+        let named = staged.and_then(|staged| staged.name_of(key));
+        named
+            .or_else(numbered)
+            .unwrap_or_else(|| "a row on another page".to_owned())
     }
 
-    /// The edits are the table's rows now: shows them so at once, and reads the page again under the
-    /// keys the rows have by then.
+    /// Moves a selection that reaches the row `first` to where its active cell is once the rows `gone`,
+    /// of which that is the first, are.
+    fn select_without(&mut self, first: usize, gone: &[usize]) {
+        let area = self.ui.area(&self.grid);
+        let Some(selection) = self
+            .ui
+            .selection()
+            .filter(|_| area.is_some_and(|area| area.rows.end > first))
+        else {
+            return;
+        };
+        let at = selection.active();
+        match gone.binary_search(&at.row) {
+            Ok(_) => self.ui.clear(),
+            Err(before) => self.ui.select(Selection::cell(CellAt::new(at.row - before, at.column))),
+        }
+    }
+
+    /// The edits are the table's rows now: shows them so at once, without the deleted ones, and reads
+    /// the page again under the keys the rows have by then.
     fn saved(&mut self, tab: TabId) -> Vec<TabJob> {
-        let counts = self.edits.staged().map(|staged| staged.counts()).unwrap_or_default();
-        self.tell(format!("Committed {}", rows_label(counts.total())));
+        let counts = self.staged_counts();
+        let committed = format!("Committed: {}", changes_label(counts));
+        self.tell(match self.deletes_also() {
+            Some(also) => format!("{committed}. {also}"),
+            None => committed,
+        });
         for (row, column, value) in self.edits.written(&self.grid) {
             self.grid.set(row, column, value);
         }
+        let deleted = self.edits.deleted_here();
+        if let Some(&first) = deleted.first() {
+            self.select_without(first, &deleted);
+            self.grid = self.grid.without(&deleted);
+        }
+        self.edits.all_are_read(self.grid.len());
         self.drop_edits();
         let recount = counts.inserted + counts.deleted > 0 && (self.counted.is_some() || self.is_counting());
         let mut jobs = self.read_again(tab);
@@ -524,6 +579,7 @@ impl TableTab {
         let may_have_changed = !self.commits.phase.is_free();
         self.commits.step(Event::Discarded);
         self.drop_edits();
+        self.show_rows();
         self.forget_problem();
         self.commits.answer = None;
         self.commits.sheet = None;
@@ -550,6 +606,7 @@ impl TableTab {
         staged
             .step(name, |edits| rows.iter().try_for_each(|row| edits.revert_row(row)))
             .map_err(sentence)?;
+        self.forget_refusal();
         self.show_staged();
         if self.edited_rows() == 0 {
             self.close_sheet();
@@ -574,7 +631,10 @@ impl TableTab {
     /// Shows what is staged now, after it changed by other means than the editor.
     pub fn show_staged(&mut self) {
         self.edits_changed();
-        self.mark_edits();
+        self.show_rows();
+        if self.editing().is_some() {
+            self.follow_edit();
+        }
     }
 
     /// Something was staged or taken back, so what was said of the last commit no longer holds.
@@ -628,7 +688,8 @@ impl TableTab {
 
     /// Whether the last commit failed on the row `i` of the page.
     pub fn is_failed_row(&self, i: usize) -> bool {
-        self.failed_place() == Some(i)
+        let row = self.problem().and_then(|problem| problem.row.as_ref());
+        row.is_some_and(|row| self.edits.is_at(row, i))
     }
 
     /// Whether the last commit failed on the cell at row `i` and column `column` of the page.

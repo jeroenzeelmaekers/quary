@@ -1,6 +1,6 @@
 //! The keys of a focused grid: arrows and their ⇧ and ⌘ forms, Home, End, Page Up, Page Down,
 //! Tab, ⇧Space and ⌃Space, ⌘A, ⌘C and Escape. In a table tab Return, F2 and typing open the
-//! editor on the active cell.
+//! editor on the active cell, and ⌫ deletes the selected rows, once for each press.
 
 use quary_core::selection::{CellAt, GridSize, Move, Selection};
 use rune::{Key, KeyEvent, Mods, Tx};
@@ -19,6 +19,8 @@ pub(super) enum Press {
     Copy,
     /// Edits the active cell, in a grid whose cells can be.
     Edit(Begin),
+    /// Deletes the selected rows, in a grid whose rows can be.
+    Delete,
     /// The selection is now this one; its lead scrolls into view when `reveal` says so.
     Select {
         selection: Selection,
@@ -46,6 +48,7 @@ pub(super) fn on_key(s: &mut AppState, at: TabAt, layout: &Layout, ev: &KeyEvent
             true
         }
         Some(Press::Edit(begin)) => edit::begin(s, at, begin, tx),
+        Some(Press::Delete) => edit::delete(s, at, tx),
         Some(Press::Select { selection, reveal }) => {
             let changed = ui.selection.replace(selection) != Some(selection);
             if changed {
@@ -97,6 +100,9 @@ pub(super) fn pressed(ui: &GridUi, size: GridSize, page: usize, ev: &KeyEvent) -
         }
         Key::Enter | Key::Function(2) if mods == Mods::NONE => {
             return current.map(|_| Press::Edit(Begin::Value));
+        }
+        Key::Backspace | Key::Delete if mods == Mods::NONE => {
+            return current.map(|_| Press::Delete);
         }
         Key::Text(typed) if is_typing(typed, mods) => {
             return current.map(|_| Press::Edit(Begin::Typed(typed.clone())));

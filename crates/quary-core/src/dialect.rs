@@ -62,9 +62,10 @@ pub trait Dialect: Send + Sync {
         self.literal(Some(value), class)
     }
 
-    /// What an `UPDATE` sets a column to for its default.
-    fn default_value(&self) -> &'static str {
-        "DEFAULT"
+    /// What an `UPDATE` sets a column to, and an `INSERT` gives it, for its default. `None` when the
+    /// database has no word for it, as SQLite: an `INSERT` then leaves the column out.
+    fn default_value(&self) -> Option<&'static str> {
+        Some("DEFAULT")
     }
 
     /// The statement that adds a row of nothing but defaults to `table`, a name already written as SQL.

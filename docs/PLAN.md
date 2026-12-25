@@ -7,15 +7,15 @@ issue builds on. An issue may refine a decision; it should not silently contradi
 
 ## Where we are
 
-One crate, about 1,200 lines. It connects to Postgres from a URL on the command line, over TLS by default,
-lists tables and views, streams `SELECT` results through a server-side cursor into a virtualized
-grid, sorts in memory, and runs other statements as written. Each tab keeps its connection open,
-with a real cancel and reconnects. Each connection opens in a window of its own; without a URL the app
-opens a welcome window listing the saved connections, which its form adds, edits and tests. A window holds query
-tabs and table tabs, each with its own session; a table tab pages through a table or view built by
-`TableQuery`, without filter or sort yet, and its other side shows how it is built, read-only. Its
-cells can be edited, and the edits previewed, committed in one transaction or discarded; rows cannot be
-added or deleted yet. There is no other database.
+One crate, about 1,200 lines. It connects to Postgres from a URL on the command line, over TLS by
+default, lists tables and views, streams `SELECT` results through a server-side cursor into a
+virtualized grid, sorts in memory, and runs other statements as written. Each tab keeps its connection
+open, with a real cancel and reconnects. Each connection opens in a window of its own; without a URL the
+app opens a welcome window listing the saved connections, which its form adds, edits and tests. A window
+holds query tabs and table tabs, each with its own session; a table tab pages through a table or view
+built by `TableQuery`, without filter or sort yet, and its other side shows how it is built, read-only.
+Its cells can be edited and its rows added, copied and deleted, and the edits previewed, committed in
+one transaction or discarded. There is no other database.
 
 ## Product principles
 
@@ -123,25 +123,24 @@ pub trait Session: Send {                // one live connection
   running, nothing promises a rollback. A
   command that reconnects or edits the connection of an open window has to ask the same way.
   Force Quit, a crash and a forced shutdown cannot ask.
-- **Staged edits** are committed by `Workspace::request_commit`, the one way in for the shortcut,
-  the preview and the closing question; what holds a commit back for a question belongs there. The
-  tab's own session runs `changes::commit`, never inside a transaction it finds open. The edits are
-  locked while it runs (`table_tab/commit/machine.rs`). A commit leaves no transaction on that
-  session, which the next page needs without one: when it is not known to have ended, also after a
-  panic, the connection is closed and replaced before the tab's next job. A transaction of the user
-  is never ended for it: the job says whether its session can hold one
-  (`ApplyJob::may_meet_users_transaction`), which a table tab's cannot. After a refusal they stay.
-  After a dropped connection they stay locked until `changes::compare` has found every row as it was
-  read, or they are discarded; Quary never sends them again by itself. It counts the rows while it
-  holds them (`Dialect::row_lock`), with a short wait and in a transaction it rolls back, because the
-  server can still be busy with the `COMMIT`. It counts them without the lock too, since a policy of row security can hide
-  a row from the lock alone. A mixed count tells nothing, and with new rows only a
-  deleted row that is still there does. A commit that missed a row reads that row again
-  (`table_tab/commit/conflict.rs`), and the user stages the edit anew on what it holds now or drops
-  it. The strip, the bar and the cells take their words from one place
-  (`table_tab/commit/words.rs`); the closing question has its own for the same phases
-  (`workspace/confirm.rs`). Closing a tab during a commit ends its connection. After
-  a commit the page is read again, and the selection goes along with its row.
+- **Staged edits** are committed by `Workspace::request_commit`, the one way in for the shortcut, the
+  preview and the closing question; what holds a commit back for a question belongs there. The tab's own
+  session runs `changes::commit`, never inside a transaction it finds open. The edits are locked while
+  it runs (`table_tab/commit/machine.rs`). A commit leaves no transaction on that session, which the
+  next page needs without one: when it is not known to have ended, also after a panic, the connection is
+  closed and replaced before the tab's next job. A transaction of the user is never ended for it: the
+  job says whether its session can hold one (`ApplyJob::may_meet_users_transaction`), which a table
+  tab's cannot. After a refusal they stay. After a dropped connection they stay locked until
+  `changes::compare` has found every row as it was read, or they are discarded; Quary never sends them
+  again by itself. It counts the rows while it holds them (`Dialect::row_lock`), with a short wait and
+  in a transaction it rolls back, because the server can still be busy with the `COMMIT`. It counts them
+  without the lock too, since a policy of row security can hide a row from the lock alone. A mixed count
+  tells nothing, and with new rows only a deleted row that is still there does, unless a new row can
+  have its key. A commit that missed a row reads that row again (`table_tab/commit/conflict.rs`), and
+  the user stages the edit anew on what it holds now or drops it. The strip, the bar and the cells take
+  their words from one place (`table_tab/commit/words.rs`); the closing question has its own for the
+  same phases (`workspace/confirm.rs`). Closing a tab during a commit ends its connection. After a
+  commit the page is read again, and the selection goes along with its row.
 - `Event` stays a stream (`Begin(columns)`, `Rows`, `Notice`, `Finished(status)`), and a script can
   produce several result sets. A script runs one statement at a time on its tab's session
   (`quary_core::script`), which adds `Statement(index)` before each statement's events and
@@ -226,30 +225,37 @@ pub trait Session: Send {                // one live connection
 
 ### Editing: the change set
 
-Edits never run on keystroke. `ChangeSet` in core records cell updates, inserted rows and deleted
-rows for one table tab; structure changes are kept apart from it and commit through the same
-`apply`, where each statement says how many rows it has to report. The grid paints them (modified, inserted, deleted), ⌘S
-commits them in one transaction, ⇧⌘⌫ discards them, and ⇧⌘P previews the SQL. Rows are addressed
-by primary key, else a unique not-null key, else a driver row id: `rowid`, and in Postgres `ctid`
-with `tableoid`, `xmin` and the table's file node, because `VACUUM` gives a freed `ctid` to a newer
-row and `VACUUM FULL` or `CLUSTER` moves rows to a new file. A Postgres table that others inherit
-from uses the row id even when it has a key, which does not cover their rows. A table with none of
-these is read-only, as is a materialized view, and says why (`query::identity`).
-An update also requires the columns it writes to hold the values they were read with, and a delete
-every column that was read, so a commit never overwrites someone else's change: a row edit that does
-not touch exactly one row rolls everything back. Deletes run first, then updates, then inserts, except
-that a row gives up a key, a unique value or a reference before another statement needs it gone
-(`quary_core::changes`). When deleting a row can delete or change others of the table through foreign
-keys, every delete runs before the updates, so a delete never silently takes an edited row along; moving
-a row away from a deleted one then takes two commits. Rows that trade their keys cannot be committed at
-once, nor can a changed key and a new reference within the table when the foreign key clears references
-to a changed key. The commit (#45) reads the table's structure again first, because these rules follow
-its foreign keys.
-A cell editor starts from the whole value the server sent, or the staged one, and stages its text
-under the row's key when it closes. A type the server prints but does not read back
-(`Dialect::reads_back`) and a value over 32 KB are not edited in the grid.
-`ChangeSet -> Vec<Statement>` is a pure function per dialect and the most heavily unit-tested code
-in the project.
+Edits never run on keystroke. `ChangeSet` in core records cell updates, inserted rows and deleted rows
+for one table tab; structure changes are kept apart from it and commit through the same `apply`, where
+each statement says how many rows it has to report. The grid paints them (modified, inserted, deleted),
+⌘S commits them in one transaction, ⇧⌘⌫ discards them, and ⇧⌘P previews the SQL. Rows are addressed by
+primary key, else a unique not-null key, else a driver row id: `rowid`, and in Postgres `ctid` with
+`tableoid`, `xmin` and the table's file node, because `VACUUM` gives a freed `ctid` to a newer row and
+`VACUUM FULL` or `CLUSTER` moves rows to a new file. A Postgres table that others inherit from uses the
+row id even when it has a key, which does not cover their rows. A table with none of these is read-only,
+as is a materialized view, and says why (`query::identity`). An update also requires the columns it
+writes to hold the values they were read with, and a delete every column that was read, so a commit
+never overwrites someone else's change: a row edit that does not touch exactly one row rolls everything
+back. Deletes run first, then updates, then inserts, except that a row gives up a key, a unique value or
+a reference before another statement needs it gone (`quary_core::changes`). When deleting a row can
+delete or change others of the table through foreign keys, every delete runs before the updates, so a
+delete never silently takes an edited row along; moving a row away from a deleted one then takes two
+commits. Rows that trade their keys cannot be committed at once, nor can a changed key and a new
+reference within the table when the foreign key clears references to a changed key. The commit (#45)
+reads the table's structure again first, because these rules follow its foreign keys. A cell editor
+starts from the whole value the server sent, or the staged one, and stages its text under the row's key
+when it closes. A type the server prints but does not read back (`Dialect::reads_back`) and a value over
+32 KB are not edited in the grid. A new row has an id of its own instead of a key and is shown after the
+rows of whichever page is shown, since the server has given it no place yet. A copy takes the values as
+shown, except numbered and generated columns, types that do not read back, and the part of a key that
+has a new default for each row (`changes::CopyPlan`): the numbers and UUIDs when it has any, else every
+default that can differ. Of any other key it says that the copy repeats it, but not of a partial index.
+Deleting rows names the tables whose foreign keys make the server delete or change rows along
+(`changes::Spread`), from the structure alone and one step far. Where the database has no `DEFAULT`
+among values (`Dialect::default_value`), an `INSERT` leaves such a column out, so rows with other
+columns left out get a statement of their own. Staged rows keep their columns by name, never by their
+place on screen. `ChangeSet -> Vec<Statement>` is a pure function per dialect and the most heavily
+unit-tested code in the project.
 
 ### Connections and secrets
 

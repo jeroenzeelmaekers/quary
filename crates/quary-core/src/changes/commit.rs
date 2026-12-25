@@ -164,7 +164,7 @@ pub struct Check {
     pub unheld: Option<String>,
     /// How many rows it asks about.
     pub rows: u64,
-    /// Whether the commit deletes them, rather than edits them.
+    /// Whether the commit deletes them and adds no row that can have the key of one.
     pub deleted: bool,
 }
 

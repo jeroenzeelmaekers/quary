@@ -2,7 +2,7 @@
 //! editing it.
 
 use quary_core::selection::{CellAt, Selection};
-use rune::{ElementInfo, Env, Ime, Key, KeyEvent, Mods, Runtime};
+use rune::{ElementInfo, Ime, Key, KeyEvent, Mods, Runtime};
 
 use quary_core::error::DbError;
 use quary_core::grid::{Column, Row};
@@ -16,6 +16,7 @@ use crate::session::RunUpdate;
 use crate::source::Source;
 use crate::state::AppState;
 use crate::table_tab::GRID;
+use crate::table_tab::commit::tests::window;
 use crate::table_tab::commit::{COMMIT, DISCARD, PREVIEW};
 use crate::{commands as registry, windows};
 
@@ -52,9 +53,7 @@ impl Screen {
         let lines = w.tables.iter().find(|t| t.object.name == "order_lines").cloned();
         let lines = lines.expect("the demo has order lines");
         w.open_object_in_new_tab(lines.kind, &lines.object);
-        let mut screen = Screen {
-            rt: Runtime::new(s, crate::view::view, size, Env::new(false, 2.0)),
-        };
+        let mut screen = Screen { rt: window(s, size) };
         screen.draw();
         screen.rt.update(|s, tx| {
             let table = s.current_mut().and_then(|w| w.active_table_mut());
@@ -481,7 +480,9 @@ fn rows_behind_the_structure_can_be_neither_edited_nor_committed() {
     screen.rt.update(|s, tx| {
         registry::press(s, SET_NULL, tx);
     });
-    let acts = [EDIT, SET_NULL, REVERT, REVERT_ROW, COMMIT, PREVIEW, DISCARD];
+    let acts = [
+        EDIT, SET_NULL, REVERT, REVERT_ROW, ADD, DUPLICATE, DELETE, COMMIT, PREVIEW, DISCARD,
+    ];
     for id in acts {
         assert!(registry::is_enabled(&screen.rt.state, id), "{id}");
     }
@@ -515,4 +516,76 @@ fn an_edited_cell_takes_the_colours_of_the_theme_the_settings_change_to() {
     let light = mark(Appearance::Light);
     assert_ne!(mark(Appearance::Dark), light);
     assert_eq!(mark(Appearance::Light), light);
+}
+
+#[test]
+fn backspace_deletes_the_row_and_keeps_it_again_but_edits_text_in_an_editor() {
+    let mut screen = Screen::open();
+    screen.key(Key::Backspace);
+    assert_eq!(screen.table().row_mark(PRODUCT.row), Some(RowMark::Deleted));
+    screen.key(Key::Backspace);
+    assert_eq!(screen.table().row_mark(PRODUCT.row), None);
+    screen.key(Key::Text("n".into()));
+    screen.key(Key::Text("o".into()));
+    screen.key(Key::Backspace);
+    assert_eq!(screen.typed(), Some("n"));
+    assert_eq!(screen.table().row_mark(PRODUCT.row), None);
+}
+
+#[test]
+fn a_held_backspace_deletes_once_and_a_second_press_after_a_new_row_went_does_nothing() {
+    let mut screen = Screen::open();
+    let backspace = KeyEvent {
+        key: Key::Backspace,
+        mods: Mods::NONE,
+    };
+    screen.key(Key::Backspace);
+    screen.rt.repeat_key(backspace.clone());
+    screen.draw();
+    assert_eq!(screen.table().row_mark(PRODUCT.row), Some(RowMark::Deleted));
+    screen.key(Key::Backspace);
+    screen.rt.update(|s, tx| {
+        registry::press(s, ADD, tx);
+    });
+    screen.draw();
+    screen.key(Key::Backspace);
+    screen.rt.repeat_key(backspace);
+    screen.draw();
+    screen.key(Key::Backspace);
+    assert_eq!((screen.table().edited_rows(), screen.active()), (0, None));
+    screen.key(Key::Down);
+    assert_eq!(
+        screen.active(),
+        Some(CellAt::default()),
+        "the grid still has the focus, and the first cell is next"
+    );
+    screen.key_with(Key::Command('i'), Mods::CMD);
+    assert_eq!(screen.table().edited_rows(), 1, "one press adds one row");
+    for held in ['i', 'd'] {
+        screen.rt.repeat_key(KeyEvent {
+            key: Key::Command(held),
+            mods: Mods::CMD,
+        });
+        screen.draw();
+        assert_eq!(screen.table().edited_rows(), 1, "a held key adds no rows");
+    }
+}
+
+#[test]
+fn a_row_added_far_below_is_scrolled_to_and_takes_what_is_typed() {
+    let mut screen = Screen::open();
+    let rows = screen.table().grid.len();
+    screen.rt.update(|s, tx| {
+        registry::press(s, ADD, tx);
+    });
+    screen.draw();
+    assert_eq!(screen.active(), Some(CellAt::new(rows, 0)));
+    assert!(
+        screen.element(&format!("{rows}/c0")).is_some(),
+        "the new row is in sight"
+    );
+    screen.key(Key::Text("7".into()));
+    screen.key(Key::Enter);
+    let first = screen.table().cell(rows, 0);
+    assert_eq!(first, CellState::New(CellValue::Text("7")));
 }

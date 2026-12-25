@@ -224,8 +224,12 @@ impl TableTab {
 
     /// Shows that the thread the read needed could not be started.
     pub fn structure_worker_failed(&mut self, err: impl std::fmt::Display) {
+        self.structure_failed(format!("could not start a worker thread: {err}"));
+    }
+
+    /// Ends the read in flight, if any, with `error`.
+    pub(super) fn structure_failed(&mut self, error: String) {
         if let Some(attempt) = self.pane.phase.loading() {
-            let error = format!("could not start a worker thread: {err}");
             self.pane.finish(u64::from(attempt.0), Err(error));
         }
     }

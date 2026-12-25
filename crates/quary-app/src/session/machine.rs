@@ -13,16 +13,18 @@ pub enum State {
     Idle,
     Connecting {
         attempt: Attempt,
+        /// Whether the job waits and tries again when this fails, as after a drop.
+        patient: bool,
     },
     /// Open, waiting for work.
     Ready,
     Running,
-    /// The connection dropped under a job; `tries` reconnects have been started for it.
+    /// The connection dropped under a job; `tries` reconnects have been started since.
     Reconnecting {
         attempt: Attempt,
         tries: u32,
-        /// Whether the job runs again on the new connection, else it fails with `cause`.
-        repeat: bool,
+        then: Then,
+        /// Why there is no connection now.
         cause: DbError,
     },
     /// Every reconnect failed, or the job that waited for one was stopped. The next job starts
@@ -30,10 +32,23 @@ pub enum State {
     Lost(DbError),
 }
 
+/// What becomes of the job whose connection dropped.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Then {
+    /// It runs on the new connection.
+    Run,
+    /// It fails with this once the new connection is open.
+    Fail(DbError),
+    /// It failed at once: only the session waits for the new connection.
+    Ended,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     /// A job was taken from the queue.
-    Job,
+    Job {
+        patient: bool,
+    },
     Opened {
         attempt: Attempt,
     },
@@ -51,10 +66,14 @@ pub enum Event {
     },
     /// The job returned, with the connection still open.
     Returned,
-    /// The job failed because the connection is gone. `repeatable` when it may run again.
+    /// The connection under the job is gone.
     Dropped {
         err: DbError,
-        repeatable: bool,
+        then: Then,
+    },
+    /// The connection is gone, found out while no job was in hand.
+    FoundDead {
+        err: DbError,
     },
 }
 
@@ -77,20 +96,23 @@ pub enum Effect {
 
 pub fn step(seq: &mut Seq, state: &mut State, event: Event) -> Effects<Effect> {
     match (&*state, event) {
-        (State::Idle | State::Lost(_), Event::Job) => {
+        (State::Idle | State::Lost(_), Event::Job { patient }) => {
             let attempt = seq.next();
-            *state = State::Connecting { attempt };
+            *state = State::Connecting { attempt, patient };
             Effects::two(Effect::Report(Health::Connecting), Effect::Connect { attempt })
         }
-        (State::Ready, Event::Job) => {
+        (State::Ready, Event::Job { .. }) => {
             *state = State::Running;
             Effects::one(Effect::Run)
         }
-        (State::Connecting { attempt }, Event::Opened { attempt: a }) if *attempt == a => {
+        (State::Connecting { attempt, .. }, Event::Opened { attempt: a }) if *attempt == a => {
             *state = State::Running;
             Effects::two(Effect::Report(Health::Connected), Effect::Run)
         }
-        (State::Connecting { attempt }, Event::OpenFailed { attempt: a, err }) if *attempt == a => {
+        (State::Connecting { attempt, patient }, Event::OpenFailed { attempt: a, err }) if *attempt == a => {
+            if *patient {
+                return reconnect(seq, state, 1, Then::Run, err);
+            }
             *state = State::Lost(err.clone());
             Effects::two(Effect::Report(Health::Lost(err.clone())), Effect::Fail(err))
         }
@@ -98,54 +120,70 @@ pub fn step(seq: &mut Seq, state: &mut State, event: Event) -> Effects<Effect> {
             *state = State::Ready;
             Effects::none()
         }
-        (State::Running, Event::Dropped { err, repeatable }) => reconnect(seq, state, 1, repeatable, err),
+        (State::Running, Event::Dropped { err, then }) => {
+            let mut effects = Effects::none();
+            if then == Then::Ended {
+                effects.push(Effect::Fail(err.clone()));
+            }
+            effects.extend(reconnect(seq, state, 1, then, err));
+            effects
+        }
+        (State::Ready, Event::FoundDead { err }) => {
+            *state = State::Lost(err);
+            Effects::none()
+        }
         (State::Reconnecting { attempt, .. }, Event::Due { attempt: a }) if *attempt == a => {
             Effects::one(Effect::Connect { attempt: a })
         }
-        (State::Reconnecting { attempt, cause, .. }, Event::Stopped { attempt: a }) if *attempt == a => {
-            let cause = cause.clone();
-            *state = State::Lost(cause.clone());
-            Effects::two(Effect::Report(Health::Lost(cause.clone())), Effect::Fail(cause))
-        }
         (
             State::Reconnecting {
-                attempt, repeat, cause, ..
+                attempt, then, cause, ..
             },
-            Event::Opened { attempt: a },
+            Event::Stopped { attempt: a },
         ) if *attempt == a => {
-            let then = if *repeat {
-                Effect::Run
+            let (then, cause) = (then.clone(), cause.clone());
+            *state = State::Lost(cause.clone());
+            gave_up(Health::Stopped(cause.clone()), &then, cause)
+        }
+        (State::Reconnecting { attempt, then, .. }, Event::Opened { attempt: a }) if *attempt == a => {
+            let then = then.clone();
+            *state = if then == Then::Run {
+                State::Running
             } else {
-                Effect::Fail(cause.clone())
+                State::Ready
             };
-            *state = if *repeat { State::Running } else { State::Ready };
-            Effects::two(Effect::Report(Health::Connected), then)
+            let connected = Effect::Report(Health::Connected);
+            match then {
+                Then::Run => Effects::two(connected, Effect::Run),
+                Then::Fail(err) => Effects::two(connected, Effect::Fail(err)),
+                Then::Ended => Effects::one(connected),
+            }
         }
         (
             State::Reconnecting {
-                attempt, tries, repeat, ..
+                attempt, tries, then, ..
             },
             Event::OpenFailed { attempt: a, err },
         ) if *attempt == a => {
-            let (tries, repeat) = (*tries + 1, *repeat);
-            reconnect(seq, state, tries, repeat, err)
+            let (tries, then) = (*tries + 1, then.clone());
+            reconnect(seq, state, tries, then, err)
         }
         _ => Effects::none(),
     }
 }
 
 /// Starts reconnect number `tries`, or gives up as lost with `cause` when none is left.
-fn reconnect(seq: &mut Seq, state: &mut State, tries: u32, repeat: bool, cause: DbError) -> Effects<Effect> {
+fn reconnect(seq: &mut Seq, state: &mut State, tries: u32, then: Then, cause: DbError) -> Effects<Effect> {
     let Some(delay) = reconnect_delay(tries) else {
         *state = State::Lost(cause.clone());
-        return Effects::two(Effect::Report(Health::Lost(cause.clone())), Effect::Fail(cause));
+        return gave_up(Health::Lost(cause.clone()), &then, cause);
     };
     let attempt = seq.next();
     let first = tries == 1;
     *state = State::Reconnecting {
         attempt,
         tries,
-        repeat,
+        then,
         cause,
     };
     let wait = Effect::Wait { attempt, delay };
@@ -153,6 +191,14 @@ fn reconnect(seq: &mut Seq, state: &mut State, tries: u32, repeat: bool, cause: 
         Effects::two(Effect::Report(Health::Reconnecting), wait)
     } else {
         Effects::one(wait)
+    }
+}
+
+fn gave_up(health: Health, then: &Then, cause: DbError) -> Effects<Effect> {
+    let report = Effect::Report(health);
+    match then {
+        Then::Ended => Effects::one(report),
+        Then::Run | Then::Fail(_) => Effects::two(report, Effect::Fail(cause)),
     }
 }
 
@@ -180,29 +226,28 @@ mod tests {
 
         fn attempt(&self) -> Attempt {
             match self.state {
-                State::Connecting { attempt } | State::Reconnecting { attempt, .. } => attempt,
+                State::Connecting { attempt, .. } | State::Reconnecting { attempt, .. } => attempt,
                 _ => panic!("no attempt in {:?}", self.state),
             }
         }
 
         fn ready() -> Machine {
             let mut m = Machine::new();
-            m.step(Event::Job);
+            m.step(JOB);
             m.step(Event::Opened { attempt: m.attempt() });
             m.step(Event::Returned);
             m
         }
 
-        fn dropped(repeatable: bool) -> Machine {
+        fn dropped(then: Then) -> Machine {
             let mut m = Machine::ready();
-            m.step(Event::Job);
-            m.step(Event::Dropped {
-                err: closed(),
-                repeatable,
-            });
+            m.step(JOB);
+            m.step(Event::Dropped { err: closed(), then });
             m
         }
     }
+
+    const JOB: Event = Event::Job { patient: false };
 
     fn closed() -> DbError {
         DbError::new("connection closed")
@@ -215,7 +260,7 @@ mod tests {
     #[test]
     fn the_first_job_connects_then_runs() {
         let mut m = Machine::new();
-        let effects = m.step(Event::Job);
+        let effects = m.step(JOB);
         let attempt = m.attempt();
         assert_eq!(
             effects,
@@ -234,7 +279,7 @@ mod tests {
     fn later_jobs_reuse_the_open_connection() {
         let mut m = Machine::ready();
         for _ in 0..10 {
-            assert_eq!(m.step(Event::Job), [Effect::Run]);
+            assert_eq!(m.step(JOB), [Effect::Run]);
             assert_eq!(m.step(Event::Returned), []);
         }
         assert_eq!(m.state, State::Ready);
@@ -243,7 +288,7 @@ mod tests {
     #[test]
     fn a_first_connection_that_fails_is_lost_and_fails_the_job() {
         let mut m = Machine::new();
-        m.step(Event::Job);
+        m.step(JOB);
         let effects = m.step(Event::OpenFailed {
             attempt: m.attempt(),
             err: refused(),
@@ -258,12 +303,12 @@ mod tests {
     #[test]
     fn a_job_after_the_connection_was_lost_connects_again() {
         let mut m = Machine::new();
-        m.step(Event::Job);
+        m.step(JOB);
         m.step(Event::OpenFailed {
             attempt: m.attempt(),
             err: refused(),
         });
-        let effects = m.step(Event::Job);
+        let effects = m.step(JOB);
         assert_eq!(effects[0], Effect::Report(Health::Connecting));
         assert!(matches!(m.state, State::Connecting { .. }));
     }
@@ -271,10 +316,10 @@ mod tests {
     #[test]
     fn a_dropped_connection_waits_reconnects_and_runs_the_job_again() {
         let mut m = Machine::ready();
-        m.step(Event::Job);
+        m.step(JOB);
         let effects = m.step(Event::Dropped {
             err: closed(),
-            repeatable: true,
+            then: Then::Run,
         });
         let attempt = m.attempt();
         assert_eq!(
@@ -296,8 +341,14 @@ mod tests {
     }
 
     #[test]
-    fn a_job_that_may_not_repeat_fails_once_the_connection_is_back() {
-        let mut m = Machine::dropped(false);
+    fn a_job_that_may_not_repeat_fails_with_its_own_error_once_the_connection_is_back() {
+        let mut m = Machine::dropped(Then::Fail(closed()));
+        let attempt = m.attempt();
+        m.step(Event::Due { attempt });
+        m.step(Event::OpenFailed {
+            attempt,
+            err: refused(),
+        });
         let attempt = m.attempt();
         m.step(Event::Due { attempt });
         assert_eq!(
@@ -305,12 +356,72 @@ mod tests {
             [Effect::Report(Health::Connected), Effect::Fail(closed())]
         );
         assert_eq!(m.state, State::Ready);
-        assert_eq!(m.step(Event::Job), [Effect::Run]);
+        assert_eq!(m.step(JOB), [Effect::Run]);
+    }
+
+    #[test]
+    fn a_job_that_ended_with_the_drop_fails_before_the_wait_and_only_then() {
+        let drop = |m: &mut Machine| {
+            m.step(JOB);
+            m.step(Event::Dropped {
+                err: closed(),
+                then: Then::Ended,
+            })
+        };
+        let mut m = Machine::ready();
+        let effects = drop(&mut m);
+        assert_eq!(
+            effects[..2],
+            [Effect::Fail(closed()), Effect::Report(Health::Reconnecting)]
+        );
+        assert!(matches!(effects[2], Effect::Wait { .. }));
+        let attempt = m.attempt();
+        assert_eq!(m.step(Event::Opened { attempt }), [Effect::Report(Health::Connected)]);
+        assert_eq!(m.state, State::Ready);
+        drop(&mut m);
+        let attempt = m.attempt();
+        assert_eq!(
+            m.step(Event::Stopped { attempt }),
+            [Effect::Report(Health::Stopped(closed()))]
+        );
+    }
+
+    #[test]
+    fn a_patient_job_waits_when_its_session_cannot_connect() {
+        let mut m = Machine::new();
+        m.step(Event::Job { patient: true });
+        let effects = m.step(Event::OpenFailed {
+            attempt: m.attempt(),
+            err: refused(),
+        });
+        let attempt = m.attempt();
+        assert_eq!(
+            effects,
+            [
+                Effect::Report(Health::Reconnecting),
+                Effect::Wait {
+                    attempt,
+                    delay: RECONNECT_DELAYS[0]
+                }
+            ]
+        );
+        assert_eq!(
+            m.step(Event::Opened { attempt }),
+            [Effect::Report(Health::Connected), Effect::Run]
+        );
+    }
+
+    #[test]
+    fn a_connection_found_dead_between_jobs_is_opened_for_the_next_one() {
+        let mut m = Machine::ready();
+        assert_eq!(m.step(Event::FoundDead { err: closed() }), []);
+        assert_eq!(m.state, State::Lost(closed()));
+        assert_eq!(m.step(JOB)[0], Effect::Report(Health::Connecting));
     }
 
     #[test]
     fn reconnects_back_off_and_then_give_up_as_lost() {
-        let mut m = Machine::dropped(true);
+        let mut m = Machine::dropped(Then::Run);
         for delay in &RECONNECT_DELAYS[1..] {
             let attempt = m.attempt();
             m.step(Event::Due { attempt });
@@ -343,20 +454,20 @@ mod tests {
 
     #[test]
     fn a_stop_while_waiting_to_reconnect_gives_up_until_the_next_job() {
-        let mut m = Machine::dropped(true);
+        let mut m = Machine::dropped(Then::Run);
         let attempt = m.attempt();
         assert_eq!(
             m.step(Event::Stopped { attempt }),
-            [Effect::Report(Health::Lost(closed())), Effect::Fail(closed())]
+            [Effect::Report(Health::Stopped(closed())), Effect::Fail(closed())]
         );
         assert_eq!(m.state, State::Lost(closed()));
         assert_eq!(m.step(Event::Due { attempt }), []);
-        assert_eq!(m.step(Event::Job)[0], Effect::Report(Health::Connecting));
+        assert_eq!(m.step(JOB)[0], Effect::Report(Health::Connecting));
     }
 
     #[test]
     fn answers_to_an_earlier_attempt_change_nothing() {
-        let mut m = Machine::dropped(true);
+        let mut m = Machine::dropped(Then::Run);
         let stale = m.attempt();
         m.step(Event::Due { attempt: stale });
         m.step(Event::OpenFailed {
@@ -376,7 +487,7 @@ mod tests {
         assert_eq!(
             m.step(Event::Dropped {
                 err: closed(),
-                repeatable: true
+                then: Then::Run
             }),
             []
         );

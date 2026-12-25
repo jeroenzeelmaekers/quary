@@ -13,7 +13,7 @@ use crate::ui::icons::Icon;
 use crate::ui::{self, Theme};
 use crate::{diagnostics, query_tab, sidebar, sql_file, table_tab, unsaved, windows};
 
-use super::{Tab, TabAt, TabKind, Workspace, confirm, pill, strip};
+use super::{Tab, TabAt, TabKind, Workspace, confirm, connection, pill, strip};
 
 /// Below this width of the main pane the toolbar's buttons are icons, so the connection pill
 /// keeps room for its environment tag.
@@ -76,9 +76,10 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
     let id = w.id;
     let tab = w.active();
     let mut layer = vec![windows::titled(w.title())];
-    let pane = match tab {
-        Some(tab) => tab_pane(s, w, tab, cx, &t, &mut layer).key(Tab::key(tab.id)),
-        None => col().key("empty").w_full().grow(1.0).min_h(0.0),
+    let pane = match (connection::page(s, w, &t), tab) {
+        (Some(page), _) => page,
+        (None, Some(tab)) => tab_pane(s, w, tab, cx, &t, &mut layer).key(Tab::key(tab.id)),
+        (None, None) => col().key("empty").w_full().grow(1.0).min_h(0.0),
     };
     let mut main = col()
         .key("main")
@@ -101,6 +102,7 @@ pub fn view(s: &AppState, w: &Workspace, cx: &mut Cx<AppState>) -> El {
         .children(sql_file::line(w, &t))
         .child(strip::view(s, w, cx, &t))
         .child(ui::rule(&t))
+        .children(connection::banner(s, w, &t))
         .children(unsaved::offer(s, w, &t))
         .child(pane);
     let title = tab.map_or("", |t| t.title.as_str());

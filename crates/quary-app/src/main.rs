@@ -39,7 +39,7 @@ use session::RunUpdate;
 use source::Source;
 use state::AppState;
 use windows::{Host, MAIN, Role};
-use workspace::{Conn, Workspace};
+use workspace::{Workspace, connection_scenes};
 
 /// The run time the `demo` scene shows, so its snapshot does not change with the machine.
 const SCENE_RUN_TIME: Duration = Duration::from_millis(12);
@@ -352,7 +352,22 @@ fn from_url(s: &mut AppState) {
 
 fn unreachable(s: &mut AppState) {
     if let Some(w) = main_workspace(s) {
-        w.conn = Conn::Failed("connection refused (os error 61)".into());
+        connection_scenes::failed(w);
+    }
+}
+
+/// A window whose connection is in the state `scene` sets, before it ever opened.
+fn before_it_opened(s: &mut AppState, scene: fn(&mut Workspace)) {
+    if let Some(w) = main_workspace(s) {
+        scene(w);
+    }
+}
+
+/// The demo, open with a table on screen, when its connection gets into the state `scene` sets.
+fn dropped(s: &mut AppState, scene: fn(&mut Workspace)) {
+    demo(s);
+    if let Some(w) = main_workspace(s) {
+        scene(w);
     }
 }
 
@@ -555,6 +570,16 @@ fn main() {
             ("connecting", connecting),
             ("from-url", from_url),
             ("unreachable", unreachable),
+            ("connecting-tunnel", |s| before_it_opened(s, connection_scenes::tunnel)),
+            ("connecting-schema", |s| before_it_opened(s, connection_scenes::schema)),
+            ("connecting-cancelled", |s| {
+                before_it_opened(s, connection_scenes::cancelled)
+            }),
+            ("unreachable-query", |s| {
+                before_it_opened(s, connection_scenes::failed_with_query)
+            }),
+            ("reconnecting", |s| dropped(s, connection_scenes::reconnecting)),
+            ("connection-lost", |s| dropped(s, connection_scenes::lost)),
             ("failed", failed),
             ("query", query),
             ("query-no-rows", query_no_rows),

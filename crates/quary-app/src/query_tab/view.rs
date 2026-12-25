@@ -20,15 +20,15 @@ use super::{QueryTab, Shown, messages, results};
 /// What stands in for results before a run returns any.
 fn placeholder(s: &AppState, w: &Workspace, q: &QueryTab, t: &Theme) -> El {
     let (message, detail, next) = match &w.conn {
-        Conn::Connecting => ("Connecting…", None, None),
-        Conn::Failed(err) => ("Not connected", Some(err.clone()), None),
-        _ if q.is_running() => ("Running…", None, None),
-        _ if w.has_no_tables() => (
+        Conn::Ready(_) if q.is_running() => ("Running…", None, None),
+        Conn::Ready(_) if w.has_no_tables() => (
             "This database has no tables yet",
-            Some("Create one with SQL above, then refresh.".to_owned()),
+            Some("Create one with SQL above, then refresh."),
             Some(next_action(s, sidebar::REFRESH_ALL, "Refresh", t)),
         ),
-        _ => ("Pick a table, or write a query and press ⌘↩", None, None),
+        Conn::Ready(_) => ("Pick a table, or write a query and press ⌘↩", None, None),
+        Conn::Reconnecting { .. } if q.is_running() => ("Waiting for the connection…", None, None),
+        conn => (conn.label(), None, None),
     };
     let mut body = col()
         .items_center()
@@ -165,11 +165,6 @@ fn status_bar(w: &Workspace, q: &QueryTab, t: &Theme) -> El {
         Some(grid) => matches!(grid.status, grid::Status::Failed(_)),
         None => q.output.has_failure(),
     };
-    let connection = match &w.conn {
-        Conn::Connecting => "Connecting…".to_owned(),
-        Conn::Ready(name) => name.clone(),
-        Conn::Failed(_) => "Not connected".to_owned(),
-    };
     row()
         .key("status")
         .w_full()
@@ -195,7 +190,7 @@ fn status_bar(w: &Workspace, q: &QueryTab, t: &Theme) -> El {
                 .center_y()
                 .children(transaction_badge(q, t))
                 .child(
-                    text(connection)
+                    text(w.conn.label())
                         .key("connection")
                         .font(t.ty.secondary)
                         .color(t.faint_text),

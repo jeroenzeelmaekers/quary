@@ -1,8 +1,9 @@
 //! What the cells selected in a table tab can be set to and what can be done to its rows, by the Edit
 //! menu or the grid's context menu.
 
+use quary_core::form::{Form, Moment};
 use quary_core::selection::CellAt;
-use rune::{LiveRegion, Tx};
+use rune::{LiveRegion, LocalTime, Tx};
 
 use crate::commands::Command;
 use crate::grid;
@@ -18,6 +19,8 @@ pub const PASTE: &str = "cell.paste";
 pub const SET_NULL: &str = "cell.set_null";
 pub const SET_EMPTY: &str = "cell.set_empty";
 pub const SET_DEFAULT: &str = "cell.set_default";
+pub const SET_NOW: &str = "cell.set_now";
+pub const GENERATE_UUID: &str = "cell.generate_uuid";
 pub const REVERT: &str = "cell.revert";
 pub const REVERT_ROW: &str = "row.revert";
 /// The grid answers ⌘Z and ⇧⌘Z with these itself, as it does ⌘C: a text field keeps them for its own
@@ -54,6 +57,22 @@ pub const COMMANDS: &[Command] = &[
     setting(SET_NULL, "Set NULL", |s, tx| assign(s, Assign::Null, tx)),
     setting(SET_EMPTY, "Set Empty", |s, tx| assign(s, Assign::Empty, tx)),
     setting(SET_DEFAULT, "Set Default", |s, tx| assign(s, Assign::Default, tx)),
+    Command {
+        id: SET_NOW,
+        title: "Set Now",
+        category: "Edit",
+        default_keys: "mod+semicolon",
+        enabled: |s| selected(s).is_some_and(|table| table.has_selected_only(Form::has_now)),
+        run: |s, tx| assign(s, Assign::Now(moment(LocalTime::at(tx.unix_ms()))), tx),
+    },
+    Command {
+        id: GENERATE_UUID,
+        title: "Generate UUID",
+        category: "Edit",
+        default_keys: "",
+        enabled: |s| selected(s).is_some_and(|table| table.has_selected_only(is_uuid)),
+        run: |s, tx| assign(s, Assign::Uuid, tx),
+    },
     Command {
         id: REVERT,
         title: "Revert Cell",
@@ -125,6 +144,8 @@ pub const MENU: &[Option<&str>] = &[
     Some(SET_NULL),
     Some(SET_EMPTY),
     Some(SET_DEFAULT),
+    Some(SET_NOW),
+    Some(GENERATE_UUID),
     Some(REVERT),
     Some(REVERT_ROW),
     None,
@@ -154,6 +175,33 @@ pub fn restores(s: &AppState) -> bool {
     selected(s).is_some_and(TableTab::has_only_deleted_selected)
 }
 
+fn is_uuid(form: Form) -> bool {
+    form == Form::Uuid
+}
+
+fn moment(at: LocalTime) -> Moment {
+    Moment {
+        year: at.year,
+        month: at.month,
+        day: at.day,
+        hour: at.hour,
+        minute: at.minute,
+        second: at.second,
+        offset: at.offset,
+    }
+}
+
+/// Whether the context menu lists the command `id`: one that needs a type is left out for cells of
+/// another.
+pub fn is_offered(s: &AppState, id: &str) -> bool {
+    let has_only = |is: fn(Form) -> bool| in_front(s).is_some_and(|table| table.has_selected_only(is));
+    match id {
+        SET_NOW => has_only(Form::has_now),
+        GENERATE_UUID => has_only(is_uuid),
+        _ => true,
+    }
+}
+
 /// Why the command `id` cannot change the selected cells or the rows, or go through the history.
 pub fn missing(s: &AppState, id: &str) -> Option<String> {
     if let Some(walk) = walk_of(id) {
@@ -166,9 +214,16 @@ pub fn missing(s: &AppState, id: &str) -> Option<String> {
     let table = table.filter(|_| MENU.contains(&Some(id)))?;
     match table.staging() {
         Err(why) => Some(why),
-        Ok(_) if id == REVERT && !table.has_edit_selected() => Some("No selected cell has an edit".to_owned()),
-        Ok(_) if id == REVERT_ROW && !table.has_edited_row_selected() => Some("No selected row has an edit".to_owned()),
-        Ok(_) => None,
+        Ok(_) => {
+            let why = match id {
+                REVERT if !table.has_edit_selected() => "No selected cell has an edit",
+                REVERT_ROW if !table.has_edited_row_selected() => "No selected row has an edit",
+                SET_NOW if !table.has_selected_only(Form::has_now) => "Only a date or a time can be set to now",
+                GENERATE_UUID if !table.has_selected_only(is_uuid) => "Only a UUID column holds one",
+                _ => return None,
+            };
+            Some(why.to_owned())
+        }
     }
 }
 

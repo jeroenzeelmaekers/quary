@@ -9,6 +9,7 @@ pub mod dialect;
 pub mod display;
 pub mod driver;
 pub mod error;
+pub mod form;
 pub mod format;
 pub mod grid;
 pub mod history;

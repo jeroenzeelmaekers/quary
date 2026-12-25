@@ -3,8 +3,10 @@
 
 use quary_core::display::Face;
 use quary_core::selection::CellAt;
-use rune::{Color, El, Key, KeyEvent, LiveRegion, TextEdit, Tx, auto_grow, col, text_input};
-use rune_kit::TableStyle;
+use rune::{
+    Align, AutoComplete, Color, El, HasPopup, Key, KeyEvent, LiveRegion, Side, TextEdit, Tx, auto_grow, col, text_input,
+};
+use rune_kit::{PopupItem, PopupList, TableStyle};
 
 use crate::grid::Layout;
 use crate::state::AppState;
@@ -12,15 +14,19 @@ use crate::table_tab::{GRID, TableTab};
 use crate::ui::Theme;
 use crate::workspace::{Tab, TabAt};
 
-use super::{Begin, Field, RowMark, Then};
+use super::{Assign, Begin, Field, RowMark, Then};
 
 /// The key of the editor's text field.
 pub const EDITOR: &str = "cell-input";
+/// The key of the list of the values a cell can have.
+const CHOICES: &str = "cell-choices";
 /// The most lines the editor grows to before it scrolls.
 const LINES: usize = 6;
 const RING: f32 = 1.5;
 /// The least width of the editor, for a column that leaves its text no room.
 const NARROWEST: f32 = 120.0;
+/// The most the list of values grows to for a long one.
+const WIDEST: f32 = 360.0;
 
 /// What the editor is drawn with, copied into the closure a table asks for its rows.
 #[derive(Clone, Copy)]
@@ -84,6 +90,28 @@ pub fn begin(s: &mut AppState, at: TabAt, begin: Begin, tx: &mut Tx) -> bool {
     true
 }
 
+/// Sets the selected booleans of the table tab at `at` to their next value and says it aloud;
+/// `false` when the selection holds anything else or cannot be edited. A key that is held down
+/// changes nothing more.
+pub fn toggle(s: &mut AppState, at: TabAt, tx: &mut Tx) -> bool {
+    let Some(table) = table_mut(s, at) else {
+        return false;
+    };
+    let Some(next) = table.next_boolean() else {
+        return false;
+    };
+    if tx.key_repeat() {
+        return true;
+    }
+    let said = match (table.assign(next), next) {
+        (Err(why), _) => why,
+        (Ok(()), Assign::Bool(on)) => on.to_string(),
+        (Ok(()), _) => "NULL".to_owned(),
+    };
+    tx.announce(said, LiveRegion::Polite);
+    true
+}
+
 /// Drops the editor left open without the focus, with a text its column refuses; `false` when there
 /// is none.
 pub fn cancel(s: &mut AppState, at: TabAt) -> bool {
@@ -137,13 +165,37 @@ pub fn announce(s: &mut AppState, tx: &mut Tx) {
     }
 }
 
-/// Handles `ev` for the open editor: Return and Tab stage its text and move on, Escape drops it.
+/// After the editor was asked to close: gives the grid the focus back, or says why the text was
+/// refused, which keeps the editor open.
+fn leave(table: &TableTab, finished: Result<bool, String>, layout: &Layout, tx: &mut Tx) {
+    match finished {
+        Ok(false) => return,
+        Ok(true) => {}
+        Err(why) => {
+            tx.announce(why, LiveRegion::Polite);
+            if table.editing().is_some() {
+                return;
+            }
+        }
+    }
+    tx.focus(layout.key(), false);
+    if let Some(selection) = table.ui.selection() {
+        layout.scroll_to(selection.active(), tx);
+    }
+}
+
+/// Handles `ev` for the open editor: Return and Tab stage its text and move on, Escape drops it, and
+/// the arrow keys go through the values it lists.
 /// Every other key is the text field's, and while an input method composes all but Tab are, which
 /// would leave the composition behind.
 fn on_key(s: &mut AppState, at: TabAt, layout: &Layout, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let mods = ev.mods;
     if mods.cmd || mods.ctrl || mods.alt || mods.logo {
         return false;
+    }
+    if matches!(ev.key, Key::Up | Key::Down) && !mods.shift {
+        let table = table_mut(s, at).filter(|table| table.editing().is_some_and(|(_, f)| !f.text.is_composing()));
+        return table.is_some_and(|table| table.step_choice(ev.key == Key::Down));
     }
     let then = match ev.key {
         Key::Enter if !mods.shift => Some(Then::Down),
@@ -165,20 +217,7 @@ fn on_key(s: &mut AppState, at: TabAt, layout: &Layout, ev: &KeyEvent, tx: &mut 
             Ok(true)
         }
     };
-    match finished {
-        Ok(false) => return true,
-        Ok(true) => {}
-        Err(why) => {
-            tx.announce(why, LiveRegion::Polite);
-            if table.editing().is_some() {
-                return true;
-            }
-        }
-    }
-    tx.focus(layout.key(), false);
-    if let Some(selection) = table.ui.selection() {
-        layout.scroll_to(selection.active(), tx);
-    }
+    leave(table, finished, layout, tx);
     after_edits(s, tx);
     true
 }
@@ -246,6 +285,7 @@ fn editor(table: &TableTab, field: &Field, at: TabAt, cell: CellAt, layout: &Lay
         Face::Mono => style.mono,
     };
     let id = field.id;
+    let marked = field.choices.as_ref().and_then(|choices| choices.marked(field.typed()));
     let input = text_input(&field.text, font)
         .key(EDITOR)
         .w_full()
@@ -261,6 +301,19 @@ fn editor(table: &TableTab, field: &Field, at: TabAt, cell: CellAt, layout: &Lay
                 on_blur(s, at, id, tx);
             }
         });
+    let input = match &field.choices {
+        Some(_) => input
+            .role("combobox")
+            .has_popup(HasPopup::Listbox)
+            .auto_complete(AutoComplete::List)
+            .controls(CHOICES)
+            .expanded(field.seen),
+        None => input,
+    };
+    let input = match marked {
+        Some(marked) => input.active_descendant(format!("{CHOICES}-option-{marked}")),
+        None => input,
+    };
     let above = ((layout.row_height() - font.line_px()) / 2.0).max(0.0);
     let growth = field.growth();
     let wide = width.max(NARROWEST);
@@ -283,9 +336,59 @@ fn editor(table: &TableTab, field: &Field, at: TabAt, cell: CellAt, layout: &Lay
             .fill(look.ground)
             .outline(RING, -RING, look.ring)
             .on_key_preview(move |s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| on_key(s, at, &keys, ev, tx))
+            .on_visible(move |s: &mut AppState, seen: bool, _: &mut Tx| {
+                if let Some(table) = table_mut(s, at) {
+                    table.editor_seen(id, seen);
+                }
+            })
             .on_layout_tx(move |s: &mut AppState, _: [f32; 4], tx: &mut Tx| fit(s, at, &place, [wide, tallest], tx))
             .child(auto_grow(input, 1, LINES)),
     )
+}
+
+/// The list of the values the cell being edited can have, in `layer` under its editor, while that is on
+/// screen.
+pub fn choices(table: &TableTab, at: TabAt, t: &Theme, layer: &mut Vec<El>) {
+    let Some((cell, field)) = table.editing().filter(|(_, field)| field.seen) else {
+        return;
+    };
+    let Some(choices) = &field.choices else { return };
+    let span = table.ui.layout().and_then(|l| l.span(cell.column..cell.column + 1));
+    let longest = choices.longest() as f32 * t.size.mono_digit + 2.0 * t.space.xxl;
+    let least = longest.clamp(NARROWEST, WIDEST);
+    let width = span.map_or(least, |(_, width)| width.max(least));
+    let listed = choices.listed(field.typed());
+    let marked = choices.marked(field.typed());
+    let items = listed.iter().map(|&at| {
+        let item = PopupItem::new(at.to_string(), choices.label(at));
+        if choices.is_null(at) {
+            item.description("no value")
+        } else {
+            item
+        }
+    });
+    PopupList::new(CHOICES, "cell-editor")
+        .side(Side::Bottom)
+        .align(Align::Start)
+        .width(width)
+        .active(marked.and_then(|marked| listed.iter().position(|&at| at == marked)))
+        .label("Values")
+        .empty_message("No such value")
+        .items(items)
+        .on_choose(move |s: &mut AppState, id: &str, tx: &mut Tx| choose(s, at, id, tx))
+        .build(&t.kit, layer);
+}
+
+/// Takes the value `id` of the list for the cell being edited.
+fn choose(s: &mut AppState, at: TabAt, id: &str, tx: &mut Tx) {
+    if let Some(table) = table_mut(s, at)
+        && let Some(layout) = table.ui.layout()
+        && let Ok(choice) = id.parse()
+    {
+        let finished = table.choose(choice);
+        leave(table, finished, &layout, tx);
+    }
+    after_edits(s, tx);
 }
 
 fn editor_text(s: &mut AppState, at: TabAt) -> Option<&mut TextEdit> {

@@ -1,6 +1,7 @@
 //! How Postgres spells SQL.
 
 use quary_core::dialect::{self, Dialect, LocatorColumn, RowLocator, RowLock};
+use quary_core::form::Form;
 use quary_core::object::{ObjectKind, ObjectRef};
 use quary_core::split::Flavor;
 use quary_core::type_class::TypeClass;
@@ -217,6 +218,10 @@ impl Dialect for PgDialect {
             )),
             _ => None,
         }
+    }
+
+    fn form(&self, base: &str, class: TypeClass) -> Form {
+        Form::of(base, class)
     }
 
     /// Views have no place for a row, and a foreign table's are the remote server's to give.

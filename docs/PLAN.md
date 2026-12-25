@@ -290,9 +290,16 @@ reference within the table when the foreign key clears references to a changed k
 reads the table's structure again first, because these rules follow its foreign keys. A cell editor
 starts from the whole value the server sent, or the staged one, and stages its text under the row's key
 when it closes. A type the server prints but does not read back (`Dialect::reads_back`) and a value over
-32 KB are not edited in the grid. A new row has an id of its own instead of a key and is shown after the
-rows of whichever page is shown, since the server has given it no place yet. A copy takes the values as
-shown, except numbered and generated columns, types that do not read back, and the part of a key that
+32 KB are not edited in the grid. The text is checked against the column's type before it is staged
+(`Dialect::form`, by the type behind a domain). Only what every supported server refuses is refused; a
+spelling that is in doubt is the server's to judge, and what was typed is never rewritten. A boolean
+and an enum are chosen from a list, so a boolean is staged as `true` or `false`; an enum value that was
+added after the table was read needs a refresh, which reads the labels again. A type is known by its
+name and its class, so an enum that is called `date` is not checked as one. "Now" is written as the
+value it is, so the staged edit shows what will be saved. Random UUIDs are version 4 from
+`/dev/urandom`, without a dependency. A new row has an id of its own instead of a key and is shown
+after the rows of whichever page is shown, since the server has given it no place yet. A copy takes the
+values as shown, except numbered and generated columns, types that do not read back, and the part of a key that
 has a new default for each row (`changes::CopyPlan`): the numbers and UUIDs when it has any, else every
 default that can differ. Of any other key it says that the copy repeats it, but not of a partial index.
 Deleting rows names the tables whose foreign keys make the server delete or change rows along

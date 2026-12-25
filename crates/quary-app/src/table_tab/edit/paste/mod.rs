@@ -9,6 +9,7 @@ mod tests;
 use std::ops::Range;
 
 use quary_core::changes::NewValue;
+use quary_core::form::Form;
 use quary_core::grid::Column;
 use quary_core::pasted::{Block, PasteError, Pasted, Reading, check_filling};
 use quary_core::selection::{CellAt, Selection};
@@ -24,6 +25,8 @@ const ADDED_UNASKED: usize = 5;
 const LISTED: usize = 8;
 /// The most columns a sentence names.
 const NAMED: usize = 3;
+/// The most characters of a value a fault shows.
+const QUOTED: usize = 40;
 
 const PAGE_CHANGED: &str = "The page was read again, so nothing was pasted";
 
@@ -105,6 +108,9 @@ struct Taking<'a> {
     column: &'a Column,
     nullable: bool,
     empty_text: bool,
+    form: Form,
+    /// The values of an enum as they were read, none for another type.
+    labels: &'a [String],
 }
 
 /// What an empty value of another program becomes.
@@ -125,21 +131,32 @@ impl Taking<'_> {
         }
     }
 
-    /// The value to stage for `pasted`, or why the column cannot hold it. The server judges the rest,
-    /// as it does for a typed value.
-    fn value(&self, pasted: &Pasted) -> Result<NewValue, &'static str> {
+    /// The value to stage for `pasted`, or why the column cannot hold it, by the rules a typed value
+    /// has. The server judges the rest.
+    fn value(&self, pasted: &Pasted) -> Result<NewValue, String> {
         match pasted {
-            Pasted::Null if !self.nullable => Err("cannot be NULL"),
+            Pasted::Null if !self.nullable => Err("cannot be NULL".to_owned()),
             Pasted::Null => Ok(NewValue::Null),
             Pasted::Blank => match self.empty() {
                 Some(Empty::Text) => Ok(NewValue::value("")),
                 Some(Empty::Null) => Ok(NewValue::Null),
-                None => Err("cannot be empty"),
+                None => Err("cannot be empty".to_owned()),
             },
-            Pasted::Text(text) if text.is_empty() && !self.empty_text => Err("cannot be empty text"),
-            Pasted::Text(text) if text.contains('\0') => Err("cannot hold a zero character"),
-            Pasted::Text(text) => Ok(NewValue::Value(text.clone())),
+            Pasted::Text(text) if text.is_empty() && !self.empty_text => Err("cannot be empty text".to_owned()),
+            Pasted::Text(text) if text.contains('\0') => Err("cannot hold a zero character".to_owned()),
+            Pasted::Text(text) => match self.misfit(text) {
+                Some(why) => Err(format!("cannot hold {}: {why}", quoted(text))),
+                None => Ok(NewValue::Value(text.clone())),
+            },
         }
+    }
+
+    /// Why `text` is no value of the column's type.
+    fn misfit(&self, text: &str) -> Option<String> {
+        if !self.labels.is_empty() && !self.labels.iter().any(|label| label == text) {
+            return Some("it is not in the list as it was read. Refresh the table if it was added since.".to_owned());
+        }
+        self.form.check(text).err().map(|why| why.to_string())
     }
 }
 
@@ -150,6 +167,14 @@ fn is_doubtful(csv: &Result<Block, PasteError>) -> bool {
         Ok(csv) => csv.columns() > 2,
         Err(_) => true,
     }
+}
+
+/// The start of `text` in quotes, on one line.
+fn quoted(text: &str) -> String {
+    let shown = text.chars().take(QUOTED);
+    let shown: String = shown.map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let more = if text.chars().nth(QUOTED).is_some() { "…" } else { "" };
+    format!("\"{shown}{more}\"")
 }
 
 fn named(columns: &[&str]) -> String {
@@ -334,10 +359,15 @@ impl TableTab {
         }
         let taking: Vec<Taking> = self.grid.columns[columns.clone()]
             .iter()
-            .map(|column| Taking {
-                column,
-                nullable: self.column_info(&column.name).is_none_or(|info| info.nullable),
-                empty_text: self.takes_empty_text(column),
+            .map(|column| {
+                let info = self.column_info(&column.name);
+                Taking {
+                    column,
+                    nullable: info.is_none_or(|info| info.nullable),
+                    empty_text: self.takes_empty_text(column),
+                    form: self.form(column),
+                    labels: info.map(|info| info.enum_values.as_slice()).unwrap_or_default(),
+                }
             })
             .collect();
         let mut faults = Faults::default();

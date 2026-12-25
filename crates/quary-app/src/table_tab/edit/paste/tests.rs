@@ -3,8 +3,8 @@ use quary_core::selection::Area;
 use quary_pg::PgDialect;
 
 use super::*;
-use crate::table_tab::edit::Walk;
 use crate::table_tab::edit::tests::{TAB, answer, at, columns, described, row, run_of, showing};
+use crate::table_tab::edit::{Walk, scenes};
 
 fn paste(t: &mut TableTab, from: Selection, text: &str) -> Result<Option<String>, String> {
     t.ui.select(from);
@@ -19,6 +19,13 @@ fn cells(t: &TableTab, rows: Range<usize>, column: usize) -> Vec<Option<String>>
 
 fn texts(values: &[&str]) -> Vec<Option<String>> {
     values.iter().map(|value| Some((*value).to_owned())).collect()
+}
+
+fn faults(t: &TableTab) -> &[String] {
+    match &t.edits.paste {
+        Some(Sheet::Refused(faults)) => &faults.listed,
+        _ => panic!("a sheet lists what is wrong"),
+    }
 }
 
 /// The only page of a table with one row.
@@ -156,10 +163,10 @@ fn a_paste_does_not_go_to_another_page_than_it_was_asked_for() {
 
 #[test]
 fn lines_with_commas_are_a_column_or_csv_as_the_user_says() {
-    let copied = "Smith, John\nDoe, Jane\n";
+    let copied = "Smith, 12\nDoe, 7\n";
     for (split, names, totals) in [
-        (Split::Lines, ["Smith, John", "Doe, Jane"], None),
-        (Split::Csv, ["Smith", "Doe"], Some([" John", " Jane"])),
+        (Split::Lines, ["Smith, 12", "Doe, 7"], None),
+        (Split::Csv, ["Smith", "Doe"], Some([" 12", " 7"])),
     ] {
         let mut t = showing();
         assert_eq!(paste(&mut t, Selection::cell(at(0, 1)), copied), Ok(None));
@@ -177,8 +184,53 @@ fn lines_with_commas_are_a_column_or_csv_as_the_user_says() {
 fn lines_with_commas_are_a_column_where_no_other_can_take_them() {
     let mut t = showing();
     let said = paste(&mut t, Selection::cell(at(0, 2)), "1,5\n2,5\n");
-    assert_eq!(said, Ok(Some("2 cells pasted, not committed".to_owned())));
-    assert_eq!(cells(&t, 0..2, 2), texts(&["1,5", "2,5"]));
+    assert_eq!(
+        said,
+        Err("Nothing was pasted: 2 problems".to_owned()),
+        "it does not ask"
+    );
+    assert_eq!(
+        faults(&t),
+        [
+            "Pasted row 1: \"total\" cannot hold \"1,5\": This is not a whole number",
+            "Pasted row 2: \"total\" cannot hold \"2,5\": This is not a whole number",
+        ]
+    );
+}
+
+#[test]
+fn a_value_the_server_would_refuse_is_a_fault_like_a_typed_one() {
+    let mut t = scenes::accounts(TAB, &PgDialect).expect("the page is there");
+    for (column, text, says) in [
+        (scenes::ACTIVE, "maybe", "This is not a boolean"),
+        (scenes::OPENED_ON, "2026-02-30", "The calendar has no such day"),
+        (scenes::PLAN, "gold", "it is not in the list as it was read"),
+    ] {
+        assert!(paste(&mut t, Selection::cell(at(0, column)), text).is_err(), "{text}");
+        let listed = faults(&t);
+        assert!(listed.len() == 1 && listed[0].contains(says), "{listed:?}");
+        assert_eq!(t.edited_rows(), 0);
+        t.close_paste();
+    }
+    let labels = t
+        .structure
+        .as_ref()
+        .map(|s| s.columns[scenes::PLAN].enum_values.clone());
+    let label = labels
+        .and_then(|labels| labels.first().cloned())
+        .expect("the enum has values");
+    for (column, text) in [(scenes::ACTIVE, "yes"), (scenes::PLAN, label.as_str())] {
+        let said = paste(&mut t, Selection::cell(at(1, column)), text);
+        assert!(matches!(said, Ok(Some(_))), "{said:?}");
+        assert_eq!(cells(&t, 1..2, column), texts(&[text]));
+    }
+}
+
+#[test]
+fn a_fault_shows_the_start_of_a_long_value() {
+    assert_eq!(quoted("one\ntwo"), "\"one two\"");
+    assert_eq!(quoted(&"é".repeat(QUOTED)), format!("\"{}\"", "é".repeat(QUOTED)));
+    assert_eq!(quoted(&"é".repeat(QUOTED + 1)), format!("\"{}…\"", "é".repeat(QUOTED)));
 }
 
 #[test]

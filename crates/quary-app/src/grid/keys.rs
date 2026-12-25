@@ -1,7 +1,7 @@
 //! The keys of a focused grid: arrows and their ⇧ and ⌘ forms, Home, End, Page Up, Page Down,
 //! Tab, ⇧Space and ⌃Space, ⌘A, ⌘C and Escape. In a table tab ⌘Z and ⇧⌘Z undo and redo, ⌘V pastes,
-//! Return, F2 and typing open the editor on the active cell, and ⌫ deletes the selected rows, once
-//! for each press.
+//! Return, F2 and typing open the editor on the active cell, Space sets a boolean to its next value,
+//! and ⌫ deletes the selected rows, once for each press.
 
 use quary_core::selection::{CellAt, GridSize, Move, Selection};
 use rune::{Key, KeyEvent, LiveRegion, Mods, Tx};
@@ -24,6 +24,8 @@ pub(super) enum Press {
     Edit(Begin),
     /// Deletes the selected rows, in a grid whose rows can be.
     Delete,
+    /// Space on the active cell, which sets booleans that can be edited to their next value.
+    Space,
     /// The selection is now this one; its lead scrolls into view when `reveal` says so.
     Select {
         selection: Selection,
@@ -64,6 +66,11 @@ pub(super) fn on_key(s: &mut AppState, at: TabAt, layout: &Layout, ev: &KeyEvent
         Some(Press::Edit(begin)) => edit::begin(s, at, begin, tx),
         Some(Press::Delete) => {
             let is_used = edit::delete(s, at, tx);
+            edit::after_edits(s, tx);
+            is_used
+        }
+        Some(Press::Space) => {
+            let is_used = edit::toggle(s, at, tx);
             edit::after_edits(s, tx);
             is_used
         }
@@ -120,6 +127,7 @@ pub(super) fn pressed(ui: &GridUi, size: GridSize, page: usize, ev: &KeyEvent) -
     match &ev.key {
         Key::Text(text) if text == " " && !mods.alt && !mods.logo => {
             return match (mods.shift, mods.ctrl) {
+                (false, false) if !mods.cmd => current.map(|_| Press::Space),
                 (true, false) => marked(current.map(Selection::whole_rows)),
                 (false, true) => marked(current.map(Selection::whole_columns)),
                 _ => None,

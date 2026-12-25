@@ -5,8 +5,10 @@ use quary_core::grid::{Column, Row};
 use quary_core::object::{ObjectKind, ObjectRef};
 use quary_core::schema::{Identity, Key};
 use quary_core::selection::{Area, GridSize};
+use quary_core::type_class::TypeClass;
 use quary_pg::PgDialect;
 
+use super::field::MAX_BYTES;
 use super::*;
 use crate::session::{RunUpdate, TabJob};
 use crate::workspace::TabId;

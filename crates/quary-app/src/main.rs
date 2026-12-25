@@ -537,6 +537,7 @@ fn main() {
             ("crash-report", diagnostics::scene),
             ("connection-new", connection_form::scenes::new),
             ("connection-edit", connection_form::scenes::edit),
+            ("connection-details", connection_form::scenes::details),
             ("connection-invalid", connection_form::scenes::invalid),
             ("connection-testing", connection_form::scenes::testing),
             ("connection-passed", connection_form::scenes::passed),

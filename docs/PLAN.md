@@ -68,6 +68,8 @@ pub trait Session: Send {                // one live connection
     fn table_structure(&mut self, t: &ObjectRef) -> Result<TableStructure, DbError>;
     fn definition(&mut self, o: &SchemaObject) -> Result<String, DbError>; // CREATE text
     fn create_statement(&mut self, o: &SchemaObject) -> Result<String, DbError>; // a table's or view's, whole
+    fn editable_definition(&mut self, t: &DefinitionTarget) -> Result<Option<EditableDefinition>, DbError>; // None: gone
+    fn named(&mut self, o: &ObjectRef, k: ObjectKind) -> Result<Vec<SchemaObject>, DbError>; // what a CREATE made
     fn run(&mut self, sql: &str, opts: RunOptions, sink: &mut dyn FnMut(Event)) -> Result<(), DbError>;
     fn run_discarding(&mut self, sql: &str) -> Result<Finish, DbError>;    // for a SQL file: no rows kept
     fn copy_in(&mut self, sql: &str, feed: &mut CopyFeed) -> Result<Finish, DbError>; // COPY … FROM stdin
@@ -254,6 +256,17 @@ pub trait Session: Send {                // one live connection
     sends UTF-8, which the server would then store as other characters without an error. One hidden
     in a function, a `DO` block or an `UPDATE` of `pg_settings` is not seen.
   - `FileRun::send` is the only way a statement of a file reaches the server: safe mode checks there.
+- A **definition** is edited in a query tab, as the `CREATE OR REPLACE` text the driver writes under
+  an empty `search_path`; only a run changes anything, and Quary never drops and creates by itself.
+  Right before a run that changes the schema, the tab's session reads the definition again and holds
+  the run back when it changed or is gone, or when the SQL creates another object or drops one, until
+  the user saves it anyway. A definition of several statements, a trigger's with the state a replace
+  resets, runs in one transaction, or in a savepoint of the user's own. The session itself says
+  whether a transaction is open. After a new object was made, the editor keeps the user's text. A
+  save is never sent on a connection that took the place of the tab's: it is held back once, since
+  the settings of the old one are gone, and that is how the tab hears of the loss.
+  ⌘S saves to the server. Routine arguments are listed under the same settings, as they are what finds
+  an overload again.
 
 ### Editing: the change set
 

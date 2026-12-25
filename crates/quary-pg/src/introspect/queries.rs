@@ -15,14 +15,14 @@ extension_member AS (
 )
 SELECT c.relname::text AS name, 'r' || c.relkind::text, NULL::text AS arguments,
   CASE WHEN c.relkind IN ('r', 'p', 'f', 'm') AND c.reltuples >= 0 THEN c.reltuples::bigint END,
-  d.description
+  d.description, NULL::text AS returns
 FROM pg_class c
 LEFT JOIN pg_description d
   ON d.objoid = c.oid AND d.classoid = 'pg_class'::regclass AND d.objsubid = 0
 WHERE c.relnamespace = (SELECT oid FROM ns) AND c.relkind IN ('r', 'p', 'f', 'v', 'm', 'S')
 UNION ALL
 SELECT p.proname::text, 'p' || p.prokind::text, pg_get_function_identity_arguments(p.oid), NULL,
-  d.description
+  d.description, pg_get_function_result(p.oid)
 FROM pg_proc p
 LEFT JOIN pg_description d
   ON d.objoid = p.oid AND d.classoid = 'pg_proc'::regclass AND d.objsubid = 0
@@ -31,7 +31,7 @@ WHERE p.pronamespace = (SELECT oid FROM ns) AND p.prokind IN ('f', 'p')
     SELECT 1 FROM extension_member e WHERE e.classid = 'pg_proc'::regclass AND e.objid = p.oid
   )
 UNION ALL
-SELECT t.typname::text, 't' || t.typtype::text, NULL, NULL, d.description
+SELECT t.typname::text, 't' || t.typtype::text, NULL, NULL, d.description, NULL
 FROM pg_type t
 LEFT JOIN pg_description d
   ON d.objoid = t.oid AND d.classoid = 'pg_type'::regclass AND d.objsubid = 0
@@ -42,7 +42,7 @@ WHERE t.typnamespace = (SELECT oid FROM ns)
     SELECT 1 FROM extension_member e WHERE e.classid = 'pg_type'::regclass AND e.objid = t.oid
   )
 UNION ALL
-SELECT x.extname::text, 'x', NULL, NULL, d.description
+SELECT x.extname::text, 'x', NULL, NULL, d.description, NULL
 FROM pg_extension x
 LEFT JOIN pg_description d
   ON d.objoid = x.oid AND d.classoid = 'pg_extension'::regclass AND d.objsubid = 0

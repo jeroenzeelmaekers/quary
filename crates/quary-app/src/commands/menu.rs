@@ -24,6 +24,7 @@ const MENUS: &[(&str, &[&[&str]])] = &[
             &["window.welcome", "welcome.new", "welcome.new_from_url", "welcome.demo"],
             &["tab.new", "sidebar.open", "tab.reopen"],
             &["sql_file.run", "sql_file.cancel"],
+            &["definition.new_view", "definition.new_function", "definition.save"],
             &["table.keep_open", "tab.close"],
             &["transfer.import", "transfer.export"],
         ],
@@ -65,6 +66,12 @@ const MENUS: &[(&str, &[&[&str]])] = &[
             &["query.suggest"],
             &["history.insert", "history.open", "history.delete"],
             &["history.record", "history.clear"],
+            &[
+                "definition.run_anyway",
+                "definition.open_server",
+                "definition.load_server",
+                "definition.retry",
+            ],
         ],
     ),
     (
@@ -86,6 +93,11 @@ const MENUS: &[(&str, &[&[&str]])] = &[
             ],
             &["table.count", "table.stop_count"],
             &["structure.show", "structure.show_data"],
+            &[
+                "sidebar.edit_definition",
+                "structure.edit_definition",
+                "structure.edit_trigger",
+            ],
             &["table.copy_sql", "structure.copy_create", "table.open_sql"],
         ],
     ),

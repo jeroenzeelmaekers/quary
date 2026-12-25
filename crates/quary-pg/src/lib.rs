@@ -57,4 +57,32 @@ impl Driver for PgDriver {
     fn connect(&self, target: &ConnectionTarget) -> Result<Box<dyn Session>, DbError> {
         Ok(Box::new(PgSession::connect(target)?))
     }
+
+    /// A view refuses with `42P16`. A routine's `42P13` stands for other mistakes too, but only this
+    /// one comes with a hint that holds the `DROP` statement, whatever the server's language.
+    fn refuses_replace(&self, err: &DbError) -> bool {
+        match err.sqlstate.as_deref() {
+            Some("42P16") => true,
+            Some("42P13") => err.hint.as_deref().is_some_and(|hint| hint.contains("DROP ")),
+            _ => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_replace_the_server_wants_dropped_first_is_refused() {
+        let err = |code: &str, hint: Option<&str>| DbError {
+            sqlstate: Some(code.to_owned()),
+            hint: hint.map(str::to_owned),
+            ..DbError::new("refused")
+        };
+        assert!(PgDriver.refuses_replace(&err("42P16", None)));
+        assert!(PgDriver.refuses_replace(&err("42P13", Some("Use DROP FUNCTION f(integer) first."))));
+        assert!(!PgDriver.refuses_replace(&err("42P13", None)));
+        assert!(!PgDriver.refuses_replace(&err("42601", Some("DROP it"))));
+    }
 }

@@ -3,9 +3,11 @@
 //! takes its jobs in order and posts what comes back to the window; a driver that answers at once,
 //! or a workspace with no window, runs them in place.
 
+mod around;
 mod course;
 mod drops;
 mod farewell;
+mod guard;
 mod machine;
 mod runner;
 mod spare;
@@ -22,7 +24,7 @@ use quary_core::driver::{Disconnected, Event, OnDisconnected, ServerInfo};
 use quary_core::error::DbError;
 use quary_core::grid::Row;
 use quary_core::object::{DbObject, ObjectRef};
-use quary_core::schema::{SchemaInfo, SchemaObject, TableStructure, Ticket};
+use quary_core::schema::{EditableDefinition, SchemaInfo, SchemaObject, TableStructure, Ticket};
 use quary_core::session::{Health, Stop};
 use rune::AppHandle;
 
@@ -34,8 +36,10 @@ use crate::table_tab::edit;
 use crate::workspace::{self, TabId, WorkspaceId, announce_return};
 
 pub use farewell::{Farewell, Farewells};
+pub use guard::{Concern, DefinitionUpdate, Guard, Guarded, Held};
 pub use runner::{
-    ApplyJob, CommitJob, CompareJob, Describe, Details, DetailsJob, Job, LookJob, RunJob, StructureJob, TabJob,
+    ApplyJob, CommitJob, CompareJob, DefinitionJob, Describe, Details, DetailsJob, Job, LookJob, RunJob, StructureJob,
+    TabJob,
 };
 
 use drops::{Drops, Link};
@@ -116,6 +120,13 @@ pub enum Report {
         /// Its `COMMIT` got no answer, so the server can have saved it.
         may_be_saved: bool,
     },
+    /// The definition a query tab edits, read on the metadata session; `None` when the server has
+    /// no such object.
+    Definition {
+        tab: TabId,
+        job: u64,
+        result: Result<Option<EditableDefinition>, DbError>,
+    },
 }
 
 /// A piece of the catalog, with the ticket it was asked for under.
@@ -145,6 +156,8 @@ pub enum RunUpdate {
     /// What the tab kept on its session is gone with the connection, as the end of this run says.
     /// The tab gives the number back with its next run, which shows that it has heard.
     Lost(u64),
+    /// What a run in a tab that edits a definition found out about it.
+    Definition(DefinitionUpdate),
     /// The run returned: the only end of a run, whatever events came before.
     Ended(Result<(), DbError>),
 }
@@ -234,6 +247,7 @@ impl Sessions {
                         if let Some(workspace) = s.workspace_mut(id) {
                             announce_return(workspace, tx, |w, tx| grid::changing(w, tx, |w| w.receive(report)));
                             suggest::say(workspace, tx);
+                            workspace.say(tx);
                         }
                         edit::announce(s, tx);
                         workspace::settle(s, tx);
@@ -319,6 +333,11 @@ impl Sessions {
     /// waits for a page of rows.
     pub fn details(&mut self, details: DetailsJob) -> std::io::Result<()> {
         self.metadata(Job::Details(details))
+    }
+
+    /// Reads the definition a query tab edits on the metadata session.
+    pub fn definition(&mut self, definition: DefinitionJob) -> std::io::Result<()> {
+        self.metadata(Job::Definition(definition))
     }
 
     fn metadata(&mut self, job: Job) -> std::io::Result<()> {

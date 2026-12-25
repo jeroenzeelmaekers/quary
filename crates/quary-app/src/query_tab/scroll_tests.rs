@@ -2,6 +2,7 @@
 
 use quary_core::driver::Event;
 use quary_core::error::DbError;
+use quary_core::object::ObjectKind;
 use quary_core::split::{Flavor, RunScope};
 use rune::{ElementInfo, Env, Key, KeyEvent, Mods, Runtime, TextEdit};
 
@@ -121,6 +122,20 @@ fn the_caret_stays_in_view_while_it_moves_and_types_past_the_last_line() {
     press(&mut rt, Key::Text("x".repeat(400)));
     draw(&mut rt);
     assert_caret_in_view(&rt, "a long line");
+}
+
+#[test]
+fn a_long_definition_scrolls_with_its_caret() {
+    let mut rt = window(|q| {
+        *q = QueryTab::creating(ObjectKind::View, "SELECT 1;\n".repeat(120));
+    });
+    let height = part(&rt, "scroll").rect[3];
+    assert!(height > SIZE.editor, "{height} is no taller than a query's editor");
+    for _ in 0..60 {
+        press(&mut rt, Key::Down);
+    }
+    assert_caret_in_view(&rt, "down in a definition");
+    assert!(scrolled(&rt) > 0.0);
 }
 
 #[test]

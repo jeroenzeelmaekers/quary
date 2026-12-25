@@ -1,5 +1,7 @@
 //! What the structure side of a table tab can be asked to do.
 
+use quary_core::schema::DefinitionTarget;
+
 use crate::commands::Command;
 use crate::state::AppState;
 
@@ -10,6 +12,8 @@ pub const SHOW: &str = "structure.show";
 pub const SHOW_DATA: &str = "structure.show_data";
 pub const REFRESH: &str = "structure.refresh";
 pub const COPY_CREATE: &str = "structure.copy_create";
+pub const EDIT_DEFINITION: &str = "structure.edit_definition";
+pub const EDIT_TRIGGER: &str = "structure.edit_trigger";
 
 /// `super` rather than `mod` in the first two: it is ⌘ on a Mac too, and off it ⌃ and `mod` are
 /// one key, which would leave them the keys of Next Page and Previous Page.
@@ -55,7 +59,31 @@ pub const COMMANDS: &[Command] = &[
             }
         },
     },
+    Command {
+        id: EDIT_DEFINITION,
+        title: "Edit Definition",
+        category: "Table",
+        default_keys: "",
+        enabled: |s| active(s).and_then(TableTab::view_target).is_some(),
+        run: |s, _| edit(s, TableTab::view_target),
+    },
+    Command {
+        id: EDIT_TRIGGER,
+        title: "Edit Selected Trigger",
+        category: "Table",
+        default_keys: "",
+        enabled: |s| active(s).and_then(TableTab::trigger_target).is_some(),
+        run: |s, _| edit(s, TableTab::trigger_target),
+    },
 ];
+
+fn edit(s: &mut AppState, target: fn(&TableTab) -> Option<DefinitionTarget>) {
+    if let Some(target) = active(s).and_then(target)
+        && let Some(w) = s.current_mut()
+    {
+        w.open_definition(target);
+    }
+}
 
 fn act(
     s: &mut AppState,

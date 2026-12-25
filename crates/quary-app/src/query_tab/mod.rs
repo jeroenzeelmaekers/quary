@@ -1,6 +1,7 @@
 //! The tab that holds a SQL editor above its results, and what happens when its SQL is run.
 
 mod commands;
+pub mod definition;
 mod messages;
 mod output;
 mod results;
@@ -15,7 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use quary_core::changes::ApplyError;
-use quary_core::driver::{Disconnected, Event, Transaction};
+use quary_core::driver::{Disconnected, Event, Finish, Transaction};
 use quary_core::error::DbError;
 use quary_core::format::{self, Rewrite};
 use quary_core::grid::{self, Grid, SortDir, Status};
@@ -37,6 +38,7 @@ pub use commands::{FORMAT, MINIFY, RUN_ALL, RUN_SELECTION};
 pub use output::{Outcome, Output, ResultSet, Shown};
 pub use view::view;
 
+use definition::{DefinitionTab, End, Ending};
 use output::Failure;
 use run::{Effect, Phase};
 use suggest::Suggest;
@@ -73,6 +75,8 @@ pub struct QueryTab {
     heard: u64,
     /// The names and keywords offered at the caret.
     suggest: Suggest,
+    /// What the tab knows of the definition it edits, `None` in a tab for any SQL.
+    pub definition: Option<Box<DefinitionTab>>,
 }
 
 /// What is known of the last connection the tab dropped with a transaction open on it.
@@ -126,6 +130,7 @@ impl Default for QueryTab {
             lost_transaction: None,
             heard: 0,
             suggest: Suggest::default(),
+            definition: None,
         }
     }
 }
@@ -280,6 +285,7 @@ impl QueryTab {
 
     /// The connection that held the open transaction is gone, maybe after the server saved it.
     pub fn lose_transaction(&mut self, may_be_saved: bool) {
+        self.settle_definition(if may_be_saved { Ending::Unknown } else { Ending::Undone });
         self.transaction = Transaction::Idle;
         self.lost_transaction = Some(if may_be_saved {
             "COMMIT cut off: saved or not, look first"
@@ -340,6 +346,12 @@ impl QueryTab {
         }
         let (from, to) = self.sql.range();
         let ran = run_range(&self.sql.text, flavor, scope, from..to)?;
+        self.begin(tab, ran, flavor, false)
+    }
+
+    /// Starts a run of the bytes `ran` of the editor. `confirmed` says that the user read why the
+    /// run was held back.
+    fn begin(&mut self, tab: TabId, ran: Range<usize>, flavor: Flavor, confirmed: bool) -> Option<RunJob> {
         let sql = self.sql.text.get(ran.clone())?.to_owned();
         let statements = split(&sql, flavor);
         let base = ran.start;
@@ -347,6 +359,10 @@ impl QueryTab {
             return None;
         }
         self.suggest.ran(&sql);
+        let mut guard = self
+            .definition
+            .as_deref_mut()
+            .and_then(|definition| definition.begin(&ran, &self.sql.text, flavor, confirmed));
         let mut job = None;
         for effect in run::step(&mut self.seq, &mut self.phase, run::Event::Start { ran }) {
             match effect {
@@ -373,6 +389,7 @@ impl QueryTab {
                         stop: self.stop.clone(),
                         row_cap: Some(self.row_cap),
                         heard: Some(self.heard),
+                        guard: guard.take(),
                     });
                 }
                 other => self.interrupt(&other),
@@ -424,13 +441,24 @@ impl QueryTab {
     /// how the server left it.
     pub fn cancel(&mut self) {
         let in_transaction = self.transaction != Transaction::Idle;
+        if !in_transaction {
+            self.interrupt_definition();
+        }
         self.step(run::Event::Stop { in_transaction });
     }
 
     /// The tab's session is let go of, and any transaction it held with it. Ends whatever the tab
     /// waits for.
     pub fn let_go(&mut self) {
-        if self.is_committing() || self.may_save() {
+        let may_be_saved = self.is_committing() || self.may_save();
+        self.interrupt_definition();
+        if self.transaction != Transaction::Idle {
+            self.settle_definition(if may_be_saved { Ending::Unknown } else { Ending::Undone });
+        }
+        if let Some(definition) = self.definition.as_deref_mut() {
+            definition.session_changed();
+        }
+        if may_be_saved {
             let error = DbError::new("Quary disconnected before the server answered");
             self.commit = Some(Err(ApplyError::Unconfirmed(Box::new(error))));
         }
@@ -494,6 +522,12 @@ impl QueryTab {
         if let Some(attempt) = self.phase.running() {
             self.step(run::Event::Returned { attempt });
         }
+        match &result {
+            Ok(()) => self.settle_definition(Ending::Saved),
+            Err(ApplyError::Unconfirmed(_)) => self.settle_definition(Ending::Unknown),
+            Err(_) if self.transaction == Transaction::Idle => self.settle_definition(Ending::Undone),
+            Err(_) => {}
+        }
         self.commit = Some(result);
     }
 
@@ -504,9 +538,18 @@ impl QueryTab {
             return;
         }
         match update {
-            RunUpdate::Event(Event::Transaction(transaction)) => self.transaction = *transaction,
+            RunUpdate::Event(Event::Transaction(transaction)) => {
+                let before = std::mem::replace(&mut self.transaction, *transaction);
+                self.definition_transaction(before);
+            }
+            RunUpdate::Event(Event::Finished(finish)) => {
+                self.definition_statement(!matches!(finish, Finish::Cancelled | Finish::RolledBack(_)));
+            }
+            RunUpdate::Event(Event::Failed(_)) => self.definition_statement(false),
             RunUpdate::Ended(Err(err)) if self.transaction != Transaction::Idle => {
-                let lost = if self.is_saving() {
+                let is_saving = self.is_saving();
+                self.settle_definition(if is_saving { Ending::Unknown } else { Ending::Undone });
+                let lost = if is_saving {
                     "The server did not answer the commit, so it is unknown whether the transaction was saved"
                 } else {
                     "The open transaction is gone: the server rolled back whatever was not committed"
@@ -534,10 +577,28 @@ impl QueryTab {
             RunUpdate::Event(Event::Finished(finish)) => self.output.finished(finish),
             RunUpdate::Event(Event::Failed(err)) => self.output.failed(err),
             RunUpdate::Event(Event::Transaction(_)) => {}
-            RunUpdate::Lost(number) => self.heard = number,
+            RunUpdate::Lost(number) => {
+                self.heard = number;
+                if let Some(definition) = self.definition.as_deref_mut() {
+                    definition.session_changed();
+                }
+            }
+            RunUpdate::Definition(update) => {
+                let in_transaction = self.transaction != Transaction::Idle;
+                if let Some(definition) = self.definition.as_deref_mut() {
+                    definition.update(update, in_transaction);
+                }
+            }
             RunUpdate::Ended(ended) => {
+                let is_cut_short = ended.is_err() || self.is_stopping();
                 run::step(&mut self.seq, &mut self.phase, run::Event::Returned { attempt });
                 self.output.ended(ended);
+                self.definition_ended(match self.transaction {
+                    _ if is_cut_short => End::CutShort,
+                    _ if self.output.has_failure() => End::Failed,
+                    Transaction::Idle => End::Succeeded,
+                    Transaction::Open | Transaction::Failed => End::Uncommitted,
+                });
             }
         }
     }

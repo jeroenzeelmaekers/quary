@@ -158,6 +158,7 @@ fn job(tab: u64, n: u64, sql: &str) -> RunJob {
         stop: Arc::default(),
         row_cap: None,
         heard: Some(0),
+        guard: None,
     }
 }
 
@@ -285,6 +286,7 @@ fn details(sessions: &mut Sessions) -> Result<Details, DbError> {
             estimated_rows: None,
             comment: None,
             arguments: None,
+            returns: None,
         },
     };
     sessions.details(job).expect("runs in place");

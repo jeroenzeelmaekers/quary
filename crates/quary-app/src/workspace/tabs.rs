@@ -3,6 +3,7 @@
 
 use quary_core::object::{ObjectKind, ObjectRef};
 
+use crate::query_tab::definition::DefinitionTab;
 use crate::query_tab::{self, QueryTab};
 use crate::table_tab::TableTab;
 
@@ -19,8 +20,15 @@ pub(super) struct Closed {
 }
 
 enum ClosedKind {
-    Query { sql: String, saved: String },
-    Table { kind: ObjectKind, object: ObjectRef },
+    Query {
+        sql: String,
+        saved: String,
+        definition: Option<Box<DefinitionTab>>,
+    },
+    Table {
+        kind: ObjectKind,
+        object: ObjectRef,
+    },
 }
 
 /// What asking to close a tab did.
@@ -176,10 +184,11 @@ impl Workspace {
     }
 
     fn remember(&mut self, tab: Tab, index: usize) {
-        let kind = match &tab.kind {
+        let kind = match tab.kind {
             TabKind::Query(query) => ClosedKind::Query {
                 sql: query.sql.text.clone(),
                 saved: query.saved().to_owned(),
+                definition: query.definition.map(|definition| Box::new(definition.closed())),
             },
             TabKind::Table(table) => ClosedKind::Table {
                 kind: table.kind,
@@ -201,12 +210,17 @@ impl Workspace {
     }
 
     /// Opens the tab closed last again where it stood and shows it: a query tab with the SQL it
-    /// held but not its results, a table tab, kept, from its first page.
+    /// held but not its results, a table tab, kept, from its first page. A definition that never
+    /// arrived is read again.
     pub fn reopen_closed(&mut self) -> Option<TabId> {
         let closed = self.closed.pop()?;
         let id = self.next_id();
         let (kind, table) = match closed.kind {
-            ClosedKind::Query { sql, saved } => (TabKind::Query(Box::new(QueryTab::restored(sql, saved))), false),
+            ClosedKind::Query { sql, saved, definition } => {
+                let mut query = QueryTab::restored(sql, saved);
+                query.definition = definition;
+                (TabKind::Query(Box::new(query)), false)
+            }
             ClosedKind::Table { kind, object } => {
                 let table = TableTab::new(
                     kind,
@@ -226,6 +240,8 @@ impl Workspace {
         self.active_tab = Some(id);
         if table {
             self.table_do(id, TableTab::open);
+        } else {
+            self.read_definition(id);
         }
         Some(id)
     }

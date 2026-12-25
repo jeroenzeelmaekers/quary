@@ -8,6 +8,7 @@
 mod cache;
 mod create;
 mod ddl;
+mod definition;
 
 #[cfg(test)]
 mod tests;
@@ -18,6 +19,7 @@ pub use self::create::{
     TriggerSource, create_sql,
 };
 pub use self::ddl::changes_schema;
+pub use self::definition::{Created, DefinitionTarget, EditableDefinition, created, creates_another, drops};
 
 use crate::object::{DbObject, ObjectKind, ObjectRef};
 use crate::type_class::TypeClass;
@@ -44,6 +46,8 @@ pub struct SchemaObject {
     /// A function's or procedure's argument types as the server lists them, which tell overloads
     /// of one name apart. `None` for every other kind.
     pub arguments: Option<String>,
+    /// What a function returns, as the server writes it. `None` for every other kind.
+    pub returns: Option<String>,
 }
 
 impl SchemaObject {

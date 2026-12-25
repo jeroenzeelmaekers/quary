@@ -22,7 +22,7 @@ use super::super::TableTab;
 use super::super::view::{command_button, icon_button, message};
 use super::scroll::{self, Rows};
 use super::sections::{self, Section, Tone};
-use super::{COPY_CREATE, Definition, Details, REFRESH, SHOW, SHOW_DATA};
+use super::{COPY_CREATE, Definition, Details, EDIT_DEFINITION, EDIT_TRIGGER, REFRESH, SHOW, SHOW_DATA};
 
 /// The most rows a section shows before its grid scrolls by itself.
 const MAX_ROWS: usize = 60;
@@ -219,12 +219,17 @@ fn header(s: &AppState, tt: &TableTab, details: &Details, t: &Theme) -> El {
         Some(reason) => copy.description(reason.clone()).help(reason),
         None => copy,
     };
+    let edit = tt
+        .kind
+        .has_definition()
+        .then(|| command_button(s, EDIT_DEFINITION, "Edit Definition", t));
     row()
         .key("structure-header")
         .w_full()
         .gap(t.space.lg)
         .justify_between()
         .child(about)
+        .children(edit)
         .child(copy)
 }
 
@@ -345,6 +350,11 @@ fn grid(s: &AppState, section: Section, count: usize, at: TabAt, t: &Theme) -> E
             scroll::show(section.key(), index, rows, tx);
         }
     });
+    if section == Section::Triggers {
+        table = table.on_open(|s: &mut AppState, _: &str, tx: &mut Tx| {
+            commands::press(s, EDIT_TRIGGER, tx);
+        });
+    }
     for column in section.columns() {
         table = table.column(
             TableColumn::new(column.id, column.title)

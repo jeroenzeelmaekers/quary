@@ -155,6 +155,17 @@ pub trait Dialect: Send + Sync {
     fn select_all(&self, object: &ObjectRef) -> String {
         format!("SELECT * FROM {}", self.qualified(object))
     }
+
+    /// A statement that creates `object`, a new one of `kind`, to fill in. It fails rather than
+    /// replace one that is there. `None` for a kind the dialect has no such statement for.
+    fn create_template(&self, kind: ObjectKind, object: &ObjectRef) -> Option<String> {
+        (kind == ObjectKind::View).then(|| view_template(&self.qualified(object)))
+    }
+}
+
+/// The statement that creates a view under the quoted `name`, to fill in.
+pub fn view_template(name: &str) -> String {
+    format!("CREATE VIEW {name} AS\nSELECT 1 AS id;\n")
 }
 
 /// Standard SQL: `"identifiers"`, `'strings'` with quotes doubled, `LIMIT … OFFSET …` and `?`

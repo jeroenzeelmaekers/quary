@@ -659,6 +659,7 @@ fn create_statement(session: &mut dyn Session, schema: &str, name: &str, kind: O
         estimated_rows: None,
         comment: None,
         arguments: None,
+        returns: None,
     };
     session
         .create_statement(&object)
@@ -818,6 +819,7 @@ fn reading_a_create_statement_leaves_the_search_path_as_it_was() {
         estimated_rows: None,
         comment: None,
         arguments: None,
+        returns: None,
     };
     let cancelled = session.create_statement(&view).expect_err("the view is locked");
     assert_eq!(cancelled.sqlstate.as_deref(), Some("57014"), "{cancelled}");
@@ -840,6 +842,7 @@ fn as_table(schema: &str, name: &str) -> SchemaObject {
         estimated_rows: None,
         comment: None,
         arguments: None,
+        returns: None,
     }
 }
 

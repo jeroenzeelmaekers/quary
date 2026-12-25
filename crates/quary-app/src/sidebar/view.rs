@@ -11,9 +11,12 @@ use crate::ui::Theme;
 use crate::ui::icons::Icon;
 use crate::workspace::{Workspace, WorkspaceId};
 
-use super::commands::{REFRESH, REFRESH_KEYS, menu_for, refresh_keys};
-use super::outline::compact;
+use super::commands::{EDIT_DEFINITION, REFRESH, REFRESH_KEYS, menu_for, refresh_keys};
+use super::outline::{compact, signature};
 use super::{FILTER, Node, TREE, tree, tree_mut};
+
+/// The most of a sidebar of the usual width that a function's arguments and result take.
+const SIGNATURE_SHARE: f32 = 0.45;
 
 pub fn view(s: &AppState, w: &Workspace, t: &Theme, layer: &mut Vec<El>) -> El {
     let id = w.id;
@@ -65,6 +68,7 @@ fn body(s: &AppState, w: &Workspace, t: &Theme) -> El {
     let (secondary, danger, faint) = (t.row.secondary, t.row.danger, t.faint_text);
     let caption = t.ty.caption;
     let spinner = t.size.icon;
+    let signature_width = t.size.sidebar * SIGNATURE_SHARE;
     let k = t.kit.clone();
     let mut tree_kit = t.kit.clone();
     tree_kit.c.text_muted = secondary;
@@ -89,6 +93,18 @@ fn body(s: &AppState, w: &Workspace, t: &Theme) -> El {
             if let Some(rows) = object.estimated_rows {
                 let ink = if place.selected { secondary } else { faint };
                 item = item.trailing(text(compact(rows)).font(caption).color(ink).key("rows"));
+            }
+            if let Some(signature) = signature(object) {
+                item = item.trailing(
+                    text(signature.clone())
+                        .key("signature")
+                        .font(caption)
+                        .color(faint)
+                        .max_w(signature_width)
+                        .shrink()
+                        .truncate()
+                        .help(signature),
+                );
             }
             item
         }
@@ -163,7 +179,10 @@ fn menu(s: &AppState, w: &Workspace, t: &Theme, layer: &mut Vec<El>) -> El {
 }
 
 fn item(s: &AppState, id: WorkspaceId, command: &'static str) -> MenuItem {
-    let title = commands::find(command).map_or(command, |c| c.title);
+    let title = match command {
+        EDIT_DEFINITION => "Edit Definition",
+        _ => commands::find(command).map_or(command, |c| c.title),
+    };
     let mut item = MenuItem::new(title)
         .key(format!("sidebar-menu/{command}"))
         .on_select_tx(move |s: &mut AppState, tx: &mut Tx| {

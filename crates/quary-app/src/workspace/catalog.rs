@@ -3,8 +3,7 @@
 
 use quary_core::complete::Wanted;
 use quary_core::error::DbError;
-use quary_core::object::{ObjectKind, ObjectRef};
-use quary_core::schema::Load;
+use quary_core::schema::{DefinitionTarget, Load, SchemaObject};
 
 use crate::query_tab::suggest;
 use crate::session::{Describe, Described};
@@ -177,25 +176,28 @@ impl Workspace {
         self.tables.is_empty() && self.schema_names().is_some_and(|names| names.iter().all(holds_none))
     }
 
-    /// Opens the sidebar's row `id`: an object with rows shows in the preview tab.
+    /// Opens the sidebar's row `id`: an object with rows shows in the preview tab, a function or a
+    /// procedure its definition.
     pub fn open_node(&mut self, id: &str) {
-        if let Some((kind, object)) = self.openable_node(id) {
-            self.open_object(kind, &object);
+        match self.openable_node(id) {
+            Some(object) if object.kind.is_routine() => self.open_definition(DefinitionTarget::Object(object)),
+            Some(object) => self.open_object(object.kind, &object.object),
+            None => {}
         }
     }
 
     /// Opens the sidebar's row `id` in a new tab that no other open replaces, as ⌘ does.
     pub fn open_node_in_new_tab(&mut self, id: &str) {
-        if let Some((kind, object)) = self.openable_node(id) {
-            self.open_object_in_new_tab(kind, &object);
+        match self.openable_node(id) {
+            Some(object) if object.kind.is_routine() => self.open_definition(DefinitionTarget::Object(object)),
+            Some(object) => self.open_object_in_new_tab(object.kind, &object.object),
+            None => {}
         }
     }
 
-    fn openable_node(&self, id: &str) -> Option<(ObjectKind, ObjectRef)> {
-        match self.sidebar.tree.get(id) {
-            Some(Node::Object(object)) if object.kind.has_rows() => Some((object.kind, object.object.clone())),
-            _ => None,
-        }
+    fn openable_node(&self, id: &str) -> Option<SchemaObject> {
+        let object = self.sidebar.tree.get(id)?.object()?;
+        (object.kind.has_rows() || object.kind.is_routine()).then(|| object.clone())
     }
 
     /// Whether the tab `id` is an untouched, empty query tab, which a table may show in place.
@@ -203,7 +205,7 @@ impl Workspace {
         self.tab(id)
             .filter(|tab| !tab.asks_before_closing())
             .and_then(Tab::as_query)
-            .is_some_and(|q| q.sql.text.is_empty() && !q.output.has_messages())
+            .is_some_and(|q| q.definition.is_none() && q.sql.text.is_empty() && !q.output.has_messages())
     }
 }
 

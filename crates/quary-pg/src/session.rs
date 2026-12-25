@@ -16,7 +16,7 @@ use quary_core::driver::{
 use quary_core::error::{DbError, ErrorPlace, InternalPosition};
 use quary_core::grid::{Column, Row};
 use quary_core::object::{DbObject, ObjectKind, ObjectRef};
-use quary_core::schema::{SchemaInfo, SchemaObject, TableStructure};
+use quary_core::schema::{DefinitionTarget, EditableDefinition, SchemaInfo, SchemaObject, TableStructure};
 use quary_core::split::{Flavor, Syntax, split};
 use quary_core::sql::{TransactionEnd, is_cursor_query, transaction_end};
 use quary_core::type_class::TypeClass;
@@ -322,6 +322,13 @@ impl PgSession {
         Ok(open)
     }
 
+    /// Whether the open transaction reads the catalog as it stood when it began.
+    fn keeps_its_snapshot(&mut self) -> Result<bool, DbError> {
+        let rows = self.query("SHOW transaction_isolation")?;
+        let level = rows.first().and_then(|row| row.get(0));
+        Ok(matches!(level, Some("repeatable read" | "serializable")))
+    }
+
     /// Runs `read` under `settings` and [`SHORT_WAIT`] and takes them back however it ends: they
     /// hold for a transaction of their own, or for a savepoint inside one the script began, and a
     /// connection that cannot undo them is not used again.
@@ -531,8 +538,12 @@ impl Session for PgSession {
         introspect::schemas(self.client()?)
     }
 
+    /// Read under the settings a definition is read under, so that a routine's arguments, which find
+    /// it again, are written the same whatever the `search_path` is.
     fn schema_objects(&mut self, schema: Option<&str>) -> Result<Vec<SchemaObject>, DbError> {
-        introspect::schema_objects(self.client()?, schema.unwrap_or("public"))
+        self.with_settings(introspect::PORTABLE, |client| {
+            introspect::schema_objects(client, schema.unwrap_or("public"))
+        })
     }
 
     fn table_structure(&mut self, table: &ObjectRef) -> Result<TableStructure, DbError> {
@@ -554,6 +565,31 @@ impl Session for PgSession {
 
     fn definition(&mut self, object: &SchemaObject) -> Result<String, DbError> {
         self.with_settings(introspect::PORTABLE, |client| introspect::definition(client, object))
+    }
+
+    fn editable_definition(&mut self, target: &DefinitionTarget) -> Result<Option<EditableDefinition>, DbError> {
+        let as_of_transaction = self.in_transaction()? && self.keeps_its_snapshot()?;
+        let read = self.with_settings(introspect::EDITABLE, |client| introspect::editable(client, target))?;
+        Ok(read.map(|definition| EditableDefinition {
+            as_of_transaction,
+            ..definition
+        }))
+    }
+
+    fn named(&mut self, object: &ObjectRef, kind: ObjectKind) -> Result<Vec<SchemaObject>, DbError> {
+        let schema = match &object.schema {
+            Some(schema) => schema.clone(),
+            None => {
+                let rows = self.query("SELECT current_schema()")?;
+                match rows.first().and_then(|row| row.get(0)) {
+                    Some(schema) => schema.to_owned(),
+                    None => return Ok(Vec::new()),
+                }
+            }
+        };
+        self.with_settings(introspect::EDITABLE, |client| {
+            introspect::named(client, &schema, &object.name, kind)
+        })
     }
 
     fn create_statement(&mut self, object: &SchemaObject) -> Result<String, DbError> {

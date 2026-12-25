@@ -2,7 +2,7 @@
 //! list the columns, indexes, keys, checks and triggers, and a view shows its definition.
 
 mod commands;
-mod load;
+pub mod load;
 pub mod scenes;
 mod scroll;
 mod sections;
@@ -14,7 +14,7 @@ mod tests;
 use quary_core::error::DbError;
 use quary_core::object::ObjectKind;
 use quary_core::query::page::{query_columns, stable_order};
-use quary_core::schema::{SchemaObject, TableStructure};
+use quary_core::schema::{DefinitionTarget, SchemaObject, TableStructure};
 use rune::machine::Seq;
 use rune_kit::TableState;
 
@@ -23,7 +23,7 @@ use crate::workspace::TabId;
 
 use super::TableTab;
 
-pub use commands::{COMMANDS, COPY_CREATE, REFRESH, SHOW, SHOW_DATA};
+pub use commands::{COMMANDS, COPY_CREATE, EDIT_DEFINITION, EDIT_TRIGGER, REFRESH, SHOW, SHOW_DATA};
 pub use view::{bar, switch, view};
 
 use load::{Effect, Phase};
@@ -208,13 +208,36 @@ impl TableTab {
         Some(DetailsJob {
             tab,
             job: u64::from(attempt.0),
-            object: SchemaObject {
-                object: self.object.clone(),
-                kind: self.kind,
-                estimated_rows: None,
-                comment: None,
-                arguments: None,
-            },
+            object: self.listed(),
+        })
+    }
+
+    /// The table or view as a schema lists it.
+    fn listed(&self) -> SchemaObject {
+        SchemaObject {
+            object: self.object.clone(),
+            kind: self.kind,
+            estimated_rows: None,
+            comment: None,
+            arguments: None,
+            returns: None,
+        }
+    }
+
+    /// The view the tab shows, whose definition can be edited; `None` for a table.
+    pub fn view_target(&self) -> Option<DefinitionTarget> {
+        self.kind
+            .has_definition()
+            .then(|| DefinitionTarget::Object(self.listed()))
+    }
+
+    /// The trigger the cursor is on, while the structure is shown.
+    pub fn trigger_target(&self) -> Option<DefinitionTarget> {
+        let structure = &self.pane.details.as_ref().filter(|_| self.pane.shown)?.structure;
+        let row = Section::Triggers.position(structure, self.pane.grid(Section::Triggers).cursor()?)?;
+        Some(DefinitionTarget::Trigger {
+            table: self.object.clone(),
+            name: structure.triggers.get(row)?.name.clone(),
         })
     }
 

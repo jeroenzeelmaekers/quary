@@ -391,3 +391,23 @@ fn a_table_replaced_by_a_view_takes_no_edits_any_more() {
     assert!(t.query.identity.is_none() && t.edits.staged().is_none());
     assert!(!t.is_editable());
 }
+
+#[test]
+fn a_view_or_the_trigger_under_the_cursor_can_be_edited() {
+    let mut t = tab(ObjectKind::Table);
+    read(&mut t, Ok(orders_details()));
+    assert_eq!((t.view_target(), t.trigger_target()), (None, None));
+    let first = orders_details().structure.triggers[0].name.clone();
+    t.pane.grid_mut(Section::Triggers).select(format!("trigger/{first}"));
+    assert_eq!(
+        t.trigger_target(),
+        Some(DefinitionTarget::Trigger {
+            table: ObjectRef::new(Some("public"), "orders"),
+            name: first,
+        })
+    );
+    t.show_data();
+    assert_eq!(t.trigger_target(), None);
+    let view = tab(ObjectKind::View).view_target().expect("a view has a definition");
+    assert_eq!(view.label(), "public.orders");
+}

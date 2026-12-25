@@ -74,6 +74,39 @@ the result grid and a status line.
   have to exist already; the keys of other tables that point here; and how far a sequence has
   counted. The rows are never in it. Copying is off, with the reason as its tooltip, while the
   structure loads or could not be read again, and for partitioned and foreign tables.
+- **Definitions**: a view, materialized view, function, procedure or trigger opens as the statement
+  that defines it, in a query tab marked as a definition. Double-click a function or procedure in
+  the sidebar, choose Edit Definition in a row's menu or on a view's structure side, or choose Edit
+  Selected Trigger there. Nothing changes until it runs: Save to Server (⌘S) runs the whole text,
+  and the sidebar reads the schema again; an open table tab does so on Refresh. ⌘S writes no file.
+  New View and New Function, in the File menu and in a schema's row menu, start from a template that
+  fails if the name is taken. Once the object is created, and a transaction you opened for it is
+  committed, its tab is a definition like any other. The editor keeps your text; Replace Text with
+  Server's Version, in the Query menu, puts the server's in its place, which undo takes back. The
+  sidebar shows what a function takes and returns.
+  - A line over the editor says what a replace keeps and what it cannot change: a view's existing
+    columns, a function's return type or argument names, and materialized views and constraint
+    triggers at all. When the server refuses, it says what dropping the object and creating it again
+    would lose, such as its owner and its rights. Quary never drops anything by itself.
+  - Before a run that changes the schema, the definition is read again on the tab's own connection.
+    The save is held back, with the reason, when the definition changed on the server or is gone,
+    when a `CREATE` of a view, routine or trigger may make another object than the one opened, when a
+    statement starts with `DROP`, or when a `CREATE OR REPLACE` in a new tab finds the name taken.
+    Save Anyway goes on, and Open Server's Version shows the other text in a tab of its own.
+  - The first save on a new connection is held back too, after the old one was lost, stopped or
+    disconnected, or its tab was closed and opened again: the `search_path`, the role and other
+    settings are the defaults again. Save again to go on.
+  - The check does not look into other statements, such as `ALTER`, `DO` or `CREATE TABLE`. Someone
+    else can still change the object between the check and the run. In a `REPEATABLE READ` or
+    `SERIALIZABLE` transaction that you opened, the tab cannot see what others changed since it
+    began, and asks first.
+  - A replace makes a trigger fire like a new one. For a trigger that is disabled, or fires only on
+    replicas or always, on its table or on a partition, the text sets that back. Those statements run
+    in one transaction, or in a savepoint of the one you have open: all of them hold, or none.
+    Replacing a trigger needs Postgres 14 or later.
+  - The text names every schema outside `pg_catalog`. A name you type without a schema follows the
+    tab's own `search_path`, and so do the names inside a function's quoted body when it is called.
+  - Aggregates, event triggers and rules cannot be edited this way.
 - **Editor**: SQL with syntax highlighting and line numbers. ⌘↩ runs the selection, or the
   statement under the caret when nothing is selected; the statement splitter finds it, so
   semicolons in strings, comments and dollar quotes don't end it. ⇧⌘↩ runs the whole script, and
@@ -482,6 +515,7 @@ comma as well as a point for its decimals.
 | --- | --- |
 | <kbd>⌘</kbd> <kbd>↩</kbd> · <kbd>⌘</kbd> <kbd>R</kbd> | Run the selection, or the statement under the caret |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>↩</kbd> | Run every statement in the editor |
+| <kbd>⌘</kbd> <kbd>S</kbd> (definition in front) | Save the definition to the server: run its whole text |
 | <kbd>⌘</kbd> <kbd>.</kbd> | Stop the query that is running; again, inside a transaction the server does not answer for, disconnect |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>E</kbd> | Put the caret where the last run failed |
 | <kbd>⌃</kbd> <kbd>⌥</kbd> <kbd>F</kbd> | Format the selection, or the whole editor |
@@ -532,7 +566,8 @@ Every action is also in the menu bar, with the keys it has now and disabled whil
 - **Quary**, after About: Settings….
 - **File**: Welcome Window, New Connection, New Connection from URL, Open Demo Database, New Tab,
   Open in New Tab, Reopen Closed Tab, Run SQL File (Show SQL File while one is hidden), Cancel SQL
-  File, Keep Tab Open, Close Tab, Import Connections and Export Connections.
+  File, New View, New Function, Save Definition to Server, Keep Tab Open, Close Tab, Import
+  Connections and Export Connections.
 - **Edit**, after the system's own items, of which Undo and Redo name the change while the grid of a
   table has the focus: Edit Cell, Set NULL, Set Empty, Set Default, Revert Cell, Revert Row, Add
   Row, Duplicate Row, Delete or Restore Row, Copy Name, Copy Qualified Name, Copy SELECT Statement,
@@ -543,10 +578,12 @@ Every action is also in the menu bar, with the keys it has now and disabled whil
 - **Query**: Run, Run Selection, Run All, Stop, Continue on Error (checked while it is on), Jump to
   Error, Pin or Unpin Result, Format, Uppercase Keywords, Minify to One Line, Show Suggestions,
   Insert from History, Open from History in New Tab, Delete from History, Record History (checked
-  while it is on) and Clear History.
+  while it is on) and Clear History, and for a definition Save Anyway, Open Server's Version, Replace
+  Text with Server's Version and Read Definition Again.
 - **Table**: Previous Page, Next Page, Refresh Rows, Refresh Structure, Commit Changes, Preview Changes,
   Discard Changes, Stop Commit, Compare Rows, Show Refused Row, Keep My Edit, Use Theirs, Count Rows,
-  Stop Counting, Show Structure, Show Data, Copy Page SQL, Copy CREATE Statement and Open SQL in Query Tab.
+  Stop Counting, Show Structure, Show Data, Edit Definition of Sidebar Selection, Edit Definition,
+  Edit Selected Trigger, Copy Page SQL, Copy CREATE Statement and Open SQL in Query Tab.
 - **Connection**: Connection Info, Retry Connection, Cancel Connecting, Edit This Window's Connection,
   Find, Connect, Edit, Duplicate, Copy URL and Delete, and the form's Save, Save and Connect, Test, Stop
   Testing and Discard while it is open, and Save This Connection.
@@ -614,6 +651,8 @@ the build profiles that every crate shares.
 | `crates/quary-core/src/schema/create.rs` | The `CREATE` statements of a table or view, from the server's text for each part |
 | `crates/quary-pg/src/introspect/source.rs` | That text, read from Postgres as `pg_dump` reads it, and what the statements leave out |
 | `crates/quary-core/src/changes/` | The `ChangeSet`: edits staged on a table with their undo history, the SQL they become, and committing it in one transaction |
+| `crates/quary-core/src/schema/definition.rs` | What an edited definition defines, and whether its SQL creates something else or drops something |
+| `crates/quary-pg/src/introspect/definition.rs` | The definition of a view, routine or trigger to edit, and what a replace of it keeps and cannot change |
 | `crates/quary-core/src/sql.rs` | SQL text helpers: quoting identifiers, telling queries from other statements |
 | `crates/quary-core/src/format/` | Formatting SQL: which words are keywords, where lines break, and the check that a new layout reads the same |
 | `crates/quary-core/src/session.rs` | What keeps sessions open: their health, reconnect waits, the stop handle of a run |
@@ -640,6 +679,9 @@ the build profiles that every crate shares.
 | `crates/quary-app/src/table_tab/` | The tab that pages through a table: its loading state machine, paging, counting, bottom bar, commands and scenes; `edit/` edits its cells |
 | `crates/quary-app/src/table_tab/structure/` | A table tab's structure side: its loading state machine, sections, definition, commands and scenes |
 | `crates/quary-app/src/query_tab/` | The tab with the editor, result tabs, messages and status line: what each run command sends, the run's state machine, error marks, pinning, cancelling, sorting, the suggestions under the caret and its scenes |
+| `crates/quary-app/src/query_tab/definition/` | A query tab that edits a definition: its strip, commands, templates and scenes |
+| `crates/quary-app/src/session/around.rs` | The transaction or savepoint around the statements of one definition |
+| `crates/quary-app/src/session/guard.rs` | The check of a definition right before its SQL runs |
 | `crates/quary-app/src/history/` | The query history panel, its commands and scenes, and the thread that keeps the history files |
 | `crates/quary-core/src/history/` | What a history keeps: its entries, caps, search and file |
 | `crates/quary-app/src/ui/` | What every view draws with: the design tokens, icons, shared view helpers, the component gallery and the fonts scenes render with |

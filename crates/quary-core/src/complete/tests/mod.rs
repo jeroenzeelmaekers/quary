@@ -51,6 +51,7 @@ fn object(schema: Option<&str>, name: &str, kind: ObjectKind) -> SchemaObject {
         estimated_rows: None,
         comment: None,
         arguments: (kind == ObjectKind::Function).then(|| "bigint".to_owned()),
+        returns: None,
     }
 }
 

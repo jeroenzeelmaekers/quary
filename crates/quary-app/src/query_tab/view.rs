@@ -15,12 +15,14 @@ use crate::ui::{Theme, next_action, rule};
 use crate::workspace::{Conn, TabAt, Workspace};
 
 use super::commands::{SUGGEST, is_query_command};
+use super::definition::{self, DefinitionTab};
 use super::{QueryTab, Shown, messages, results, suggest};
 
 /// What stands in for results before a run returns any.
 fn placeholder(s: &AppState, w: &Workspace, q: &QueryTab, t: &Theme) -> El {
     let (message, detail, next) = match &w.conn {
         Conn::Ready(_) if q.is_running() => ("Running…", None, None),
+        Conn::Ready(_) if q.definition.is_some() => ("Nothing has run yet", None, None),
         Conn::Ready(_) if w.has_no_tables() => (
             "This database has no tables yet",
             Some("Create one with SQL above, then refresh."),
@@ -229,15 +231,21 @@ pub fn view(
 ) -> El {
     suggest::popup(q, at, cx, t, layer);
     let settings = s.prefs.get();
+    let height = if q.definition.is_some() {
+        definition::editor_height(cx.window_size().1, t)
+    } else {
+        t.size.editor
+    };
     let mut editor = CodeEditor::new(&q.sql)
         .language("sql")
         .style(t.editor_font(settings.editor_font_size))
         .tab_width(settings.editor_tab_width as usize)
         .auto_close_pairs(settings.editor_auto_close)
         .label("SQL")
-        .placeholder("SELECT …")
-        .height(t.size.editor)
+        .placeholder(if q.definition.is_some() { "" } else { "SELECT …" })
+        .height(height)
         .reveal_caret_on_focus(true)
+        .read_only(q.definition.as_deref().is_some_and(DefinitionTab::is_unread))
         .on_edit_opt(move |s: &mut AppState| s.query_mut(at).map(|q| &mut q.sql))
         .on_key(move |s: &mut AppState, ev, tx| editor_key(s, at, ev, tx))
         .on_change(move |s: &mut AppState, tx| suggest::edited(s, at, tx))
@@ -252,14 +260,16 @@ pub fn view(
         .build(&t.kit)
         .key(suggest::EDITOR)
         .w_full()
-        .h(t.size.editor);
+        .h(height);
     let mut pane = col()
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .child_exit_motion(rune::Anim::INSTANT)
-        .child(editor)
-        .child(rule(t));
+        .child_exit_motion(rune::Anim::INSTANT);
+    if let Some(strip) = definition::strip(s, q, cx, t) {
+        pane = pane.child(strip).child(rule(t));
+    }
+    pane = pane.child(editor).child(rule(t));
     if q.output.has_messages() || !q.output.sets.is_empty() {
         pane = pane.child(results::strip(q, at, cx, t)).child(rule(t));
     }

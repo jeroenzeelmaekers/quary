@@ -12,8 +12,8 @@ use quary_core::error::DbError;
 use quary_core::grid::{Column, Row};
 use quary_core::object::{DbObject, ObjectKind, ObjectRef};
 use quary_core::schema::{
-    ColumnInfo, ColumnSource, ColumnValue, ConstraintSource, CreateSource, Key, SchemaInfo, SchemaObject,
-    TableStructure, create_sql,
+    ColumnInfo, ColumnSource, ColumnValue, ConstraintSource, CreateSource, DefinitionTarget, EditableDefinition, Key,
+    SchemaInfo, SchemaObject, TableStructure, changes_schema, create_sql,
 };
 use quary_core::split::{Flavor, TokenKind, tokens};
 use quary_core::sql::transaction_end;
@@ -39,6 +39,30 @@ const OTHERS: [(&str, &str, ObjectKind, Option<&str>); 6] = [
     ("public", "order_status", ObjectKind::Enum, None),
     ("audit", "record_event", ObjectKind::Procedure, Some("text")),
 ];
+
+const ORDER_TOTALS: &str = "\
+CREATE OR REPLACE VIEW public.order_totals AS
+SELECT order_id, sum(quantity * unit_price) AS total
+FROM public.order_lines
+GROUP BY order_id;";
+
+const ORDER_TOTAL: &str = "\
+CREATE OR REPLACE FUNCTION public.order_total(bigint)
+ RETURNS numeric
+ LANGUAGE sql
+ STABLE
+AS $function$
+    SELECT coalesce(sum(quantity * unit_price), 0)
+    FROM public.order_lines
+    WHERE order_id = $1
+$function$;";
+
+const RECORD_EVENT: &str = "\
+CREATE OR REPLACE PROCEDURE audit.record_event(text)
+ LANGUAGE sql
+AS $procedure$
+    INSERT INTO audit.events (note) VALUES ($1)
+$procedure$;";
 
 /// The one demo table without a primary key. Its `metadata` stands for a column the server
 /// cannot sort, so no order gives each of its rows one place.
@@ -130,6 +154,7 @@ impl Session for DemoSession {
             estimated_rows: t.estimated_rows,
             comment: None,
             arguments: None,
+            returns: None,
         });
         let others = OTHERS.iter().map(|&(schema, name, kind, arguments)| SchemaObject {
             object: ObjectRef::new(Some(schema), name),
@@ -137,6 +162,7 @@ impl Session for DemoSession {
             estimated_rows: None,
             comment: None,
             arguments: arguments.map(str::to_owned),
+            returns: (kind == ObjectKind::Function).then(|| "numeric".to_owned()),
         });
         let mut objects: Vec<SchemaObject> = tables
             .chain(others)
@@ -209,14 +235,30 @@ impl Session for DemoSession {
         Ok(create_sql(&object.object, object.kind, &source, &AnsiDialect))
     }
 
+    fn editable_definition(&mut self, target: &DefinitionTarget) -> Result<Option<EditableDefinition>, DbError> {
+        let (sql, what) = match (target.schema(), target.name()) {
+            (Some("public"), "order_totals") => (ORDER_TOTALS, "view"),
+            (Some("public"), "order_total") => (ORDER_TOTAL, "function"),
+            (Some("audit"), "record_event") => (RECORD_EVENT, "procedure"),
+            _ => return Err(DbError::new("the demo keeps no definition of it")),
+        };
+        Ok(Some(EditableDefinition {
+            sql: sql.to_owned(),
+            about: format!("Saving replaces the {what}, which keeps its rights, its comment and what uses it."),
+            recreate: format!("Dropping the {what} and creating it again would lose its rights and comment."),
+            notes: Vec::new(),
+            as_of_transaction: false,
+        }))
+    }
+
     fn begin_script(&mut self) {
         self.told = false;
     }
 
     /// Every statement returns order lines: as many as the table it names holds, up to the cap,
     /// from its `OFFSET` and no more than its `LIMIT`. `SELECT COUNT(*)` returns how many that is,
-    /// and a statement that begins or ends a transaction returns nothing. One that writes rows fails.
-    /// The first statement of a script that returns rows also gets [`NOTICE`].
+    /// and a statement that begins or ends a transaction or changes the schema returns nothing. One
+    /// that writes rows fails. The first statement of a script that returns rows also gets [`NOTICE`].
     fn run(&mut self, sql: &str, options: &RunOptions, sink: &mut dyn FnMut(Event)) -> Result<(), DbError> {
         let started = Instant::now();
         if let Some(transaction) = transaction_after(sql) {
@@ -231,6 +273,10 @@ impl Session for DemoSession {
         let held = rows_named(sql).unwrap_or(DEFAULT_ROWS);
         if !std::mem::replace(&mut self.told, true) {
             sink(Event::Notice(NOTICE.to_owned()));
+        }
+        if changes_schema(sql, AnsiDialect.flavor()) {
+            sink(Event::Finished(Finish::Changed(0, started.elapsed())));
+            return Ok(());
         }
         if is_count(sql) {
             sink(Event::Begin(vec![Column::new(0, "count", "int8", TypeClass::Number)]));
@@ -360,6 +406,7 @@ pub fn many_tables(schema: &str, count: usize) -> Vec<SchemaObject> {
             estimated_rows: Some((i as u64 * 7_919) % 2_000_000),
             comment: None,
             arguments: None,
+            returns: None,
         })
         .collect()
 }

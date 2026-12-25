@@ -6,6 +6,7 @@ mod commands;
 mod commits;
 mod confirm;
 mod connection;
+mod definition;
 mod pill;
 pub mod scenes;
 mod strip;
@@ -39,7 +40,7 @@ use crate::diagnostics;
 use crate::history::{Journal, Panel};
 use crate::prefs::Prefs;
 use crate::query_tab::QueryTab;
-use crate::session::{Farewell, Farewells, Report, Sessions, TabJob};
+use crate::session::{Farewell, Farewells, Report, RunJob, Sessions, TabJob};
 use crate::sidebar::Sidebar;
 use crate::source::Source;
 use crate::sql_file::SqlFile;
@@ -249,6 +250,7 @@ impl Workspace {
                 if let Some(query) = self.tab_mut(tab).and_then(Tab::as_query_mut) {
                     query.committed(job, result);
                 }
+                self.follow_definition(tab);
                 self.drop_moot_question();
             }
             Report::Applied { tab, job, result } => {
@@ -277,6 +279,7 @@ impl Workspace {
                 Some(TabKind::Query(query)) => {
                     query.apply(job, update);
                     self.record_runs(tab);
+                    self.follow_definition(tab);
                     self.drop_moot_question();
                 }
                 Some(TabKind::Table(table)) => {
@@ -299,6 +302,11 @@ impl Workspace {
             Report::Details { tab, job, result } => {
                 if let Some(table) = self.tab_mut(tab).and_then(Tab::as_table_mut) {
                     table.detailed(job, result);
+                }
+            }
+            Report::Definition { tab, job, result } => {
+                if let Some(query) = self.tab_mut(tab).and_then(Tab::as_query_mut) {
+                    query.definition_read(job, result);
                 }
             }
         }
@@ -337,6 +345,10 @@ impl Workspace {
         let Some(job) = query.start(id, scope, flavor) else {
             return;
         };
+        self.send_run(id, job);
+    }
+
+    fn send_run(&mut self, id: TabId, job: RunJob) {
         if let Err(err) = self.sessions.run(job)
             && let Some(query) = self.tab_mut(id).and_then(Tab::as_query_mut)
         {
@@ -372,6 +384,7 @@ impl Workspace {
         let is_unanswered = query.is_stopping() || query.is_committing();
         query.cancel();
         self.record_runs(id);
+        self.follow_definition(id);
         if is_unanswered && self.confirm.is_none() {
             self.ask(Question::Disconnect(id));
         }

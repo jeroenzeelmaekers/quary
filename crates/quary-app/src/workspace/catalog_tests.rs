@@ -23,6 +23,7 @@ impl New {
             estimated_rows: None,
             comment: None,
             arguments: None,
+            returns: None,
         };
         self.0.lock().expect("no test panics with it").push(object);
     }

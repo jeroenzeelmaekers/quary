@@ -322,6 +322,15 @@ pub fn fuzzy(name: &str, query: &str) -> bool {
         .all(|wanted| rest.any(|c| c == wanted))
 }
 
+/// A routine's arguments, and what a function returns: `(wanted bigint) → numeric`.
+pub fn signature(object: &SchemaObject) -> Option<String> {
+    let arguments = object.arguments.as_deref()?;
+    Some(match &object.returns {
+        Some(returns) => format!("({arguments}) → {returns}"),
+        None => format!("({arguments})"),
+    })
+}
+
 /// A row estimate short enough for a sidebar row: `2.5k`, `1.2M`.
 pub fn compact(n: u64) -> String {
     match n {

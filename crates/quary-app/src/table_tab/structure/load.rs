@@ -1,6 +1,6 @@
 //! The loading of a table tab's structure side: read the first time it is shown, read again on
 //! Refresh, and after a failure when it is shown again or retried. Asking again while a read is
-//! in flight replaces it.
+//! in flight replaces it. A query tab reads the definition it edits the same way.
 
 use rune::machine::{Attempt, Effects, Seq};
 

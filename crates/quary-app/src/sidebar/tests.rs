@@ -10,11 +10,14 @@ use quary_core::schema::{SchemaCache, SchemaInfo, SchemaObject};
 use rune::{Env, Key, KeyEvent, Mods, Runtime, TextEdit, Tx};
 use rune_kit::TreeKey;
 
-use super::commands::{COPY_NAME, COPY_QUALIFIED, COPY_SELECT, OPEN, REFRESH, REFRESH_ALL, SEARCH, menu_for};
-use super::outline::{Entry, Group, compact, fuzzy, group_id, object_id, outline, schema_id};
+use super::commands::{
+    COPY_NAME, COPY_QUALIFIED, COPY_SELECT, EDIT_DEFINITION, OPEN, REFRESH, REFRESH_ALL, SEARCH, menu_for,
+};
+use super::outline::{Entry, Group, compact, fuzzy, group_id, object_id, outline, schema_id, signature};
 use super::*;
 use crate::commands::is_enabled;
 use crate::demo::DemoDriver;
+use crate::query_tab::definition::{NEW_FUNCTION, NEW_VIEW};
 use crate::source::Source;
 use crate::windows;
 use crate::workspace::{Tab, Workspace};
@@ -35,6 +38,7 @@ fn object(schema: &str, name: &str, kind: ObjectKind) -> SchemaObject {
         estimated_rows: None,
         comment: None,
         arguments: None,
+        returns: None,
     }
 }
 
@@ -417,6 +421,8 @@ fn each_kind_of_row_has_its_own_context_menu() {
     assert_eq!(
         menu_for(&function),
         [
+            Some(EDIT_DEFINITION),
+            None,
             Some(COPY_NAME),
             Some(COPY_QUALIFIED),
             None,
@@ -424,8 +430,53 @@ fn each_kind_of_row_has_its_own_context_menu() {
             Some(REFRESH_ALL)
         ]
     );
-    assert_eq!(menu_for(&Node::Schema("public".into()))[0], Some(COPY_NAME));
+    let view = Node::Object(object("public", "totals", ObjectKind::View));
+    assert_eq!(menu_for(&view)[..3], [Some(OPEN), Some(EDIT_DEFINITION), None]);
+    let sequence = Node::Object(object("public", "ids", ObjectKind::Sequence));
+    assert_eq!(menu_for(&sequence)[0], Some(COPY_NAME));
+    assert_eq!(
+        menu_for(&Node::Schema("public".into()))[..4],
+        [Some(NEW_VIEW), Some(NEW_FUNCTION), None, Some(COPY_NAME)]
+    );
     assert_eq!(menu_for(&Node::Loading), [Some(REFRESH), Some(REFRESH_ALL)]);
+}
+
+#[test]
+fn a_routine_s_row_says_what_it_takes_and_returns() {
+    let mut total = object("public", "total", ObjectKind::Function);
+    assert_eq!(signature(&total), None);
+    total.arguments = Some("wanted bigint".into());
+    assert_eq!(signature(&total).as_deref(), Some("(wanted bigint)"));
+    total.returns = Some("numeric".into());
+    assert_eq!(signature(&total).as_deref(), Some("(wanted bigint) → numeric"));
+}
+
+#[test]
+fn opening_a_function_shows_its_definition_and_a_view_s_menu_edits_it() {
+    let mut s = AppState::new(None);
+    windows::open_workspace(&mut s, Source::demo());
+    if let Some(w) = s.current_mut() {
+        w.connect();
+        w.sidebar_toggled("functions/public", true);
+        w.open_node("function/public.order_total(bigint)");
+    }
+    let text = |s: &AppState| {
+        s.current()
+            .and_then(Workspace::active_query)
+            .map(|q| q.sql.text.clone())
+            .unwrap_or_default()
+    };
+    assert!(text(&s).starts_with("CREATE OR REPLACE FUNCTION public.order_total(bigint)"));
+    if let Some(w) = s.current_mut() {
+        w.sidebar.tree.select("table/public.orders");
+    }
+    assert!(!is_enabled(&s, EDIT_DEFINITION));
+    if let Some(w) = s.current_mut() {
+        w.sidebar.tree.select("view/public.order_totals");
+    }
+    assert!(crate::commands::invoke(&mut s, EDIT_DEFINITION, &mut Tx::default()));
+    assert!(text(&s).starts_with("CREATE OR REPLACE VIEW public.order_totals"));
+    assert_eq!(s.current().map(|w| w.tabs.len()), Some(2));
 }
 
 #[test]

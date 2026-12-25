@@ -73,7 +73,10 @@ impl Tab {
     /// The icon the tab strip shows for this kind of tab.
     pub fn icon(&self) -> &'static Icon {
         match &self.kind {
-            TabKind::Query(_) => &glyphs::FILE_CODE,
+            TabKind::Query(query) => match &query.definition {
+                Some(definition) => definition.icon().svg(),
+                None => &glyphs::FILE_CODE,
+            },
             TabKind::Table(table) => icons::Icon::of_kind(table.kind).svg(),
         }
     }

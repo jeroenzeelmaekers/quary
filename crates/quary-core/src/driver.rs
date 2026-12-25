@@ -12,8 +12,8 @@ use crate::capabilities::Capabilities;
 use crate::dialect::Dialect;
 use crate::error::DbError;
 use crate::grid::{Column, Row};
-use crate::object::{DbObject, ObjectRef};
-use crate::schema::{SchemaInfo, SchemaObject, TableStructure};
+use crate::object::{DbObject, ObjectKind, ObjectRef};
+use crate::schema::{DefinitionTarget, EditableDefinition, SchemaInfo, SchemaObject, TableStructure};
 use crate::split::Syntax;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -56,6 +56,11 @@ pub trait Driver: Send + Sync {
     /// What the database supports, which the interface reads instead of matching on the kind.
     fn capabilities(&self) -> Capabilities;
     fn connect(&self, target: &ConnectionTarget) -> Result<Box<dyn Session>, DbError>;
+    /// Whether `err` says that an object cannot be replaced by the definition that was run, only
+    /// dropped and created again.
+    fn refuses_replace(&self, _err: &DbError) -> bool {
+        false
+    }
     /// Whether every call answers at once from memory, so its sessions can run on the calling
     /// thread and need no worker.
     fn is_immediate(&self) -> bool {
@@ -92,6 +97,18 @@ pub trait Session: Send {
     /// writes it.
     fn definition(&mut self, _object: &SchemaObject) -> Result<String, DbError> {
         Err(not_described())
+    }
+    /// The definition of `target` as a statement that can be edited and run again on this session,
+    /// with the schema of every name outside the system catalog, except inside the body of a routine
+    /// that the server keeps as text. `None` when the server no longer has it under that name and
+    /// with those arguments.
+    fn editable_definition(&mut self, _target: &DefinitionTarget) -> Result<Option<EditableDefinition>, DbError> {
+        Err(not_described())
+    }
+    /// The views or routines a `CREATE` of `kind` under the name `object` made, the one changed last
+    /// first: overloads share a name. Without a schema it is the one this session creates in.
+    fn named(&mut self, _object: &ObjectRef, _kind: ObjectKind) -> Result<Vec<SchemaObject>, DbError> {
+        Ok(Vec::new())
     }
     /// The statements that create a table, view or materialized view again, which mean the same on
     /// every connection, led by a comment that names what the object has that they leave out. They

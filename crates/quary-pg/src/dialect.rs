@@ -1,7 +1,7 @@
 //! How Postgres spells SQL.
 
 use quary_core::dialect::{self, Dialect, LocatorColumn, RowLocator, RowLock};
-use quary_core::object::ObjectKind;
+use quary_core::object::{ObjectKind, ObjectRef};
 use quary_core::split::Flavor;
 use quary_core::type_class::TypeClass;
 
@@ -206,6 +206,19 @@ impl Dialect for PgDialect {
         })
     }
 
+    fn create_template(&self, kind: ObjectKind, object: &ObjectRef) -> Option<String> {
+        let name = self.qualified(object);
+        match kind {
+            ObjectKind::View => Some(dialect::view_template(&name)),
+            ObjectKind::Function => Some(format!(
+                "CREATE FUNCTION {name}(a integer, b integer) RETURNS integer\n\
+                 LANGUAGE sql\n\
+                 AS $$\n    SELECT a + b\n$$;\n"
+            )),
+            _ => None,
+        }
+    }
+
     /// Views have no place for a row, and a foreign table's are the remote server's to give.
     fn row_locator(&self, kind: ObjectKind) -> Option<RowLocator> {
         match kind {
@@ -236,7 +249,6 @@ fn string(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use quary_core::object::ObjectRef;
 
     #[test]
     fn tables_and_materialized_views_end_their_order_with_the_row_s_place() {

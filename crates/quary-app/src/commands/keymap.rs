@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 
 use rune::{Chord, KeyPlatform, Keybind};
 
-use crate::table_tab::{edit, structure};
+use crate::query_tab::definition;
+use crate::table_tab::{commit, edit, structure};
 use crate::{query_tab, table_tab, welcome};
 
 /// Keys the standard menus and the system already answer: Undo, Redo, the clipboard, Select
@@ -35,6 +36,7 @@ pub const SHARED: &[[&str; 2]] = &[
     [query_tab::RUN, structure::REFRESH],
     [table_tab::REFRESH, structure::REFRESH],
     [edit::DUPLICATE, welcome::DUPLICATE],
+    [definition::SAVE, commit::COMMIT],
 ];
 
 fn shared(first: &str, second: &str) -> bool {
@@ -248,6 +250,7 @@ mod tests {
             mods: Mods::CMD.union(Mods::CTRL),
         };
         assert_eq!(command_on(&keymap, &ctrl_s), Some(sidebar::TOGGLE));
+        assert_eq!(command_on(&keymap, &cmd(Key::Command('s'))), Some(definition::SAVE));
         assert_eq!(command_on(&keymap, &cmd(Key::Command('b'))), None);
         assert_eq!(
             command_on(

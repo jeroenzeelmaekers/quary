@@ -10,12 +10,13 @@ use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use quary_core::changes::{self, ApplyError, Checks, CommitError, commit_open};
-use quary_core::driver::{Cancel, Event as DriverEvent, OnDisconnected, RunOptions, Session, Transaction};
+use quary_core::driver::{Cancel, Event as DriverEvent, Finish, OnDisconnected, RunOptions, Session, Transaction};
 use quary_core::error::DbError;
 use quary_core::object::ObjectRef;
-use quary_core::schema::{SchemaObject, TableStructure, Ticket};
+use quary_core::schema::{DefinitionTarget, SchemaObject, TableStructure, Ticket, changes_schema};
 use quary_core::script::{OnError, run_script};
 use quary_core::session::{Health, Stop, only_reads};
+use quary_core::split::Flavor;
 use quary_core::sql::transaction_end;
 use rune::machine::Seq;
 
@@ -23,8 +24,10 @@ use crate::diagnostics;
 use crate::source::Source;
 use crate::workspace::TabId;
 
+use super::around::{Around, UNDONE};
 use super::course::{Course, Lost};
 use super::drops::{Drops, Link, Loss, cut_short, unsent};
+use super::guard::{DefinitionUpdate, Guard, Guarded, find_created};
 use super::machine::{Effect, Event, State, Then, step};
 use super::spare::{RELEASE_WAITS, Spare, is_full};
 use super::{Deliver, Described, Report, RunUpdate};
@@ -58,13 +61,15 @@ pub enum Job {
     Details(DetailsJob),
     /// Look whether the connection that holds this tab's transaction is still there.
     Check(TabId),
+    /// Read a definition for a tab that edits it.
+    Definition(DefinitionJob),
 }
 
 impl Job {
     /// What ends the wait for a new connection, for a job that can be stopped.
     fn stop(&self) -> Option<&Stop> {
         match self {
-            Job::Open | Job::Details(_) | Job::Check(_) => None,
+            Job::Open | Job::Details(_) | Job::Definition(_) | Job::Check(_) => None,
             Job::Describe(_, stop) => Some(stop),
             Job::Run(run) => Some(&run.stop),
             Job::Commit(commit) => Some(&commit.stop),
@@ -133,6 +138,15 @@ pub struct RunJob {
     /// The number of the last loss the tab has shown, 0 when none; `None` for a tab that keeps
     /// nothing on its session.
     pub heard: Option<u64>,
+    /// What a run that changes the schema is checked for first, in a tab that edits a definition.
+    pub guard: Option<Box<Guard>>,
+}
+
+impl RunJob {
+    /// What the run is checked for first, when it changes the schema.
+    fn guard(&self, flavor: Flavor) -> Option<&Guard> {
+        self.guard.as_deref().filter(|_| changes_schema(&self.sql, flavor))
+    }
 }
 
 pub struct CommitJob {
@@ -186,6 +200,13 @@ pub struct DetailsJob {
     /// The structure side's count of reads, so it can drop what a replaced one still sends.
     pub job: u64,
     pub object: SchemaObject,
+}
+
+pub struct DefinitionJob {
+    pub tab: TabId,
+    /// The tab's count of reads, so it can drop what a replaced one still sends.
+    pub job: u64,
+    pub target: DefinitionTarget,
 }
 
 /// A table's or view's structure, with the text that defines it when the server keeps one and the
@@ -491,12 +512,13 @@ impl Runner {
     /// Runs `job` unless its tab has to hear of a loss first, or the connection died while idle.
     fn start(&mut self, job: &Job) -> Event {
         if let Job::Run(run) = job {
-            if self.tells_loss(run) {
+            let flavor = self.source.driver.dialect().flavor();
+            let is_guarded = run.guard(flavor).is_some();
+            if self.tells_loss(run, is_guarded) {
                 return Event::Returned;
             }
-            let flavor = self.source.driver.dialect().flavor();
             let mut statements = run.statements.iter().filter_map(|range| run.sql.get(range.clone()));
-            let touches = run.heard.is_some() && !statements.all(|sql| only_reads(sql, flavor));
+            let touches = !is_guarded && run.heard.is_some() && !statements.all(|sql| only_reads(sql, flavor));
             if let Some(dropped) = self.found_dead(job) {
                 return dropped;
             }
@@ -510,14 +532,18 @@ impl Runner {
     }
 
     /// Ends `run` with what its tab has not heard yet: that settings or a transaction it may count
-    /// on are gone. The tab drops this when another run replaced this one, and the next is told.
-    fn tells_loss(&mut self, run: &RunJob) -> bool {
+    /// on are gone. The tab drops this when another run replaced this one, and the next is told. A
+    /// guarded run hears it from its check, with what became of the definition.
+    fn tells_loss(&mut self, run: &RunJob, is_guarded: bool) -> bool {
         let (Some(heard), Some(loss)) = (run.heard, &self.loss) else {
             return false;
         };
         if loss.number == heard {
             self.loss = None;
             self.note_owed();
+            return false;
+        }
+        if is_guarded {
             return false;
         }
         let (number, error) = (loss.number, loss.error.clone());
@@ -568,7 +594,12 @@ impl Runner {
     /// which nothing was sent, and its tab kept nothing on the old one.
     fn may_wait(&self, job: &Job) -> bool {
         match job {
-            Job::Open | Job::Describe(..) | Job::Structure(_) | Job::Details(_) | Job::Check(_) => true,
+            Job::Open
+            | Job::Describe(..)
+            | Job::Structure(_)
+            | Job::Details(_)
+            | Job::Definition(_)
+            | Job::Check(_) => true,
             Job::Compare(_) | Job::Look(_) => !self.touched && self.loss.is_none(),
             Job::Commit(_) => false,
             Job::Apply(_) => !self.touched && self.transaction == Transaction::Idle && self.loss.is_none(),
@@ -605,8 +636,21 @@ impl Runner {
         if !session.is_closed() {
             return None;
         }
+        let flavor = self.source.driver.dialect().flavor();
+        if self.transaction == Transaction::Idle && matches!(job, Job::Run(run) if run.guard(flavor).is_some()) {
+            return Some(self.dropped_unsent(err));
+        }
         let lost = Lost::of(self.transaction);
         Some(self.dropped(job, err, |_| unsent(lost), true))
+    }
+
+    /// The connection is gone before a guarded run was sent on it, outside a transaction. The run
+    /// goes on to the next connection, where its check holds it back for the loss.
+    fn dropped_unsent(&mut self, err: DbError) -> Event {
+        self.drops.add();
+        self.link.open.store(false, Ordering::Relaxed);
+        self.lose(Lost::Settings);
+        Event::Dropped { err, then: Then::Run }
     }
 
     /// The connection under `job` is gone. A job that may not wait for the next one ends now, with
@@ -648,7 +692,7 @@ impl Runner {
             Job::Structure(_) | Job::Commit(_) | Job::Apply(_) | Job::Compare(_) | Job::Look(_) | Job::Check(_) => {
                 Event::Dropped { err, then: Then::Ended }
             }
-            Job::Open | Job::Describe(..) | Job::Details(_) => Event::Dropped {
+            Job::Open | Job::Describe(..) | Job::Details(_) | Job::Definition(_) => Event::Dropped {
                 then: Then::Fail(err.clone()),
                 err,
             },
@@ -735,6 +779,17 @@ impl Runner {
                     deliver(Report::Details {
                         tab: details.tab,
                         job: details.job,
+                        result,
+                    });
+                    Event::Returned
+                }
+            },
+            Job::Definition(definition) => match session.editable_definition(&definition.target) {
+                Err(err) if session.is_closed() => self.dropped(job, err, |err| err, !again),
+                result => {
+                    deliver(Report::Definition {
+                        tab: definition.tab,
+                        job: definition.job,
                         result,
                     });
                     Event::Returned
@@ -911,12 +966,57 @@ impl Runner {
                         update,
                     })
                 };
-                let mut sent = false;
-                let mut course = Course::new(self.transaction);
-                let flavor = self.source.driver.dialect().flavor();
+                let driver = &self.source.driver;
+                let flavor = driver.dialect().flavor();
                 let ending = |index: usize| {
                     let statement = run.statements.get(index)?.clone();
                     transaction_end(run.sql.get(statement)?, flavor)
+                };
+                let guard = run.guard(flavor);
+                if let Some(guard) = guard {
+                    let found = match guard.check(session, &run.sql, flavor) {
+                        Ok(found) => found,
+                        Err(err) if !again && self.transaction == Transaction::Idle => {
+                            return self.dropped_unsent(err);
+                        }
+                        Err(err) => {
+                            let lost = Lost::of(self.transaction);
+                            return self.dropped(job, err, |_| unsent(lost), false);
+                        }
+                    };
+                    if run.stop.is_requested() {
+                        send(RunUpdate::Ended(Ok(())));
+                        return Event::Returned;
+                    }
+                    let held = if self.loss.is_some() || guard.reopened {
+                        Some(guard.on_new_connection(found))
+                    } else {
+                        found
+                    };
+                    if let Some(held) = held {
+                        if let Some(loss) = &self.loss {
+                            send(RunUpdate::Lost(loss.number));
+                        }
+                        send(RunUpdate::Definition(DefinitionUpdate::Held(held)));
+                        send(RunUpdate::Ended(Ok(())));
+                        return Event::Returned;
+                    }
+                    self.touched = true;
+                    self.link.owes.store(true, Ordering::Relaxed);
+                }
+                let around = guard
+                    .filter(|guard| guard.is_one_change(&run.sql, flavor))
+                    .map(|_| Around::on(session));
+                let mut sent = around.is_some();
+                let mut course = Course::new(self.transaction);
+                let mut finished = false;
+                let mut failed = false;
+                let started = match around {
+                    Some(around) => {
+                        run.stop.arm(Box::new(OnlyDisconnects(session.canceller())));
+                        around.begin(session)
+                    }
+                    None => Ok(()),
                 };
                 run.stop.arm(session.canceller());
                 let options = RunOptions {
@@ -925,28 +1025,102 @@ impl Runner {
                     ..RunOptions::default()
                 };
                 let stopped = || run.stop.is_requested();
-                let result = run_script(
-                    session,
-                    &run.sql,
-                    &run.statements,
-                    &options,
-                    run.on_error,
-                    &stopped,
-                    &mut |event| {
-                        sent |= !matches!(event, DriverEvent::Statement(_));
-                        course.follow(&event, ending);
-                        if let DriverEvent::Failed(err) = &event {
-                            diagnostics::statement_failed(err);
+                let on_error = if around.is_some() { OnError::Stop } else { run.on_error };
+                let has_begun = started.is_ok();
+                let mut has_ended = around.is_none();
+                let mut result = match started {
+                    Err(err) if session.is_closed() => Err(err),
+                    Err(err) => {
+                        failed = true;
+                        diagnostics::statement_failed(&err);
+                        send(RunUpdate::Event(DriverEvent::Statement(0)));
+                        send(RunUpdate::Event(DriverEvent::Failed(err)));
+                        Ok(())
+                    }
+                    Ok(()) => run_script(
+                        session,
+                        &run.sql,
+                        &run.statements,
+                        &options,
+                        on_error,
+                        &stopped,
+                        &mut |event| {
+                            sent |= !matches!(event, DriverEvent::Statement(_));
+                            if around.is_some() && matches!(event, DriverEvent::Transaction(_)) {
+                                return;
+                            }
+                            course.follow(&event, ending);
+                            let mut refused = false;
+                            match &event {
+                                DriverEvent::Finished(finish) => finished |= *finish != Finish::Cancelled,
+                                DriverEvent::Failed(err) => {
+                                    failed = true;
+                                    diagnostics::statement_failed(err);
+                                    refused = guard.is_some() && driver.refuses_replace(err);
+                                }
+                                _ => {}
+                            }
+                            send(RunUpdate::Event(event));
+                            if refused {
+                                send(RunUpdate::Definition(DefinitionUpdate::Refused));
+                            }
+                        },
+                    ),
+                };
+                if let Some(around) = around.filter(|_| has_begun)
+                    && !session.is_closed()
+                {
+                    run.stop.arm(Box::new(OnlyDisconnects(session.canceller())));
+                    let keep = !failed && !stopped();
+                    let ended = around.end(session, keep);
+                    let is_undone = !keep || ended.is_err();
+                    match ended {
+                        Err(err) if session.is_closed() => result = Err(err),
+                        Err(err) => {
+                            failed = true;
+                            diagnostics::statement_failed(&err);
+                            send(RunUpdate::Event(DriverEvent::Failed(err)));
                         }
-                        send(RunUpdate::Event(event));
-                    },
-                );
+                        Ok(()) => has_ended = true,
+                    }
+                    if !session.is_closed() {
+                        if is_undone && finished {
+                            send(RunUpdate::Event(DriverEvent::Notice(UNDONE.to_owned())));
+                        }
+                        send(RunUpdate::Event(DriverEvent::Transaction(session.transaction_state())));
+                    }
+                }
                 run.stop.disarm();
                 if run.stop.is_disconnected() {
                     return Event::Returned;
                 }
+                let is_undone = around.is_some() && failed;
+                if let Some(guard) = guard
+                    && finished
+                    && !is_undone
+                    && result.is_ok()
+                    && !stopped()
+                    && !session.is_closed()
+                {
+                    let found = match &guard.subject {
+                        Guarded::Existing { target, .. } => {
+                            session.editable_definition(target).ok().map(DefinitionUpdate::Now)
+                        }
+                        Guarded::New => find_created(session, &run.sql, flavor)
+                            .map(|(target, definition)| DefinitionUpdate::Created(target, definition)),
+                    };
+                    if let Some(found) = found {
+                        send(RunUpdate::Definition(found));
+                    }
+                }
                 let (gone, stopped) = (session.is_closed(), run.stop.is_requested());
-                self.transaction = course.transaction();
+                if gone && !has_ended && result.is_ok() {
+                    result = Err(DbError::new("the connection closed before the definition was saved"));
+                }
+                self.transaction = match around {
+                    Some(_) if !gone => session.transaction_state(),
+                    _ => course.transaction(),
+                };
                 let lost = course.lost();
                 match result {
                     Err(err) if gone && !stopped => {
@@ -972,8 +1146,9 @@ impl Runner {
         }
     }
 
-    /// Reports that `job` never ran or lost its connection, unless it has said so already: a commit
-    /// and a run inside a transaction do at once, before the wait for a new connection.
+    /// Reports that `job` never ran or lost its connection, unless it has said so already: a commit,
+    /// a run inside a transaction and a definition saved as one change do at once, before the wait for
+    /// a new connection.
     fn fail(&self, job: &Job, err: DbError) {
         if self.answered {
             return;
@@ -1024,6 +1199,11 @@ impl Runner {
             Job::Details(details) => Report::Details {
                 tab: details.tab,
                 job: details.job,
+                result: Err(err),
+            },
+            Job::Definition(definition) => Report::Definition {
+                tab: definition.tab,
+                job: definition.job,
                 result: Err(err),
             },
         });

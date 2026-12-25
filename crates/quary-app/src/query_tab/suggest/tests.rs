@@ -461,6 +461,7 @@ impl Session for UnreadableSession {
             estimated_rows: None,
             comment: None,
             arguments: None,
+            returns: None,
         }])
     }
 

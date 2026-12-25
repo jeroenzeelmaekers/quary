@@ -211,7 +211,10 @@ impl Workspace {
         self.source = source;
         for tab in &mut self.tabs {
             match &mut tab.kind {
-                TabKind::Query(query) => query.let_go(),
+                TabKind::Query(query) => {
+                    query.let_go();
+                    query.lose_definition_read();
+                }
                 TabKind::Table(table) => {
                     table.let_commit_go();
                     table.disconnected();

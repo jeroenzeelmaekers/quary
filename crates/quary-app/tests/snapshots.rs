@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use support::image::{Image, compare};
 use support::tree::{Node, Tree};
 
-const SCENES: [&str; 108] = [
+const SCENES: [&str; 113] = [
     "demo",
     "table",
     "table-loading",
@@ -60,6 +60,11 @@ const SCENES: [&str; 108] = [
     "messages",
     "error-position",
     "transaction",
+    "definition",
+    "definition-changed",
+    "definition-reconnected",
+    "definition-refused",
+    "definition-new",
     "suggest-tables",
     "suggest-columns",
     "suggest-join",
@@ -639,6 +644,35 @@ fn the_structure_scenes_show_a_view_loading_failing_empty_and_very_long() {
     let dump = tree_json("structure-long", "light");
     assert!(dump.contains("UNION ALL"));
     assert!(!dump.contains("measures_0900"), "lines off screen are not built");
+}
+
+#[test]
+fn the_definition_scenes_say_what_a_save_does_and_why_one_was_held_back_or_refused() {
+    let strip = |scene: &str| {
+        let tree = scene_tree(scene, "light");
+        let strip = tree.by_key("definition").expect("the definition's strip is drawn");
+        let keys: Vec<bool> = ["definition.save", "definition.run_anyway", "definition.open_server"]
+            .iter()
+            .map(|key| tree.by_key(key).is_some())
+            .collect();
+        (tree.text_within(strip), keys)
+    };
+    let (opened, keys) = strip("definition");
+    assert!(opened.contains("public.order_total(bigint)"), "{opened}");
+    assert!(opened.contains("keeps its rights"), "{opened}");
+    assert_eq!(keys, [true, false, false]);
+    let (changed, keys) = strip("definition-changed");
+    assert!(changed.contains("Not saved yet"), "{changed}");
+    assert!(changed.contains("It changed on the server"), "{changed}");
+    assert!(changed.contains("may create or replace another object"), "{changed}");
+    assert_eq!(keys, [true, true, true]);
+    let (refused, keys) = strip("definition-refused");
+    assert!(refused.contains("cannot replace"), "{refused}");
+    assert!(refused.contains("Nothing was dropped"), "{refused}");
+    assert_eq!(keys, [true, false, false]);
+    let (new, keys) = strip("definition-new");
+    assert!(new.contains("Saving creates it"), "{new}");
+    assert_eq!(keys, [true, false, false]);
 }
 
 /// How far down the window the structure's header stands, `None` once it is scrolled away.

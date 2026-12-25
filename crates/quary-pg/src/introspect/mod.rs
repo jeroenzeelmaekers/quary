@@ -2,6 +2,7 @@
 //! name comes back as the catalog stores it.
 
 mod decode;
+mod definition;
 mod queries;
 mod source;
 
@@ -18,6 +19,7 @@ use quary_core::schema::{
 use crate::dialect::PgDialect;
 use crate::session::describe;
 
+pub use definition::{EDITABLE, editable, named};
 pub use source::{PORTABLE, create_statement};
 
 const UNDEFINED_TABLE: &str = "42P01";
@@ -52,6 +54,7 @@ pub fn schema_objects(client: &mut Client, schema: &str) -> Result<Vec<SchemaObj
             arguments: get(&row, 2)?,
             estimated_rows: decode::count(get(&row, 3)?),
             comment: get(&row, 4)?,
+            returns: get(&row, 5)?,
         });
     }
     Ok(objects)
@@ -120,11 +123,11 @@ pub fn definition(client: &mut Client, object: &SchemaObject) -> Result<String, 
                     ObjectKind::View
                 };
                 let qualified = PgDialect.qualified(&object.object);
-                Some(view_statement(kind, &qualified, &get::<String>(&row, 1)?))
+                Some(view_statement(kind, &qualified, &[], &get::<String>(&row, 1)?))
             }
             None => None,
         }
-    } else if matches!(object.kind, ObjectKind::Function | ObjectKind::Procedure) {
+    } else if object.kind.is_routine() {
         let arguments = object.arguments.as_deref().unwrap_or_default();
         let row = client
             .query_opt(queries::ROUTINE_DEFINITION, &[&schema, name, &arguments])
@@ -142,14 +145,19 @@ pub fn definition(client: &mut Client, object: &SchemaObject) -> Result<String, 
     })
 }
 
-fn view_statement(kind: ObjectKind, qualified: &str, body: &str) -> String {
+fn view_statement(kind: ObjectKind, qualified: &str, options: &[String], body: &str) -> String {
     let what = if kind == ObjectKind::MaterializedView {
         "MATERIALIZED VIEW"
     } else {
         "VIEW"
     };
+    let options = if options.is_empty() {
+        String::new()
+    } else {
+        format!(" WITH ({})", options.join(", "))
+    };
     let body = body.trim().trim_end_matches(';').trim_end();
-    format!("CREATE {what} {qualified} AS\n{body};")
+    format!("CREATE {what} {qualified}{options} AS\n{body};")
 }
 
 fn columns(client: &mut Client, oid: u32) -> Result<Vec<ColumnInfo>, DbError> {
@@ -269,12 +277,17 @@ mod tests {
     #[test]
     fn a_view_definition_becomes_its_create_statement() {
         assert_eq!(
-            view_statement(ObjectKind::View, "public.v", " SELECT 1 AS one;"),
+            view_statement(ObjectKind::View, "public.v", &[], " SELECT 1 AS one;"),
             "CREATE VIEW public.v AS\nSELECT 1 AS one;"
         );
         assert_eq!(
-            view_statement(ObjectKind::MaterializedView, "\"Odd\".m", "SELECT 2\n"),
+            view_statement(ObjectKind::MaterializedView, "\"Odd\".m", &[], "SELECT 2\n"),
             "CREATE MATERIALIZED VIEW \"Odd\".m AS\nSELECT 2;"
+        );
+        let options = ["security_invoker='true'".to_owned(), "check_option='local'".to_owned()];
+        assert_eq!(
+            view_statement(ObjectKind::View, "v", &options, "SELECT 3;"),
+            "CREATE VIEW v WITH (security_invoker='true', check_option='local') AS\nSELECT 3;"
         );
     }
 }

@@ -607,6 +607,17 @@ fn main() {
             ("suggest-tables", |s| script_run(s, query_tab::scenes::suggest_tables)),
             ("suggest-columns", |s| script_run(s, query_tab::scenes::suggest_columns)),
             ("suggest-join", |s| script_run(s, query_tab::scenes::suggest_join)),
+            ("definition", |s| script_run(s, query_tab::definition::scenes::opened)),
+            ("definition-changed", |s| {
+                script_run(s, query_tab::definition::scenes::changed)
+            }),
+            ("definition-reconnected", |s| {
+                script_run(s, query_tab::definition::scenes::reconnected)
+            }),
+            ("definition-refused", |s| {
+                script_run(s, query_tab::definition::scenes::refused)
+            }),
+            ("definition-new", |s| script_run(s, query_tab::definition::scenes::new)),
             ("gallery", |s| s.gallery = Some(ui::Gallery::Components)),
             ("cells", |s| s.gallery = Some(ui::Gallery::Cells)),
             ("welcome", welcome::scenes::welcome),

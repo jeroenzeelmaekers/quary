@@ -31,6 +31,7 @@ fn object(schema: &str, name: &str) -> SchemaObject {
         estimated_rows: Some(3),
         comment: None,
         arguments: None,
+        returns: None,
     }
 }
 

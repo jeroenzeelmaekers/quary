@@ -175,10 +175,11 @@ doesn't use, each with user, password and database `quary`:
 | `mysql` | MySQL LTS | 53306 | `QUARY_TEST_MYSQL_URL` |
 | `mariadb` | MariaDB LTS | 53307 | `QUARY_TEST_MARIADB_URL` |
 | `postgres-tls` | Postgres 17 with TLS, under the `tls` profile | 55434 | `QUARY_TEST_POSTGRES_TLS_URL`, `QUARY_TEST_POSTGRES_TLS_CERTS` |
+| `postgres-restart` | Postgres 17 that tests may stop, under the `restart` profile | 55435 | `QUARY_TEST_POSTGRES_RESTART_URL` |
 
 The ports are the defaults of `QUARY_FIXTURE_POSTGRES_PORT`, `QUARY_FIXTURE_POSTGRES_OLDEST_PORT`,
-`QUARY_FIXTURE_POSTGRES_TLS_PORT`, `QUARY_FIXTURE_MYSQL_PORT` and `QUARY_FIXTURE_MARIADB_PORT`; an
-empty value takes any free port. `scripts/check integration` sets them all empty and names its
+`QUARY_FIXTURE_POSTGRES_TLS_PORT`, `QUARY_FIXTURE_POSTGRES_RESTART_PORT`, `QUARY_FIXTURE_MYSQL_PORT`
+and `QUARY_FIXTURE_MARIADB_PORT`; an empty value takes any free port. `scripts/check integration` sets them all empty and names its
 compose project after the checkout's path, so two worktrees can run it side by side and next to
 servers started by hand. It removes its servers when it ends, and on CI prints their logs first
 when it failed.
@@ -210,7 +211,8 @@ the variable that refuses fails the test, so CI can't pass by skipping. `scripts
 starts the servers and runs the ignored tests once against each Postgres major; the CI job
 `driver integration tests` runs that step on Linux, where `quary-app` doesn't build (it uses the
 macOS Keychain), so its server tests run only locally on a Mac. Stop servers you started by hand with
-`docker compose --profile tls down`; without the profile, `postgres-tls` keeps running.
+`docker compose --profile tls --profile restart down`; without the profiles, `postgres-tls` and
+`postgres-restart` keep running.
 
 `crates/quary-pg/tests/conformance.rs` runs the conformance suite every driver has to pass and prints which
 cases it skipped, also when it passes. [Adding a driver](drivers.md) describes the suite. A check that
@@ -221,11 +223,20 @@ The TLS tests in `crates/quary-pg/tests/tls.rs` use `postgres-tls`. It starts on
 for `localhost` and `127.0.0.1` and a `client.pem` and `client.key` for the role `quary_cert` into
 `target/tls-fixture`; the CA's key is deleted and every certificate expires in a week. Its
 `pg_hba.conf` and roles are in `fixtures/postgres-tls/`: `quary_cert` logs in only with the
-client certificate, and `quary` with its password, with or without TLS. `quary_testkit::tls::pg_tls()`
+client certificate, `quary_tls` only over TLS, and `quary` with its password, with or without TLS. `quary_testkit::tls::pg_tls()`
 finds the server and the files through `QUARY_TEST_POSTGRES_TLS_URL` and
 `QUARY_TEST_POSTGRES_TLS_CERTS`, or the compose defaults, which connect to `localhost` through
 `hostaddr=127.0.0.1` so the certificate's name matches while the port stays on IPv4 loopback.
 `scripts/check integration` names both, so a TLS fixture that fails to start fails CI.
+
+The restart tests stop `postgres-restart`, which ends every session on it; its container starts the
+server again after a second, on the same port and with the same data, and it holds no fixture schema.
+`docker compose --profile restart up -d --wait` starts it, and `quary_testkit::restart::pg_restart()`
+finds it. `crates/quary-pg/tests/restart.rs` checks the driver and the reconnect waits and runs in
+CI, once: `scripts/integration` skips the restart tests for the second Postgres version. The test that restarts it under an open window is in
+`crates/quary-app/src/workspace/connection/tests.rs`, so it runs only on a Mac, with
+`scripts/check integration`. The same rules run in CI against the fake server in
+`crates/quary-app/src/session/restarting.rs`, which restarts, refuses and drops when a test says so.
 
 The SSH tunnel tests need an sshd that can reach a Postgres fixture; neither compose nor CI starts
 one. Name it with `QUARY_TEST_SSH_CONFIG` (an ssh config with the key, user, port and a throwaway

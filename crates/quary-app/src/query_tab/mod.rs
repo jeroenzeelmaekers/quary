@@ -63,6 +63,10 @@ pub struct QueryTab {
     /// session after it.
     gone: u64,
     parting: Parting,
+    /// The connection that held its transaction was found gone since its last run.
+    lost_transaction: Option<&'static str>,
+    /// The number of the last loss its session told it of, which its next run gives back.
+    heard: u64,
 }
 
 /// What is known of the last connection the tab dropped with a transaction open on it.
@@ -113,6 +117,8 @@ impl Default for QueryTab {
             saving: Vec::new(),
             gone: 0,
             parting: Parting::Over,
+            lost_transaction: None,
+            heard: 0,
         }
     }
 }
@@ -265,11 +271,21 @@ impl QueryTab {
         };
     }
 
+    /// The connection that held the open transaction is gone, maybe after the server saved it.
+    pub fn lose_transaction(&mut self, may_be_saved: bool) {
+        self.transaction = Transaction::Idle;
+        self.lost_transaction = Some(if may_be_saved {
+            "COMMIT cut off: saved or not, look first"
+        } else {
+            "Transaction lost with its connection"
+        });
+    }
+
     /// What the status line says of a transaction the runs left open, until it ends.
     pub fn transaction_label(&self) -> Option<&'static str> {
         match self.transaction {
             Transaction::Idle => match self.parting {
-                Parting::Over => None,
+                Parting::Over => self.lost_transaction,
                 Parting::Asked { .. } => Some("Ending the connection…"),
                 Parting::Unconfirmed => Some("Transaction may still be open"),
             },
@@ -333,6 +349,7 @@ impl QueryTab {
                         .enumerate()
                         .filter_map(|(at, end)| (end == Some(TransactionEnd::Saves)).then_some(at))
                         .collect();
+                    self.lost_transaction = None;
                     let marked = statements.iter().map(|s| (s.range.clone(), s.modifies_data));
                     self.output.start(sql.clone(), base, marked.collect());
                     job = Some(RunJob {
@@ -343,6 +360,7 @@ impl QueryTab {
                         on_error: self.on_error,
                         stop: self.stop.clone(),
                         row_cap: Some(self.row_cap),
+                        heard: Some(self.heard),
                     });
                 }
                 other => self.interrupt(&other),
@@ -487,6 +505,7 @@ impl QueryTab {
             RunUpdate::Event(Event::Finished(finish)) => self.output.finished(finish),
             RunUpdate::Event(Event::Failed(err)) => self.output.failed(err),
             RunUpdate::Event(Event::Transaction(_)) => {}
+            RunUpdate::Lost(number) => self.heard = number,
             RunUpdate::Ended(ended) => {
                 run::step(&mut self.seq, &mut self.phase, run::Event::Returned { attempt });
                 self.output.ended(ended);

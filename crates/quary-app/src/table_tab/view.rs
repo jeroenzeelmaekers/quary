@@ -317,9 +317,8 @@ fn body(s: &AppState, w: &Workspace, tt: &TableTab, at: TabAt, t: &Theme) -> El 
     }
     if tt.grid.columns.is_empty() {
         let (title, spinner) = match &w.conn {
-            Conn::Connecting => ("Connecting…", true),
-            Conn::Failed(_) => ("Not connected", false),
             Conn::Ready(_) => ("Loading…", true),
+            conn => (conn.label(), !conn.is_down()),
         };
         let spinner = spinner.then(|| Spinner::new().size(t.size.icon).build(&t.kit));
         return message("table-loading", title, None, spinner, t);

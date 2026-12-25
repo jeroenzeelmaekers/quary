@@ -4,9 +4,9 @@ cd "$(dirname "$0")/.."
 profile="${QUARY_CHECK_PROFILE:-dev}"
 
 checkout="$(printf %s "$PWD" | cksum | cut -d ' ' -f 1)"
-export COMPOSE_PROJECT_NAME="quary-integration-$checkout" COMPOSE_PROFILES=tls
+export COMPOSE_PROJECT_NAME="quary-integration-$checkout" COMPOSE_PROFILES=tls,restart
 export QUARY_FIXTURE_POSTGRES_PORT='' QUARY_FIXTURE_POSTGRES_OLDEST_PORT='' QUARY_FIXTURE_POSTGRES_TLS_PORT=''
-export QUARY_FIXTURE_MYSQL_PORT='' QUARY_FIXTURE_MARIADB_PORT=''
+export QUARY_FIXTURE_POSTGRES_RESTART_PORT='' QUARY_FIXTURE_MYSQL_PORT='' QUARY_FIXTURE_MARIADB_PORT=''
 
 stop_servers() {
   local status=$?
@@ -33,15 +33,19 @@ docker compose up -d --wait
 scripts/fixture-dumps
 
 tls="$(port_of postgres-tls)"
+restart="$(port_of postgres-restart)"
 packages=(--workspace)
 [ "$(uname -s)" = Darwin ] || packages+=(--exclude quary-app)
 export QUARY_TEST_POSTGRES_TLS_URL="postgres://quary:quary@localhost:$tls/quary?hostaddr=127.0.0.1"
 export QUARY_TEST_POSTGRES_TLS_CERTS="$PWD/target/tls-fixture"
+export QUARY_TEST_POSTGRES_RESTART_URL="postgres://quary:quary@127.0.0.1:$restart/quary"
 export QUARY_TEST_MYSQL_DUMPS="$PWD/target/fixture-dumps/mysql"
+args=(--ignored)
 for service in postgres postgres-oldest; do
   port="$(port_of "$service")"
   QUARY_TEST_POSTGRES_DUMPS="$PWD/target/fixture-dumps/$service" \
     QUARY_TEST_POSTGRES_URL="postgres://quary:quary@127.0.0.1:$port/quary" \
-    cargo test "${packages[@]}" --locked --profile "$profile" -- --ignored
+    cargo test "${packages[@]}" --locked --profile "$profile" -- "${args[@]}"
+  args=(--ignored --skip restart)
 done
 scripts/fixture-dumps restore

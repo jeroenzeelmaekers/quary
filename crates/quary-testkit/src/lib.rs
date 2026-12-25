@@ -9,6 +9,7 @@
 pub mod browsing;
 pub mod conformance;
 pub mod editing;
+pub mod restart;
 pub mod ssh;
 pub mod tls;
 

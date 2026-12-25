@@ -8,13 +8,13 @@ use quary_core::schema::Load;
 use crate::session::{Describe, Described};
 use crate::sidebar::Node;
 
-use super::{Conn, Tab, TabId, Workspace};
+use super::{Tab, TabId, Workspace};
 
 impl Workspace {
     /// Starts the loads the sidebar needs and have not started, then builds its tree again. One that
     /// failed stays as it is, until a refresh or a new connection asks again.
     pub fn sync_sidebar(&mut self) {
-        if matches!(self.conn, Conn::Ready(_)) {
+        if self.conn.is_ready() {
             self.sidebar.seed(&self.catalog);
             if self.catalog.has_schemas()
                 && self.catalog.schemas().is_none()
@@ -178,7 +178,7 @@ mod tests {
     use crate::demo::DemoDriver;
     use crate::session::Report;
     use crate::source::Source;
-    use crate::workspace::WorkspaceId;
+    use crate::workspace::{Conn, WorkspaceId};
 
     /// A demo that refuses to list its schemas, or what is in them, and counts how often it was asked.
     #[derive(Clone)]

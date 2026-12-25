@@ -243,3 +243,43 @@ fn a_server_without_tls_is_used_plain_by_prefer_and_refused_by_the_rest() {
         assert!(message.contains("sslmode=prefer"), "{message}");
     }
 }
+
+#[test]
+#[ignore = "needs a Postgres server with TLS"]
+fn a_refused_login_gets_a_hint_for_its_own_cause() {
+    let Some(server) = pg_tls() else { return };
+    let hint = |login: &str, options: &str| {
+        let url = with_options(&server.url.replacen("quary:quary@", login, 1), options);
+        match connect(&url) {
+            Ok(_) => panic!("{login} logged in with {options}"),
+            Err(err) => (
+                err.hint.clone().unwrap_or_else(|| panic!("no hint: {err}")),
+                err.message,
+            ),
+        }
+    };
+    let (needs_tls, message) = hint("quary_tls:quary@", "sslmode=disable");
+    assert!(needs_tls.contains("sslmode=require"), "{message}: {needs_tls}");
+    let mut session = connected(
+        &server
+            .with("sslmode=require")
+            .replacen("quary:quary@", "quary_tls:quary@", 1),
+    );
+    assert!(encrypted(&mut *session));
+
+    for options in ["sslmode=disable", "sslmode=require"] {
+        for login in ["quary:generated-wrong@", "quary_tls:generated-wrong@"] {
+            if login.starts_with("quary_tls") && options == "sslmode=disable" {
+                continue;
+            }
+            let (wrong, message) = hint(login, options);
+            assert!(
+                wrong.contains("password") && !wrong.contains("TLS"),
+                "{message}: {wrong}"
+            );
+            assert!(!message.contains("generated-wrong"), "{message}");
+        }
+    }
+    let (none, message) = hint("quary@", "sslmode=require");
+    assert!(none.contains("has none"), "{message}: {none}");
+}

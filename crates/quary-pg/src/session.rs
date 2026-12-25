@@ -1,10 +1,11 @@
 //! One Postgres connection. Every call blocks and is meant for a worker thread.
 
 use std::io;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use postgres::error::{ErrorPosition, SqlState};
+use postgres::fallible_iterator::FallibleIterator;
 use postgres::{Client, Config, SimpleQueryMessage, SimpleQueryRow};
 use quary_core::connection::TlsSettings;
 use tokio_postgres_rustls::MakeRustlsConnect;
@@ -21,8 +22,10 @@ use quary_core::sql::{TransactionEnd, is_cursor_query, transaction_end};
 use quary_core::type_class::TypeClass;
 
 use crate::cancel::{Holder, PgCancel, Runs};
+use crate::connect::{self, CONNECT_TIMEOUT};
 use crate::copy_end::{EARLY_REFUSAL, refusal};
 use crate::introspect;
+use crate::notices::Notices;
 use crate::types::type_class;
 use crate::{target, tls};
 
@@ -37,19 +40,9 @@ const LIST_OBJECTS: &str = "SELECT n.nspname, c.relname, c.relkind, c.reltuples:
       AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_toast' \
     ORDER BY n.nspname, c.relname";
 
-/// Makes the server print values that read back as the same value, whatever the role, the database
-/// and the connection's `options` set: every digit of a float, dates in the ISO order, intervals and
-/// `bytea` in the forms the grid shows. A row is found again by the values it was read with. What a
-/// script sets later stays.
-const PRINT_EXACTLY: &str = "SET extra_float_digits = 1; SET DateStyle = 'ISO'; \
-    SET IntervalStyle = 'postgres'; SET bytea_output = 'hex'";
-
 /// How long a read of the structure side waits for a table another session has locked. It shares
 /// its connection with the sidebar, which would wait with it.
 const SHORT_WAIT: &str = "SET LOCAL lock_timeout = '3s'";
-
-/// How long opening a connection may take, a cancel request's included, unless the target says.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Where a cancel request that comes after its statement ended may land without failing the
 /// transaction: a statement that waits for it after a savepoint.
@@ -81,16 +74,23 @@ const TAKE_SNAPSHOT: [&str; 21] = [
     "ALTER", "DROP", "TRUNCATE", "COPY", "REFRESH", "REINDEX", "CLUSTER", "ANALYZE", "EXECUTE",
 ];
 
+/// Tells whether the server ends statements by itself, with the same code as for a cancel request.
+const SHOW_STATEMENT_TIMEOUT: &str = "SHOW statement_timeout";
+
+/// How long to listen for the end of a connection the server closed earlier: long enough to read
+/// what has already arrived.
+const LISTEN: Duration = Duration::from_millis(50);
+
 const COMMIT_CANCELLED: &str = "The commit was stopped, so the server rolled the transaction back.";
 
 pub struct PgSession {
     config: Config,
     tls: TlsSettings,
     connector: MakeRustlsConnect,
-    /// `None` once a run outside a transaction was cancelled: a cancel request reaches the server
-    /// some time after it is sent, so the connection it was sent for is never used again, and the
-    /// next call opens one. Inside a transaction the connection stays, since closing it would roll
-    /// the transaction back, and the next statement waits until the request has landed.
+    /// `None` once a run was cancelled outside a transaction and its request may still be on the way,
+    /// since that would stop whatever runs next: the connection is never used again, and the next
+    /// call opens one. Inside a transaction the connection stays, since closing it would roll the
+    /// transaction back, and the next statement waits until the request has landed.
     client: Option<Client>,
     runs: Arc<Runs>,
     notices: Notices,
@@ -108,6 +108,7 @@ impl PgSession {
         if config.get_connect_timeout().is_none() {
             config.connect_timeout(CONNECT_TIMEOUT);
         }
+        connect::keep_alive(&mut config);
         let connector = tls::connector(&tls, key_passphrase)?;
         let notices = Notices::default();
         let heard = notices.clone();
@@ -125,24 +126,12 @@ impl PgSession {
         Ok(session)
     }
 
-    fn open(&self) -> Result<Client, DbError> {
-        let mut client = self.config.connect(self.connector.clone()).map_err(|err| {
-            if is_password_missing(&err) {
-                return DbError::password_not_sent();
-            }
-            let host = self.config.get_hosts().first().map(host_name).unwrap_or_default();
-            tls::explain(&err, &self.tls, &host).unwrap_or_else(|| describe(err))
-        })?;
-        client.batch_execute(PRINT_EXACTLY).map_err(describe)?;
-        Ok(client)
-    }
-
     /// The open connection, opening a new one when the last was retired.
     fn client(&mut self) -> Result<&mut Client, DbError> {
         let client = match self.client.take() {
             Some(client) => client,
             None => {
-                let client = self.open()?;
+                let client = connect::open(&self.config, &self.connector, &self.tls)?;
                 self.transaction = Transaction::Idle;
                 self.runs.state().holder = None;
                 client
@@ -302,6 +291,23 @@ impl PgSession {
         Ok(())
     }
 
+    /// Whether the connection of a run that was cancelled outside a transaction can be used again,
+    /// with the settings it has: its one request has landed, on the run or on a statement that waits
+    /// for it, and no transaction is left. A statement timeout looks the same as a request, so with
+    /// one nobody can tell.
+    fn outlasts_cancel(&mut self, finish: &Result<Finish, DbError>) -> bool {
+        if self.runs.wait_for_requests(CONNECT_TIMEOUT) != 1 {
+            return false;
+        }
+        let answered = finish.as_ref().err().is_some_and(is_cancelled);
+        let landed = match self.query(SHOW_STATEMENT_TIMEOUT) {
+            Ok(rows) if rows.first().and_then(|row| row.get(0)) != Some("0") => false,
+            Ok(_) => answered || self.query(CATCH_CANCEL).err().as_ref().is_some_and(is_cancelled),
+            Err(err) => is_cancelled(&err),
+        };
+        landed && self.transaction(true) == Some(Transaction::Idle)
+    }
+
     /// Whether a transaction the script began is open, which a query's cursor joins instead of
     /// committing it: outside one, each statement starts a transaction of its own.
     fn in_transaction(&mut self) -> Result<bool, DbError> {
@@ -458,7 +464,7 @@ impl PgSession {
         } else if inside && !self.runs.is_disconnected() {
             self.transaction_after_cancel(&finish, has_snapshot)
         } else {
-            if !self.runs.is_disconnected() {
+            if !self.runs.is_disconnected() && !self.outlasts_cancel(&finish) {
                 self.client = None;
             }
             Some(Transaction::Idle)
@@ -628,6 +634,37 @@ impl Session for PgSession {
     fn is_closed(&self) -> bool {
         self.client.as_ref().is_none_or(Client::is_closed)
     }
+
+    fn was_ended(&mut self) -> bool {
+        let Some(client) = self.client.as_mut() else {
+            return false;
+        };
+        let mut notifications = client.notifications();
+        let mut arriving = notifications.timeout_iter(LISTEN);
+        while let Ok(Some(_)) = arriving.next() {}
+        drop(arriving);
+        drop(notifications);
+        client.is_closed()
+    }
+
+    /// Sends an empty query, which takes no snapshot. A connection that stays silent is let go on
+    /// a thread of its own, since closing it waits for the answer.
+    fn check(&mut self, limit: Duration) -> Result<(), DbError> {
+        let Some(client) = self.client.as_mut() else {
+            return Ok(());
+        };
+        let Err(err) = client.is_valid(limit) else {
+            return Ok(());
+        };
+        if !client.is_closed()
+            && let Some(silent) = self.client.take()
+        {
+            let _ = std::thread::Builder::new()
+                .name("quary.pg.retire".into())
+                .spawn(move || drop(silent));
+        }
+        Err(describe(err))
+    }
 }
 
 /// Whether the connection broke under a run, so nobody knows what the server still does, rather than
@@ -665,47 +702,6 @@ fn takes_snapshot(sql: &str) -> bool {
 
 const DECLARE: &str = "DECLARE quary_rows NO SCROLL CURSOR FOR ";
 
-/// What the server says while a statement runs, kept until the run sends it on.
-#[derive(Clone, Default)]
-struct Notices(Arc<Mutex<Heard>>);
-
-#[derive(Default)]
-struct Heard {
-    notices: Vec<String>,
-    /// Nobody reads them, so none is kept: a statement can send any number.
-    drops_all: bool,
-}
-
-impl Notices {
-    fn push(&self, notice: &postgres::error::DbError) {
-        let mut heard = self.heard();
-        if !heard.drops_all {
-            heard
-                .notices
-                .push(format!("{}: {}", notice.severity(), notice.message()));
-        }
-    }
-
-    fn drop_all(&self, drops_all: bool) {
-        self.heard().drops_all = drops_all;
-    }
-
-    fn clear(&self) {
-        self.heard().notices.clear();
-    }
-
-    fn send(&self, sink: &mut dyn FnMut(Event)) {
-        let notices = std::mem::take(&mut self.heard().notices);
-        for notice in notices {
-            sink(Event::Notice(notice));
-        }
-    }
-
-    fn heard(&self) -> MutexGuard<'_, Heard> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-}
-
 /// `err` from a statement sent after `prefix`, with its position counted in the statement alone.
 fn shifted(mut err: DbError, prefix: &str) -> DbError {
     let chars = u32::try_from(prefix.chars().count()).unwrap_or(u32::MAX);
@@ -719,12 +715,6 @@ fn unshifted(mut err: DbError, skipped: &str) -> DbError {
     let chars = u32::try_from(skipped.chars().count()).unwrap_or(u32::MAX);
     err.position = err.position.map(|at| at.saturating_add(chars));
     err
-}
-
-/// Whether the server asked for a password and the config holds none, which the client reports as a
-/// configuration error with this cause.
-fn is_password_missing(err: &postgres::Error) -> bool {
-    std::error::Error::source(err).is_some_and(|cause| cause.to_string() == "password missing")
 }
 
 /// Why the rows of a `COPY` could not be written: the connection's own error when it is one.
@@ -778,13 +768,6 @@ pub(crate) fn describe(err: postgres::Error) -> DbError {
         constraint: db.constraint().map(str::to_owned),
         copy_line: db.where_().and_then(copy_line),
     })
-}
-
-fn host_name(host: &postgres::config::Host) -> String {
-    match host {
-        postgres::config::Host::Tcp(name) => name.clone(),
-        postgres::config::Host::Unix(path) => path.display().to_string(),
-    }
 }
 
 fn rows(messages: Vec<SimpleQueryMessage>) -> Vec<SimpleQueryRow> {

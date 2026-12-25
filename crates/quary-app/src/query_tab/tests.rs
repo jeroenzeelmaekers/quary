@@ -539,6 +539,18 @@ fn an_error_mark_goes_once_the_editor_no_longer_holds_the_statement() {
 }
 
 #[test]
+fn a_lost_transaction_is_not_called_rolled_back_when_it_may_be_saved() {
+    let mut t = QueryTab::default();
+    t.lose_transaction(false);
+    assert_eq!(t.transaction_label(), Some("Transaction lost with its connection"));
+    t.lose_transaction(true);
+    assert!(
+        t.transaction_label()
+            .is_some_and(|label| label.contains("saved or not"))
+    );
+}
+
+#[test]
 fn a_lost_connection_fails_the_statement_in_flight_and_skips_the_rest() {
     let mut t = holding("SELECT 1;\nSELECT 2;");
     let job = start(&mut t, RunScope::All).job;

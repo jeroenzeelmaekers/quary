@@ -209,6 +209,7 @@ pub fn health(health: &Health) {
         Health::Connected => (Level::Info, "A session connected"),
         Health::Reconnecting => (Level::Warn, "A session's connection dropped; reconnecting"),
         Health::Lost(_) => (Level::Error, "A session gave up on its connection"),
+        Health::Stopped(_) => (Level::Info, "A session stopped waiting for its connection"),
     };
     note(level, &Redacted::fixed(message));
 }

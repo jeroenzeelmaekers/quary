@@ -5,6 +5,7 @@ mod catalog;
 mod commands;
 mod commits;
 mod confirm;
+mod connection;
 mod pill;
 pub mod scenes;
 mod strip;
@@ -27,10 +28,8 @@ use quary_core::capabilities::Capabilities;
 use quary_core::changes::CommitError;
 use quary_core::connection::Environment;
 use quary_core::driver::{OnDisconnected, ServerInfo};
-use quary_core::error::DbError;
 use quary_core::object::DbObject;
 use quary_core::schema::SchemaCache;
-use quary_core::session::Health;
 use quary_core::split::RunScope;
 use rune::AppHandle;
 use rune_kit::shell::TabDragState;
@@ -50,6 +49,9 @@ use asking::Asking;
 pub use commands::COMMANDS;
 pub use commits::Commits;
 pub use confirm::{Question, Risk, ask_to_quit, settle};
+pub use connection::{
+    Again, COMMANDS as CONNECTION_COMMANDS, Conn, announce_return, connection_key, missing, scenes as connection_scenes,
+};
 pub use tab::{Tab, TabAt, TabId, TabKind};
 pub use tabs::Closing;
 pub use view::view;
@@ -57,14 +59,6 @@ pub use view::view;
 /// Names a workspace for as long as the app runs: never given to another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct WorkspaceId(pub u64);
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum Conn {
-    Connecting,
-    /// Connected, with the database's name.
-    Ready(String),
-    Failed(String),
-}
 
 /// A connection, the database it opened and how the user marked it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -144,6 +138,7 @@ impl Workspace {
     /// A workspace with one empty query tab, not yet connected.
     pub fn new(id: WorkspaceId, source: Source, handle: Option<AppHandle<AppState>>) -> Workspace {
         let sessions = Sessions::new(source.clone(), handle.clone(), id);
+        let conn = Conn::starting(source.has_tunnel());
         let mut workspace = Workspace {
             id,
             handle,
@@ -151,7 +146,7 @@ impl Workspace {
             farewells: Farewells::default(),
             source,
             sessions,
-            conn: Conn::Connecting,
+            conn,
             server: None,
             info_open: false,
             tables: Vec::new(),
@@ -235,39 +230,16 @@ impl Workspace {
         self.active_mut()?.as_query_mut()
     }
 
-    /// Opens new sessions for the source, closing any before them with the transactions they hold,
-    /// and lists the tables. Runs after the first frame, when there are none: a command that
-    /// connects again has to ask first, as closing the window does.
-    pub fn connect(&mut self) {
-        self.end_runs();
-        self.conn = Conn::Connecting;
-        self.server = None;
-        self.sessions = Sessions::new(self.source.clone(), self.handle.clone(), self.id);
-        for query in self.tabs.iter_mut().filter_map(Tab::as_query_mut) {
-            query.let_go();
-        }
-        for table in self.tabs.iter_mut().filter_map(Tab::as_table_mut) {
-            table.let_commit_go();
-        }
-        self.catalog.refresh();
-        self.sidebar.rebuild(&self.catalog);
-        if let Err(err) = self.sessions.open()
-            && let Some(query) = self.active_query_mut()
-        {
-            query.worker_failed(err);
-        }
-        self.drain();
-    }
-
     /// Takes what a session sent back.
     pub fn receive(&mut self, report: Report) {
         match report {
             Report::Health { generation, health } if generation == self.sessions.generation() => self.health(health),
-            Report::Opened { generation, result } if generation == self.sessions.generation() => self.connected(result),
+            Report::Opened { generation, result } if generation == self.sessions.generation() => self.opened(result),
+            Report::TunnelOpened { generation } if generation == self.sessions.generation() => self.tunnel_opened(),
             Report::Described { generation, answer } if generation == self.sessions.generation() => {
                 self.described(answer)
             }
-            Report::Health { .. } | Report::Opened { .. } | Report::Described { .. } => {}
+            Report::Health { .. } | Report::TunnelOpened { .. } | Report::Opened { .. } | Report::Described { .. } => {}
             Report::Committed { tab, job, result } => {
                 if let Some(query) = self.tab_mut(tab).and_then(Tab::as_query_mut) {
                     query.committed(job, result);
@@ -307,6 +279,11 @@ impl Workspace {
                 }
                 None => {}
             },
+            Report::TransactionLost { tab, may_be_saved } => {
+                if let Some(query) = self.tab_mut(tab).and_then(Tab::as_query_mut) {
+                    query.lose_transaction(may_be_saved);
+                }
+            }
             Report::Structure { tab, job, result } => {
                 if let Some(table) = self.tab_mut(tab).and_then(Tab::as_table_mut) {
                     let jobs = table.described(tab, job, result);
@@ -330,35 +307,6 @@ impl Workspace {
             for report in reports {
                 self.receive(report);
             }
-        }
-    }
-
-    fn connected(&mut self, result: Result<(ServerInfo, Vec<DbObject>), DbError>) {
-        match result {
-            Ok((info, tables)) => {
-                self.conn = Conn::Ready(info.database.clone());
-                self.server = Some(info);
-                self.tables = tables;
-                self.catalog.set_has_schemas(self.capabilities().schemas);
-                self.sync_sidebar();
-            }
-            Err(err) => self.conn = Conn::Failed(err.message),
-        }
-    }
-
-    /// Shows how the sessions are doing: a reconnect as connecting, and every session's latest
-    /// word on it, since they all reach the same server.
-    fn health(&mut self, health: Health) {
-        let was_ready = matches!(self.conn, Conn::Ready(_));
-        self.conn = match (health, &self.server) {
-            (Health::Connecting, _) if matches!(self.conn, Conn::Failed(_)) => Conn::Connecting,
-            (Health::Reconnecting, _) => Conn::Connecting,
-            (Health::Connected, Some(server)) => Conn::Ready(server.database.clone()),
-            (Health::Lost(err), _) => Conn::Failed(err.message),
-            _ => return,
-        };
-        if !was_ready && matches!(self.conn, Conn::Ready(_)) {
-            self.reconnected();
         }
     }
 
@@ -539,9 +487,12 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
+    use super::connection::Stage;
     use super::*;
+    use quary_core::error::DbError;
     use quary_core::grid::Status;
     use quary_core::object::ObjectRef;
+    use quary_core::session::Health;
     use rune::TextEdit;
 
     fn grid(q: &QueryTab) -> &quary_core::grid::Grid {
@@ -570,7 +521,7 @@ mod tests {
     #[test]
     fn a_workspace_opens_connecting_with_one_query_tab() {
         let w = Workspace::new(WorkspaceId(3), Source::demo(), None);
-        assert_eq!(w.conn, Conn::Connecting);
+        assert_eq!(w.conn, Conn::Connecting(Stage::Server));
         assert_eq!(w.tabs.len(), 1);
         assert_eq!(w.active().map(|t| t.title.as_str()), Some("Query"));
         assert_eq!(w.sidebar.selected_object(), None);
@@ -659,14 +610,19 @@ mod tests {
     #[test]
     fn the_sessions_health_shows_as_the_connection() {
         let mut w = demo();
+        let database = "demo".to_owned();
         w.receive(health(&w, Health::Reconnecting));
-        assert_eq!(w.conn, Conn::Connecting);
+        assert_eq!(
+            w.conn,
+            Conn::Reconnecting {
+                database: database.clone()
+            }
+        );
         w.receive(health(&w, Health::Connected));
-        assert_eq!(w.conn, Conn::Ready("demo".into()));
-        w.receive(health(&w, Health::Lost(DbError::new("connection refused"))));
-        assert_eq!(w.conn, Conn::Failed("connection refused".into()));
-        w.receive(health(&w, Health::Connecting));
-        assert_eq!(w.conn, Conn::Connecting);
+        assert_eq!(w.conn, Conn::Ready(database.clone()));
+        let error = DbError::new("connection refused");
+        w.receive(health(&w, Health::Lost(error.clone())));
+        assert_eq!(w.conn, Conn::Lost { database, error });
     }
 
     #[test]

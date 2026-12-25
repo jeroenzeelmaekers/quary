@@ -1,2 +1,4 @@
 CREATE ROLE quary_cert LOGIN;
 GRANT CONNECT ON DATABASE quary TO quary_cert;
+CREATE ROLE quary_tls LOGIN PASSWORD 'quary';
+GRANT CONNECT ON DATABASE quary TO quary_tls;

@@ -259,6 +259,17 @@ pub fn show_settings(s: &mut AppState, tx: &mut Tx) {
     }
 }
 
+/// Brings the window of the workspace `id` forward from a handler of another window or none.
+pub fn show_workspace(s: &mut AppState, id: WorkspaceId) {
+    let Some(key) = s.windows.showing(id).map(str::to_owned) else {
+        return;
+    };
+    s.windows.focus(&key);
+    if let Some(host) = &s.host {
+        host.app.update(move |_, tx| tx.focus_window(&key));
+    }
+}
+
 fn bring(s: &mut AppState, key: &str, tx: &mut Tx) {
     s.windows.focus(key);
     tx.focus_window(key);

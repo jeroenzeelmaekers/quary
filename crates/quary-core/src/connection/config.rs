@@ -156,6 +156,9 @@ pub struct ConnectionConfig {
     pub environment: Environment,
     #[serde(default)]
     pub safe_mode: SafeMode,
+    /// Whether the statements run on this connection are kept out of its query history.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_history: bool,
     pub created_at: Timestamp,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_used_at: Option<Timestamp>,
@@ -181,6 +184,7 @@ impl ConnectionConfig {
             colour: None,
             environment: Environment::default(),
             safe_mode: SafeMode::default(),
+            no_history: false,
             created_at: Timestamp::now(),
             last_used_at: None,
             unknown: UnknownFields::new(),

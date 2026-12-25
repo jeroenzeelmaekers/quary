@@ -137,6 +137,17 @@ fn connecting_reads_the_password_from_the_vault_and_opens_a_window() {
 }
 
 #[test]
+fn a_connection_deleted_while_the_keychain_was_asked_opens_no_window() {
+    let mut f = fixture();
+    let config = f.s.welcome.store().unwrap().connection(&f.ids[1]).cloned().unwrap();
+    delete(&mut f.s, &f.ids[1]);
+    open_saved(&mut f.s, &config, None, |s, source| {
+        windows::open_workspace(s, source);
+    });
+    assert!(f.s.workspaces.is_empty());
+}
+
+#[test]
 fn a_connection_without_a_saved_password_opens_without_one() {
     let mut f = fixture();
     assert!(registry::invoke(&mut f.s, CONNECT, &mut tx()));

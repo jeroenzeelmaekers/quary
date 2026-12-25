@@ -142,9 +142,6 @@ impl Workspace {
         let Some(sql) = self.active_table().and_then(TableTab::sql) else {
             return;
         };
-        self.open_query_tab();
-        if let Some(query) = self.active_query_mut() {
-            query.sql = rune::TextEdit::new(sql);
-        }
+        self.open_query_with(sql);
     }
 }

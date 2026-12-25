@@ -1,0 +1,4 @@
+[
+  {"t": 0.10, "focus_key": "history-search"},
+  {"t": 0.30, "type": "key", "name": "Down"}
+]

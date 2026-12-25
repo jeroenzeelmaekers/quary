@@ -201,6 +201,7 @@ impl Workspace {
 
     /// Asks `question`, which is not about other windows, in place of any the window was asking.
     pub fn ask(&mut self, question: Question) {
+        self.history.keep_entries();
         self.confirm = Some(Asking::new(question, self.asked(question)));
     }
 
@@ -286,6 +287,7 @@ pub fn ask_to_quit(s: &mut AppState, id: WorkspaceId) {
     }
     let shown = asked(s, w, Question::Quit);
     if let Some(w) = s.workspace_mut(id) {
+        w.history.keep_entries();
         w.confirm = Some(Asking::new(Question::Quit, shown));
     }
 }

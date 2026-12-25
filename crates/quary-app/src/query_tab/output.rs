@@ -3,11 +3,13 @@
 //! server said while it ran.
 
 use std::ops::Range;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use quary_core::connection::Timestamp;
 use quary_core::driver::Finish;
 use quary_core::error::DbError;
 use quary_core::grid::{Column, Grid, Row, SortDir, Status};
+use quary_core::history::Entry;
 use quary_core::script::error_offset;
 use rune_kit::TableState;
 
@@ -54,6 +56,28 @@ pub struct Failure {
     pub at: Option<usize>,
 }
 
+/// A statement that was not sent, with why as its outcome. The run before it stays as it was.
+pub struct Refusal {
+    /// Its place in the SQL that was to run.
+    pub index: usize,
+    pub sql: String,
+    /// Where it starts in the editor.
+    start: usize,
+    pub statement: Statement,
+}
+
+impl Refusal {
+    /// Its bytes in `editor`, and the byte to mend, while `editor` still holds it.
+    fn mark(&self, editor: &str) -> Option<(Range<usize>, Option<usize>)> {
+        let range = self.start..self.start + self.sql.len();
+        let at = match &self.statement.outcome {
+            Outcome::Failed(failure) => failure.at.map(|at| self.start + at),
+            _ => None,
+        };
+        (editor.get(range.clone())? == self.sql).then_some((range, at))
+    }
+}
+
 /// The rows one statement returned, in a result tab of its own.
 pub struct ResultSet {
     pub id: u64,
@@ -94,6 +118,14 @@ pub enum Shown {
     Messages,
 }
 
+/// The statement in flight, from its first start.
+#[derive(Clone, Copy)]
+struct Started {
+    index: usize,
+    at: Timestamp,
+    clock: Instant,
+}
+
 #[derive(Default)]
 pub struct Output {
     /// The SQL the last run sent.
@@ -101,10 +133,15 @@ pub struct Output {
     /// Where [`Self::sent`] starts in the editor.
     base: usize,
     pub statements: Vec<Statement>,
+    /// What was refused since the last run started.
+    pub refused: Option<Refusal>,
     pub sets: Vec<ResultSet>,
     shown: Shown,
     current: Option<usize>,
     next_id: u64,
+    started: Option<Started>,
+    /// The statements that ran since [`Self::take_ran`] last took them.
+    ran: Vec<Entry>,
 }
 
 impl Output {
@@ -115,6 +152,7 @@ impl Output {
         for set in &mut self.sets {
             set.statement = None;
         }
+        self.refused = None;
         self.sent = sent;
         self.base = base;
         self.statements = statements
@@ -127,7 +165,25 @@ impl Output {
             })
             .collect();
         self.current = None;
+        self.started = None;
         self.show(Shown::Nothing);
+    }
+
+    /// The statement at `index` of the SQL that was to run, which is `sql` and starts at byte `start`
+    /// of the editor, is not sent because of `failure`, whose place is a byte of `sql`.
+    pub fn refuse(&mut self, index: usize, sql: &str, start: usize, failure: Failure) {
+        self.refused = Some(Refusal {
+            index,
+            sql: sql.to_owned(),
+            start,
+            statement: Statement {
+                range: 0..sql.len(),
+                modifies_data: false,
+                outcome: Outcome::Failed(failure),
+                notices: Vec::new(),
+            },
+        });
+        self.show(Shown::Messages);
     }
 
     /// The statement at `index` starts; one sent again, after its connection dropped, starts over.
@@ -136,6 +192,13 @@ impl Output {
             return;
         }
         self.current = Some(index);
+        if self.started.is_none_or(|started| started.index != index) {
+            self.started = Some(Started {
+                index,
+                at: Timestamp::now(),
+                clock: Instant::now(),
+            });
+        }
         self.sets.retain(|set| set.statement != Some(index));
         if let Some(statement) = self.statements.get_mut(index) {
             statement.outcome = Outcome::Running;
@@ -229,6 +292,7 @@ impl Output {
             (Finish::Changed(n, took), _) if statement.modifies_data => Outcome::Affected(n, took),
             (Finish::Done(took) | Finish::Capped(took) | Finish::Changed(_, took), _) => Outcome::Ok(took),
         };
+        self.note_ran();
     }
 
     /// The statement in flight failed with `error`.
@@ -247,6 +311,7 @@ impl Output {
         if let Some(statement) = self.statements.get_mut(index) {
             statement.outcome = Outcome::Failed(Failure { error, at });
         }
+        self.note_ran();
     }
 
     /// The run returned: `Err` when it could not go on, such as when its connection was lost.
@@ -260,7 +325,7 @@ impl Output {
             self.failed(error);
         }
         self.settle(Outcome::Cancelled);
-        if self.has_failure() {
+        if self.failures().next().is_some() {
             self.show(Shown::Messages);
         } else if self.shown == Shown::Nothing {
             let first = self.sets.iter().find(|set| set.statement.is_some());
@@ -286,10 +351,61 @@ impl Output {
                 _ => {}
             }
         }
+        self.note_ran();
+    }
+
+    /// Notes the statement in flight for the history, now that its outcome is known.
+    fn note_ran(&mut self) {
+        let Some(started) = self.started.take() else { return };
+        let Some(statement) = self.statements.get(started.index) else {
+            return;
+        };
+        let elapsed = started.clock.elapsed();
+        let (took, rows) = match &statement.outcome {
+            Outcome::Rows { rows, took, .. } => (*took, Some(*rows as u64)),
+            Outcome::Affected(rows, took) => (*took, Some(*rows)),
+            Outcome::Ok(took) | Outcome::RolledBack(took) => (*took, None),
+            _ => (elapsed, None),
+        };
+        let failed = match &statement.outcome {
+            Outcome::Failed(failure) => Some(&failure.error),
+            _ => None,
+        };
+        let entry = Entry {
+            took_ms: u64::try_from(took.as_millis()).unwrap_or(u64::MAX),
+            rows,
+            error: failed.map(|error| error.message.clone()),
+            internal: failed.and_then(|error| Some(error.internal.as_ref()?.query.clone())),
+            cancelled: statement.outcome == Outcome::Cancelled,
+            rolled_back: matches!(statement.outcome, Outcome::RolledBack(_)),
+            capped: matches!(statement.outcome, Outcome::Rows { capped: true, .. }),
+            ..Entry::new(started.at, self.text(started.index))
+        };
+        self.ran.push(entry);
+    }
+
+    /// The statements that ended since the last call, for the history.
+    pub fn take_ran(&mut self) -> Vec<Entry> {
+        std::mem::take(&mut self.ran)
     }
 
     pub fn has_failure(&self) -> bool {
-        self.failures().next().is_some()
+        self.first_failure().is_some()
+    }
+
+    /// Why a statement was refused, else the first failure of the last run.
+    pub fn first_failure(&self) -> Option<&Failure> {
+        match self.refused.as_ref().map(|refused| &refused.statement.outcome) {
+            Some(Outcome::Failed(failure)) => Some(failure),
+            _ => self.failures().next().map(|(_, failure)| failure),
+        }
+    }
+
+    /// Whether `editor` still holds the statement that was refused.
+    pub fn is_refusal_marked(&self, editor: &str) -> bool {
+        self.refused
+            .as_ref()
+            .is_some_and(|refused| refused.mark(editor).is_some())
     }
 
     pub fn failures(&self) -> impl Iterator<Item = (usize, &Failure)> {
@@ -339,9 +455,9 @@ impl Output {
         }
     }
 
-    /// Whether the last run ran anything, so its messages can be shown.
+    /// Whether the last run ran anything or a statement was refused, so messages can be shown.
     pub fn has_messages(&self) -> bool {
-        !self.statements.is_empty()
+        !self.statements.is_empty() || self.refused.is_some()
     }
 
     /// The text of the statement at `index`, as the run sent it.
@@ -359,9 +475,12 @@ impl Output {
         (editor.get(range.clone())? == self.sent.get(statement.range.clone())?).then_some(range)
     }
 
-    /// The first failed statement as bytes of `editor`, and the byte the server pointed at in it,
-    /// while the editor still holds the statement.
+    /// The refused statement, else the first failed one, as bytes of `editor`, and the byte to look
+    /// at in it, while the editor still holds the statement.
     pub fn error_mark(&self, editor: &str) -> Option<(Range<usize>, Option<usize>)> {
+        if let Some(mark) = self.refused.as_ref().and_then(|refused| refused.mark(editor)) {
+            return Some(mark);
+        }
         let (index, failure) = self.failures().next()?;
         let range = self.editor_range(index, editor)?;
         Some((range, failure.at.map(|at| self.base + at)))

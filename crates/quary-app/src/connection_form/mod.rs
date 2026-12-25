@@ -696,13 +696,21 @@ fn edits_elsewhere(s: &AppState) -> Option<String> {
 
 fn store(s: &mut AppState, connect: bool) {
     let Some(form) = form_mut(s) else { return };
-    let Ok(config) = form.draft.to_config() else { return };
+    let Ok(mut config) = form.draft.to_config() else { return };
     let (editing, change, persistence) = (form.editing, form.secret_change(), form.persistence());
     let password = Password::new(form.password.text.clone());
     let (window, saved) = (form.window, form.draft.clone());
+    let is_unrecorded = match window {
+        Some(Window::Saves(at)) => s.workspace(at).is_some_and(|w| !w.history.journal.is_recording()),
+        _ => false,
+    };
     let Some(store) = s.welcome.store_mut() else { return };
     let id = config.id.clone();
     let before = store.connection(&id).cloned();
+    config.no_history = match &before {
+        Some(saved) => saved.no_history,
+        None => is_unrecorded,
+    };
     let after = config.clone();
     let stored = match editing {
         true => store.update(config),

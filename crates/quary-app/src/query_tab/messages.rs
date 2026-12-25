@@ -64,19 +64,16 @@ fn line(content: String, color: Color, t: &Theme) -> El {
     text(content).font(t.ty.secondary).color(color).wrap().selectable(true)
 }
 
-fn entry(q: &QueryTab, index: usize, statement: &Statement, marked: bool, t: &Theme) -> El {
+/// The statement at `index` of its run, whose text is `sql`. `marked` gives it the button that goes to
+/// its error in the editor.
+fn entry(key: String, index: usize, sql: &str, statement: &Statement, marked: bool, t: &Theme) -> El {
     let k = &t.kit;
     let failed = matches!(statement.outcome, Outcome::Failed(_));
     let mut body = col()
         .grow(1.0)
         .min_w(0.0)
         .gap(t.space.xs)
-        .child(
-            text(summary(q.output.text(index)))
-                .font(t.ty.mono)
-                .color(k.c.text_base)
-                .truncate(),
-        )
+        .child(text(summary(sql)).font(t.ty.mono).color(k.c.text_base).truncate())
         .child(line(
             outcome_line(&statement.outcome),
             if failed { k.c.danger.icon } else { t.faint_text },
@@ -93,7 +90,7 @@ fn entry(q: &QueryTab, index: usize, statement: &Statement, marked: bool, t: &Th
         body = body.child(line(notice.clone(), k.c.warning.icon, t));
     }
     let mut entry = row()
-        .key(format!("message-{index}"))
+        .key(key)
         .w_full()
         .px(t.space.lg)
         .py(t.space.sm)
@@ -127,12 +124,31 @@ fn entry(q: &QueryTab, index: usize, statement: &Statement, marked: bool, t: &Th
     entry
 }
 
-/// Every statement of the last run, in order.
+/// The statement that was refused, if one was, and every statement of the last run, in order.
 pub fn view(q: &QueryTab, t: &Theme) -> El {
-    let marked = q.error_mark().and(q.output.failures().next().map(|(index, _)| index));
+    let refusal_marked = q.output.is_refusal_marked(&q.sql.text);
+    let failed = q.output.failures().next().map(|(index, _)| index);
+    let marked = q.error_mark().and(failed).filter(|_| !refusal_marked);
     let mut list = col().w_full();
+    if let Some(refused) = &q.output.refused {
+        list = list.child(entry(
+            "message-refused".to_owned(),
+            refused.index,
+            &refused.sql,
+            &refused.statement,
+            refusal_marked,
+            t,
+        ));
+    }
     for (index, statement) in q.output.statements.iter().enumerate() {
-        list = list.child(entry(q, index, statement, marked == Some(index), t));
+        list = list.child(entry(
+            format!("message-{index}"),
+            index,
+            q.output.text(index),
+            statement,
+            marked == Some(index),
+            t,
+        ));
     }
     col()
         .key("messages")

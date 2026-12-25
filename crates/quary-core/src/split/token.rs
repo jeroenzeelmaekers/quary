@@ -108,7 +108,7 @@ impl Escapes {
         };
     }
 
-    fn go_on_in(self, first: u8) -> bool {
+    pub fn go_on_in(self, first: u8) -> bool {
         self.follows_escape_string && self.line_ended && first == b'\''
     }
 }

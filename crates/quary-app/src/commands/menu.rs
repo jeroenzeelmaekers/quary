@@ -19,7 +19,7 @@ const MENUS: &[(&str, &[&[&str]])] = &[
     (
         "File",
         &[
-            &["window.welcome", "welcome.new", "welcome.new_from_url"],
+            &["window.welcome", "welcome.new", "welcome.new_from_url", "welcome.demo"],
             &["tab.new", "sidebar.open", "tab.reopen"],
             &["sql_file.run", "sql_file.cancel"],
             &["table.keep_open", "tab.close"],

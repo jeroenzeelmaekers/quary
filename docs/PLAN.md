@@ -13,9 +13,9 @@ virtualized grid, sorts in memory, and runs other statements as written. Each ta
 open, with a real cancel and reconnects. Each connection opens in a window of its own; without a URL
 the app opens a welcome window listing the saved connections, which its form adds, edits and tests. A
 window holds query tabs and table tabs, each with its own session; a table tab pages through a table or
-view built by `TableQuery`, with a filter bar and without sort yet, and its other side shows how it is
-built, read-only. Its cells can be edited and its rows added, copied and deleted, and the edits
-previewed, committed in one transaction or discarded. There is no other database.
+view built by `TableQuery`, filtered in a bar over the rows and sorted by the headers, and its other
+side shows how it is built, read-only. Its cells can be edited and its rows added, copied and deleted,
+and the edits previewed, committed in one transaction or discarded. There is no other database.
 
 ## Product principles
 

@@ -7,9 +7,10 @@ use std::collections::HashSet;
 use quary_core::driver::{Driver, Session};
 use quary_core::grid::SortDir;
 use quary_core::object::{ObjectKind, ObjectRef};
+use quary_core::query::page::{Paging, with_stable_order};
 use quary_core::query::{Sort, TableQuery};
 use quary_pg::PgDriver;
-use quary_testkit::browsing::{every_page, tab_query};
+use quary_testkit::browsing::{every_page, first_ids, page, tab_query};
 use quary_testkit::rows;
 
 const PAGE: u64 = 1_000;
@@ -128,4 +129,62 @@ fn a_partitioned_table_with_a_foreign_partition_has_no_total_order() {
     );
     assert_eq!((local.tiebreak, total), (Some(ObjectKind::PartitionedTable), true));
     rows(scratch.session, "DROP SERVER quary_paging_remote CASCADE");
+}
+
+/// `query` sorted by the user's `chosen` columns first.
+fn sorted_by(query: &TableQuery, chosen: &[Sort]) -> TableQuery {
+    TableQuery {
+        sort: with_stable_order(chosen, &query.sort),
+        ..query.clone()
+    }
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn the_third_page_of_the_big_table_sorted_by_a_column_without_an_index_starts_where_it_should() {
+    let Some(mut session) = quary_testkit::pg() else { return };
+    let big = ObjectRef::new(Some("public"), "big_table");
+    let (query, _) = tab_query(&mut *session, PgDriver.dialect(), &big, ObjectKind::Table);
+    for (dir, id, amount) in [(SortDir::Ascending, 20, "2.00"), (SortDir::Descending, 979, "97.90")] {
+        let query = sorted_by(&query, &[Sort::new("amount", dir)]);
+        let rows = page(&mut *session, PgDriver.dialect(), &query, &Paging::new(PAGE), 2);
+        assert_eq!(rows.len(), 1_000);
+        assert_eq!(first_ids(&rows).first(), Some(&id), "{dir:?}");
+        assert_eq!(rows[0][2].as_deref(), Some(amount), "{dir:?}");
+    }
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_sort_by_a_column_of_nulls_and_equal_values_shows_every_row_once() {
+    let Some(mut session) = quary_testkit::pg() else { return };
+    let scratch = Scratch::new(
+        &mut *session,
+        "quary table sorting",
+        "CREATE TABLE {schema}.keyed (id int PRIMARY KEY, grade int, note text); \
+         INSERT INTO {schema}.keyed SELECT g, nullif(g % 4, 0), nullif('n' || g % 3, 'n0') \
+           FROM generate_series(1, 5000) g; \
+         CREATE TABLE {schema}.keyless AS SELECT id AS seen, grade, note FROM {schema}.keyed",
+    );
+    for name in ["keyed", "keyless"] {
+        let object = scratch.object(name);
+        let (query, total) = tab_query(scratch.session, PgDriver.dialect(), &object, ObjectKind::Table);
+        assert!(total);
+        for dir in [SortDir::Ascending, SortDir::Descending] {
+            let query = sorted_by(
+                &query,
+                &[Sort::new("grade", dir), Sort::new("note", SortDir::Descending)],
+            );
+            let paged = every_page(scratch.session, PgDriver.dialect(), &query, 300);
+            assert_eq!(paged.len(), 5_000);
+            let distinct: HashSet<Option<Box<str>>> = paged.iter().map(|row| row[0].clone()).collect();
+            assert_eq!(distinct.len(), 5_000, "{name} {dir:?}: every row on exactly one page");
+            let nulls = paged.iter().take_while(|row| row[1].is_none()).count();
+            let expected = if dir == SortDir::Descending { 1_250 } else { 0 };
+            assert_eq!(
+                nulls, expected,
+                "{name} {dir:?}: Postgres takes NULL as the highest value"
+            );
+        }
+    }
 }

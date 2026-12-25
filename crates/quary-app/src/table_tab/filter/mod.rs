@@ -397,7 +397,7 @@ impl TableTab {
     /// What went wrong loading, when the open bar is where to put it right.
     pub fn filter_error(&self) -> Option<&str> {
         self.error()
-            .filter(|_| self.filter.open && self.is_filtered() && !self.grid.is_empty())
+            .filter(|_| self.filter.open && self.is_filtered() && !self.is_sorting && !self.grid.is_empty())
     }
 
     /// Makes the row `id` one on the column at `index`, or on any column.

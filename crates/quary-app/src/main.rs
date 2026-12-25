@@ -122,7 +122,7 @@ fn table_empty(s: &mut AppState) {
     }
 }
 
-/// The order lines filtered as `scene` says.
+/// The order lines filtered or sorted as `scene` says.
 fn filtered(s: &mut AppState, scene: fn(&mut Workspace)) {
     demo(s);
     if let Some(w) = main_workspace(s) {
@@ -544,6 +544,8 @@ fn main() {
             ("grid-range", |s| selected(s, grid::scenes::range)),
             ("grid-rows", |s| selected(s, grid::scenes::rows)),
             ("grid-column", |s| selected(s, grid::scenes::column)),
+            ("table-sorted", |s| filtered(s, table_tab::scenes::sorted)),
+            ("grid-header-menu", |s| selected(s, grid::scenes::header_menu)),
             ("grid-menu", |s| selected(s, grid::scenes::menu)),
             ("cell-editing", |s| selected(s, table_tab::edit::scenes::editing)),
             ("cell-edited", |s| selected(s, table_tab::edit::scenes::edited)),

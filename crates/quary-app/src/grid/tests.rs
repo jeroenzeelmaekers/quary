@@ -501,3 +501,15 @@ fn a_header_offers_only_its_missing_values_and_a_row_number_no_filter() {
     assert!(offered(Some(Hit::RowNumber(1))).is_empty() && offered(Some(Hit::Corner)).is_empty());
     assert!(view::fits(COPY, Some(Hit::Corner)));
 }
+
+#[test]
+fn a_command_for_a_column_takes_the_one_under_the_open_menu() {
+    let mut ui = ui(Some(cell(2, 1).extended_to(CellAt::new(4, 3))));
+    assert_eq!(ui.target_column(SIZE), Some(1), "the active cell's");
+    ui.menu_on = Some(Hit::Header(3));
+    assert_eq!(ui.target_column(SIZE), Some(3));
+    assert_eq!(ui.target_column(GridSize { rows: 0, columns: 5 }), None);
+    ui.forget_menu();
+    ui.clear();
+    assert_eq!(ui.target_column(SIZE), None);
+}

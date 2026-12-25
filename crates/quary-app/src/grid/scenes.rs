@@ -7,6 +7,7 @@ use rune::{PointerPress, TextEdit};
 
 use crate::state::AppState;
 
+use super::layout::Hit;
 use super::{GridUi, active, shown_mut};
 
 fn on_grid(s: &mut AppState, change: impl FnOnce(&mut GridUi)) {
@@ -40,6 +41,18 @@ pub fn rows(s: &mut AppState) {
 /// A whole column.
 pub fn column(s: &mut AppState) {
     on_grid(s, |ui| ui.select(Selection::column(3)));
+}
+
+/// The context menu over the header of a sorted column.
+pub fn header_menu(s: &mut AppState) {
+    if let Some(w) = s.current_mut() {
+        crate::table_tab::scenes::sorted(w);
+    }
+    on_grid(s, |ui| {
+        ui.select(Selection::column(4));
+        ui.menu_on = Some(Hit::Header(4));
+        ui.menu = Some(PointerPress { x: 760.0, y: 110.0 });
+    });
 }
 
 /// The context menu over a selected cell.

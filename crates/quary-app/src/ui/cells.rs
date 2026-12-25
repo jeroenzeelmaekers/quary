@@ -269,8 +269,29 @@ pub struct Header<'a> {
     pub foreign_key: bool,
     /// The type under the name, for a header that is to show it.
     pub type_name: Option<&'a str>,
-    /// Which way the rows are sorted by the column, when they are.
-    pub sorted: Option<SortDir>,
+    /// How the rows are sorted by the column, when they are.
+    pub sorted: Option<Sorted>,
+}
+
+/// What a header says of a column the rows are sorted by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sorted {
+    pub dir: SortDir,
+    /// Its place among the columns sorted by, from 1, when there are more.
+    pub place: Option<usize>,
+}
+
+impl Sorted {
+    fn label(self) -> String {
+        let dir = match self.dir {
+            SortDir::Ascending => "sorted ascending",
+            SortDir::Descending => "sorted descending",
+        };
+        match self.place {
+            Some(place) => format!("{dir}, number {place}"),
+            None => dir.to_owned(),
+        }
+    }
 }
 
 impl Header<'_> {
@@ -281,17 +302,14 @@ impl Header<'_> {
 
     /// What VoiceOver reads for the column.
     pub fn label(&self) -> String {
-        let sorted = self.sorted.map(|dir| match dir {
-            SortDir::Ascending => "sorted ascending",
-            SortDir::Descending => "sorted descending",
-        });
+        let sorted = self.sorted.map(Sorted::label);
         let mut label = self.name.to_owned();
         for part in self
             .type_name
             .into_iter()
             .chain(self.primary_key.then_some("primary key"))
             .chain(self.foreign_key.then_some("foreign key"))
-            .chain(sorted)
+            .chain(sorted.as_deref())
         {
             label.push_str(", ");
             label.push_str(part);
@@ -316,12 +334,18 @@ impl Header<'_> {
                 .truncate()
                 .min_w(0.0)
         });
-        let sorted = self.sorted.map(|dir| {
-            let arrow = match dir {
+        let sorted = self.sorted.map(|sorted| {
+            let arrow = match sorted.dir {
                 SortDir::Ascending => Icon::SortAscending,
                 SortDir::Descending => Icon::SortDescending,
             };
-            icon(arrow.svg(), KEY_ICON).color(style.header_text)
+            let place = sorted
+                .place
+                .map(|place| text(place.to_string()).font(colors.type_font).color(style.header_text));
+            row()
+                .center_y()
+                .child(icon(arrow.svg(), KEY_ICON).color(style.header_text))
+                .children(place)
         });
         row()
             .gap(colors.gap)
@@ -435,11 +459,25 @@ mod tests {
         assert!(!full.is_plain());
         assert_eq!(full.label(), "id, bigint, primary key, foreign key");
         let sorted = Header {
-            sorted: Some(SortDir::Descending),
+            sorted: Some(Sorted {
+                dir: SortDir::Descending,
+                place: None,
+            }),
             ..plain
         };
         assert!(!sorted.is_plain());
         assert_eq!(sorted.label(), "id, sorted descending");
+        let second = Header {
+            sorted: Some(Sorted {
+                dir: SortDir::Ascending,
+                place: Some(2),
+            }),
+            ..full
+        };
+        assert_eq!(
+            second.label(),
+            "id, bigint, primary key, foreign key, sorted ascending, number 2"
+        );
     }
 
     #[test]

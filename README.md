@@ -45,8 +45,18 @@ the result grid and a status line.
   took, the page size (100 to 10,000 rows), Refresh, and the previous and next page. The page
   shown stays, faded, until the next one has arrived; an error shows in its place with Retry.
   Stop gives up a page that takes too long, which then shows as an error does. Copy Page SQL and
-  Open SQL in Query Tab in the Table menu hand on the page's `SELECT`. Paging, filtering or resizing a
-  preview tab keeps it, as do double-clicking it and Keep Tab Open.
+  Open SQL in Query Tab in the Table menu hand on the page's `SELECT`. Paging, sorting,
+  filtering or resizing a preview tab keeps it, as do double-clicking it and Keep Tab Open.
+- **Sorting a table**: click a column header in a table tab to sort the whole table on the server by it,
+  ascending, then descending, then not at all; <kbd>⇧</kbd>-click adds the column to the ones sorted by
+  already, and the headers show each direction and place. A new sort starts at the top of the first
+  page. Rows that tie follow the order above, so sorting keeps every row on exactly one page where
+  that order does; for a view it may not, and the bottom bar then says so. `NULL` goes where the
+  server puts it (last in Postgres, first when descending). Sort Ascending and Sort Descending,
+  which sort by one column alone, and Clear Sort are in the header's context menu and, for the
+  active cell's column, in the Table menu. When a sort fails or is stopped, Clear Sort goes back to
+  the order before. A column whose type has no order, such as `point`, does not sort. Without an
+  index a sort of a large table takes time; Stop ends it.
 - **Filtering a table**: <kbd>⌘</kbd> <kbd>F</kbd> in a table tab opens the filter bar over the
   rows. Each filter has a checkbox, a column or *Any column*, an operator that fits the column's
   type, and a value; AND or OR joins them. <kbd>↩</kbd> applies the ticked filters, <kbd>⌘</kbd>
@@ -58,7 +68,7 @@ the result grid and a status line.
   sent as written, without comments or semicolons; it replaces the filters while it is applied, and
   a setting it changes ends with the page. An error from the server shows under the bar, over the
   rows of before, and a notice it sends with a filtered page shows there too: the demo database says
-  that way that it does not look at the filter. A cell's context menu has Filter by This Value,
+  that way that it does not look at the filter, or at a sort. A cell's context menu has Filter by This Value,
   Exclude This Value and Filter NULL. They narrow the rows shown: they join the filters applied with
   AND, filters that were not applied are no longer ticked, and conditions joined by OR or written in
   SQL become SQL with the new condition after them. A table keeps its filter until its window
@@ -291,8 +301,10 @@ the result grid and a status line.
   dimmed, which tells them from the same text typed out. Joiners and variation selectors that a
   script or an emoji uses are not marked. A table tab marks the columns of its primary and foreign
   keys.
-- **Selecting and copying**: click a cell, a row number or, in a table tab, a column header; drag
-  or <kbd>⇧</kbd>-click for a range, and click the corner over the row numbers for everything.
+- **Selecting and copying**: click a cell or a row number, drag or <kbd>⇧</kbd>-click for a range,
+  and click the corner over the row numbers for everything. A right-click on a column header selects
+  the column; for several, drag over a cell in each and press <kbd>⌃</kbd> <kbd>Space</kbd>, or choose
+  Select Column in the Edit menu.
   <kbd>⌘</kbd> <kbd>C</kbd> copies tab-separated text, and a single cell as it is; Quary itself pastes
   the cells back exactly, with `NULL` and empty text told apart. The context menu
   and the Edit menu copy as CSV, JSON, a Markdown table, a SQL `INSERT` or a SQL `IN (…)` list,
@@ -648,8 +660,8 @@ Every action is also in the menu bar, with the keys it has now and disabled whil
   Text with Server's Version and Read Definition Again.
 - **Table**: Previous Page, Next Page, Refresh Rows, Stop Loading, Refresh Structure, Filter Rows,
   Filter with SQL (checked while it is on), Apply Filters, Apply All Filters, Clear Filters, Hide
-  Filter Bar, Filter by This Value, Exclude This Value, Filter NULL, Commit Changes, Preview Changes,
-  Discard Changes, Stop Commit, Compare Rows, Show Refused Row, Keep My Edit, Use Theirs, Count Rows,
+  Filter Bar, Filter by This Value, Exclude This Value, Filter NULL, Sort Ascending, Sort Descending,
+  Clear Sort, Commit Changes, Preview Changes, Discard Changes, Stop Commit, Compare Rows, Show Refused Row, Keep My Edit, Use Theirs, Count Rows,
   Stop Counting, Show Structure, Show Data, Edit Definition of Sidebar Selection, Edit Definition,
   Edit Selected Trigger, Copy Page SQL, Copy CREATE Statement and Open SQL in Query Tab.
 - **Connection**: Connection Info, Retry Connection, Cancel Connecting, Edit This Window's Connection,
@@ -747,7 +759,7 @@ the build profiles that every crate shares.
 | `crates/quary-app/src/grid/` | Selecting in a grid and copying from it: keys, pointer, context menu, commands and scenes |
 | `crates/quary-core/src/sql_file.rs` | Running a SQL file from a stream: its modes, transactions, errors and what was saved |
 | `crates/quary-app/src/sql_file/` | Run SQL File: the run's state machine, its worker, the sheet and the line above the tabs, its commands and scenes |
-| `crates/quary-app/src/table_tab/` | The tab that pages through a table: its loading state machine, paging, counting, bottom bar, commands and scenes; `filter/` is the filter bar and `edit/` edits its cells |
+| `crates/quary-app/src/table_tab/` | The tab that pages through a table: its loading state machine, paging, counting, bottom bar, commands and scenes; `filter/` is the filter bar, `sort.rs` sorts by its headers and `edit/` edits its cells |
 | `crates/quary-app/src/table_tab/structure/` | A table tab's structure side: its loading state machine, sections, definition, commands and scenes |
 | `crates/quary-app/src/query_tab/` | The tab with the editor, result tabs, messages and status line: what each run command sends, the run's state machine, error marks, pinning, cancelling, sorting, the suggestions under the caret and its scenes |
 | `crates/quary-app/src/query_tab/definition/` | A query tab that edits a definition: its strip, commands, templates and scenes |

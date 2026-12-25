@@ -28,7 +28,7 @@ use crate::workspace::{TabAt, TabKind, Workspace};
 
 pub use commands::{COMMANDS, checked};
 pub use copy::{CELLS, Copying, read_cells};
-pub use layout::{Growth, Layout, ROW_NUMBER, columns};
+pub use layout::{Growth, Layout, ROW_NUMBER, columns, viewport};
 use layout::{Hit, Placed};
 pub use view::{decorate, finish, header_menu, menu, number_cell};
 
@@ -91,6 +91,19 @@ impl GridUi {
     fn select_menu_place(&mut self, size: GridSize) {
         if let Some(selection) = self.menu_on.and_then(|hit| pointer::pressed(None, hit, false, size)) {
             self.selection = Some(selection);
+        }
+    }
+
+    /// The column a command for one acts on: the one the open menu was asked for on, else the active
+    /// cell's. A grid without rows has none, as nothing in it can be selected.
+    pub fn target_column(&self, size: GridSize) -> Option<usize> {
+        if size.is_empty() {
+            return None;
+        }
+        match self.menu_on {
+            Some(Hit::Header(column)) => Some(column),
+            Some(Hit::Cell(at)) => Some(at.column),
+            Some(Hit::Corner | Hit::RowNumber(_)) | None => Some(self.selection?.kept_within(size)?.active().column),
         }
     }
 

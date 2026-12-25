@@ -143,6 +143,15 @@ pub fn menu(s: &AppState, at: TabAt, t: &Theme, layer: &mut Vec<El>) -> El {
         };
     }
     if grid.as_ref().is_some_and(|grid| grid.result.is_none()) {
+        let on_header = grid
+            .as_ref()
+            .is_some_and(|grid| matches!(grid.ui.menu_on, Some(Hit::Header(_))));
+        if on_header {
+            menu = menu.separator();
+            for command in table_tab::SORT {
+                menu = menu.item(item(s, at, command));
+            }
+        }
         menu = menu.separator();
         for command in table_tab::CELL {
             menu = menu.item(item(s, at, command));
@@ -178,7 +187,7 @@ fn item(s: &AppState, at: TabAt, command: &'static str) -> MenuItem {
             .key(format!("grid-menu/{command}"))
             .on_select_tx(move |s: &mut AppState, tx: &mut Tx| {
                 if let Some((grid, ui)) = shown_mut(s, at) {
-                    if table_tab::CELL.contains(&command) {
+                    if table_tab::CELL.contains(&command) || table_tab::SORT.contains(&command) {
                         ui.select_menu_place(grid.size());
                     }
                     ui.close_menu(tx);

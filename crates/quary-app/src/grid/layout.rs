@@ -34,6 +34,11 @@ pub fn columns(grid: &Grid, last: u64, t: &Theme) -> Vec<TableColumn> {
     std::iter::once(numbers).chain(values).collect()
 }
 
+/// The key of the scrolling part of the table keyed `table`, as `rune_kit::Table` names it.
+pub fn viewport(table: &str) -> String {
+    format!("{table}/viewport-scroll-area/viewport")
+}
+
 /// The size and place of a grid's rows and columns, in points from its top-left cell.
 #[derive(Clone)]
 pub struct Layout {
@@ -105,7 +110,7 @@ impl Layout {
 
     /// The key of the table's scrolling part, as `rune_kit::Table` names it.
     pub fn viewport_key(&self) -> String {
-        format!("{}/viewport-scroll-area/viewport", self.key)
+        viewport(&self.key)
     }
 
     /// Hands `f` where the grid is, once the handler `tx` belongs to has run.

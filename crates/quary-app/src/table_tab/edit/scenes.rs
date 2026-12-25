@@ -198,6 +198,8 @@ pub(super) fn accounts_structure() -> TableStructure {
         name: name.to_owned(),
         type_name: ty.to_owned(),
         type_class: class,
+        base_type: None,
+        has_equality: true,
         orderable: true,
         nullable: !["id", "name"].contains(&name),
         default: None,

@@ -194,6 +194,12 @@ pub struct ColumnInfo {
     /// The type as the server writes it, with its modifiers: `character varying(40)`, `mood[]`.
     pub type_name: String,
     pub type_class: TypeClass,
+    /// The type a domain is over in the end, as the server writes it; `None` for every other type.
+    pub base_type: Option<String>,
+    /// Whether the server can tell two values of the column equal, through
+    /// [`Dialect::comparable`](crate::dialect::Dialect::comparable) where it needs a cast: an array or a
+    /// composite only when every type in it can be told equal.
+    pub has_equality: bool,
     /// Whether `ORDER BY` can sort the column's values, through
     /// [`Dialect::comparable`](crate::dialect::Dialect::comparable) where it needs a cast: an
     /// array only when its element type can be sorted.

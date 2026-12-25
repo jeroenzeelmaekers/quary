@@ -5,7 +5,7 @@ use quary_core::object::{ObjectKind, ObjectRef};
 
 use crate::query_tab::definition::DefinitionTab;
 use crate::query_tab::{self, QueryTab};
-use crate::table_tab::TableTab;
+use crate::table_tab::{Kept, TableTab};
 
 use super::{Question, Tab, TabId, TabKind, Workspace};
 
@@ -28,6 +28,7 @@ enum ClosedKind {
     Table {
         kind: ObjectKind,
         object: ObjectRef,
+        filter: Box<Kept>,
     },
 }
 
@@ -193,6 +194,7 @@ impl Workspace {
             TabKind::Table(table) => ClosedKind::Table {
                 kind: table.kind,
                 object: table.object.clone(),
+                filter: Box::new(table.kept_filter()),
             },
         };
         if self.closed.len() == REMEMBERED {
@@ -210,8 +212,8 @@ impl Workspace {
     }
 
     /// Opens the tab closed last again where it stood and shows it: a query tab with the SQL it
-    /// held but not its results, a table tab, kept, from its first page. A definition that never
-    /// arrived is read again.
+    /// held but not its results, a table tab, kept, from its first page with its filter. A definition
+    /// that never arrived is read again.
     pub fn reopen_closed(&mut self) -> Option<TabId> {
         let closed = self.closed.pop()?;
         let id = self.next_id();
@@ -221,13 +223,14 @@ impl Workspace {
                 query.definition = definition;
                 (TabKind::Query(Box::new(query)), false)
             }
-            ClosedKind::Table { kind, object } => {
-                let table = TableTab::new(
+            ClosedKind::Table { kind, object, filter } => {
+                let mut table = TableTab::new(
                     kind,
                     object,
                     self.source.driver.dialect(),
                     u64::from(self.prefs.get().table_page_size),
                 );
+                table.restore_filter(*filter);
                 (TabKind::Table(Box::new(table)), true)
             }
         };

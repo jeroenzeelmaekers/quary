@@ -213,7 +213,7 @@ impl TableTab {
     }
 
     fn read_page_again(&mut self, tab: TabId) -> Vec<TabJob> {
-        self.go(tab, self.loading_page().unwrap_or(self.paging.page))
+        self.go(tab, self.loading_page().unwrap_or(self.page_asked_for()))
     }
 
     /// What dropping the edits of the row is called: it only takes a change of someone else when there

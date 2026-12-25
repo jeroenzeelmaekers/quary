@@ -53,6 +53,8 @@ pub enum Event {
         error: Option<String>,
     },
     Retry,
+    /// Give up what is loading, until Retry.
+    Stop,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +69,9 @@ pub enum Effect {
         page: u64,
     },
 }
+
+/// Why nothing arrived after [`Event::Stop`].
+const STOPPED: &str = "Stopped before it had arrived.";
 
 impl Phase {
     /// Whether something is loading.
@@ -162,6 +167,20 @@ pub fn step(seq: &mut Seq, phase: &mut Phase, event: Event) -> Effects<Effect> {
                 },
             };
             Effects::none()
+        }
+        (Phase::Describing { .. }, Event::Stop) => {
+            *phase = Phase::Failed {
+                error: STOPPED.to_owned(),
+                retry: Retry::Describe,
+            };
+            Effects::one(Effect::Cancel)
+        }
+        (Phase::Fetching { page, .. }, Event::Stop) => {
+            *phase = Phase::Failed {
+                error: STOPPED.to_owned(),
+                retry: Retry::Page(*page),
+            };
+            Effects::one(Effect::Cancel)
         }
         _ => Effects::none(),
     }
@@ -308,6 +327,30 @@ mod tests {
         let again = m.phase.describing().expect("the structure loads again");
         assert_ne!(again, attempt);
         assert_eq!(effects, [Effect::Describe { attempt: again }]);
+    }
+
+    #[test]
+    fn stopping_drops_what_loads_and_retry_asks_for_it_again() {
+        let mut m = Machine::ready();
+        assert_eq!(m.step(Event::Stop), []);
+        assert_eq!(m.phase, Phase::Ready);
+        m.step(Event::Go { page: 3 });
+        let (stopped, _) = m.phase.fetching().expect("page 3 loads");
+        assert_eq!(m.step(Event::Stop), [Effect::Cancel]);
+        assert_eq!(m.phase.error(), Some(STOPPED));
+        let late = Event::Fetched {
+            attempt: stopped,
+            error: None,
+        };
+        assert_eq!(m.step(late), []);
+        assert_eq!(m.phase.error(), Some(STOPPED));
+        m.step(Event::Retry);
+        assert_eq!(m.phase.fetching().map(|(_, page)| page), Some(3));
+        let mut m = Machine::new();
+        m.step(Event::Open);
+        m.step(Event::Stop);
+        m.step(Event::Retry);
+        assert!(m.phase.describing().is_some());
     }
 
     #[test]

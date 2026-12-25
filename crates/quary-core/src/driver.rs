@@ -257,9 +257,13 @@ pub struct RunOptions {
     pub batch: usize,
     /// The most rows a result set sends before the run stops reading it; `None` reads them all.
     pub row_cap: Option<usize>,
-    /// Run in a read-only transaction where the driver holds one, for a run repeated on a new
-    /// connection that must not change data a second time.
+    /// Let the server refuse to change data: for a page of a table, whose condition may be SQL of the
+    /// user's own, and for a run repeated on a new connection, which must not change data twice. A
+    /// driver that cannot promise it for a statement refuses to run it.
     pub read_only: bool,
+    /// Undo what the run set on the session once it is over, so that it does not reach the next one. Only
+    /// for a [read-only](RunOptions::read_only) run, which has nothing else to undo.
+    pub leaves_no_settings: bool,
 }
 
 impl Default for RunOptions {
@@ -269,6 +273,7 @@ impl Default for RunOptions {
             batch: 10_000,
             row_cap: None,
             read_only: false,
+            leaves_no_settings: false,
         }
     }
 }

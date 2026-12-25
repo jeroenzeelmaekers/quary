@@ -88,7 +88,7 @@ fn a_query_streams_in_batches_and_reports_each_column_type() {
         first_batch: 10,
         batch: 100,
         row_cap: None,
-        read_only: false,
+        ..RunOptions::default()
     };
     let outcome = run_with(
         &mut *session,
@@ -248,12 +248,39 @@ fn a_repeated_run_is_read_only_and_cannot_change_data() {
             ..RunOptions::default()
         };
         let refused = run_with(session, &format!("SELECT nextval('{sequence}')"), &options);
-        assert!(refused.is_err_and(|err| err.message.contains("read-only")));
+        assert!(refused.is_err_and(|err| err.is_read_only_refusal()));
+        let not_a_query = run_with(session, &format!("DROP SEQUENCE {sequence}"), &options);
+        assert!(not_a_query.is_err(), "only a query runs in a transaction of its own");
         assert_eq!(
             single(session, &format!("SELECT nextval('{sequence}')")).as_deref(),
             Some("1")
         );
     });
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_setting_a_page_changes_does_not_outlive_it() {
+    let Some(mut session) = session() else { return };
+    let session = &mut *session;
+    let options = RunOptions {
+        read_only: true,
+        leaves_no_settings: true,
+        ..RunOptions::default()
+    };
+    let before = single(session, "SHOW statement_timeout");
+    let page = "SELECT 1 WHERE set_config('statement_timeout', '77s', false) IS NOT NULL";
+    assert_eq!(
+        run_with(session, page, &options).map(|page| page.rows.len()).ok(),
+        Some(1)
+    );
+    assert_eq!(single(session, "SHOW statement_timeout"), before);
+    run(session, "BEGIN");
+    assert!(
+        run_with(session, "SELECT 1", &options).is_err(),
+        "it cannot be read-only in there"
+    );
+    run(session, "ROLLBACK");
 }
 
 #[test]
@@ -264,7 +291,7 @@ fn the_row_cap_stops_reading_a_result_set_and_says_so() {
         first_batch: 10,
         batch: 100,
         row_cap: Some(250),
-        read_only: false,
+        ..RunOptions::default()
     };
     for sql in [
         "SELECT generate_series(1, 1000)",
@@ -331,7 +358,7 @@ fn cancelling_stops_a_streaming_query_at_the_next_fetch() {
         first_batch: 10,
         batch: 10,
         row_cap: None,
-        read_only: false,
+        ..RunOptions::default()
     };
     let mut rows = 0;
     let mut finishes = Vec::new();

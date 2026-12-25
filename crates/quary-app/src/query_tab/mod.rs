@@ -390,6 +390,7 @@ impl QueryTab {
                         row_cap: Some(self.row_cap),
                         heard: Some(self.heard),
                         guard: guard.take(),
+                        read_only: false,
                     });
                 }
                 other => self.interrupt(&other),

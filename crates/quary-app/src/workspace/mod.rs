@@ -23,6 +23,7 @@ pub mod disconnect_tests;
 #[cfg(test)]
 mod rune_exit_tests;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use quary_core::capabilities::Capabilities;
@@ -30,7 +31,7 @@ use quary_core::changes::CommitError;
 use quary_core::connection::Environment;
 use quary_core::driver::{OnDisconnected, ServerInfo};
 use quary_core::history::Entry;
-use quary_core::object::DbObject;
+use quary_core::object::{DbObject, ObjectRef};
 use quary_core::schema::SchemaCache;
 use quary_core::split::RunScope;
 use rune::AppHandle;
@@ -45,7 +46,7 @@ use crate::sidebar::Sidebar;
 use crate::source::Source;
 use crate::sql_file::SqlFile;
 use crate::state::AppState;
-use crate::table_tab::TableTab;
+use crate::table_tab::{Kept, TableTab};
 
 use asking::Asking;
 
@@ -115,6 +116,8 @@ pub struct Workspace {
     pub confirm: Option<Asking>,
     /// The tabs closed most recently, the last closed last, for reopening.
     closed: Vec<tabs::Closed>,
+    /// The filter each table was last given, for the next time it is opened.
+    filters: HashMap<ObjectRef, Kept>,
     pub tab_drag: TabDragState,
     /// The SQL file picked, running or just run.
     pub sql_file: SqlFile,
@@ -162,6 +165,7 @@ impl Workspace {
             next_tab: 0,
             confirm: None,
             closed: Vec::new(),
+            filters: HashMap::new(),
             tab_drag: TabDragState::new(),
             sql_file: SqlFile::default(),
             prefs: Prefs::memory(),
@@ -192,9 +196,12 @@ impl Workspace {
             || self.sql_file.is_shown
             || self.history.is_clearing()
             || self.sidebar.menu.is_some()
-            || self
-                .active_table()
-                .is_some_and(|table| table.page_sizes.is_open() || table.has_sheet() || table.is_editing_large())
+            || self.active_table().is_some_and(|table| {
+                table.page_sizes.is_open()
+                    || table.has_sheet()
+                    || table.is_editing_large()
+                    || table.filter.has_open_picker()
+            })
             || crate::grid::has_menu(self)
     }
 
@@ -552,7 +559,6 @@ mod tests {
     use super::*;
     use quary_core::error::DbError;
     use quary_core::grid::Status;
-    use quary_core::object::ObjectRef;
     use quary_core::session::Health;
     use rune::TextEdit;
 

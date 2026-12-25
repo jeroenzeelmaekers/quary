@@ -2,7 +2,7 @@
 //! a time, and the `COUNT(*)` that goes with it.
 //!
 //! Everything a [`TableQuery`] is built from is data, not SQL. Each name is written by
-//! [`Dialect::quote_ident`] and each value by [`Dialect::literal`], typed by the class of the
+//! [`Dialect::quote_ident`] and each value by the [`Dialect`], typed by the class of the
 //! column it is compared with; a value the column cannot hold is a [`QueryError`], never a
 //! query. The one exception is [`TableQuery::raw_where`], the user's own predicate, whose
 //! limits are described in [`raw`].
@@ -23,6 +23,7 @@
 mod error;
 mod filter;
 pub mod identity;
+pub mod list;
 mod lookup;
 pub mod page;
 pub mod raw;
@@ -48,6 +49,10 @@ pub struct QueryColumn {
     pub class: TypeClass,
     /// The server's type name (`int4`, `text`, …), empty when unknown.
     pub ty: String,
+    /// The type that says how its values compare: what a domain is over, `ty` for every other type.
+    pub base: String,
+    /// Whether the server can tell two of its values equal.
+    pub has_equality: bool,
 }
 
 impl QueryColumn {
@@ -56,7 +61,13 @@ impl QueryColumn {
             name: name.to_owned(),
             class,
             ty: ty.to_owned(),
+            base: ty.to_owned(),
+            has_equality: true,
         }
+    }
+
+    fn is_domain(&self) -> bool {
+        self.base != self.ty
     }
 
     /// The condition that the column still has the `value` it was read with, `None` for `NULL`.
@@ -164,6 +175,33 @@ impl TableQuery {
         Ok(sql)
     }
 
+    /// The rows `filter` keeps of the ones that pass now, as one condition in SQL for
+    /// [`TableQuery::raw_where`]. It is checked as SQL of the user's own is, since it takes that place.
+    pub fn narrowed(&self, filter: &Filter, dialect: &dyn Dialect) -> Result<String, QueryError> {
+        let added = filter::predicate(filter, &self.columns, dialect)?;
+        let applied = match self.conditions(dialect)? {
+            (Some(filters), Some(raw)) => Some(format!("({filters}) AND ({raw})")),
+            (Some(filters), None) => Some(filters),
+            (None, raw) => raw.map(str::to_owned),
+        };
+        let narrowed = match applied {
+            Some(applied) => format!("({applied}) AND {added}"),
+            None => added,
+        };
+        raw::contained(&narrowed)?;
+        Ok(narrowed)
+    }
+
+    /// The filters as one predicate, and the user's own.
+    fn conditions(&self, dialect: &dyn Dialect) -> Result<(Option<String>, Option<&str>), QueryError> {
+        let filters = filter::predicates(&self.filters, self.combine, &self.columns, dialect)?;
+        let raw = match &self.raw_where {
+            Some(raw) => raw::contained(raw)?,
+            None => None,
+        };
+        Ok((filters, raw))
+    }
+
     fn selected(&self, dialect: &dyn Dialect) -> Result<String, QueryError> {
         let every_column = self.columns.is_empty();
         let hidden = self
@@ -201,12 +239,8 @@ impl TableQuery {
     fn push_source_and_conditions(&self, sql: &mut String, dialect: &dyn Dialect) -> Result<(), QueryError> {
         sql.push_str("\nFROM ");
         sql.push_str(&table_name(&self.table, dialect)?);
-        let filters = filter::predicates(&self.filters, self.combine, &self.columns, dialect)?;
-        let raw = match &self.raw_where {
-            Some(raw) => raw::contained(raw)?.map(raw::wrapped),
-            None => None,
-        };
-        let conditions = match (filters, raw) {
+        let (filters, raw) = self.conditions(dialect)?;
+        let conditions = match (filters, raw.map(raw::wrapped)) {
             (Some(filters), Some(raw)) => format!("({filters}) AND {raw}"),
             (Some(only), None) | (None, Some(only)) => only,
             (None, None) => return Ok(()),
@@ -225,7 +259,7 @@ impl TableQuery {
         };
         Ok(format!(
             "{} {direction}",
-            dialect.comparable(&name, column.class, &column.ty)
+            dialect.comparable(&name, column.class, &column.base)
         ))
     }
 }

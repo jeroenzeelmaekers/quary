@@ -184,6 +184,8 @@ impl Session for DemoSession {
                 name: name.to_owned(),
                 type_name: ty.to_owned(),
                 type_class: class,
+                base_type: None,
+                has_equality: true,
                 orderable: table.name != KEYLESS || class != TypeClass::Json,
                 nullable: name != "id",
                 default: None,

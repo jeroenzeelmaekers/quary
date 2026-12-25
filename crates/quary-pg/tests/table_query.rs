@@ -7,8 +7,9 @@ use quary_core::driver::{Driver, Event, RunOptions, Session};
 use quary_core::error::DbError;
 use quary_core::grid::{Row, SortDir};
 use quary_core::object::ObjectRef;
+use quary_core::query::page::query_columns;
 use quary_core::query::{
-    Combine, Filter, FilterOp, FilterValue, QueryColumn, QueryError, RawWhereError, Sort, TableQuery,
+    Combine, Filter, FilterOp, FilterValue, Operands, QueryColumn, QueryError, RawWhereError, Sort, TableQuery,
 };
 use quary_core::type_class::TypeClass;
 use quary_pg::PgDriver;
@@ -183,6 +184,8 @@ fn operator_cases() -> Vec<(Filter, Vec<i64>)> {
         (one("amount", StartsWith, "-12"), vec![1]),
         (one("price", Greater, "12"), vec![2, 4]),
         (one("price", Equal, "-3.5"), vec![3]),
+        (one("price", Equal, "$1,000.00"), vec![2]),
+        (one("price", NotEqual, "$1,000.00"), vec![1, 3, 4]),
         (between("price", "-5", "11"), vec![1, 3]),
         (many("price", NotIn, &["10", "12.5"]), vec![2, 3]),
         (one("label", Equal, "50%_off!"), vec![2]),
@@ -288,7 +291,7 @@ fn every_operator_returns_the_rows_it_describes_under_both_string_settings() {
     let cases = operator_cases();
     for op in FilterOp::ALL {
         assert!(
-            op.operands() == quary_core::query::Operands::None || cases.iter().any(|(f, _)| f.op == op),
+            op.operands() == Operands::None || cases.iter().any(|(f, _)| f.op == op),
             "{op:?} has no case"
         );
     }
@@ -320,6 +323,151 @@ fn every_operator_returns_the_rows_it_describes_under_both_string_settings() {
         }
     }
     fixture.drop(&mut *session);
+}
+
+#[test]
+#[ignore = "needs a Postgres server"]
+fn a_filter_made_from_a_cell_finds_its_row_whatever_the_type() {
+    let Some(mut session) = session() else { return };
+    let schema = "quary table query cells";
+    let d = dialect();
+    let table = ObjectRef::new(Some(schema), "cells");
+    let quoted = d.quote_ident(schema);
+    let types = [
+        ("char(5)", "'ab'", "'abcde'"),
+        ("jsonpath", "'$.a'", "'$.b'"),
+        ("pg_snapshot", "'10:20:10,14'", "'10:20:'"),
+        ("real", "'0.1'", "'0.2'"),
+        ("double precision", "'0.1'", "'NaN'"),
+        ("double precision", "'1e-300'", "0"),
+        ("numeric", "0.10", "0.2"),
+        ("money", "1000.5::money", "0::money"),
+        ("text", "''", "' '"),
+        ("text", "'50%_\"''\\'", "'x'"),
+        ("char(4)", "'ab'", "'b'"),
+        ("xml", "'<a/>'", "'<b/>'"),
+        ("point", "'(1,2)'", "'(2,1)'"),
+        ("box", "'(1,1),(0,0)'", "'(3,3),(2,2)'"),
+        ("point[]", "array['(1,2)'::point]", "'{}'"),
+        ("json", "'{\"a\":  1}'", "'[]'"),
+        ("jsonb", "'{\"a\":  1}'", "'[]'"),
+        ("json[]", "array['{\"a\": 1}'::json]", "'{}'"),
+        ("timestamptz", "'2026-03-29 02:30:00.123456+00'", "'infinity'"),
+        ("interval", "'1 mon -1 day 00:00:01'", "'0'"),
+        ("bytea", "'\\x00ff'", "''"),
+        ("int4range", "'[1,5)'", "'empty'"),
+        ("bit(3)", "b'101'", "b'000'"),
+        ("inet", "'10.0.0.1'", "'::1'"),
+        ("tsvector", "'a b'", "'c'"),
+    ];
+    run(&mut *session, "SET standard_conforming_strings = on");
+    run(&mut *session, &format!("DROP SCHEMA IF EXISTS {quoted} CASCADE"));
+    run(&mut *session, &format!("CREATE SCHEMA {quoted}"));
+    run(
+        &mut *session,
+        &format!(
+            "CREATE TYPE {quoted}.mood AS ENUM ('sad', 'ok'); \
+             CREATE DOMAIN {quoted}.a_mood AS {quoted}.mood; \
+             CREATE DOMAIN {quoted}.over_a_mood AS {quoted}.a_mood; \
+             CREATE TYPE {quoted}.pair AS (a int, b text); \
+             CREATE TYPE {quoted}.holder AS (id int, doc json); \
+             CREATE DOMAIN {quoted}.a_real AS real; \
+             CREATE DOMAIN {quoted}.over_a_domain AS {quoted}.a_real; \
+             CREATE DOMAIN {quoted}.a_xml AS xml; \
+             CREATE DOMAIN {quoted}.a_point AS point; \
+             CREATE DOMAIN {quoted}.a_money AS money; \
+             CREATE DOMAIN {quoted}.a_json AS json; \
+             CREATE DOMAIN {quoted}.a_code AS char(5); \
+             CREATE DOMAIN {quoted}.a_mask AS bit(3); \
+             CREATE DOMAIN {quoted}.a_pair AS {quoted}.pair"
+        ),
+    );
+    let made = [
+        ("mood", "'sad'", "'ok'"),
+        ("a_mood", "'sad'", "'ok'"),
+        ("over_a_mood", "'sad'", "'ok'"),
+        ("pair", "'(1,b)'", "'(2,)'"),
+        ("holder", "row(1, '{\"a\": 1}')", "row(2, null)"),
+        ("a_real", "'0.1'", "'0.2'"),
+        ("over_a_domain", "'0.1'", "'0.2'"),
+        ("a_xml", "'<a/>'", "'<b/>'"),
+        ("a_xml[]", "array['<a/>'::xml]", "'{}'"),
+        ("a_point", "'(1,2)'", "'(2,1)'"),
+        ("a_money", "1000.5::money", "0::money"),
+        ("a_json", "'{\"a\":  1}'", "'[]'"),
+        ("a_code", "'ab'", "'abcde'"),
+        ("a_mask", "b'101'", "b'000'"),
+        ("a_pair", "'(1,b)'", "'(2,)'"),
+    ];
+    let types = types
+        .into_iter()
+        .map(|(ty, value, other)| (ty.to_owned(), value, other))
+        .chain(made.map(|(ty, value, other)| (format!("{quoted}.{ty}"), value, other)));
+    for (ty, value, other) in types {
+        let name = d.qualified(&table);
+        run(&mut *session, &format!("DROP TABLE IF EXISTS {name}"));
+        run(&mut *session, &format!("CREATE TABLE {name} (id int4, v {ty})"));
+        run(
+            &mut *session,
+            &format!("INSERT INTO {name} VALUES (1, {value}), (2, {other}), (3, NULL)"),
+        );
+        let (_, rows) = run(&mut *session, &format!("SELECT * FROM {name} ORDER BY id"));
+        let columns = match session.table_structure(&table) {
+            Ok(structure) => query_columns(&structure),
+            Err(err) => panic!("the structure of a table with a {ty} could not be read: {err}"),
+        };
+        let query = |filter| TableQuery {
+            filters: vec![filter],
+            sort: vec![Sort::new("id", SortDir::Ascending)],
+            ..TableQuery::new(table.clone(), columns.clone())
+        };
+        let shown = |row: usize| rows[row][1].as_deref();
+        assert_eq!(ids(&mut *session, &query(Filter::holding("v", shown(0)))), [1], "{ty}");
+        assert_eq!(ids(&mut *session, &query(Filter::holding("v", shown(1)))), [2], "{ty}");
+        assert_eq!(ids(&mut *session, &query(Filter::holding("v", shown(2)))), [3], "{ty}");
+        assert_eq!(
+            ids(&mut *session, &query(Filter::excluding("v", shown(0)))),
+            [2],
+            "{ty}"
+        );
+        assert_eq!(
+            ids(&mut *session, &query(Filter::excluding("v", shown(2)))),
+            [1, 2],
+            "{ty}"
+        );
+        for op in columns[1].operators(d).iter().copied() {
+            let value = shown(0).unwrap_or_default();
+            let value = match op.operands() {
+                Operands::None => FilterValue::None,
+                Operands::One => FilterValue::one(value),
+                Operands::Many => FilterValue::many(&[value]),
+                Operands::Range => FilterValue::range(value, value),
+            };
+            if columns[1].base == "money" && op != FilterOp::Equal && op != FilterOp::NotEqual {
+                continue;
+            }
+            let sql = query(Filter::new("v", op, value))
+                .to_sql(d)
+                .expect("the filter is written");
+            assert!(try_run(&mut *session, &sql).is_ok(), "{ty}: {sql}");
+        }
+        let anywhere = Filter::any_column_contains(shown(0).unwrap_or_default().trim_end());
+        assert_eq!(ids(&mut *session, &query(anywhere)).first(), Some(&1), "{ty}");
+        if columns[1].class == TypeClass::Text && columns[1].has_equality {
+            let end = shown(0).unwrap_or_default().trim_end();
+            let ends = ids(&mut *session, &query(one("v", FilterOp::EndsWith, end)));
+            assert!(ends.contains(&1), "{ty}");
+        }
+        let sorted = TableQuery {
+            sort: vec![Sort::new("v", SortDir::Descending)],
+            ..query(Filter::holding("v", shown(0)))
+        };
+        let orderable = session
+            .table_structure(&table)
+            .is_ok_and(|structure| structure.columns[1].orderable);
+        assert!(!orderable || ids(&mut *session, &sorted) == [1], "{ty}");
+    }
+    run(&mut *session, &format!("DROP SCHEMA {quoted} CASCADE"));
 }
 
 #[test]
@@ -421,7 +569,7 @@ fn values_a_column_cannot_hold_fail_in_the_builder_or_on_the_server_never_silent
     for (column, value) in [
         ("id", "abc"),
         ("amount", "1; DROP TABLE x"),
-        ("price", "$1,000.00"),
+        ("price", "a lot"),
         ("flag", "maybe"),
         ("key", "not-a-uuid"),
         ("key", "6f1c2f0e"),

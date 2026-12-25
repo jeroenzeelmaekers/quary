@@ -90,7 +90,11 @@ pub fn query_columns(structure: &TableStructure) -> Vec<QueryColumn> {
     structure
         .columns
         .iter()
-        .map(|column| QueryColumn::new(&column.name, &column.type_name, column.type_class))
+        .map(|column| QueryColumn {
+            base: column.base_type.as_ref().unwrap_or(&column.type_name).clone(),
+            has_equality: column.has_equality,
+            ..QueryColumn::new(&column.name, &column.type_name, column.type_class)
+        })
         .collect()
 }
 
@@ -283,6 +287,8 @@ pub(super) mod tests {
             name: name.to_owned(),
             type_name: String::new(),
             type_class: class,
+            base_type: None,
+            has_equality: true,
             orderable: class != TypeClass::Other,
             nullable,
             default: None,

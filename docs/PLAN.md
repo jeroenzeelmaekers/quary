@@ -10,12 +10,12 @@ issue builds on. An issue may refine a decision; it should not silently contradi
 One crate, about 1,200 lines. It connects to Postgres from a URL on the command line, over TLS by
 default, lists tables and views, streams `SELECT` results through a server-side cursor into a
 virtualized grid, sorts in memory, and runs other statements as written. Each tab keeps its connection
-open, with a real cancel and reconnects. Each connection opens in a window of its own; without a URL the
-app opens a welcome window listing the saved connections, which its form adds, edits and tests. A window
-holds query tabs and table tabs, each with its own session; a table tab pages through a table or view
-built by `TableQuery`, without filter or sort yet, and its other side shows how it is built, read-only.
-Its cells can be edited and its rows added, copied and deleted, and the edits previewed, committed in
-one transaction or discarded. There is no other database.
+open, with a real cancel and reconnects. Each connection opens in a window of its own; without a URL
+the app opens a welcome window listing the saved connections, which its form adds, edits and tests. A
+window holds query tabs and table tabs, each with its own session; a table tab pages through a table or
+view built by `TableQuery`, with a filter bar and without sort yet, and its other side shows how it is
+built, read-only. Its cells can be edited and its rows added, copied and deleted, and the edits
+previewed, committed in one transaction or discarded. There is no other database.
 
 ## Product principles
 
@@ -210,11 +210,14 @@ pub trait Session: Send {                // one live connection
   (a setting) with previous/next in the bottom bar. The order ends with the row key, else every
   sortable column and the dialect's row locator (Postgres's `tableoid, ctid`), so pages hold
   still; a relation with neither key nor locator and a column nothing sorts shows that its pages
-  may repeat or skip rows (`query::page`). Opening an object shows it in a preview
-  tab that the next open replaces until it is kept. The tab's other side shows the structure, read
-  on the metadata session the first time it is shown; both sides stay mounted, so each keeps its
-  scroll. The driver writes its `CREATE` statement, from the server's own text under an empty
-  `search_path`, and names in a comment what that leaves out.
+  may repeat or skip rows (`query::page`). Filters are typed values written through the `Dialect`; the
+  user's own `WHERE` is checked not to leave its place (`query::raw`) and runs read-only, as every
+  page does. A filter is remembered per table until the window closes, and
+  `Workspace::open_filtered` is the one way to open a table with a given filter. Opening an object
+  shows it in a preview tab that the next open replaces until it is kept. The tab's other side shows
+  the structure, read on the metadata session the first time it is shown; both sides stay mounted,
+  so each keeps its scroll. The driver writes its `CREATE` statement, from the server's own text
+  under an empty `search_path`, and names in a comment what that leaves out.
 - A **query tab** streams results as today, each statement to its own result set, with a row cap
   setting and Stop.
 - **Formatting** (`format` in core) is built on the splitter's tokens, not on the `sqlformat` crate:

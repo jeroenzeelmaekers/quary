@@ -169,6 +169,7 @@ pub(super) fn on_secondary_press(s: &mut AppState, at: TabAt, layout: &Layout, p
         if !selected && let Some(selection) = hit.and_then(|hit| pressed(None, hit, false, size)) {
             ui.selection = Some(selection);
         }
+        ui.menu_on = hit;
         ui.menu = Some(press);
     });
 }
@@ -190,5 +191,6 @@ pub(super) fn on_header_menu(s: &mut AppState, at: TabAt, id: &str, press: Point
     if !selected && !size.is_empty() {
         ui.selection = pressed(None, hit, false, size);
     }
+    ui.menu_on = Some(hit);
     ui.menu = Some(press);
 }

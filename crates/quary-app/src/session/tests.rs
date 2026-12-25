@@ -159,6 +159,7 @@ fn job(tab: u64, n: u64, sql: &str) -> RunJob {
         row_cap: None,
         heard: Some(0),
         guard: None,
+        read_only: false,
     }
 }
 

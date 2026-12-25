@@ -5,7 +5,7 @@ use std::borrow::Cow;
 
 use quary_core::grid::thousands;
 use quary_core::query::page::{PAGE_SIZES, RowCount};
-use rune::{ColorMatrix, El, Tx, col, el, icon, row, text};
+use rune::{ColorMatrix, El, LiveRegion, Tx, col, el, icon, row, text};
 use rune_kit::{
     Button, ButtonVariant, Cell, ControlSize, IconButton, IconButtonVariant, Kit, Select, SelectState, Spinner, Table,
     TableState, glyphs,
@@ -19,10 +19,11 @@ use crate::ui::icons::Icon;
 use crate::ui::{Theme, next_action, rule};
 use crate::workspace::{Conn, Tab, TabAt, Workspace};
 
-use super::commands::{COUNT, NEXT, PREVIOUS, REFRESH, STOP_COUNT};
+use super::commands::{COUNT, NEXT, PREVIOUS, REFRESH, STOP, STOP_COUNT};
 use super::commit::{self, DISCARD, PREVIEW, changes_label};
 use super::edit::{self, CellState, RowMark};
-use super::{GRID, TableTab, structure};
+use super::filter::commands::{CLEAR, FILTER};
+use super::{GRID, TableTab, filter, structure};
 
 /// How strongly the rows of the page shown fade while the next one loads.
 const LOADING_OPACITY: f32 = 0.45;
@@ -203,6 +204,7 @@ fn header<'a>(tt: &TableTab, name: &'a str) -> Header<'a> {
         primary_key: structure.is_some_and(|t| t.in_primary_key(name)),
         foreign_key: structure.is_some_and(|t| t.in_foreign_key(name)),
         type_name: None,
+        sorted: tt.sort.iter().find(|sort| sort.column == name).map(|sort| sort.dir),
     }
 }
 
@@ -292,7 +294,8 @@ fn rows(s: &AppState, tt: &TableTab, at: TabAt, t: &Theme) -> El {
         .grow(1.0)
         .min_h(0.0);
     let table = grid::finish(table, s, at, &layout);
-    if tt.is_loading() {
+    let is_of_before = tt.filter_error().is_some() && tt.editing().is_none();
+    if tt.is_loading() || is_of_before {
         table.color_matrix(ColorMatrix::opacity(LOADING_OPACITY))
     } else {
         table
@@ -300,7 +303,7 @@ fn rows(s: &AppState, tt: &TableTab, at: TabAt, t: &Theme) -> El {
 }
 
 fn body(s: &AppState, w: &Workspace, tt: &TableTab, at: TabAt, t: &Theme) -> El {
-    if let Some(error) = tt.error() {
+    if let Some(error) = tt.error().filter(|_| tt.filter_error().is_none()) {
         let retry = Button::new("Retry")
             .variant(ButtonVariant::Outline)
             .on_press(move |s: &mut AppState, tx: &mut Tx| {
@@ -323,14 +326,20 @@ fn body(s: &AppState, w: &Workspace, tt: &TableTab, at: TabAt, t: &Theme) -> El 
         let spinner = spinner.then(|| Spinner::new().size(t.size.icon).build(&t.kit));
         return message("table-loading", title, None, spinner, t);
     }
-    if tt.grid.is_empty() && !tt.is_loading() {
-        let (title, detail, next) = if tt.paging.page == 0 {
-            ("This table has no rows", None, (REFRESH, "Refresh"))
-        } else {
+    if !tt.shows_rows() {
+        let (title, detail, action) = if tt.paging.page > 0 {
             let range = Some(tt.paging.range_label());
-            ("No rows on this page", range, (PREVIOUS, "Previous Page"))
+            (
+                "No rows on this page",
+                range,
+                next_action(s, PREVIOUS, "Previous Page", t),
+            )
+        } else if tt.is_filtered() {
+            let clear = next_action(s, CLEAR, "Clear Filters", t).key("show-every-row");
+            ("No rows match the filter", None, clear)
+        } else {
+            ("This table has no rows", None, next_action(s, REFRESH, "Refresh", t))
         };
-        let action = next_action(s, next.0, next.1, t);
         return message("table-empty", title, detail, Some(action), t);
     }
     rows(s, tt, at, t)
@@ -413,8 +422,11 @@ fn bar(s: &AppState, tt: &TableTab, at: TabAt, t: &Theme, layer: &mut Vec<El>) -
         _ => String::new(),
     };
     let mut left = row()
+        .key("status-left")
         .gap(t.space.md)
         .center_y()
+        .flex_wrap()
+        .min_w(0.0)
         .shrink()
         .child(structure::switch(s, tt, t))
         .child(
@@ -427,6 +439,11 @@ fn bar(s: &AppState, tt: &TableTab, at: TabAt, t: &Theme, layer: &mut Vec<El>) -
                 .truncate()
                 .help_when_truncated(range),
         );
+    if tt.is_loading() && tt.has_page() {
+        let why = commands::missing(s, STOP).unwrap_or_else(|| "Stop loading the page".to_owned());
+        left = left.child(command_button(s, STOP, "Stop", t).help(why));
+    }
+    left = left.children(filter::indicator(s, tt, t));
     if let Some(count) = count(s, tt, t) {
         left = left.child(count);
     }
@@ -441,8 +458,11 @@ fn bar(s: &AppState, tt: &TableTab, at: TabAt, t: &Theme, layer: &mut Vec<El>) -
         None => add_button,
     };
     let right = row()
+        .key("status-right")
         .gap(t.space.xs)
         .center_y()
+        .flex_wrap()
+        .min_w(0.0)
         .shrink()
         .child(
             text(summary(tt))
@@ -457,6 +477,7 @@ fn bar(s: &AppState, tt: &TableTab, at: TabAt, t: &Theme, layer: &mut Vec<El>) -
         .child(el().w(t.space.sm))
         .child(page_size(tt, at, t, layer))
         .child(add_button)
+        .child(icon_button(s, FILTER, Icon::Filter.svg(), "Filter Rows", t))
         .child(icon_button(s, REFRESH, Icon::Refresh.svg(), "Refresh", t))
         .child(icon_button(s, PREVIOUS, &glyphs::CHEVRON_LEFT, "Previous Page", t))
         .child(page)
@@ -464,13 +485,39 @@ fn bar(s: &AppState, tt: &TableTab, at: TabAt, t: &Theme, layer: &mut Vec<El>) -
     row()
         .key("status")
         .w_full()
-        .h(t.size.status_bar + t.space.xs)
+        .min_h(t.size.status_bar + t.space.xs)
         .px(t.space.lg)
-        .gap(t.space.lg)
+        .gap(t.space.md)
         .center_y()
+        .flex_wrap()
         .justify_between()
         .child(left)
         .child(right)
+}
+
+/// What the server said beside the rows, over them.
+fn notice(tt: &TableTab, t: &Theme) -> Option<El> {
+    let said = tt.notice().filter(|_| tt.error().is_none())?;
+    let strip = row()
+        .key("table-notice")
+        .w_full()
+        .px(t.space.lg)
+        .py(t.space.xs)
+        .gap(t.space.md)
+        .center_y()
+        .child(Icon::Warning.view(t))
+        .child(
+            text(said)
+                .key("table-notice-text")
+                .font(t.ty.secondary)
+                .color(t.kit.c.text_muted)
+                .wrap()
+                .selectable(true)
+                .live_region(LiveRegion::Polite)
+                .grow(1.0)
+                .shrink(),
+        );
+    Some(strip)
 }
 
 /// The pane of the table tab `tt`, which `at` finds again from a handler. Both sides stay mounted
@@ -481,8 +528,14 @@ pub fn view(s: &AppState, w: &Workspace, tt: &TableTab, at: TabAt, t: &Theme, la
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .child_exit_motion(rune::Anim::INSTANT)
-        .child(body(s, w, tt, at, t).hidden(on_structure));
+        .child_exit_motion(rune::Anim::INSTANT);
+    if !on_structure && tt.filter.open {
+        pane = pane.child(filter::bar(s, tt, at, t, layer)).child(rule(t));
+    }
+    if !on_structure {
+        pane = pane.children(filter::problem(tt, t)).children(notice(tt, t));
+    }
+    pane = pane.child(body(s, w, tt, at, t).hidden(on_structure));
     if tt.pane.was_shown() {
         pane = pane.child(structure::view(s, tt, at, t).hidden(!on_structure));
     }

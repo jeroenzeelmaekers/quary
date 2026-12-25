@@ -390,7 +390,7 @@ fn mix_srgb(a: Color, b: Color, t: f32) -> Color {
 }
 
 /// `top` laid over opaque `bottom` in sRGB, as the window blends.
-fn over_srgb(top: Color, bottom: Color) -> Color {
+pub(super) fn over_srgb(top: Color, bottom: Color) -> Color {
     mix_srgb(bottom, Color { a: 1.0, ..top }, top.a.clamp(0.0, 1.0))
 }
 

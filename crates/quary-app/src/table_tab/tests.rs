@@ -11,15 +11,15 @@ use crate::state::AppState;
 use crate::windows;
 use crate::workspace::{Tab, Workspace, WorkspaceId};
 
-const TAB: TabId = TabId(7);
+pub(super) const TAB: TabId = TabId(7);
 
-fn demo() -> Workspace {
+pub(super) fn demo() -> Workspace {
     let mut w = Workspace::new(WorkspaceId(0), Source::demo(), None);
     w.connect();
     w
 }
 
-fn table(schema: &str, name: &str) -> ObjectRef {
+pub(super) fn table(schema: &str, name: &str) -> ObjectRef {
     ObjectRef::new(Some(schema), name)
 }
 
@@ -41,15 +41,17 @@ fn titles(w: &Workspace) -> Vec<&str> {
     w.tabs.iter().map(|t| t.title.as_str()).collect()
 }
 
-fn fresh() -> TableTab {
+pub(super) fn fresh() -> TableTab {
     TableTab::new(ObjectKind::Table, table("public", "orders"), &AnsiDialect, 2)
 }
 
-fn structure() -> TableStructure {
+pub(super) fn structure() -> TableStructure {
     let column = |name: &str| quary_core::schema::ColumnInfo {
         name: name.to_owned(),
         type_name: "int4".to_owned(),
         type_class: TypeClass::Number,
+        base_type: None,
+        has_equality: true,
         orderable: true,
         nullable: false,
         default: None,
@@ -69,7 +71,7 @@ fn structure() -> TableStructure {
     }
 }
 
-fn job_of(jobs: &[TabJob]) -> u64 {
+pub(super) fn job_of(jobs: &[TabJob]) -> u64 {
     match jobs.first() {
         Some(TabJob::Run(run) | TabJob::Count(run)) => run.job,
         Some(TabJob::Structure(structure)) => structure.job,
@@ -77,14 +79,14 @@ fn job_of(jobs: &[TabJob]) -> u64 {
     }
 }
 
-fn sql_of(jobs: &[TabJob]) -> &str {
+pub(super) fn sql_of(jobs: &[TabJob]) -> &str {
     match jobs.first() {
         Some(TabJob::Run(run)) => &run.sql,
         _ => panic!("a page was asked for"),
     }
 }
 
-fn page(t: &mut TableTab, job: u64, values: &[&str]) -> Vec<TabJob> {
+pub(super) fn page(t: &mut TableTab, job: u64, values: &[&str]) -> Vec<TabJob> {
     let columns = vec![
         Column::new(0, "id", "int4", TypeClass::Number),
         Column::new(1, "total", "int4", TypeClass::Number),
@@ -101,7 +103,7 @@ fn page(t: &mut TableTab, job: u64, values: &[&str]) -> Vec<TabJob> {
 }
 
 /// A tab showing its first page of two rows.
-fn showing() -> TableTab {
+pub(super) fn showing() -> TableTab {
     let mut t = fresh();
     let jobs = t.open(TAB);
     let jobs = t.described(TAB, job_of(&jobs), Ok(structure()));
@@ -439,7 +441,7 @@ fn the_side_switch_and_the_row_order_warning_read_whole_at_every_width() {
 }
 
 /// A window on the demo's `orders`, which has a primary key.
-fn window() -> Runtime<AppState> {
+pub(super) fn window() -> Runtime<AppState> {
     let mut s = AppState::new(None);
     let id = s.open(Source::demo());
     s.windows.opened(windows::MAIN, windows::Role::Workspace(id));
@@ -451,7 +453,7 @@ fn window() -> Runtime<AppState> {
     rt
 }
 
-fn draw(rt: &mut Runtime<AppState>) {
+pub(super) fn draw(rt: &mut Runtime<AppState>) {
     for _ in 0..3 {
         rt.frame(1.0 / 60.0);
     }

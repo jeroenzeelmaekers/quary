@@ -100,6 +100,34 @@ pub trait Dialect: Send + Sync {
     /// unchanged unless the database cannot compare the type as it is.
     fn comparable(&self, expr: &str, class: TypeClass, type_name: &str) -> String;
 
+    /// [`comparable`](Dialect::comparable) for `=`, `<`, `IN` and `BETWEEN` on a column whose type is a
+    /// domain over `type_name`, for a database that finds the operators of a type but not of a domain
+    /// over it.
+    fn comparable_domain(&self, expr: &str, class: TypeClass, type_name: &str) -> String {
+        self.comparable(expr, class, type_name)
+    }
+
+    /// `value`, already checked against `class`, as the literal compared with a
+    /// [`comparable`](Dialect::comparable) column whose server type is `type_name`. A database
+    /// that would read the plain literal as another type, and so miss the value it shows, says here
+    /// how to write it.
+    fn compared_literal(&self, value: &str, class: TypeClass, _type_name: &str) -> String {
+        self.literal(Some(value), class)
+    }
+
+    /// Whether a column is equal to a value when it prints as it, as
+    /// [`unchanged`](Dialect::unchanged) tells: the type has no equality operator, or one that
+    /// answers something else, or it prints values its literals cannot be written from.
+    fn equal_when_printed_alike(&self, _class: TypeClass, _type_name: &str) -> bool {
+        false
+    }
+
+    /// Whether a column of the type `type_name` fills its values up with spaces, which a cast to text
+    /// takes off again.
+    fn pads_values(&self, _type_name: &str) -> bool {
+        false
+    }
+
     /// The predicate that `text` matches the `LIKE` pattern `pattern` whatever the case of
     /// either, as far as the database can. Both are finished SQL; an `ESCAPE` clause may follow.
     fn like_ignoring_case(&self, text: &str, pattern: &str) -> String;

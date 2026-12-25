@@ -993,3 +993,71 @@ fn an_accepted_raw_predicate_leaves_the_rest_of_the_statement_as_it_was() {
         }
     }
 }
+
+#[test]
+fn a_domain_compares_as_the_type_it_is_over() {
+    let price = QueryColumn {
+        base: "money".to_owned(),
+        ..QueryColumn::new("price", "amount", TypeClass::Number)
+    };
+    let query = TableQuery {
+        filters: vec![Filter::new("price", FilterOp::Less, FilterValue::one("5"))],
+        sort: vec![Sort::new("price", SortDir::Ascending)],
+        ..TableQuery::new(ObjectRef::new(None, "t"), vec![price])
+    };
+    assert_eq!(
+        query.to_sql(&PgLike).as_deref(),
+        Ok("SELECT \"price\"\nFROM \"t\"\nWHERE CAST(\"price\" AS numeric) < 5\n\
+             ORDER BY CAST(\"price\" AS numeric) ASC")
+    );
+}
+
+#[test]
+fn a_type_without_equality_is_compared_by_its_text_and_offers_no_order() {
+    let path = QueryColumn {
+        has_equality: false,
+        ..QueryColumn::new("path", "jsonpath", TypeClass::Other)
+    };
+    let offered = path.operators(&PgLike);
+    assert!(offered.contains(&FilterOp::Equal) && !offered.contains(&FilterOp::In));
+    let query = TableQuery {
+        filters: vec![Filter::excluding("path", Some("$"))],
+        ..TableQuery::new(ObjectRef::new(None, "t"), vec![path])
+    };
+    let sql = query.to_sql(&PgLike).unwrap_or_default();
+    assert!(
+        sql.ends_with("(\"path\" IS NOT NULL AND NOT (\"path\" = '$'))"),
+        "{sql}"
+    );
+}
+
+#[test]
+fn narrowing_keeps_every_condition_between_brackets() {
+    let id = |value: &str| Filter::holding("id", Some(value));
+    let query = |filters: Vec<Filter>, combine, raw: Option<&str>| TableQuery {
+        filters,
+        combine,
+        raw_where: raw.map(str::to_owned),
+        ..TableQuery::new(ObjectRef::new(None, "t"), columns())
+    };
+    let narrowed = |query: TableQuery| query.narrowed(&id("3"), &PgLike);
+    for (query, expected) in [
+        (query(Vec::new(), Combine::And, None), "\"id\" = 3"),
+        (
+            query(vec![id("1"), id("2")], Combine::Or, None),
+            "(\"id\" = 1 OR \"id\" = 2) AND \"id\" = 3",
+        ),
+        (
+            query(Vec::new(), Combine::And, Some(" a OR b ")),
+            "(a OR b) AND \"id\" = 3",
+        ),
+        (
+            query(vec![id("1"), id("2")], Combine::Or, Some("a OR b")),
+            "((\"id\" = 1 OR \"id\" = 2) AND (a OR b)) AND \"id\" = 3",
+        ),
+    ] {
+        assert_eq!(narrowed(query).as_deref(), Ok(expected));
+    }
+    let leaves_its_place = query(Vec::new(), Combine::And, Some("a) OR (b"));
+    assert!(matches!(narrowed(leaves_its_place), Err(QueryError::RawWhere(_))));
+}

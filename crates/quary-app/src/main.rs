@@ -122,6 +122,15 @@ fn table_empty(s: &mut AppState) {
     }
 }
 
+/// The order lines filtered as `scene` says.
+fn filtered(s: &mut AppState, scene: fn(&mut Workspace)) {
+    demo(s);
+    if let Some(w) = main_workspace(s) {
+        scene(w);
+        freeze_run_time(w);
+    }
+}
+
 /// The sidebar with both demo schemas open.
 fn sidebar(s: &mut AppState) {
     demo(s);
@@ -523,6 +532,15 @@ fn main() {
                 script_run(s, table_tab::structure::scenes::empty)
             }),
             ("structure-long", |s| script_run(s, table_tab::structure::scenes::long)),
+            ("filter", |s| filtered(s, table_tab::scenes::filtered)),
+            ("filter-several", |s| {
+                filtered(s, table_tab::scenes::filtered_by_several);
+            }),
+            ("filter-closed", |s| {
+                filtered(s, table_tab::scenes::filtered_with_the_bar_closed);
+            }),
+            ("filter-sql", |s| filtered(s, table_tab::scenes::filtered_with_sql)),
+            ("filter-error", |s| filtered(s, table_tab::scenes::filter_refused)),
             ("grid-range", |s| selected(s, grid::scenes::range)),
             ("grid-rows", |s| selected(s, grid::scenes::rows)),
             ("grid-column", |s| selected(s, grid::scenes::column)),

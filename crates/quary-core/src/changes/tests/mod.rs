@@ -20,6 +20,8 @@ fn column(name: &str, class: TypeClass) -> ColumnInfo {
         name: name.to_owned(),
         type_name: String::new(),
         type_class: class,
+        base_type: None,
+        has_equality: true,
         orderable: true,
         nullable: true,
         default: None,

@@ -29,6 +29,8 @@ fn column(name: &str, type_name: &str, type_class: TypeClass, comment: Option<&s
         name: name.to_owned(),
         type_name: type_name.to_owned(),
         type_class,
+        base_type: None,
+        has_equality: true,
         orderable: true,
         nullable: false,
         default: None,

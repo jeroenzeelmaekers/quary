@@ -470,3 +470,34 @@ fn a_new_run_closes_the_menu_of_the_pinned_result_it_leaves() {
     q.output.show(pinned);
     assert!(!s.current().is_some_and(has_menu));
 }
+
+#[test]
+fn filtering_from_the_menu_takes_the_place_it_was_asked_for_on() {
+    let range = cell(2, 1).extended_to(CellAt::new(4, 3));
+    let mut ui = ui(Some(range));
+    ui.menu_on = Some(Hit::Cell(CellAt::new(3, 2)));
+    ui.select_menu_place(SIZE);
+    assert_eq!(ui.selection(), Some(cell(3, 2)));
+    ui.menu_on = Some(Hit::Header(4));
+    ui.select_menu_place(SIZE);
+    assert_eq!(ui.selection().map(|s| s.active().column), Some(4));
+    ui.forget_menu();
+    ui.selection = Some(range);
+    ui.select_menu_place(SIZE);
+    assert_eq!(
+        ui.selection(),
+        Some(range),
+        "a menu from the keyboard is on the active cell"
+    );
+}
+
+#[test]
+fn a_header_offers_only_its_missing_values_and_a_row_number_no_filter() {
+    let offered =
+        |on: Option<Hit>| -> Vec<&str> { table_tab::CELL.into_iter().filter(|id| view::fits(id, on)).collect() };
+    assert_eq!(offered(None), table_tab::CELL);
+    assert_eq!(offered(Some(Hit::Cell(CellAt::new(0, 0)))), table_tab::CELL);
+    assert_eq!(offered(Some(Hit::Header(1))), [table_tab::BY_NULL]);
+    assert!(offered(Some(Hit::RowNumber(1))).is_empty() && offered(Some(Hit::Corner)).is_empty());
+    assert!(view::fits(COPY, Some(Hit::Corner)));
+}

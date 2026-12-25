@@ -45,6 +45,7 @@ const REGISTRY: &[&[Command]] = &[
     query_tab::COMMANDS,
     query_tab::definition::COMMANDS,
     table_tab::COMMANDS,
+    table_tab::FILTER_COMMANDS,
     table_tab::commit::COMMANDS,
     table_tab::edit::COMMANDS,
     table_tab::structure::COMMANDS,
@@ -82,7 +83,7 @@ pub fn missing(s: &AppState, id: &str) -> Option<String> {
 
 /// Whether the setting the command `id` toggles is on; `None` for a command that toggles none.
 pub fn checked(s: &AppState, id: &str) -> Option<bool> {
-    grid::checked(s, id)
+    grid::checked(s, id).or_else(|| table_tab::checked(s, id))
 }
 
 /// The commands that act on what a window shows, which a dialog or a menu open over it holds
@@ -97,6 +98,7 @@ const HELD_BACK: &[&[Command]] = &[
     query_tab::COMMANDS,
     query_tab::definition::COMMANDS,
     table_tab::COMMANDS,
+    table_tab::FILTER_COMMANDS,
     table_tab::commit::COMMANDS,
     table_tab::edit::COMMANDS,
     table_tab::structure::COMMANDS,
@@ -391,7 +393,7 @@ mod tests {
             "transfer.export",
             "transfer.import",
         ];
-        let overlays: [fn(&mut Workspace); 4] = [
+        let overlays: [fn(&mut Workspace); 5] = [
             |w| w.ask(workspace::Question::Window),
             |w| w.history.ask_to_clear(),
             |w| w.sidebar.menu = Some(("schema/public".into(), rune::PointerPress { x: 0.0, y: 0.0 })),
@@ -399,6 +401,13 @@ mod tests {
                 w.open_table(0);
                 if let Some(table) = w.active_table_mut() {
                     table.page_sizes.open();
+                }
+            },
+            |w| {
+                w.open_table(0);
+                if let Some(table) = w.active_table_mut() {
+                    table.show_filter();
+                    table.filter.open_a_picker();
                 }
             },
         ];

@@ -2,6 +2,7 @@
 //! runs SQL. Each has a worker thread that takes its jobs in order and posts what comes back to
 //! the window; a driver that answers at once, or a workspace with no window, runs them in place.
 
+mod farewell;
 mod machine;
 mod runner;
 
@@ -11,7 +12,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use quary_core::driver::{Event, ServerInfo};
+use quary_core::changes::ApplyError;
+use quary_core::driver::{Disconnected, Event, OnDisconnected, ServerInfo};
 use quary_core::error::DbError;
 use quary_core::object::DbObject;
 use quary_core::schema::{SchemaInfo, SchemaObject, TableStructure, Ticket};
@@ -21,9 +23,10 @@ use rune::AppHandle;
 use crate::grid;
 use crate::source::Source;
 use crate::state::AppState;
-use crate::workspace::{TabId, WorkspaceId};
+use crate::workspace::{self, TabId, WorkspaceId};
 
-pub use runner::{Describe, Job, RunJob, StructureJob, TabJob};
+pub use farewell::{Farewell, Farewells};
+pub use runner::{CommitJob, Describe, Details, DetailsJob, Job, RunJob, StructureJob, TabJob};
 
 use runner::Runner;
 
@@ -44,6 +47,18 @@ pub enum Report {
         job: u64,
         update: RunUpdate,
     },
+    /// What became of the transaction a tab's session was asked to commit.
+    Committed {
+        tab: TabId,
+        job: u64,
+        result: Result<(), ApplyError>,
+    },
+    /// What became of the connection the tab's session was let go with, asked for as `asked`.
+    Disconnected {
+        tab: TabId,
+        asked: u64,
+        what: Disconnected,
+    },
     Described {
         generation: u64,
         answer: Described,
@@ -53,6 +68,12 @@ pub enum Report {
         tab: TabId,
         job: u64,
         result: Result<TableStructure, DbError>,
+    },
+    /// What the structure side of a table tab shows, read on the metadata session.
+    Details {
+        tab: TabId,
+        job: u64,
+        result: Result<Details, DbError>,
     },
 }
 
@@ -101,10 +122,11 @@ enum Mode {
     InPlace(Arc<Mutex<Vec<Report>>>),
 }
 
-/// One session and the run it was last given, which closing it stops.
+/// One session and what stops its jobs: the one in flight, which may be a run that was replaced
+/// and has not returned, and last the newest, which closing it stops.
 struct Lane {
     kind: LaneKind,
-    current: Option<Arc<Stop>>,
+    stops: Vec<Arc<Stop>>,
 }
 
 enum LaneKind {
@@ -114,7 +136,7 @@ enum LaneKind {
 
 impl Drop for Lane {
     fn drop(&mut self) {
-        if let Some(stop) = &self.current {
+        if let Some(stop) = self.stops.last() {
             stop.request();
         }
     }
@@ -130,6 +152,7 @@ impl Sessions {
                         if let Some(workspace) = s.workspace_mut(id) {
                             grid::changing(workspace, tx, |w| w.receive(report));
                         }
+                        workspace::settle(s, tx);
                     })
                 });
                 Sessions::with_mode(source, Mode::Workers(deliver))
@@ -169,6 +192,12 @@ impl Sessions {
         self.metadata(Job::Describe(describe))
     }
 
+    /// Reads what the structure side of a table tab shows on the metadata session, so it never
+    /// waits for a page of rows.
+    pub fn details(&mut self, details: DetailsJob) -> std::io::Result<()> {
+        self.metadata(Job::Details(details))
+    }
+
     fn metadata(&mut self, job: Job) -> std::io::Result<()> {
         let lane = match self.metadata.take() {
             Some(lane) => lane,
@@ -205,7 +234,8 @@ impl Sessions {
         };
         let lanes = if counting { &mut self.counts } else { &mut self.tabs };
         let lane = lanes.entry(tab).or_insert(lane);
-        lane.current = Some(job.stop().clone());
+        lane.stops.retain(|stop| stop.is_armed());
+        lane.stops.push(job.stop().clone());
         let submitted = submit(lane, job.into_job());
         if submitted.is_err() {
             lanes.remove(&tab);
@@ -217,6 +247,36 @@ impl Sessions {
     pub fn close_tab(&mut self, tab: TabId) {
         self.tabs.remove(&tab);
         self.counts.remove(&tab);
+    }
+
+    /// Lets the tab's sessions go as [`close_tab`](Self::close_tab) does, and asks the server to
+    /// end the connection its job in flight runs on with the transaction it holds, instead of only
+    /// to stop the statement. `heard` learns whether that is known to have worked.
+    pub fn disconnect_tab(&mut self, tab: TabId, heard: OnDisconnected) {
+        let stops = self.tabs.get(&tab).map_or(&[][..], |lane| lane.stops.as_slice());
+        let in_flight = stops.iter().position(|stop| stop.is_armed()).unwrap_or(0);
+        let waiting = stops.iter().enumerate().filter(|(at, _)| *at != in_flight);
+        for (_, stop) in waiting {
+            stop.disconnect(OnDisconnected::new(|_| {}));
+        }
+        match stops.get(in_flight) {
+            Some(stop) => stop.disconnect(heard),
+            None => heard.say(Disconnected::Ended),
+        }
+        self.close_tab(tab);
+    }
+
+    /// Where these sessions' reports go.
+    pub fn deliver(&self) -> Deliver {
+        match &self.mode {
+            Mode::Workers(deliver) => deliver.clone(),
+            Mode::InPlace(reports) => {
+                let reports = reports.clone();
+                Arc::new(move |report| {
+                    reports.lock().unwrap_or_else(PoisonError::into_inner).push(report);
+                })
+            }
+        }
     }
 
     /// The tabs that have a session of their own.
@@ -234,25 +294,22 @@ impl Sessions {
     }
 
     fn lane(&self, name: &str) -> std::io::Result<Lane> {
+        let mut runner = Runner::new(self.source.clone(), self.deliver(), self.generation);
         let kind = match &self.mode {
-            Mode::Workers(deliver) => {
+            Mode::Workers(_) => {
                 let (jobs, queue) = mpsc::channel();
-                let mut runner = Runner::new(self.source.clone(), deliver.clone(), self.generation);
                 rune::task::serve(name, queue, move |job: Job| {
                     runner.handle(&job);
                     ControlFlow::Continue(())
                 })?;
                 LaneKind::Worker(jobs)
             }
-            Mode::InPlace(reports) => {
-                let reports = reports.clone();
-                let deliver: Deliver = Arc::new(move |report| {
-                    reports.lock().unwrap_or_else(PoisonError::into_inner).push(report);
-                });
-                LaneKind::InPlace(Box::new(Runner::new(self.source.clone(), deliver, self.generation)))
-            }
+            Mode::InPlace(_) => LaneKind::InPlace(Box::new(runner)),
         };
-        Ok(Lane { kind, current: None })
+        Ok(Lane {
+            kind,
+            stops: Vec::new(),
+        })
     }
 }
 
@@ -268,5 +325,7 @@ fn submit(lane: &mut Lane, job: Job) -> std::io::Result<()> {
     }
 }
 
+#[cfg(test)]
+pub mod fake;
 #[cfg(test)]
 mod tests;

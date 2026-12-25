@@ -1,6 +1,7 @@
 //! The root of the state tree: the open workspaces, the windows that show them, and the way from
 //! a handler back to one of them.
 
+use quary_core::connection::ConnectionConfig;
 use rune::{LiveRegion, Tx};
 use rune_kit::shell::{PaneState, TabDragState};
 use rune_kit::{SelectState, TableState, TreeModel};
@@ -10,6 +11,7 @@ use crate::diagnostics::Diagnostics;
 use crate::grid::Copying;
 use crate::prefs::{News, Prefs, Problem};
 use crate::query_tab::QueryTab;
+use crate::session::Farewells;
 use crate::settings::SettingsWindow;
 use crate::sidebar::Node;
 use crate::source::Source;
@@ -22,6 +24,8 @@ pub struct AppState {
     /// `None` in tests, where no window opens and nothing runs off the UI thread.
     pub host: Option<Host>,
     pub workspaces: Vec<Workspace>,
+    /// The requests to end connections of every workspace, also of those that closed.
+    pub farewells: Farewells,
     /// Counts workspaces ever opened, so an id is never used twice.
     next_workspace: u64,
     pub windows: Windows,
@@ -55,6 +59,7 @@ impl AppState {
         AppState {
             host,
             workspaces: Vec::new(),
+            farewells: Farewells::default(),
             next_workspace: 0,
             windows: Windows::default(),
             welcome: Welcome::default(),
@@ -108,6 +113,7 @@ impl AppState {
         let handle = self.host.as_ref().map(|host| host.app.clone());
         let mut workspace = Workspace::new(id, source, handle);
         workspace.prefs = self.prefs.clone();
+        workspace.farewells = self.farewells.clone();
         self.workspaces.push(workspace);
         id
     }
@@ -116,6 +122,13 @@ impl AppState {
     /// their own threads, so nothing here waits for the server.
     pub fn close_workspace(&mut self, id: WorkspaceId) {
         self.workspaces.retain(|w| w.id != id);
+    }
+
+    /// Marks the open workspaces of a saved connection after an edit from `before` to `after`.
+    pub fn connection_edited(&mut self, before: &ConnectionConfig, after: &ConnectionConfig) {
+        for workspace in &mut self.workspaces {
+            workspace.source.follow(before, after);
+        }
     }
 
     /// The workspace of the focused window, which commands act on.

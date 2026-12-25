@@ -20,7 +20,7 @@ use crate::ui::{Theme, rule};
 use crate::workspace::{Conn, Tab, TabAt, Workspace};
 
 use super::commands::{COUNT, NEXT, PREVIOUS, REFRESH, STOP_COUNT};
-use super::{GRID, TableTab};
+use super::{GRID, TableTab, structure};
 
 /// How strongly the rows of the page shown fade while the next one loads.
 const LOADING_OPACITY: f32 = 0.45;
@@ -57,7 +57,7 @@ fn page_sizes_mut(s: &mut AppState, at: TabAt) -> &mut SelectState {
         .map_or(&mut detached.select, |t| &mut t.page_sizes)
 }
 
-fn message(key: &str, title: &str, detail: Option<String>, action: Option<El>, t: &Theme) -> El {
+pub(super) fn message(key: &str, title: &str, detail: Option<String>, action: Option<El>, t: &Theme) -> El {
     let mut body = col()
         .items_center()
         .gap(t.space.sm)
@@ -86,7 +86,7 @@ fn message(key: &str, title: &str, detail: Option<String>, action: Option<El>, t
         .child(body)
 }
 
-fn command_button(s: &AppState, id: &'static str, title: &str, t: &Theme) -> El {
+pub(super) fn command_button(s: &AppState, id: &'static str, title: &str, t: &Theme) -> El {
     Button::new(title)
         .variant(ButtonVariant::Ghost)
         .control_size(ControlSize::Small)
@@ -98,27 +98,33 @@ fn command_button(s: &AppState, id: &'static str, title: &str, t: &Theme) -> El 
         .key(id)
 }
 
-/// What the bottom bar says when the order does not give every row one place.
+/// What the line under the rows says when the order does not give every row one place.
 pub const UNSTABLE: &str = "Row order isn't stable — pages may repeat or skip rows";
+const WHY_UNSTABLE: &str = "No key or row locator tells every row of this relation apart, so rows that tie in every sortable column can change places between pages.";
 
+/// The warning has a line of its own, so nothing in the bottom bar cuts it short.
 fn unstable(t: &Theme) -> El {
     row()
         .key("unstable")
+        .w_full()
+        .px(t.space.lg)
+        .py(t.space.xs)
         .gap(t.space.xs)
         .center_y()
-        .min_w(0.0)
-        .shrink()
         .child(Icon::Warning.view(t))
         .child(
             text(UNSTABLE)
                 .font(t.ty.secondary)
                 .color(t.kit.c.text_muted)
-                .truncate(),
+                .min_w(0.0)
+                .shrink()
+                .truncate()
+                .help(format!("{UNSTABLE}. {WHY_UNSTABLE}"))
+                .description(WHY_UNSTABLE),
         )
-        .help("No key or row locator tells every row of this relation apart, so rows that tie in every sortable column can change places between pages.")
 }
 
-fn icon_button(s: &AppState, id: &'static str, icon: &'static rune::Icon, label: &str, t: &Theme) -> El {
+pub(super) fn icon_button(s: &AppState, id: &'static str, icon: &'static rune::Icon, label: &str, t: &Theme) -> El {
     let keys = commands::shortcut(s, id);
     let label = if keys.is_empty() {
         label.to_owned()
@@ -325,14 +331,20 @@ fn bar(s: &AppState, tt: &TableTab, at: TabAt, t: &Theme, layer: &mut Vec<El>) -
     let mut left = row()
         .gap(t.space.md)
         .center_y()
-        .min_w(0.0)
         .shrink()
-        .child(text(range).key("range").font(t.ty.secondary).color(t.kit.c.text_muted));
+        .child(structure::switch(s, tt, t))
+        .child(
+            text(range.clone())
+                .key("range")
+                .font(t.ty.secondary)
+                .color(t.kit.c.text_muted)
+                .min_w(0.0)
+                .shrink()
+                .truncate()
+                .help_when_truncated(range),
+        );
     if let Some(count) = count(s, tt, t) {
         left = left.child(count);
-    }
-    if tt.has_page() && !tt.order_is_stable() {
-        left = left.child(unstable(t));
     }
     let page = text(format!("Page {}", thousands(tt.paging.page + 1)))
         .key("page")
@@ -341,11 +353,16 @@ fn bar(s: &AppState, tt: &TableTab, at: TabAt, t: &Theme, layer: &mut Vec<El>) -
     let right = row()
         .gap(t.space.xs)
         .center_y()
+        .shrink()
         .child(
             text(summary(tt))
                 .key("summary")
                 .font(t.ty.secondary)
-                .color(t.faint_text),
+                .color(t.faint_text)
+                .min_w(0.0)
+                .shrink()
+                .truncate()
+                .help_when_truncated(summary(tt)),
         )
         .child(el().w(t.space.sm))
         .child(page_size(tt, at, t, layer))
@@ -365,15 +382,27 @@ fn bar(s: &AppState, tt: &TableTab, at: TabAt, t: &Theme, layer: &mut Vec<El>) -
         .child(right)
 }
 
-/// The pane of the table tab `tt`, which `at` finds again from a handler.
+/// The pane of the table tab `tt`, which `at` finds again from a handler. Both sides stay mounted
+/// once shown, so each keeps its own scroll.
 pub fn view(s: &AppState, w: &Workspace, tt: &TableTab, at: TabAt, t: &Theme, layer: &mut Vec<El>) -> El {
-    col()
+    let on_structure = tt.shows_structure();
+    let mut pane = col()
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .child_exit_motion(rune::Anim::INSTANT)
-        .child(body(s, w, tt, at, t))
-        .child(rule(t))
-        .child(bar(s, tt, at, t, layer))
+        .child(body(s, w, tt, at, t).hidden(on_structure));
+    if tt.pane.was_shown() {
+        pane = pane.child(structure::view(s, tt, at, t).hidden(!on_structure));
+    }
+    if !on_structure && tt.has_page() && !tt.order_is_stable() {
+        pane = pane.child(rule(t)).child(unstable(t));
+    }
+    pane.child(rule(t))
+        .child(if on_structure {
+            structure::bar(s, tt, t)
+        } else {
+            bar(s, tt, at, t, layer)
+        })
         .child(grid::menu(s, at, t, layer))
 }

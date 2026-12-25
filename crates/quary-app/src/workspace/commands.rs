@@ -11,6 +11,7 @@ use super::{Closing, Workspace};
 pub const NEW: &str = "tab.new";
 pub const CLOSE: &str = "tab.close";
 pub const REOPEN: &str = "tab.reopen";
+pub const INFO: &str = "connection.info";
 pub const NEXT: &str = "tab.next";
 pub const PREVIOUS: &str = "tab.previous";
 /// Showing the first to the ninth tab, the ninth standing for the last.
@@ -73,6 +74,18 @@ pub const COMMANDS: &[Command] = &[
         default_keys: "mod+w",
         enabled: |s| s.current().is_some() || s.windows.has_tabless(),
         run: close,
+    },
+    Command {
+        id: INFO,
+        title: "Connection Info",
+        category: "Connection",
+        default_keys: "",
+        enabled: |s| s.current().is_some_and(|w| w.confirm.is_none()),
+        run: |s, _| {
+            if let Some(w) = s.current_mut() {
+                w.info_open = !w.info_open;
+            }
+        },
     },
     Command {
         id: NEXT,
@@ -193,6 +206,17 @@ mod tests {
         }
         assert!(titles(&s).is_empty());
         assert!(can_run(&s, NEW) && can_run(&s, CLOSE));
+    }
+
+    #[test]
+    fn connection_info_opens_and_closes_in_the_focused_workspace() {
+        let mut s = demo();
+        assert!(run(&mut s, INFO));
+        assert!(s.current().is_some_and(|w| w.info_open));
+        assert!(run(&mut s, INFO));
+        assert!(s.current().is_some_and(|w| !w.info_open));
+        s.workspaces.clear();
+        assert!(!is_enabled(&s, INFO));
     }
 
     #[test]

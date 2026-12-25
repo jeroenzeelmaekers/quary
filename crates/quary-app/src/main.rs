@@ -159,6 +159,14 @@ fn sidebar_large(s: &mut AppState) {
     }
 }
 
+/// The demo's data on another connection, as `scene` marks it.
+fn connection(s: &mut AppState, scene: fn(&mut Workspace)) {
+    demo(s);
+    if let Some(w) = main_workspace(s) {
+        scene(w);
+    }
+}
+
 /// The demo with four tabs: a table, an edited query, a running one and an empty one.
 fn tabs(s: &mut AppState) {
     demo(s);
@@ -220,8 +228,8 @@ fn quit(s: &mut AppState) {
             q.sql = TextEdit::new("SELECT * FROM products");
         }
     }
-    if let Some(w) = main_workspace(s) {
-        w.ask_to_quit();
+    if let Some(id) = main_workspace(s).map(|w| w.id) {
+        workspace::ask_to_quit(s, id);
     }
 }
 
@@ -301,7 +309,7 @@ fn freeze_run_time(w: &mut Workspace) {
     }
 }
 
-/// A script that ran in a new tab of the demo, through `scene`.
+/// The demo, changed by `scene`: a script that ran in a new tab, or a table's structure.
 fn script_run(s: &mut AppState, scene: fn(&mut Workspace)) {
     demo(s);
     if let Some(w) = main_workspace(s) {
@@ -374,22 +382,27 @@ fn open_prefs(app: AppHandle<AppState>, files: Option<Files>) -> Prefs {
     )
 }
 
-/// Writes everything that is not written yet, a number being typed in the settings too. Each kind
-/// of file holds a clone of `waiting` until it is done, so the last one dropped says all are.
+/// Ends what still runs on the servers and writes everything that is not written yet, a number being
+/// typed in the settings too. Each request and each kind of file holds a clone of `waiting` until it
+/// is done, so the last one dropped says all are.
 fn flush_all<T: Clone + Send + 'static>(s: &mut AppState, waiting: T) {
+    for workspace in &mut s.workspaces {
+        workspace.end_runs();
+    }
+    s.farewells.hold(waiting.clone());
     s.settings.commit(&s.prefs);
     let prefs = waiting.clone();
     s.prefs.flush_then(move || drop(prefs));
     welcome::flush_then(s, move || drop(waiting));
 }
 
-/// The app quits, and waits for the files.
+/// The app quits, and waits for the servers and the files.
 fn on_quit(s: &mut AppState, cleanup: QuitCleanup, _: &mut Tx) {
     flush_all(s, Arc::new(cleanup));
 }
 
 /// A logout, restart or shutdown, for which [`on_quit`] is not called and the app ends as soon as
-/// this returns: the same, waiting for the files here, and not for long.
+/// this returns: the same, waiting here, and not for long.
 fn on_session_end(s: &mut AppState, _: &mut Tx) {
     if rune::session_ending() {
         let (waiting, done) = mpsc::channel::<()>();
@@ -453,6 +466,24 @@ fn main() {
             ("table-loading", table_loading),
             ("table-failed", table_failed),
             ("table-empty", table_empty),
+            ("structure", |s| script_run(s, table_tab::structure::scenes::table)),
+            ("structure-triggers", |s| {
+                script_run(s, table_tab::structure::scenes::triggers)
+            }),
+            ("structure-view", |s| script_run(s, table_tab::structure::scenes::view)),
+            ("structure-loading", |s| {
+                script_run(s, table_tab::structure::scenes::loading)
+            }),
+            ("structure-failed", |s| {
+                script_run(s, table_tab::structure::scenes::failed)
+            }),
+            ("structure-stale", |s| {
+                script_run(s, table_tab::structure::scenes::stale)
+            }),
+            ("structure-empty", |s| {
+                script_run(s, table_tab::structure::scenes::empty)
+            }),
+            ("structure-long", |s| script_run(s, table_tab::structure::scenes::long)),
             ("grid-range", |s| selected(s, grid::scenes::range)),
             ("grid-rows", |s| selected(s, grid::scenes::rows)),
             ("grid-column", |s| selected(s, grid::scenes::column)),
@@ -462,11 +493,30 @@ fn main() {
             ("close-tab", close_tab),
             ("close-window", close_window),
             ("quit", quit),
+            ("close-tab-transaction", |s| {
+                script_run(s, workspace::scenes::close_transaction)
+            }),
+            ("close-window-transactions", |s| {
+                script_run(s, workspace::scenes::close_transactions)
+            }),
+            ("committing", |s| script_run(s, workspace::scenes::committing)),
+            ("not-committed", |s| script_run(s, workspace::scenes::not_committed)),
+            ("disconnect", |s| script_run(s, workspace::scenes::disconnect)),
+            ("disconnect-unconfirmed", |s| {
+                script_run(s, workspace::scenes::unconfirmed)
+            }),
             ("sidebar", sidebar),
             ("sidebar-loading", sidebar_loading),
             ("sidebar-filtered", sidebar_filtered),
             ("sidebar-no-match", sidebar_no_match),
             ("sidebar-large", sidebar_large),
+            ("workspace-local", |s| connection(s, workspace::scenes::local)),
+            ("workspace-production", |s| connection(s, workspace::scenes::production)),
+            ("workspace-long-name", |s| connection(s, workspace::scenes::long_name)),
+            ("workspace-wide-sidebar", |s| {
+                connection(s, workspace::scenes::wide_sidebar)
+            }),
+            ("connection-info", |s| connection(s, workspace::scenes::info)),
             ("connecting", connecting),
             ("from-url", from_url),
             ("unreachable", unreachable),

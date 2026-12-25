@@ -1,19 +1,28 @@
 //! One open connection: its status, the objects it lists, its sidebar and its tabs.
 
+mod asking;
 mod catalog;
 mod commands;
+mod commits;
 mod confirm;
+mod pill;
+pub mod scenes;
 mod strip;
+mod structure;
 mod tab;
 mod table;
 mod tabs;
 mod view;
 
 #[cfg(test)]
+pub mod disconnect_tests;
+#[cfg(test)]
 mod rune_exit_tests;
 
+use std::sync::Arc;
+
 use quary_core::capabilities::Capabilities;
-use quary_core::driver::ServerInfo;
+use quary_core::driver::{OnDisconnected, ServerInfo};
 use quary_core::error::DbError;
 use quary_core::object::DbObject;
 use quary_core::schema::SchemaCache;
@@ -22,15 +31,19 @@ use quary_core::split::RunScope;
 use rune::AppHandle;
 use rune_kit::shell::TabDragState;
 
+use crate::diagnostics;
 use crate::prefs::Prefs;
 use crate::query_tab::QueryTab;
-use crate::session::{Report, Sessions};
+use crate::session::{Farewell, Farewells, Report, Sessions, TabJob};
 use crate::sidebar::Sidebar;
 use crate::source::Source;
 use crate::state::AppState;
 
+use asking::Asking;
+
 pub use commands::COMMANDS;
-pub use confirm::{Question, Risk};
+pub use commits::Commits;
+pub use confirm::{Question, Risk, ask_to_quit, settle};
 pub use tab::{Tab, TabAt, TabId, TabKind};
 pub use tabs::Closing;
 pub use view::view;
@@ -53,9 +66,16 @@ pub struct Workspace {
     handle: Option<AppHandle<AppState>>,
     pub source: Source,
     sessions: Sessions,
+    /// Closes the source's tunnel with the window, or once every request to end a connection went
+    /// through it.
+    tunnel: Arc<Tunnel>,
+    /// Counts its requests to end connections, which quitting waits for.
+    pub farewells: Farewells,
     pub conn: Conn,
-    /// The database the metadata session reported, once it has.
-    database: Option<String>,
+    /// What the metadata session reported of the server, once it has.
+    server: Option<ServerInfo>,
+    /// Whether the connection pill's popover is open.
+    pub info_open: bool,
     pub tables: Vec<DbObject>,
     /// What the database's catalog holds, as far as the sidebar has read it.
     pub catalog: SchemaCache,
@@ -64,8 +84,8 @@ pub struct Workspace {
     pub active_tab: Option<TabId>,
     /// Counts tabs ever opened, so an id is never used twice.
     next_tab: u64,
-    /// What the window asks the user to confirm before it is done.
-    pub confirm: Option<Question>,
+    /// What the window asks the user to confirm before it is done, and the commits it waits for.
+    pub confirm: Option<Asking>,
     /// The tabs closed most recently, the last closed last, for reopening.
     closed: Vec<tabs::Closed>,
     pub tab_drag: TabDragState,
@@ -73,11 +93,19 @@ pub struct Workspace {
     pub prefs: Prefs,
 }
 
-/// Closing the window stops the connection's SSH tunnel at once, rather than when the last
-/// session lets go of it.
 impl Drop for Workspace {
     fn drop(&mut self) {
-        self.source.close();
+        self.end_runs();
+    }
+}
+
+/// Stops the connection's SSH tunnel once nothing holds this, rather than when the last session
+/// lets go of it.
+pub struct Tunnel(Source);
+
+impl Drop for Tunnel {
+    fn drop(&mut self) {
+        self.0.close();
     }
 }
 
@@ -88,10 +116,13 @@ impl Workspace {
         let mut workspace = Workspace {
             id,
             handle,
+            tunnel: Arc::new(Tunnel(source.clone())),
+            farewells: Farewells::default(),
             source,
             sessions,
             conn: Conn::Connecting,
-            database: None,
+            server: None,
+            info_open: false,
             tables: Vec::new(),
             catalog: SchemaCache::default(),
             sidebar: Sidebar::default(),
@@ -105,6 +136,22 @@ impl Workspace {
         };
         workspace.open_query_tab();
         workspace
+    }
+
+    /// The database the server says this is, else the one the connection asks for.
+    pub fn database(&self) -> Option<&str> {
+        let reported = self.server.as_ref().map(|server| server.database.as_str());
+        reported
+            .or(self.source.database.as_deref())
+            .filter(|database| !database.is_empty())
+    }
+
+    /// The window's title: the connection and its database.
+    pub fn title(&self) -> String {
+        match self.database() {
+            Some(database) => format!("{} — {database}", self.source.name),
+            None => self.source.name.clone(),
+        }
     }
 
     /// Whether a dialog or a menu is open over the workspace.
@@ -139,12 +186,17 @@ impl Workspace {
         self.active_mut()?.as_query_mut()
     }
 
-    /// Opens new sessions for the source, closing any before them, and lists the tables. Runs
-    /// after the first frame.
+    /// Opens new sessions for the source, closing any before them with the transactions they hold,
+    /// and lists the tables. Runs after the first frame, when there are none: a command that
+    /// connects again has to ask first, as closing the window does.
     pub fn connect(&mut self) {
+        self.end_runs();
         self.conn = Conn::Connecting;
-        self.database = None;
+        self.server = None;
         self.sessions = Sessions::new(self.source.clone(), self.handle.clone(), self.id);
+        for query in self.tabs.iter_mut().filter_map(Tab::as_query_mut) {
+            query.let_go();
+        }
         self.catalog.refresh();
         self.sidebar.rebuild(&self.catalog);
         if let Err(err) = self.sessions.open()
@@ -164,8 +216,23 @@ impl Workspace {
                 self.described(answer)
             }
             Report::Health { .. } | Report::Opened { .. } | Report::Described { .. } => {}
+            Report::Committed { tab, job, result } => {
+                if let Some(query) = self.tab_mut(tab).and_then(Tab::as_query_mut) {
+                    query.committed(job, result);
+                }
+                self.drop_moot_question();
+            }
+            Report::Disconnected { tab, asked, what } => {
+                let query = self.tab_mut(tab).and_then(Tab::as_query_mut);
+                if !query.is_some_and(|query| query.disconnected(asked, what)) {
+                    diagnostics::disconnected(what);
+                }
+            }
             Report::Run { tab, job, update } => match self.tab_mut(tab).map(|t| &mut t.kind) {
-                Some(TabKind::Query(query)) => query.apply(job, update),
+                Some(TabKind::Query(query)) => {
+                    query.apply(job, update);
+                    self.drop_moot_question();
+                }
                 Some(TabKind::Table(table)) => {
                     let jobs = table.apply(tab, job, update);
                     self.submit(tab, jobs);
@@ -176,6 +243,11 @@ impl Workspace {
                 if let Some(table) = self.tab_mut(tab).and_then(Tab::as_table_mut) {
                     let jobs = table.described(tab, job, result);
                     self.submit(tab, jobs);
+                }
+            }
+            Report::Details { tab, job, result } => {
+                if let Some(table) = self.tab_mut(tab).and_then(Tab::as_table_mut) {
+                    table.detailed(job, result);
                 }
             }
         }
@@ -196,8 +268,8 @@ impl Workspace {
     fn connected(&mut self, result: Result<(ServerInfo, Vec<DbObject>), DbError>) {
         match result {
             Ok((info, tables)) => {
-                self.database = Some(info.database.clone());
-                self.conn = Conn::Ready(info.database);
+                self.conn = Conn::Ready(info.database.clone());
+                self.server = Some(info);
                 self.tables = tables;
                 self.catalog.set_has_schemas(self.capabilities().schemas);
                 self.sync_sidebar();
@@ -209,10 +281,10 @@ impl Workspace {
     /// Shows how the sessions are doing: a reconnect as connecting, and every session's latest
     /// word on it, since they all reach the same server.
     fn health(&mut self, health: Health) {
-        self.conn = match (health, &self.database) {
+        self.conn = match (health, &self.server) {
             (Health::Connecting, _) if matches!(self.conn, Conn::Failed(_)) => Conn::Connecting,
             (Health::Reconnecting, _) => Conn::Connecting,
-            (Health::Connected, Some(database)) => Conn::Ready(database.clone()),
+            (Health::Connected, Some(server)) => Conn::Ready(server.database.clone()),
             (Health::Lost(err), _) => Conn::Failed(err.message),
             _ => return,
         };
@@ -265,10 +337,85 @@ impl Workspace {
         (!self.capabilities().cancel).then(|| format!("{label} cannot stop a query that is running."))
     }
 
-    /// Stops the active tab's run in flight, if any.
+    /// Stops the active tab's run in flight, if any. When the server has not answered the last
+    /// stop, or a commit, only dropping the connection is left, which asks first.
     pub fn cancel_active(&mut self) {
-        if let Some(query) = self.active_query_mut() {
-            query.cancel();
+        let Some(id) = self.active_tab else { return };
+        let Some(query) = self.active_query_mut() else { return };
+        let is_unanswered = query.is_stopping() || query.is_committing();
+        query.cancel();
+        if is_unanswered && self.confirm.is_none() {
+            self.ask(Question::Disconnect(id));
+        }
+    }
+
+    /// Commits the transaction the tab `id` holds open. The tab says how it ended.
+    fn commit(&mut self, id: TabId) {
+        let Some(job) = self
+            .tab_mut(id)
+            .and_then(Tab::as_query_mut)
+            .and_then(|q| q.start_commit(id))
+        else {
+            return;
+        };
+        if let Err(err) = self.sessions.submit(TabJob::Commit(job))
+            && let Some(query) = self.tab_mut(id).and_then(Tab::as_query_mut)
+        {
+            query.worker_failed(err);
+        }
+        self.drain();
+    }
+
+    /// Ends the connection of the tab `id` without waiting for the server, which rolls back the
+    /// transaction it holds, and shows in the tab what became of it. The tab's next run opens a new
+    /// one.
+    fn disconnect(&mut self, id: TabId) {
+        let Some(query) = self.tab_mut(id).and_then(Tab::as_query_mut) else {
+            return;
+        };
+        let asked = query.disconnect();
+        let deliver = self.sessions.deliver();
+        let farewell = self.farewell();
+        let heard = OnDisconnected::new(move |what| {
+            deliver(Report::Disconnected { tab: id, asked, what });
+            drop(farewell);
+        });
+        self.sessions.disconnect_tab(id, heard);
+        self.drain();
+    }
+
+    /// Ends the connection of the tab `id`, which goes, and only logs when nobody knows whether that
+    /// worked.
+    fn leave(&mut self, id: TabId) {
+        let farewell = self.farewell();
+        let heard = OnDisconnected::new(move |what| {
+            diagnostics::disconnected(what);
+            drop(farewell);
+        });
+        self.sessions.disconnect_tab(id, heard);
+    }
+
+    /// What keeps the tunnel open, and the app from quitting, while the server is being asked.
+    pub fn farewell(&self) -> (Farewell, Arc<Tunnel>) {
+        (self.farewells.begin(), self.tunnel.clone())
+    }
+
+    /// Ends every query in flight that closing the window takes with it, by ending its connection:
+    /// stopping only the statement may not reach a server that is busy, and a transaction the user
+    /// let go of would keep its locks. Returns at once.
+    pub fn end_runs(&mut self) {
+        let ending = self.tabs.iter().filter(|tab| tab.ends_with_the_tab());
+        for id in ending.map(|tab| tab.id).collect::<Vec<_>>() {
+            self.leave(id);
+        }
+    }
+
+    /// Takes back the question whether to stop waiting for the server once it has answered.
+    fn drop_moot_question(&mut self) {
+        if let Some(Question::Disconnect(id)) = self.question()
+            && !self.tab(id).is_some_and(Tab::is_running)
+        {
+            self.confirm = None;
         }
     }
 }
@@ -349,6 +496,20 @@ mod tests {
             generation: w.sessions.generation(),
             health,
         }
+    }
+
+    #[test]
+    fn the_title_names_the_connection_and_the_database_the_server_reports() {
+        let mut source = Source::demo();
+        source.name = "Shop production".into();
+        let mut w = Workspace::new(WorkspaceId(0), source, None);
+        assert_eq!(w.title(), "Shop production");
+        w.source.database = Some("shop".into());
+        assert_eq!(w.title(), "Shop production — shop");
+        w.connect();
+        assert_eq!(w.title(), "Shop production — demo");
+        w.receive(health(&w, Health::Lost(DbError::new("connection refused"))));
+        assert_eq!(w.title(), "Shop production — demo");
     }
 
     #[test]

@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use rune::{Chord, KeyPlatform, Keybind};
 
+use crate::table_tab::structure;
 use crate::{query_tab, table_tab};
 
 /// Keys the standard menus and the system already answer: Undo, Redo, the clipboard, Select
@@ -26,9 +27,14 @@ pub const RESERVED: &[&str] = &[
     "mod+q",
 ];
 
-/// Commands that may answer the same keys because they act on different kinds of tab, so no
-/// more than one of them is enabled at a time: the keys run the one that is.
-pub const SHARED: &[[&str; 2]] = &[[query_tab::RUN, table_tab::REFRESH]];
+/// Commands that may answer the same keys because they act on different kinds of tab, or on
+/// different sides of one, so no more than one of them is enabled at a time: the keys run the
+/// one that is.
+pub const SHARED: &[[&str; 2]] = &[
+    [query_tab::RUN, table_tab::REFRESH],
+    [query_tab::RUN, structure::REFRESH],
+    [table_tab::REFRESH, structure::REFRESH],
+];
 
 fn shared(first: &str, second: &str) -> bool {
     SHARED
@@ -162,15 +168,15 @@ mod tests {
     }
 
     #[test]
-    fn run_and_refresh_rows_share_their_keys_and_only_with_each_other() {
+    fn run_and_the_refreshes_share_their_keys_and_only_with_each_other() {
         let keymap = Keymap::default();
         let r = cmd(Key::Command('r'));
         let bound: Vec<&str> = keymap
             .commands_for(|chord| chord.matches_on(&r, KeyPlatform::Mac))
             .collect();
-        assert_eq!(bound, [query_tab::RUN, crate::table_tab::REFRESH]);
+        assert_eq!(bound, [query_tab::RUN, table_tab::REFRESH, structure::REFRESH]);
         let keymap = Keymap::with_overrides(&overrides(&[(sidebar::TOGGLE, "mod+r")]));
-        assert_eq!(keymap.conflicts_on(KeyPlatform::Mac).len(), 2);
+        assert_eq!(keymap.conflicts_on(KeyPlatform::Mac).len(), 3);
     }
 
     fn command_on(keymap: &Keymap, ev: &KeyEvent) -> Option<&'static str> {
@@ -286,6 +292,8 @@ mod tests {
         let label = |id, platform| keymap.keys(id).map(|k| k.label_on(platform));
         assert_eq!(label(query_tab::RUN, KeyPlatform::Mac).as_deref(), Some("⌘↩"));
         assert_eq!(label(sidebar::TOGGLE, KeyPlatform::Mac).as_deref(), Some("⌃⌘S"));
+        assert_eq!(label(structure::SHOW, KeyPlatform::Mac).as_deref(), Some("⌃⌘]"));
+        assert_eq!(label(structure::SHOW_DATA, KeyPlatform::Mac).as_deref(), Some("⌃⌘["));
         assert_eq!(
             label(query_tab::RUN, KeyPlatform::Windows).as_deref(),
             Some("Ctrl+Enter")

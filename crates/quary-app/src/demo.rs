@@ -6,13 +6,17 @@ use std::time::Instant;
 use quary_core::capabilities::Capabilities;
 use quary_core::dialect::{AnsiDialect, Dialect};
 use quary_core::driver::{
-    Cancel, ConnectionTarget, Driver, DriverKind, Event, Finish, RunOptions, ServerInfo, Session,
+    Cancel, ConnectionTarget, Driver, DriverKind, Event, Finish, RunOptions, ServerInfo, Session, Transaction,
 };
 use quary_core::error::DbError;
 use quary_core::grid::{Column, Row};
 use quary_core::object::{DbObject, ObjectKind, ObjectRef};
-use quary_core::schema::{ColumnInfo, Key, SchemaInfo, SchemaObject, TableStructure};
+use quary_core::schema::{
+    ColumnInfo, ColumnSource, ColumnValue, ConstraintSource, CreateSource, Key, SchemaInfo, SchemaObject,
+    TableStructure, create_sql,
+};
 use quary_core::split::{Flavor, TokenKind, tokens};
+use quary_core::sql::transaction_end;
 use quary_core::type_class::TypeClass;
 
 const DATABASE: &str = "demo";
@@ -65,7 +69,7 @@ impl Driver for DemoDriver {
             schemas: true,
             databases: false,
             cancel: true,
-            transactions: false,
+            transactions: true,
             transactional_ddl: false,
             explain: &[],
             column_origin: false,
@@ -74,7 +78,7 @@ impl Driver for DemoDriver {
     }
 
     fn connect(&self, _target: &ConnectionTarget) -> Result<Box<dyn Session>, DbError> {
-        Ok(Box::new(DemoSession { told: false }))
+        Ok(Box::<DemoSession>::default())
     }
 
     /// Generated in memory, so headless scenes and tests run it in place and stay deterministic.
@@ -83,7 +87,10 @@ impl Driver for DemoDriver {
     }
 }
 
+/// Changes nothing, but knows whether a `BEGIN` it was sent has ended.
+#[derive(Default)]
 struct DemoSession {
+    transaction: Transaction,
     /// Whether this script has sent [`NOTICE`].
     told: bool,
 }
@@ -171,15 +178,51 @@ impl Session for DemoSession {
         })
     }
 
+    fn create_statement(&mut self, object: &SchemaObject) -> Result<String, DbError> {
+        let structure = self.table_structure(&object.object)?;
+        let source = CreateSource {
+            columns: structure
+                .columns
+                .into_iter()
+                .map(|c| ColumnSource {
+                    name: c.name,
+                    type_name: c.type_name,
+                    collation: None,
+                    not_null: !c.nullable,
+                    value: ColumnValue::Given,
+                    comment: None,
+                })
+                .collect(),
+            constraints: structure
+                .primary_key
+                .into_iter()
+                .map(|key| ConstraintSource {
+                    name: key.name,
+                    definition: format!("PRIMARY KEY ({})", key.columns.join(", ")),
+                    after_indexes: false,
+                })
+                .collect(),
+            ..CreateSource::default()
+        };
+        Ok(create_sql(&object.object, object.kind, &source, &AnsiDialect))
+    }
+
     fn begin_script(&mut self) {
         self.told = false;
     }
 
     /// Every statement returns order lines: as many as the table it names holds, up to the cap,
-    /// from its `OFFSET` and no more than its `LIMIT`. `SELECT COUNT(*)` returns how many that is.
-    /// The first statement of a script also gets [`NOTICE`].
+    /// from its `OFFSET` and no more than its `LIMIT`. `SELECT COUNT(*)` returns how many that is,
+    /// and a statement that begins or ends a transaction returns nothing. The first statement of a
+    /// script that returns rows also gets [`NOTICE`].
     fn run(&mut self, sql: &str, options: &RunOptions, sink: &mut dyn FnMut(Event)) -> Result<(), DbError> {
         let started = Instant::now();
+        if let Some(transaction) = transaction_after(sql) {
+            self.transaction = transaction;
+            sink(Event::Transaction(transaction));
+            sink(Event::Finished(Finish::Changed(0, started.elapsed())));
+            return Ok(());
+        }
         let held = rows_named(sql).unwrap_or(DEFAULT_ROWS);
         if !std::mem::replace(&mut self.told, true) {
             sink(Event::Notice(NOTICE.to_owned()));
@@ -207,6 +250,26 @@ impl Session for DemoSession {
     fn canceller(&self) -> Box<dyn Cancel> {
         Box::new(NothingToCancel)
     }
+
+    fn transaction_state(&self) -> Transaction {
+        self.transaction
+    }
+}
+
+/// Where the transaction stands after `sql`, when it begins or ends one.
+fn transaction_after(sql: &str) -> Option<Transaction> {
+    if transaction_end(sql, Flavor::Generic).is_some() {
+        return Some(Transaction::Idle);
+    }
+    let mut words = tokens(sql, Flavor::Generic)
+        .filter(|token| token.kind != TokenKind::Comment)
+        .map(|token| token.text(sql).to_ascii_uppercase());
+    let begins = match words.next()?.as_str() {
+        "BEGIN" => true,
+        "START" => words.next().as_deref() == Some("TRANSACTION"),
+        _ => false,
+    };
+    begins.then_some(Transaction::Open)
 }
 
 /// How many rows the first demo table that `sql` reads or writes holds, its name quoted or not and
@@ -430,6 +493,19 @@ mod tests {
     }
 
     #[test]
+    fn the_demo_follows_the_statements_that_begin_and_end_a_transaction() {
+        for sql in ["BEGIN", "begin;", "START TRANSACTION", "-- now\nBEGIN"] {
+            assert_eq!(transaction_after(sql), Some(Transaction::Open), "{sql}");
+        }
+        for sql in ["COMMIT", "END", "ROLLBACK", "ABORT", "rollback work"] {
+            assert_eq!(transaction_after(sql), Some(Transaction::Idle), "{sql}");
+        }
+        for sql in ["ROLLBACK TO SAVEPOINT a", "SAVEPOINT a", "SELECT 1", "START", ""] {
+            assert_eq!(transaction_after(sql), None, "{sql}");
+        }
+    }
+
+    #[test]
     fn the_demo_lists_its_tables_ordered_by_schema_as_inserted() {
         let mut session = DemoDriver
             .connect(&ConnectionTarget::default())
@@ -522,6 +598,21 @@ mod tests {
     #[test]
     fn other_sql_returns_the_default_number_of_rows() {
         assert_eq!(row_count(&run("SELECT now()")), 100_000);
+    }
+
+    #[test]
+    fn a_demo_transaction_is_open_until_it_ends() {
+        let mut session = DemoDriver
+            .connect(&ConnectionTarget::default())
+            .expect("the demo always connects");
+        let mut after = |sql: &str| {
+            let ran = session.run(sql, &RunOptions::default(), &mut |_| {});
+            ran.expect("the demo never fails");
+            session.transaction_state()
+        };
+        assert_eq!(after("begin;"), Transaction::Open);
+        assert_eq!(after("SELECT * FROM \"public\".\"products\""), Transaction::Open);
+        assert_eq!(after("COMMIT"), Transaction::Idle);
     }
 
     #[test]

@@ -126,6 +126,20 @@ pub fn apply(
     commit(session)
 }
 
+/// Commits the transaction the runs of `session` left open. A failed one is left as it is, since the
+/// server would roll it back.
+pub fn commit_open(session: &mut dyn Session) -> Result<(), ApplyError> {
+    let refusal = match session.transaction_state() {
+        Transaction::Open => return commit(session),
+        Transaction::Failed => "the transaction failed, so it can only be rolled back",
+        Transaction::Idle if session.is_closed() => {
+            "the connection was lost before the commit, and the server rolled the transaction back"
+        }
+        Transaction::Idle => "the transaction is no longer open",
+    };
+    Err(not_committed(DbError::new(refusal)))
+}
+
 fn begin(session: &mut dyn Session) -> Result<(), ApplyError> {
     let started = run(session, "BEGIN", &mut |_| {});
     if started.is_ok() && session.transaction_state() == Transaction::Open {

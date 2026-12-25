@@ -73,7 +73,7 @@ fn job_of(jobs: &[TabJob]) -> u64 {
     match jobs.first() {
         Some(TabJob::Run(run) | TabJob::Count(run)) => run.job,
         Some(TabJob::Structure(structure)) => structure.job,
-        None => panic!("a job was asked for"),
+        Some(TabJob::Commit(_)) | None => panic!("a job was asked for"),
     }
 }
 
@@ -394,6 +394,48 @@ fn a_table_tab_pages_the_fixture_s_big_table_and_its_keyless_table() {
     assert!(active(&w).sql().is_some_and(|sql| sql.contains("tableoid, ctid")));
     assert_eq!(active(&w).grid.len(), 3);
     assert_eq!(active(&w).paging.count, RowCount::Exact(3));
+}
+
+/// Every element of a window of `width` points that shows `audit.events`, which has no stable order.
+fn drawn(width: f32, setup: fn(&mut Workspace)) -> Vec<rune::ElementInfo> {
+    let mut s = AppState::new(None);
+    let id = s.open(Source::demo());
+    s.windows.opened(windows::MAIN, windows::Role::Workspace(id));
+    if let Some(w) = s.workspace_mut(id) {
+        w.connect();
+        w.open_object(ObjectKind::Table, &table("audit", "events"));
+        setup(w);
+    }
+    let mut rt = rune::Runtime::new(s, crate::view::view, (width, 720.0), rune::Env::new(false, 2.0));
+    rt.frame(0.0);
+    rt.frame(1.0);
+    rt.elements()
+}
+
+fn element_reading<'a>(elements: &'a [rune::ElementInfo], text: &str) -> &'a rune::ElementInfo {
+    let found = elements.iter().find(|e| e.text.as_deref() == Some(text));
+    found.unwrap_or_else(|| panic!("{text:?} is drawn"))
+}
+
+#[test]
+fn the_side_switch_and_the_row_order_warning_read_whole_at_every_width() {
+    for width in [windows::SIZE.0, windows::MIN_SIZE.0] {
+        let elements = drawn(width, |_| {});
+        for text in ["Data", "Structure", view::UNSTABLE] {
+            let shown = element_reading(&elements, text);
+            assert!(!shown.text_cut, "{text:?} is cut at {width}: {:?}", shown.rect);
+        }
+        let warning = element_reading(&elements, view::UNSTABLE);
+        assert!(
+            warning
+                .help
+                .as_deref()
+                .is_some_and(|help| help.starts_with(view::UNSTABLE))
+        );
+        assert!(warning.description.as_deref().is_some_and(|why| why.contains("No key")));
+        let elements = drawn(width, |w| w.active_structure_do(TableTab::show_structure));
+        assert!(!element_reading(&elements, "Structure").text_cut, "cut at {width}");
+    }
 }
 
 /// A window on the demo's `orders`, which has a primary key.

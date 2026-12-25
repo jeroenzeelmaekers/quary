@@ -52,14 +52,21 @@ const MENUS: &[(&str, &[&[&str]])] = &[
     (
         "Table",
         &[
-            &["table.previous_page", "table.next_page", "table.refresh"],
+            &[
+                "table.previous_page",
+                "table.next_page",
+                "table.refresh",
+                "structure.refresh",
+            ],
             &["table.count", "table.stop_count"],
-            &["table.copy_sql", "table.open_sql"],
+            &["structure.show", "structure.show_data"],
+            &["table.copy_sql", "structure.copy_create", "table.open_sql"],
         ],
     ),
     (
         "Connection",
         &[
+            &["connection.info"],
             &["welcome.find", "welcome.connect"],
             &["welcome.edit", "welcome.duplicate", "welcome.copy_url"],
             &["welcome.delete"],

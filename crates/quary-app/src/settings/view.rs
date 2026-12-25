@@ -16,7 +16,7 @@ use super::{Pane, SettingsWindow};
 
 const TABS: &str = "Settings";
 const PANEL: &str = "settings-panel";
-const NUMBER_WIDTH: f32 = 140.0;
+const NUMBER_WIDTH: f32 = 164.0;
 const PICKER_WIDTH: f32 = 160.0;
 
 /// Radio buttons for the choices of `all`, the one in use picked.

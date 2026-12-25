@@ -12,14 +12,22 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use support::image::{Image, compare};
-use support::tree::Tree;
+use support::tree::{Node, Tree};
 
-const SCENES: [&str; 53] = [
+const SCENES: [&str; 71] = [
     "demo",
     "table",
     "table-loading",
     "table-failed",
     "table-empty",
+    "structure",
+    "structure-triggers",
+    "structure-view",
+    "structure-loading",
+    "structure-failed",
+    "structure-stale",
+    "structure-empty",
+    "structure-long",
     "grid-range",
     "grid-rows",
     "grid-column",
@@ -40,8 +48,18 @@ const SCENES: [&str; 53] = [
     "tabs",
     "tab-overflow",
     "close-tab",
+    "workspace-local",
+    "workspace-production",
+    "workspace-long-name",
+    "connection-info",
     "close-window",
     "quit",
+    "close-tab-transaction",
+    "close-window-transactions",
+    "committing",
+    "not-committed",
+    "disconnect",
+    "disconnect-unconfirmed",
     "connecting",
     "from-url",
     "unreachable",
@@ -154,16 +172,23 @@ fn render(scene: &str, theme: &str) -> PathBuf {
 
 /// Replays `tests/scripts/<script>.json` on `scene` and reads the tree once it has settled.
 fn play(scene: &str, script: &str) -> Tree {
-    Tree::parse(&play_json(scene, script))
+    play_at_size(scene, script, "1180x720")
 }
 
-fn play_json(scene: &str, script: &str) -> String {
+/// [`play`] in a window of `size`, `WxH` points.
+fn play_at_size(scene: &str, script: &str, size: &str) -> Tree {
+    Tree::parse(&play_json(scene, script, size))
+}
+
+fn play_json(scene: &str, script: &str, size: &str) -> String {
     let steps = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/scripts")
         .join(format!("{script}.json"));
     let args = [
         OsStr::new("--scene"),
         OsStr::new(scene),
+        OsStr::new("--size"),
+        OsStr::new(size),
         OsStr::new("--settle"),
         OsStr::new("--at"),
         OsStr::new("3"),
@@ -184,7 +209,7 @@ fn strip_tabs(tree: &Tree, strip: &str) -> (Vec<String>, Option<String>) {
         return (Vec::new(), None);
     };
     let within = Tree::parse(&strip.to_string());
-    let tabs: Vec<&support::tree::Node> = within.nodes().into_iter().filter(|n| n["role"] == "tab").collect();
+    let tabs: Vec<&Node> = within.nodes().into_iter().filter(|n| n["role"] == "tab").collect();
     let names = tabs
         .iter()
         .filter_map(|n| n["name"].as_str())
@@ -348,9 +373,127 @@ fn the_selection_scenes_mark_the_selected_rows_and_the_active_cell() {
 
 #[test]
 fn keys_move_and_extend_the_selection_of_a_focused_grid() {
-    let dump = play_json("demo", "grid-keys");
+    let dump = play_json("demo", "grid-keys", "1180x720");
     assert_eq!(rows_with(&dump, "active-cell"), [2]);
     assert_eq!(rows_with(&dump, "selected-cells"), [2, 3, 4]);
+}
+
+#[test]
+fn the_structure_scene_lists_every_kind_of_object_and_marks_an_invalid_index() {
+    let tree = scene_tree("structure", "light");
+    for section in [
+        "columns",
+        "indexes",
+        "foreign-keys",
+        "referenced-by",
+        "checks",
+        "triggers",
+    ] {
+        assert!(
+            tree.by_key(&format!("section/{section}")).is_some(),
+            "no {section} section"
+        );
+    }
+    let facts = tree.by_key("structure-facts").expect("the header is drawn");
+    assert!(tree.text_within(facts).contains("~25,000 rows · 4.2 MB · 6 columns"));
+    let indexes = tree.by_key("section/indexes").expect("the indexes are drawn");
+    assert!(tree.text_within(indexes).contains("unique, invalid"));
+    assert!(tree.by_key("structure.copy_create").is_some());
+    assert!(tree.by_key("range").is_none(), "the rows are behind the structure");
+    let tree = scene_tree("structure-triggers", "dark");
+    assert!(tree.by_text("No indexes").is_some());
+    let triggers = tree.by_key("section/triggers").expect("the triggers are drawn");
+    assert!(
+        tree.text_within(triggers)
+            .contains("after insert or delete or truncate")
+    );
+}
+
+#[test]
+fn the_structure_scenes_show_a_view_loading_failing_empty_and_very_long() {
+    let tree = scene_tree("structure-view", "light");
+    let definition = tree.by_key("section/definition").expect("the definition is drawn");
+    assert!(tree.text_within(definition).contains("GROUP BY order_id;"));
+    assert!(
+        tree.by_key("section/indexes").is_none(),
+        "a view shows only what it has"
+    );
+    let tree = scene_tree("structure-loading", "light");
+    assert!(tree.by_text("Loading the structure…").is_some());
+    let tree = scene_tree("structure-failed", "dark");
+    assert!(tree.by_text("The structure could not be read").is_some());
+    assert!(tree.by_text("permission denied for schema public").is_some());
+    assert!(tree.by_key("structure-retry").is_some());
+    let tree = scene_tree("structure-stale", "light");
+    let refused = "The structure could not be read again: the server closed the connection";
+    assert!(tree.by_text(refused).is_some());
+    assert!(tree.by_key("structure-retry").is_some());
+    assert!(tree.by_key("section/columns").is_some(), "what was read stays");
+    let copy = tree.by_key("structure.copy_create").expect("the button stays");
+    let off = copy["states"]
+        .as_array()
+        .is_some_and(|states| states.iter().any(|state| state == "disabled"));
+    assert!(off, "{copy}");
+    assert_eq!(
+        copy["description"],
+        "The structure could not be read, so it may have changed"
+    );
+    let tree = scene_tree("structure-empty", "light");
+    assert!(tree.by_text("This view has no columns").is_some());
+    let dump = tree_json("structure-long", "light");
+    assert!(dump.contains("UNION ALL"));
+    assert!(!dump.contains("measures_0900"), "lines off screen are not built");
+}
+
+/// How far down the window the structure's header stands, `None` once it is scrolled away.
+fn header_top(tree: &Tree) -> Option<f64> {
+    tree.by_key("structure-facts")?["bounds"][1].as_f64()
+}
+
+#[test]
+fn the_data_and_the_structure_keep_their_own_scroll() {
+    let data = play("structure", "structure-data");
+    assert_eq!(range(&data), "rows 1–1,000 of 25,000");
+    assert!(data.by_text("SKU-21617").is_some(), "the first row is drawn");
+    let scrolled = play("structure", "structure-scroll");
+    assert!(
+        scrolled.by_text("SKU-21617").is_none(),
+        "the rows stay where they were scrolled to"
+    );
+    let start = header_top(&scene_tree("structure", "light")).expect("the header is drawn");
+    let returned = play("structure", "structure-return");
+    assert!(returned.by_key("section/triggers").is_some(), "the structure is shown");
+    assert!(
+        header_top(&returned).is_none_or(|top| top < start),
+        "the structure stays where it was scrolled to"
+    );
+}
+
+/// The top and the bottom of `node`, in points down the window.
+fn span(node: &Node) -> (f64, f64) {
+    let at = |i: usize| node["bounds"][i].as_f64().expect("the node has bounds");
+    (at(1), at(1) + at(3))
+}
+
+#[test]
+fn the_structure_page_follows_the_keyboard_cursor() {
+    for (script, row) in [
+        ("structure-cursor-down", "trigger/touch_updated_at"),
+        ("structure-cursor-up", "column/customer_id"),
+        ("structure-cursor-page", "column/placed_at"),
+    ] {
+        let tree = play_at_size("structure", script, "1180x420");
+        let row = tree
+            .by_key(row)
+            .unwrap_or_else(|| panic!("{script}: {row} is not drawn"));
+        let page = tree.by_key("structure").expect("the page is drawn");
+        let ((top, bottom), (page_top, page_bottom)) = (span(row), span(page));
+        assert!(top >= page_top - 0.5, "{script}: {top} is above the page at {page_top}");
+        assert!(
+            bottom <= page_bottom + 0.5,
+            "{script}: {bottom} is below the page, which ends at {page_bottom}"
+        );
+    }
 }
 
 #[test]
@@ -625,6 +768,70 @@ fn the_close_tab_scene_asks_why() {
     assert!(tree.by_key("confirm/close").is_some() && tree.by_key("confirm/cancel").is_some());
 }
 
+/// The window's title and its elements' rectangles, from the JSON of a tree.
+fn title_and_rect(json: &str, key: &str) -> (String, [f64; 4]) {
+    let dump: serde_json::Value = serde_json::from_str(json).expect("the tree is JSON");
+    let elements = dump["elements"].as_array().expect("the tree lists its elements");
+    let element = elements
+        .iter()
+        .find(|e| e["key"] == key)
+        .unwrap_or_else(|| panic!("{key} is not drawn"));
+    let rect = std::array::from_fn(|n| element["rect"][n].as_f64().expect("a rect is four numbers"));
+    (dump["title"].as_str().unwrap_or_default().to_owned(), rect)
+}
+
+#[test]
+fn the_workspace_scenes_name_their_connection_and_only_production_marks_the_toolbar() {
+    for (scene, title, pill, marked) in [
+        (
+            "workspace-local",
+            "Local shop — shop",
+            "Local shop — shop, Local",
+            false,
+        ),
+        (
+            "workspace-production",
+            "Shop production — shop",
+            "Shop production — shop, Production",
+            true,
+        ),
+    ] {
+        let json = tree_json(scene, "light");
+        assert_eq!(title_and_rect(&json, "connection").0, title);
+        let tree = Tree::parse(&json);
+        assert_eq!(tree.by_key("connection").expect("the pill is drawn")["name"], pill);
+        assert_eq!(json.contains("\"production-edge\""), marked, "{scene}");
+    }
+    let json = tree_json("welcome", "light");
+    assert_eq!(title_and_rect(&json, "welcome").0, "Welcome to Quary");
+}
+
+fn within(inner: [f64; 4], outer: [f64; 4]) -> bool {
+    inner[0] >= outer[0] - 0.5 && inner[0] + inner[2] <= outer[0] + outer[2] + 0.5
+}
+
+#[test]
+fn a_long_name_shortens_before_the_production_tag_in_the_smallest_window() {
+    let at_rest = title_and_rect(&tree_json("workspace-production", "light"), "connection/environment").1;
+    for scene in ["workspace-long-name", "workspace-wide-sidebar"] {
+        let args = ["--scene", scene, "--size", "720x420", "--settle"].map(OsStr::new);
+        let json = capture_tree("trees", &format!("{scene}-small"), &args);
+        let rect = |key| title_and_rect(&json, key).1;
+        let (tag, pill, slot) = (rect("connection/environment"), rect("connection"), rect("center"));
+        assert!((tag[2] - at_rest[2]).abs() < 0.5, "{scene}: {tag:?}, not {at_rest:?}");
+        assert!(within(tag, pill), "{scene}: the tag {tag:?} leaves the pill {pill:?}");
+        assert!(within(tag, slot), "{scene}: the tag {tag:?} is cut off by {slot:?}");
+        assert!(within(pill, slot), "{scene}: the pill {pill:?} is cut off by {slot:?}");
+        assert!(within(slot, rect("main")), "{scene}: {slot:?}");
+        assert!(pill[0] + pill[2] <= rect("refresh")[0] + 0.5, "{scene}");
+        let tree = Tree::parse(&json);
+        assert_eq!(
+            tree.by_key("refresh").expect("the button is drawn")["name"],
+            "Refresh Rows"
+        );
+    }
+}
+
 /// What the question on screen is called, and the tabs it lists with what each would lose.
 fn asked(tree: &Tree) -> (String, String) {
     let dialog = tree.by_role("dialog").expect("the question is asked");
@@ -645,6 +852,102 @@ fn closing_the_window_or_quitting_asks_about_every_tab_that_would_lose_something
             "{listed}"
         );
         assert!(!listed.contains("order_lines"), "{listed}");
+    }
+}
+
+fn transaction_badge(tree: &Tree) -> String {
+    let badge = tree.by_key("transaction").expect("a transaction is open");
+    tree.text_within(badge)
+}
+
+/// Every script begins a transaction in a new tab. Each question names it and offers to commit.
+#[test]
+fn closing_a_tab_the_window_or_quitting_asks_about_an_open_transaction() {
+    let tab = play("demo", "transaction-close-tab");
+    let dialog = tab.by_role("dialog").expect("the question is asked");
+    assert_eq!(dialog["name"], "Close “Query”?");
+    let why = dialog["description"].as_str().unwrap_or_default();
+    assert!(why.contains("Its transaction is open"), "{why}");
+    assert!(tab.by_key("confirm/commit").is_some());
+    for script in ["transaction-close-window", "transaction-quit"] {
+        let tree = play("demo", script);
+        let (_, listed) = asked(&tree);
+        assert!(listed.contains("Transaction open"), "{script}: {listed}");
+        assert!(tree.by_key("confirm/commit").is_some(), "{script}");
+    }
+}
+
+#[test]
+fn committing_from_the_question_closes_the_tab_and_cancelling_keeps_its_transaction() {
+    let kept = play("demo", "transaction-cancel");
+    assert_eq!(tabs(&kept).0, ["order_lines", "Query"]);
+    assert!(kept.by_role("dialog").is_none());
+    assert_eq!(transaction_badge(&kept), "Transaction open");
+    let committed = play("demo", "transaction-commit");
+    assert_eq!(tabs(&committed).0, ["order_lines"]);
+    assert!(committed.by_role("dialog").is_none());
+}
+
+#[test]
+fn a_stop_the_server_does_not_answer_asks_before_it_disconnects() {
+    let tree = scene_tree("disconnect", "light");
+    let dialog = tree.by_role("dialog").expect("the question is asked");
+    assert_eq!(dialog["name"], "Disconnect “Query”?");
+    let kept = play("disconnect", "transaction-keep-waiting");
+    assert!(kept.by_role("dialog").is_none());
+    assert_eq!(transaction_badge(&kept), "Transaction open");
+    assert!(kept.by_text("Stopping…").is_some());
+}
+
+#[test]
+fn a_transaction_that_cannot_be_committed_is_not_offered_for_it() {
+    let tree = scene_tree("close-window-transactions", "light");
+    let (_, listed) = asked(&tree);
+    for line in [
+        "Transaction open",
+        "Transaction failed, can only be rolled back",
+        "Query running · Its open transaction is rolled back",
+        "Unsaved SQL",
+    ] {
+        assert!(listed.contains(line), "{line}: {listed}");
+    }
+    let refused = scene_tree("not-committed", "light");
+    let (title, listed) = asked(&refused);
+    assert_eq!(title, "Nothing was closed");
+    assert!(listed.contains("Not committed:"), "{listed}");
+    assert!(listed.contains("Commit not confirmed:"), "{listed}");
+    assert!(refused.by_key("confirm/close").is_none() && refused.by_key("confirm/commit").is_none());
+}
+
+#[test]
+fn a_shortened_name_can_be_read_in_full_from_the_pill() {
+    let full = "Shop production, read replica in the second region — shop_orders_archive_2026_q4";
+    let json = tree_json("workspace-long-name", "light");
+    let dump: serde_json::Value = serde_json::from_str(&json).expect("the tree is JSON");
+    let pill = dump["elements"]
+        .as_array()
+        .and_then(|elements| elements.iter().find(|e| e["key"] == "connection"))
+        .expect("the pill is drawn");
+    assert_eq!(pill["help"], full);
+    let tree = Tree::parse(&json);
+    let name = &tree.by_key("connection").expect("the pill is spoken")["name"];
+    assert_eq!(name.as_str(), Some(format!("{full}, Production").as_str()));
+}
+
+#[test]
+fn the_connection_info_scene_shows_the_driver_and_the_server_version() {
+    let tree = scene_tree("connection-info", "dark");
+    let info = tree.text_within(tree.by_role("dialog").expect("the popover is open"));
+    for text in [
+        "Shop production",
+        "db.example.com:5432",
+        "shop",
+        "Production",
+        "Driver",
+        "Server version",
+        "17.2",
+    ] {
+        assert!(info.contains(text), "{text} is not shown: {info}");
     }
 }
 

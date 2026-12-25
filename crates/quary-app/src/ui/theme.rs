@@ -121,6 +121,8 @@ pub const SPACE: Space = Space {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Size {
     pub hairline: f32,
+    /// The line that marks a production window under its toolbar.
+    pub edge: f32,
     pub status_bar: f32,
     pub sidebar: f32,
     pub sidebar_min: f32,
@@ -142,6 +144,7 @@ pub struct Size {
 
 pub const SIZE: Size = Size {
     hairline: 1.0,
+    edge: 2.0,
     status_bar: 26.0,
     sidebar: 240.0,
     sidebar_min: 160.0,
@@ -245,6 +248,7 @@ impl Theme {
         let page = [kit.c.bg_base, kit.c.page];
         let accent_text = legible_on_all(accent, &page, AA);
         kit.c.bg_accent = legible_on_all(accent, &[kit.c.knob_on], AA_OUTLINE);
+        kit.c.layer_04 = legible_on_all(kit.c.layer_04, &[kit.c.knob, page[0], page[1]], AA_OUTLINE);
         kit.c.icon_accent = accent;
         kit.c.border_active = accent;
         kit.c.text_accent = accent_text;

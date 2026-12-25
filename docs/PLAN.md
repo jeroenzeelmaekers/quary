@@ -13,8 +13,8 @@ grid, sorts in memory, and runs other statements as written. Each tab keeps its 
 with a real cancel and reconnects. Each connection opens in a window of its own; without a URL the app
 opens a welcome window listing the saved connections, which its form adds, edits and tests. A window holds query
 tabs and table tabs, each with its own session; a table tab pages through a table or view built by
-`TableQuery`, without filter or sort yet. There is no editing, no structure view, and no other
-database.
+`TableQuery`, without filter or sort yet, and its other side shows how it is built, read-only. There
+is no editing, and no other database.
 
 ## Product principles
 
@@ -66,6 +66,7 @@ pub trait Session: Send {                // one live connection
     fn schema_objects(&mut self, schema: Option<&str>) -> Result<Vec<SchemaObject>, DbError>;
     fn table_structure(&mut self, t: &ObjectRef) -> Result<TableStructure, DbError>;
     fn definition(&mut self, o: &SchemaObject) -> Result<String, DbError>; // CREATE text
+    fn create_statement(&mut self, o: &SchemaObject) -> Result<String, DbError>; // a table's or view's, whole
     fn run(&mut self, sql: &str, opts: RunOptions, sink: &mut dyn FnMut(Event)) -> Result<(), DbError>;
     fn canceller(&self) -> Box<dyn Cancel>;                           // usable from another thread
 }
@@ -91,15 +92,45 @@ pub trait Session: Send {                // one live connection
   across partitions).
 - A **workspace** owns a small set of sessions for one saved connection: one for metadata, one per
   tab that is running something. Sessions are reused, kept alive, and reconnected on failure.
-- **Cancel** is real: Postgres cancel request, `sqlite3_interrupt`, `KILL QUERY`.
+- **Cancel** is real: Postgres cancel request, `sqlite3_interrupt`, `KILL QUERY`. A driver retires
+  the connection a cancelled run used, unless a transaction is open on it: Postgres then waits until
+  the cancel request has landed, in a savepoint when the statement had already ended. Stopping again
+  sends the request again. `Cancel::disconnect` is the way out when the server does not answer:
+  Postgres runs a statement on after its client is gone, so a second connection ends the backend
+  (`pg_terminate_backend`), only while it still holds that same transaction. A cancel request goes
+  out beside it, since that needs no free connection. The session sends nothing after that and
+  closes its connection once the statement returns. Within 2.5 seconds the driver says whether the
+  connection ended or nobody knows, which the tab shows, or the log when the tab is gone. It ended
+  when the server answered the statement or no longer lists the backend with that transaction: the
+  signal alone says nothing of a backend that hangs.
+- Closing a query tab or a window, and quitting, disconnect the editor's queries in flight, except
+  a `COMMIT` in flight. The tunnel closes only after these requests were answered
+  (`session/farewell.rs` counts them), and the quit hooks wait for them as they do for the files.
+- **An open transaction** ends only when the user says so. Whatever would drop its session asks
+  first (`workspace/confirm.rs`), and a commit from there (`changes::commit_open`) has three
+  answers: committed, not committed, and unconfirmed when the connection dropped under it. Nothing
+  closes unless every commit is confirmed, there is no timeout, and the user can stop waiting. An
+  answer counts only for what the question showed (`workspace/asking.rs`): when something is at risk
+  that it had not shown, it is asked again and read aloud, and presses are ignored for a moment.
+  Whatever else changes only updates the text. A button keeps its place from left to right, but a
+  longer list moves the dialog's edge.
+  While the user's own `COMMIT` may be
+  running, nothing promises a rollback. A
+  command that reconnects or edits the connection of an open window has to ask the same way.
+  Force Quit, a crash and a forced shutdown cannot ask.
 - `Event` stays a stream (`Begin(columns)`, `Rows`, `Notice`, `Finished(status)`), and a script can
   produce several result sets. A script runs one statement at a time on its tab's session
   (`quary_core::script`), which adds `Statement(index)` before each statement's events and
   `Failed(error)` for a statement that fails, and stops there or goes on as the run asked. Error
   positions count characters in the statement as it was given, and map back into the editor
   through the splitter's spans. A driver that can tell sends `Transaction(state)` after each
-  statement (idle, open or failed), and finishes a `COMMIT` of a failed transaction as
-  `RolledBack`, since the server rolls it back.
+  statement (idle, open or failed), and finishes a `COMMIT` or `PREPARE TRANSACTION` of a failed
+  transaction as `RolledBack`, since the server rolls it back. The Postgres library does not pass on
+  the state the server reports, so the driver asks for it, and never with a query before the
+  transaction's first one: that would fix its snapshot and refuse `SET TRANSACTION`. It therefore
+  learns which backend holds a transaction right before the first statement known to take a
+  snapshot. While another one comes first, such as a `LOCK TABLE` that waits, a disconnect can only
+  cancel that statement, not end the backend.
 - `quary_core::split` reads a script in memory or from a stream (`StatementReader`), keeps the rows
   after a Postgres `COPY … FROM stdin` with their statement, marks a statement that may update
   or delete every row (when unsure, it does), and gives a statement's tokens (`tokens`). The `Dialect` names the flavor, and a
@@ -122,7 +153,10 @@ pub trait Session: Send {                // one live connection
   sortable column and the dialect's row locator (Postgres's `tableoid, ctid`), so pages hold
   still; a relation with neither key nor locator and a column nothing sorts shows that its pages
   may repeat or skip rows (`query::page`). Opening an object shows it in a preview
-  tab that the next open replaces until it is kept.
+  tab that the next open replaces until it is kept. The tab's other side shows the structure, read
+  on the metadata session the first time it is shown; both sides stay mounted, so each keeps its
+  scroll. The driver writes its `CREATE` statement, from the server's own text under an empty
+  `search_path`, and names in a comment what that leaves out.
 - A **query tab** streams results as today, each statement to its own result set, with a row cap
   setting and Stop.
 - **Formatting** (`format` in core) is built on the splitter's tokens, not on the `sqlformat` crate:
@@ -188,7 +222,8 @@ in the project.
   `<name>.corrupt-<time>` rather than overwritten.
 - The app reads both off the UI thread at start-up and writes them off the UI thread, atomically,
   half a second after the last change and when it quits. Quitting waits up to 3 seconds for these
-  files and `connections.json`, and a logout or shutdown half a second. A save that fails is
+  files, `connections.json` and the servers asked to end a connection, and a logout or shutdown half
+  a second. A save that fails is
   reported once, until a save works, and tried again after a second, then ever less often, up to
   five minutes apart. Scenes keep
   preferences in memory, and a headless run leaves the real folder alone.
@@ -252,7 +287,9 @@ App
 - Unit tests in `quary-core` for everything pure.
 - Driver integration tests against servers from `docker-compose.yml` (Postgres, MySQL, MariaDB)
   with one shared fixture schema; SQLite uses a temp file. They run in CI and are skipped locally
-  when the server is absent.
+  when the server is absent. One conformance suite in `quary-testkit` runs against every driver; what a
+  database cannot do comes from its `Capabilities`, and a new driver is done when it passes
+  ([Adding a driver](drivers.md)).
 - Headless scenes with PNG snapshots and element-tree assertions for UI.
 - A `perf` example that loads a million rows and fails on a frame-time regression.
 

@@ -1,7 +1,7 @@
 //! A connection opened from a URL is temporary: it is saved nowhere. Its window offers to save
 //! it, which opens the connection form filled with what the URL said.
 
-use quary_core::connection::{ConnectionDraft, Password};
+use quary_core::connection::{ConnectionConfig, ConnectionDraft, Password};
 use rune::{El, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize};
 
@@ -45,16 +45,13 @@ fn save(s: &mut AppState, tx: &mut Tx) {
     connection_form::open_unsaved(s, &unsaved, id);
 }
 
-/// Follows a save of the temporary connection `source`: once saved as it is, it takes the saved
-/// name and offers nothing more. Saved with another server or tunnel, what the window is on is
+/// Follows a save of the temporary connection `source`: once saved as it is, it is the
+/// saved connection `config` and offers nothing more. Saved with another server or tunnel, what the window is on is
 /// still saved nowhere, so it keeps its name and its offer.
-pub fn saved_as(source: &mut Source, saved: &ConnectionDraft) {
+pub fn saved_as(source: &mut Source, draft: &ConnectionDraft, config: &ConnectionConfig) {
     match &mut source.unsaved {
-        Some(unsaved) if !unsaved.draft.goes_where(saved) => unsaved.draft.renew_id(),
-        _ => {
-            source.unsaved = None;
-            source.name = saved.name.trim().to_owned();
-        }
+        Some(unsaved) if !unsaved.draft.goes_where(draft) => unsaved.draft.renew_id(),
+        _ => source.become_saved(config),
     }
 }
 
@@ -106,7 +103,7 @@ pub fn offer(s: &AppState, w: &Workspace, t: &Theme) -> Option<El> {
 mod tests {
     use std::sync::Arc;
 
-    use quary_core::connection::{ConnectionStore, TextField};
+    use quary_core::connection::{ConnectionStore, Environment, TextField};
     use quary_core::secrets::{MemorySecrets, SecretKind, Secrets};
 
     use super::*;
@@ -175,6 +172,36 @@ mod tests {
             }
             assert_eq!(s.welcome.store().unwrap().connections().len(), 2);
         }
+    }
+
+    /// Saves the offered connection with `field` set to `value`, then renames what was saved and
+    /// makes it production.
+    fn saved_then_edited(field: TextField, value: &str) -> (AppState, WorkspaceId) {
+        let (mut s, id, _) = opened();
+        assert!(commands::invoke(&mut s, SAVE, &mut Tx::default()));
+        connection_form::with_form(&mut s, |form| form.set_field(field, value.into()));
+        connection_form::save(&mut s, false);
+        let before = s.welcome.store().unwrap().connections()[0].clone();
+        let mut after = before.clone();
+        after.name = "Orders primary".into();
+        after.environment = Environment::Production;
+        s.connection_edited(&before, &after);
+        (s, id)
+    }
+
+    #[test]
+    fn a_window_saved_as_it_is_follows_later_edits() {
+        let (s, id) = saved_then_edited(TextField::Name, "Orders");
+        let source = &s.workspace(id).unwrap().source;
+        assert_eq!(source.name, "Orders primary");
+        assert_eq!(source.environment, Some(Environment::Production));
+    }
+
+    #[test]
+    fn a_window_saved_as_another_server_follows_no_edit() {
+        let (s, id) = saved_then_edited(TextField::Host, "db.example.com");
+        let source = &s.workspace(id).unwrap().source;
+        assert_eq!((source.name.as_str(), source.environment), ("orders", None));
     }
 
     #[test]

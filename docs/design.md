@@ -107,6 +107,7 @@ from average advances per script.
 | Token | Value | Used for |
 | --- | --- | --- |
 | `hairline` | 1 | Rules between stacked parts of a pane |
+| `edge` | 2 | The line under the toolbar of a production connection's window |
 | `status_bar` | 26 | The query tab's status line |
 | `sidebar`, `sidebar_min`, `sidebar_max` | 240, 160, 480 | The sidebar's width and its range |
 | `sidebar_row` | 28 | A table row in the sidebar |
@@ -166,6 +167,15 @@ icon also names the SF Symbol that means the same (`icon.sf_symbol()`), for nati
 
 The app's own icon is `packaging/macos/AppIcon.svg`: a Q that is also a magnifier over result rows, in the
 dark theme's neutrals with the default accent, on the macOS icon grid (an 824 pt tile in 1024).
+
+## Connections
+
+`ui::connection` marks a connection the same way wherever it is named: `environment_tag` draws its environment on
+that environment's tint, and `mark` the database icon in the connection's own colour, muted when it has none. The
+welcome window's rows and the toolbar's connection pill (`workspace/pill.rs`) use both. What marks an open window
+is read from `Workspace::source` and nowhere else. `Source::follow` updates it when the saved connection is edited, and
+`quary_core::connection::environment_after_edit` holds the rule: a window may be marked stricter than its server
+deserves, never less strict.
 
 ## Gallery
 

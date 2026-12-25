@@ -194,6 +194,17 @@ fn the_focus_ring_and_a_switch_s_knob_show_with_every_accent() {
 }
 
 #[test]
+fn a_switch_that_is_off_shows_on_the_page_and_its_knob_on_it() {
+    for (name, t) in themes() {
+        let c = &t.kit.c;
+        for around in [c.knob, c.bg_base, c.page] {
+            let ratio = contrast(c.layer_04, around);
+            assert!(ratio >= AA_OUTLINE, "{name}: the switch is {ratio:.2}:1");
+        }
+    }
+}
+
+#[test]
 fn an_accent_a_knob_shows_on_fills_a_control_as_it_is() {
     for dark in [false, true] {
         let t = Theme::new(dark, SystemAccent::DEFAULT.accent(dark));
